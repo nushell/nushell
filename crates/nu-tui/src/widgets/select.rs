@@ -173,24 +173,25 @@ impl TuiWidget for SelectWidget {
             format!("{name} ({})", rows.len())
         };
         let block = super::framed(&title, focused, session, id);
-        let inner = block.inner(area);
+        let inner = super::capped(block.inner(area), theme);
         frame.render_widget(block, area);
         let highlight = list.position(&rows);
+        let scroll = list.scroll_for(&rows, inner.height as usize);
+        let glyphs = &theme.glyphs;
         let lines: Vec<Line> = rows
             .iter()
             .enumerate()
-            .skip(list.scroll_for(&rows, inner.height as usize))
+            .skip(scroll)
             .take(inner.height as usize)
             .map(|(i, item)| {
-                let checked = rows
-                    .source(i)
-                    .is_some_and(|source| list.checked.contains(&source));
                 let highlighted = highlight == Some(i);
-                let mark = match (self.multi, checked, highlighted) {
-                    (true, true, _) => "[x] ",
-                    (true, false, _) => "[ ] ",
-                    (false, _, true) => "(•) ",
-                    (false, _, false) => "( ) ",
+                let mark = if self.multi {
+                    let checked = rows
+                        .source(i)
+                        .is_some_and(|source| list.checked.contains(&source));
+                    glyphs.check.get(checked)
+                } else {
+                    glyphs.radio.get(highlighted)
                 };
                 let style = if highlighted {
                     theme.text().patch(theme.selected())
@@ -198,12 +199,16 @@ impl TuiWidget for SelectWidget {
                     theme.text()
                 };
                 Line::from(vec![
-                    TSpan::styled(mark, style),
+                    TSpan::styled(format!("{mark} "), style),
                     TSpan::styled(self.label(item, session), style),
                 ])
             })
             .collect();
         frame.render_widget(Paragraph::new(Text::from(lines)).style(theme.text()), inner);
+        if let Some(pos) = highlight {
+            let y = inner.top() + pos.saturating_sub(scroll) as u16;
+            super::draw_selected_caps(frame, inner, y, theme.text(), theme);
+        }
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {
