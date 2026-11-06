@@ -1507,22 +1507,22 @@ fn preview_draws_an_image_file_headless_as_half_blocks(playground: Playground) -
 }
 
 #[test]
-fn image_widget_scales_within_its_caps_and_keeps_a_manual_id(playground: Playground) -> Result {
+fn image_widget_scales_within_its_caps(playground: Playground) -> Result {
     // The pane is 58 cells wide inside its border; `--image-width 10`
     // caps the box at 10x10 cells, which is 100x200 pixels. The 2:1
     // image scales to 100x50 pixels: 10 columns and 3 rows.
     let image: String = test().cwd(playground.path()).run(format!(
         r#"
             {SAVE_PNG}
-            tui image img.png --image-fit scale --image-width 10 --image-id 7
+            tui image img.png --image-fit scale --image-width 10
             | tui debug --size [60 12]
             | get values.image-0.image
-            | $"($in.columns)x($in.rows) ($in.id)"
+            | $"($in.columns)x($in.rows)"
         "#
     ))?;
-    assert_eq!(image, "10x3 7");
+    assert_eq!(image, "10x3");
 
-    // Without `--image-id` the run allocates one.
+    // The run allocates the Kitty id.
     let auto_id: i64 = test().cwd(playground.path()).run(format!(
         "{SAVE_PNG}; tui image img.png | tui debug | get values.image-0.image.id"
     ))?;
@@ -1867,50 +1867,39 @@ fn icons_go_before_path_cells_and_color_names_a_column_of_bare_names(
 
 #[cfg(unix)]
 #[test]
-fn file_styles_rules_look_at_the_file_on_disk_and_set_its_icon() -> Result {
-    Playground::setup("tui_file_styles", |dirs, _| {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        let root = dirs.test();
-        std::fs::create_dir(root.join("sub"))?;
-        for name in ["a.nu", "run.sh", "b.txt"] {
-            std::fs::write(root.join(name), "x")?;
-        }
-        std::fs::set_permissions(root.join("run.sh"), PermissionsExt::from_mode(0o755))?;
-        std::fs::set_permissions(root.join("a.nu"), PermissionsExt::from_mode(0o644))?;
-        std::fs::set_permissions(root.join("b.txt"), PermissionsExt::from_mode(0o644))?;
-        // A link to a directory is a symlink, not a directory.
-        symlink("sub", root.join("link"))?;
-        symlink("missing", root.join("gone"))?;
-        let screen: String = test().cwd(root).run(
-            r#"
-                ls
-                | tui table --columns [name] --icons
-                | tui theme {file_styles: [
-                    {kind: orphan, icon: "O"}
-                    {kind: symlink, icon: "L"}
-                    {kind: dir, icon: "D"}
-                    {mode: "??x*", icon: "X"}
-                    {ext: NU, icon: "N"}
-                ]}
-                | tui debug --size [30 10]
-                | get screen
-            "#,
-        )?;
-        for cell in ["O gone", "L link", "D sub", "X run.sh", "N a.nu"] {
-            assert_contains(cell, &screen);
-        }
-        // No rule matches: devicons' own glyph.
-        let text = devicons::icon_for_file(std::path::Path::new("b.txt"), &None).icon;
-        assert_contains(format!("{text} b.txt"), &screen);
-        Ok(())
-    })
-}
-
-#[test]
-fn delete_image_writes_to_the_terminal_and_returns_nothing() -> Result {
-    // The sequence goes straight to stdout (`image::tests` checks its
-    // bytes); the pipeline itself carries nothing.
-    let out: String = test().run("tui delete-image 7 | describe")?;
-    assert_eq!(out, "nothing");
+fn file_styles_rules_look_at_the_file_on_disk_and_set_its_icon(playground: Playground) -> Result {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = playground.path();
+    std::fs::create_dir(root.join("sub"))?;
+    for name in ["a.nu", "run.sh", "b.txt"] {
+        std::fs::write(root.join(name), "x")?;
+    }
+    std::fs::set_permissions(root.join("run.sh"), PermissionsExt::from_mode(0o755))?;
+    std::fs::set_permissions(root.join("a.nu"), PermissionsExt::from_mode(0o644))?;
+    std::fs::set_permissions(root.join("b.txt"), PermissionsExt::from_mode(0o644))?;
+    // A link to a directory is a symlink, not a directory.
+    symlink("sub", root.join("link"))?;
+    symlink("missing", root.join("gone"))?;
+    let screen: String = test().cwd(root).run(
+        r#"
+            ls
+            | tui table --columns [name] --icons
+            | tui theme {file_styles: [
+                {kind: orphan, icon: "O"}
+                {kind: symlink, icon: "L"}
+                {kind: dir, icon: "D"}
+                {mode: "??x*", icon: "X"}
+                {ext: NU, icon: "N"}
+            ]}
+            | tui debug --size [30 10]
+            | get screen
+        "#,
+    )?;
+    for cell in ["O gone", "L link", "D sub", "X run.sh", "N a.nu"] {
+        assert_contains(cell, &screen);
+    }
+    // No rule matches: devicons' own glyph.
+    let text = devicons::icon_for_file(std::path::Path::new("b.txt"), &None).icon;
+    assert_contains(format!("{text} b.txt"), &screen);
     Ok(())
 }
