@@ -125,25 +125,35 @@ impl Command for Source {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Includes foo.nu in the current scope.",
-                example: "source foo.nu",
-                result: None,
+                description: "Source a file with exported commands, then call one.",
+                example: "source tests/fixtures/formats/sample_def.nu; greet",
+                result: Some(Value::test_string("hello")),
             },
             Example {
-                description: "Includes foo.nu in the current scope and calls the command defined, suppose foo.nu has content: `def say-hi [] { echo 'Hi!' }`.",
-                example: "source ./foo.nu; say-hi",
-                result: None,
+                description: "Include a script in the current scope, which runs it.",
+                example: "source tests/fixtures/formats/script.nu; 'script finished'",
+                result: Some(Value::test_string("script finished")),
             },
             Example {
                 description: "Sourcing `null` is a no-op.",
-                example: "source null",
-                result: None,
+                example: "source null; 'did nothing'",
+                result: Some(Value::test_string("did nothing")),
             },
             Example {
-                description: "Source can be used with const variables.",
-                example: r#"const file = if $nu.is-interactive { "interactive.nu" } else { null }; source $file"#,
-                result: None,
+                description: "Source a path held in a const variable.",
+                example: "const file = 'tests/fixtures/formats/sample_def.nu'; source $file; greet",
+                result: Some(Value::test_string("hello")),
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Source)
     }
 }
