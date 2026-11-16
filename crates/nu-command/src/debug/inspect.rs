@@ -52,10 +52,32 @@ impl Command for Inspect {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Inspect pipeline results.",
-            example: "ls | inspect | get name | inspect",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Inspect a list without changing the value that flows on.",
+                example: "[1 2 3] | inspect | length",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Print a value to stderr without changing the value itself.",
+                example: "[1 2 3] | inspect | math sum",
+                result: Some(Value::test_int(6)),
+            },
+            Example {
+                description: "Peek at records produced by a pipeline.",
+                example: "[{name: Alice} {name: Bob}] | inspect | get name | str join ', '",
+                result: Some(Value::test_string("Alice, Bob")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Inspect)
     }
 }

@@ -70,4 +70,38 @@ impl Command for DebugExperimentalOptions {
             None,
         ))
     }
+
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Show the shape of the experimental options table.",
+                example: "debug experimental-options | describe",
+                result: Some(Value::test_string(
+                    "table<identifier: string, enabled: bool, status: string, description: string, since: string, issue: string>",
+                )),
+            },
+            Example {
+                description: "List the columns reported for each experimental option.",
+                example: "debug experimental-options | columns | to nuon",
+                result: Some(Value::test_string(
+                    "[identifier, enabled, status, description, since, issue]",
+                )),
+            },
+            Example {
+                description: "Look at the identifier of the first experimental option.",
+                example: "debug experimental-options | first | get identifier | describe",
+                result: Some(Value::test_string("string")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(DebugExperimentalOptions)
+    }
 }
