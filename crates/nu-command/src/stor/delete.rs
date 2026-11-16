@@ -41,14 +41,26 @@ impl Command for StorDelete {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Delete a table from the in-memory sqlite database",
-                example: "stor delete --table-name nudb",
-                result: None,
+                description: "Drop a table and check that it is gone.",
+                example: "stor create --table-name delete_table --columns {id: int}; stor delete --table-name delete_table; \
+                          stor open | query db \"select count(*) as n from sqlite_master where type = 'table' and name = 'delete_table'\" | get n.0",
+                result: Some(Value::test_int(0)),
             },
             Example {
-                description: "Delete some rows from the in-memory sqlite database with a where clause",
-                example: "stor delete --table-name nudb --where-clause \"int1 == 5\"",
-                result: None,
+                description: "Delete the rows that match a numeric comparison.",
+                example: "stor create --table-name delete_number --columns {int1: int}; \
+                          [[int1]; [1] [5] [9]] | stor insert --table-name delete_number; \
+                          stor delete --table-name delete_number --where-clause 'int1 > 3'; \
+                          stor open | query db 'select int1 from delete_number' | get int1",
+                result: Some(Value::test_list(vec![Value::test_int(1)])),
+            },
+            Example {
+                description: "Delete the rows that match a string comparison.",
+                example: "stor create --table-name delete_string --columns {str1: str}; \
+                          [[str1]; [nushell] [other]] | stor insert --table-name delete_string; \
+                          stor delete --table-name delete_string --where-clause \"str1 = 'nushell'\"; \
+                          stor open | query db 'select str1 from delete_string' | get str1",
+                result: Some(Value::test_list(vec![Value::test_string("other")])),
             },
         ]
     }

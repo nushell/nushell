@@ -25,11 +25,23 @@ impl Command for StorOpen {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Open the in-memory sqlite database",
-            example: "stor open",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Open the in-memory database and check that it is a SQLite database value.",
+                example: "stor open | describe",
+                result: Some(Value::test_string("SQLiteDatabase")),
+            },
+            Example {
+                description: "Run a query that needs no tables.",
+                example: "stor open | query db 'select 1 as one' | to nuon",
+                result: Some(Value::test_string("[[one]; [1]]")),
+            },
+            Example {
+                description: "Read a single value from a query result.",
+                example: "stor open | query db 'select 6 * 7 as answer' | get answer.0",
+                result: Some(Value::test_int(42)),
+            },
+        ]
     }
 
     fn run(

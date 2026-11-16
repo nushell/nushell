@@ -73,6 +73,11 @@ impl Command for MatrixGetRow {
                 example: "matrix identity 2 | matrix get-row 1 | to nuon",
                 result: Some(Value::test_string("[0.0, 1.0]")),
             },
+            Example {
+                description: "Get a row from a matrix converted from a table",
+                example: "[[10 20] [30 40]] | into matrix | matrix get-row 1 | to nuon",
+                result: Some(Value::test_string("[30.0, 40.0]")),
+            },
         ]
     }
 }

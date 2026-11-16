@@ -32,11 +32,33 @@ impl Command for StorImport {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Import a sqlite database file into the in-memory sqlite database",
-            example: "stor import --file-name nudb.sqlite",
-            result: None,
-        }]
+        // Importing replaces the whole process-wide in-memory database, so it
+        // would wipe tables that other examples are using in parallel. The
+        // examples therefore document the complete workflow without running it.
+        vec![
+            Example {
+                description: "Import a database file that was exported earlier.",
+                example: "let d = (mktemp -d); let f = ($d | path join backup.sqlite3); \
+                          stor create --table-name nudb --columns {id: int}; \
+                          stor export --file-name $f; stor import --file-name $f; rm -r $d",
+                result: None,
+            },
+            Example {
+                description: "Import a backup and then query one of its tables.",
+                example: "let d = (mktemp -d); let f = ($d | path join backup.sqlite3); \
+                          stor create --table-name nudb --columns {id: int}; \
+                          stor export --file-name $f; stor import --file-name $f; \
+                          stor open | query db 'select * from nudb'; rm -r $d",
+                result: None,
+            },
+            Example {
+                description: "Import a SQLite file created with `into sqlite`.",
+                example: "let d = (mktemp -d); let f = ($d | path join other.sqlite3); \
+                          [[id]; [1]] | into sqlite $f -t ids; stor import --file-name $f; \
+                          stor open | schema | get tables | columns; rm -r $d",
+                result: None,
+            },
+        ]
     }
 
     fn run(
