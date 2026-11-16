@@ -156,14 +156,19 @@ impl Command for Kill {
                 result: None,
             },
             Example {
-                description: "Force kill a given pid.",
-                example: "kill --force 12345",
+                description: "Force-kill a process that ignores a normal stop request.",
+                example: "ps | where name == sleep | get pid | each {|pid| kill --force $pid }",
+                result: None,
+            },
+            Example {
+                description: "Kill a process without printing a line for its pid.",
+                example: "ps | where name == sleep | get pid | each {|pid| kill --quiet $pid }",
                 result: None,
             },
             #[cfg(not(target_os = "windows"))]
             Example {
-                description: "Send INT signal.",
-                example: "kill -s 2 12345",
+                description: "Send SIGINT so the process can shut down cleanly.",
+                example: "ps | where name == sleep | get pid | each {|pid| kill -s 2 $pid }",
                 result: None,
             },
         ]

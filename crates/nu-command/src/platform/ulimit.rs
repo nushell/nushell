@@ -558,28 +558,42 @@ impl Command for ULimit {
                 result: None,
             },
             Example {
-                description: "Print specified limits.",
-                example: "ulimit --core-size --data-size --file-size",
+                description: "See the fields of a limit entry.",
+                example: "ulimit --all | columns",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("description"),
+                    Value::test_string("soft"),
+                    Value::test_string("hard"),
+                ])),
+            },
+            Example {
+                description: "Print the file size, descriptor count, and CPU time limits.",
+                example: "ulimit --file-size --file-descriptor-count --cpu-time",
                 result: None,
             },
             Example {
-                description: "Set limit.",
+                description: "Cap core dumps at 100 MB.",
                 example: "ulimit --core-size 102400",
                 result: None,
             },
             Example {
-                description: "Set stack size soft limit.",
-                example: "ulimit -s -S 10240",
-                result: None,
-            },
-            Example {
-                description: "Set virtual memory size hard limit.",
-                example: "ulimit -v -H 10240",
-                result: None,
-            },
-            Example {
-                description: "Set core size limit to unlimited.",
+                description: "Remove the core dump limit.",
                 example: "ulimit -c unlimited",
+                result: None,
+            },
+            Example {
+                description: "Lower only the soft limit on a process's data segment, leaving the hard limit untouched.",
+                example: "ulimit --soft --data-size 1073741824",
+                result: None,
+            },
+            Example {
+                description: "Raise both the soft and hard stack limits for child processes.",
+                example: "ulimit --soft --hard --stack-size 16777216",
+                result: None,
+            },
+            Example {
+                description: "Cap the virtual memory available to each process.",
+                example: "ulimit --hard --virtual-memory-size 8589934592",
                 result: None,
             },
         ]
@@ -587,5 +601,15 @@ impl Command for ULimit {
 
     fn search_terms(&self) -> Vec<&str> {
         vec!["resource", "limits"]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ULimit)
     }
 }

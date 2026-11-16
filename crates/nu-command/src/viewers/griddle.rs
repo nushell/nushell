@@ -122,7 +122,7 @@ the 'name' column is missing, the entire record is rendered instead."
                 result: Some(Value::test_string("1 │ 2 │ 3 │ a │ b │ c\n")),
             },
             Example {
-                description: "The above example is the same as:",
+                description: "Wrap plain values into a record when you need a named column.",
                 example: "[1 2 3 a b c] | wrap name | grid name",
                 result: Some(Value::test_string("1 │ 2 │ 3 │ a │ b │ c\n")),
             },
@@ -137,9 +137,14 @@ the 'name' column is missing, the entire record is rendered instead."
                 result: Some(Value::test_string("0.1.0 │ 0.1.1 │ 0.2.0\n")),
             },
             Example {
-                description: "Render a table with 'name' column in it to a grid with icons and colors",
-                example: "ls | grid --icons --color name",
-                result: None,
+                description: "Add file-type icons and colors to a grid of file names.",
+                example: "[{name: Cargo.toml} {name: README.md}] | grid --icons --color name | str contains Cargo.toml",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Set the terminal width and use a custom separator between items",
+                example: "[1 2 3] | grid --width 20 --separator ', '",
+                result: Some(Value::test_string("1, 2, 3\n")),
             },
         ]
     }

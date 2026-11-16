@@ -74,6 +74,11 @@ impl Command for ClipPaste {
                 description: "Paste raw clipboard text without JSON parsing.",
                 result: None,
             },
+            Example {
+                example: "'hello' | clip copy; clip paste",
+                description: "Copy a value and paste it back in the same pipeline.",
+                result: None,
+            },
         ]
     }
 }
@@ -100,5 +105,15 @@ fn get_legacy_default_raw(value: Option<&Value>) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ClipPaste)
     }
 }

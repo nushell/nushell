@@ -82,11 +82,28 @@ returns `{type: focus event: gained}` right away. To wait for other events inste
 focus out of --types, for example `input listen --types [key mouse paste resize]`."
     }
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Listen for a keyboard shortcut and find out how nu receives it.",
-            example: "input listen --types [key]",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Listen for a keyboard shortcut and find out how nu receives it.",
+                example: "input listen --types [key]",
+                result: None,
+            },
+            Example {
+                description: "Listen for both keyboard and mouse events.",
+                example: "input listen --types [key mouse]",
+                result: None,
+            },
+            Example {
+                description: "Wait for a key press and keep only its code.",
+                example: "input listen --types [key] | get code",
+                result: None,
+            },
+            Example {
+                description: "Include numeric key codes and give up after half a second.",
+                example: "input listen --types [key] --raw --timeout 500ms",
+                result: None,
+            },
+        ]
     }
     fn run(
         &self,
@@ -568,5 +585,10 @@ mod tests {
             Err(err) => panic!("unexpected error: {err:?}"),
             Ok(_) => panic!("invalid --types was accepted"),
         }
+    }
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(super::InputListen)
     }
 }
