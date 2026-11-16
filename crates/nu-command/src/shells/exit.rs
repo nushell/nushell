@@ -60,10 +60,37 @@ impl Command for Exit {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Exit the current shell",
-            example: "exit",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Exit the current shell",
+                example: "exit",
+                result: None,
+            },
+            Example {
+                description: "Exit the current shell with a successful status code",
+                example: "exit 0",
+                result: None,
+            },
+            Example {
+                description: "Exit the current shell with a failure status code",
+                example: "exit 1",
+                result: None,
+            },
+            Example {
+                description: "Exit by abort, as a process that failed a debug assertion does",
+                example: "exit --abort",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Exit)
     }
 }

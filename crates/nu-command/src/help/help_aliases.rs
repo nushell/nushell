@@ -36,18 +36,18 @@ impl Command for HelpAliases {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Show all aliases.",
-                example: "help aliases",
-                result: None,
+                description: "Look up the description of an alias that is defined in this scope.",
+                example: "alias ll = ls -l; help aliases | where name == ll | get description.0",
+                result: Some(Value::test_string("Alias for `ls -l`")),
             },
             Example {
-                description: "Show help for single alias.",
-                example: "help aliases my-alias",
-                result: None,
+                description: "Show the help page of one alias.",
+                example: "alias ll = ls -l; help aliases ll | lines | first",
+                result: Some(Value::test_string("Alias for `ls -l`")),
             },
             Example {
-                description: "Search for string in alias names and descriptions.",
-                example: "help aliases --find my-alias",
+                description: "Search alias names and descriptions for a string.",
+                example: "alias ll = ls -l; help aliases --find ll",
                 result: None,
             },
         ]

@@ -68,18 +68,18 @@ impl Command for SeqDate {
         vec![
             Example {
                 description: "Return a list of the next 10 days in the YYYY-MM-DD format",
-                example: "seq date --days 10",
-                result: None,
+                example: "seq date --days 10 | length",
+                result: Some(Value::test_int(10)),
             },
             Example {
                 description: "Return the previous 10 days in the YYYY-MM-DD format",
-                example: "seq date --days 10 --reverse",
-                result: None,
+                example: "(seq date --days 10 --reverse | first) == (date now | format date '%Y-%m-%d')",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Return the previous 10 days, starting today, in the MM/DD/YYYY format",
-                example: "seq date --days 10 -o '%m/%d/%Y' --reverse",
-                result: None,
+                example: "seq date --days 10 -o '%m/%d/%Y' --reverse | first | str length",
+                result: Some(Value::test_int(10)),
             },
             Example {
                 description: "Return the first 10 days in January, 2020",
@@ -179,6 +179,18 @@ impl Command for SeqDate {
                         Value::test_string("2020-01-02 12:00:00"),
                         Value::test_string("2020-01-02 18:00:00"),
                         Value::test_string("2020-01-03 00:00:00"),
+                    ],
+                    Span::test_data(),
+                )),
+            },
+            Example {
+                description: "Parse the begin date with a custom input format",
+                example: "seq date --input-format '%m/%d/%Y' --begin-date '01/01/2020' --days 3",
+                result: Some(Value::list(
+                    vec![
+                        Value::test_string("2020-01-01"),
+                        Value::test_string("2020-01-02"),
+                        Value::test_string("2020-01-03"),
                     ],
                     Span::test_data(),
                 )),

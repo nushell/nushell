@@ -23,6 +23,26 @@ impl Command for HelpOperators {
             .allow_variants_without_examples(true)
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Describe what the addition operator does.",
+                example: "help operators | where operator == '+' | get description.0",
+                result: Some(Value::test_string("Adds two values.")),
+            },
+            Example {
+                description: "Find the symbol used for equality comparison.",
+                example: "help operators | where name == 'Equal' | get operator.0",
+                result: Some(Value::test_string("==")),
+            },
+            Example {
+                description: "Check the precedence of the addition operator.",
+                example: "help operators | where operator == '+' | get precedence.0",
+                result: Some(Value::test_int(90)),
+            },
+        ]
+    }
+
     fn run(
         &self,
         _engine_state: &EngineState,

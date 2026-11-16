@@ -54,6 +54,11 @@ impl Command for SeqChar {
                 // result: Some(Value::test_string("a|b|c|d|e")),
                 result: None,
             },
+            Example {
+                description: "Count the characters in a sequence",
+                example: "seq char a e | length",
+                result: Some(Value::test_int(5)),
+            },
         ]
     }
 
