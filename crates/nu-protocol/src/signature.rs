@@ -185,8 +185,13 @@ pub enum CommandWideCompleter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuiltinCompletion {
     /// A `.nu` file or directory (`use`, `overlay use`, `source-env`); `std_virtual_path`
-    /// also offers the virtual `std/` modules (disabled for `source-env`).
-    NuFile { std_virtual_path: bool },
+    /// also offers the virtual `std/` modules (disabled for `source-env`). `exists` says the
+    /// argument must name a file that exists (`source-env`), unlike a module that may be
+    /// found by name or be virtual.
+    NuFile {
+        std_virtual_path: bool,
+        exists: bool,
+    },
     /// The exported members of an already-named module (`use spam <tab>`).
     ModuleExports,
     /// An environment variable name (`hide-env`).
@@ -196,6 +201,54 @@ pub enum BuiltinCompletion {
     /// A command name; `internal_only` restricts to internal commands (`attr complete`),
     /// and completes subsequent rest arguments as subcommands of earlier words (`help`).
     Command { internal_only: bool },
+    /// A column of the table or record piped into the command (`move`, `uniq-by`).
+    Column,
+    /// The id of a running process, found by its name too (`kill`).
+    Process,
+    /// A filesystem path. `exists` says the argument must name something that exists for the
+    /// command to work, which lets a history hint skip a line naming a missing path. With
+    /// `dirs` it must be a directory, and completion offers directories only. Without `dirs`
+    /// any file or directory will do and completion offers paths.
+    ///
+    /// When `last_is_target` is set on a rest parameter, its last argument names a destination
+    /// that need not exist (`cp`, `mv`): only the sources before it are required.
+    Path {
+        exists: bool,
+        dirs: bool,
+        last_is_target: bool,
+    },
+}
+
+/// What a command needs of a path argument that must exist, see
+/// [`BuiltinCompletion::required_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequiredPath {
+    /// The path must be a directory.
+    pub dirs: bool,
+    /// The last argument of a rest parameter is a destination, so it is exempt.
+    pub last_is_target: bool,
+}
+
+impl BuiltinCompletion {
+    /// The requirement this completion places on its argument's path, when it says the
+    /// argument must exist.
+    pub fn required_path(&self) -> Option<RequiredPath> {
+        match *self {
+            BuiltinCompletion::Path {
+                exists: true,
+                dirs,
+                last_is_target,
+            } => Some(RequiredPath {
+                dirs,
+                last_is_target,
+            }),
+            BuiltinCompletion::NuFile { exists: true, .. } => Some(RequiredPath {
+                dirs: false,
+                last_is_target: false,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +279,10 @@ impl Completion {
                     BuiltinCompletion::EnvVar => "<env-var>",
                     BuiltinCompletion::Overlay => "<overlay-name>",
                     BuiltinCompletion::Command { .. } => "<command-name>",
+                    BuiltinCompletion::Column => "<column>",
+                    BuiltinCompletion::Process => "<process>",
+                    BuiltinCompletion::Path { dirs: true, .. } => "<directory>",
+                    BuiltinCompletion::Path { dirs: false, .. } => "<path>",
                 },
                 span,
             ),
