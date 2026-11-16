@@ -71,10 +71,32 @@ impl Command for JobList {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "job list",
-            description: "List all background jobs.",
-            result: None,
-        }]
+        vec![
+            Example {
+                example: "job list",
+                description: "List all background jobs.",
+                result: None,
+            },
+            Example {
+                example: "job list | where type == thread",
+                description: "List only the background jobs that run as threads.",
+                result: None,
+            },
+            Example {
+                example: "job list | get id",
+                description: "Collect the ids of all background jobs.",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobList)
     }
 }
