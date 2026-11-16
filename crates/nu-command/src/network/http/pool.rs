@@ -52,6 +52,34 @@ impl Command for HttpPool {
         vec!["network"]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Point the shared pool at a local Docker daemon, then list its containers.",
+                example: "http pool --unix-socket /var/run/docker.sock; http get --pool http://localhost/containers/json",
+                result: None,
+            },
+            Example {
+                description: "Accept a self-signed certificate for an internal service, then reuse the pool.",
+                example: "http pool --insecure; http get --pool https://internal.example.com/health",
+                result: None,
+            },
+            Example {
+                description: "Reset the pool to the default settings after customizing it.",
+                example: "http pool",
+                result: None,
+            },
+            // NOTE: `--allow-errors` is accepted for parity with the request commands,
+            // but `reset_http_client_pool` does not receive it, so it has no effect on
+            // the pool itself. The example below only relies on `--redirect-mode`.
+            Example {
+                description: "Make the pool return redirects to the caller, then inspect an error status with allow-errors.",
+                example: "http pool --redirect-mode manual --allow-errors; http get --pool --allow-errors --full https://api.example.com/missing | get status",
+                result: None,
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -84,4 +112,14 @@ struct Arguments {
     insecure: bool,
     redirect: Option<Spanned<String>>,
     unix_socket: Option<Spanned<String>>,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(HttpPool)
+    }
 }

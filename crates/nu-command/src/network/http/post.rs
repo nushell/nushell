@@ -125,53 +125,58 @@ impl Command for HttpPost {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Post content to example.com.",
-                example: "http post https://www.example.com 'body'",
+                description: "Create a resource by posting a JSON record.",
+                example: "http post --content-type application/json https://api.example.com/items {name: widget, price: 9.99}",
                 result: None,
             },
             Example {
-                description: "Post content to example.com, with username and password.",
-                example: "http post --user myuser --password mypass https://www.example.com 'body'",
+                description: "Post a text body and read the status code of the response.",
+                example: "http post https://www.example.com/echo 'hello' | metadata | get http_response.status",
                 result: None,
             },
             Example {
-                description: "Post content to example.com, with custom header using a record.",
-                example: "http post --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Post JSON that was produced by another command.",
+                example: "'{name: widget}' | from json | to json | http post --content-type application/json https://api.example.com/items",
                 result: None,
             },
             Example {
-                description: "Post content to example.com, with custom header using a list.",
-                example: "http post --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Upload a binary payload as the request body.",
+                example: "'logo data' | into binary | http post --content-type application/octet-stream https://upload.example.com/logo",
                 result: None,
             },
             Example {
-                description: "Post content to example.com, with JSON body.",
-                example: "http post --content-type application/json https://www.example.com { field: value }",
+                description: "Post with authentication and keep the full response.",
+                example: "http post --user myuser --password mypass --full https://api.example.com/items {name: widget} | select status body",
                 result: None,
             },
             Example {
-                description: "Post JSON content from a pipeline to example.com.",
-                example: "open --raw foo.json | http post https://www.example.com",
+                description: "Post JSON with a request id header and a short timeout.",
+                example: "http post --max-time 10sec --headers {X-Request-Id: 'req-42'} --content-type application/json https://api.example.com/items {name: widget}",
                 result: None,
             },
             Example {
-                description: "Upload a binary file to example.com.",
-                example: "http post --content-type multipart/form-data https://www.example.com { file: (open -r file.mp3) }",
+                description: "Read a plain-text echo response instead of parsing it.",
+                example: "http post --raw https://www.example.com/echo 'hello' | str trim",
                 result: None,
             },
             Example {
-                description: "Convert a text file into binary and upload it to example.com.",
-                example: "http post --content-type multipart/form-data https://www.example.com { file: (open -r file.txt | into binary) }",
+                description: "Post to a staging host with a self-signed certificate, returning redirects to the caller.",
+                example: "http post --insecure --redirect-mode manual --full --content-type application/json https://staging.example.com/items {name: widget} | select status headers",
                 result: None,
             },
             Example {
-                description: "Get the response status code.",
-                example: "http post https://www.example.com 'body' | metadata | get http_response.status",
+                description: "Keep the response body even when the server rejects the new resource.",
+                example: "http post --allow-errors --full --content-type application/json https://api.example.com/items {name: widget} | select status body",
                 result: None,
             },
             Example {
-                description: "Check response status while streaming.",
-                example: r#"http post --allow-errors https://example.com/upload 'data' | metadata access {|m| if $m.http_response.status != 200 { error make {msg: "failed"} } else { } } | lines"#,
+                description: "Create a resource through the shared connection pool.",
+                example: "http post --pool --content-type application/json https://api.example.com/items {name: widget}",
+                result: None,
+            },
+            Example {
+                description: "Ask a daemon over its Unix socket to create a container.",
+                example: "http post --unix-socket /var/run/docker.sock --content-type application/json http://localhost/containers/create {Image: nginx}",
                 result: None,
             },
         ]

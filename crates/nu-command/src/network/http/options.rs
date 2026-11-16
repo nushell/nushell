@@ -96,33 +96,38 @@ impl Command for HttpOptions {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get options from example.com.",
-                example: "http options https://www.example.com",
+                description: "Read the methods a resource advertises in its Allow header.",
+                example: "http options https://api.example.com/items | where name == 'allow' | get value",
                 result: None,
             },
             Example {
-                description: "Get the full OPTIONS response record (status, headers, etc.).",
-                example: "http options --full https://www.example.com",
+                description: "Simulate a browser CORS preflight request.",
+                example: "http options https://media.example.com/api/ --headers {Origin: 'https://www.example.com', Access-Control-Request-Method: GET, Access-Control-Request-Headers: 'Content-Type, X-Custom-Header'}",
                 result: None,
             },
             Example {
-                description: "Get options from example.com, with username and password.",
-                example: "http options --user myuser --password mypass https://www.example.com",
+                description: "Read the status of an OPTIONS request, which is otherwise discarded.",
+                example: "http options --full https://www.example.com | get status",
                 result: None,
             },
             Example {
-                description: "Get options from example.com, with custom header using a record.",
-                example: "http options --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Query a protected endpoint using credentials.",
+                example: "http options --user myuser --password mypass https://api.example.com/items",
                 result: None,
             },
             Example {
-                description: "Get options from example.com, with custom headers using a list.",
-                example: "http options --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Probe a staging service with a self-signed certificate, tolerating timeouts and error statuses.",
+                example: "http options --max-time 5sec --insecure --allow-errors --full https://staging.example.com/items | select status headers",
                 result: None,
             },
             Example {
-                description: "Simulate a browser cross-origin preflight request from www.example.com to media.example.com.",
-                example: "http options https://media.example.com/api/ --headers [Origin https://www.example.com Access-Control-Request-Headers \"Content-Type, X-Custom-Header\" Access-Control-Request-Method GET]",
+                description: "Ask a pooled connection which methods a resource allows.",
+                example: "http options --pool https://api.example.com/items | where name == 'allow' | get value",
+                result: None,
+            },
+            Example {
+                description: "Ask a daemon over its Unix socket which methods it supports.",
+                example: "http options --unix-socket /var/run/docker.sock http://localhost/",
                 result: None,
             },
         ]

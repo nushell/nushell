@@ -122,38 +122,48 @@ impl Command for HttpDelete {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "HTTP delete from example.com.",
-                example: "http delete https://www.example.com",
+                description: "Delete a resource and check that the server accepted the request.",
+                example: "http delete --full https://api.example.com/items/1 | get status",
                 result: None,
             },
             Example {
-                description: "HTTP delete from example.com, with username and password.",
-                example: "http delete --user myuser --password mypass https://www.example.com",
+                description: "Delete a resource on behalf of an authenticated user.",
+                example: "http delete --user myuser --password mypass https://api.example.com/items/1",
                 result: None,
             },
             Example {
-                description: "HTTP delete from example.com, with custom header using a record.",
-                example: "http delete --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Delete several resources using a request body.",
+                example: "http delete --content-type application/json --data { ids: [1 2 3] } https://api.example.com/items",
                 result: None,
             },
             Example {
-                description: "HTTP delete from example.com, with custom header using a list.",
-                example: "http delete --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Keep going when a resource is already gone.",
+                example: "http delete --allow-errors https://api.example.com/items/1",
                 result: None,
             },
             Example {
-                description: "HTTP delete from example.com, with body.",
-                example: "http delete --data 'body' https://www.example.com",
+                description: "Delete a resource with a short timeout and an idempotency key header.",
+                example: "http delete --max-time 10sec --headers {Idempotency-Key: 'a1b2c3'} https://api.example.com/items/1",
                 result: None,
             },
             Example {
-                description: "HTTP delete from example.com, with JSON body.",
-                example: "http delete --content-type application/json --data { field: value } https://www.example.com",
+                description: "Read the server's plain-text confirmation instead of parsing a body.",
+                example: "http delete --raw https://api.example.com/items/1 | str trim",
                 result: None,
             },
             Example {
-                description: "Perform an HTTP delete with JSON content from a pipeline to example.com.",
-                example: "open foo.json | http delete https://www.example.com",
+                description: "Delete from a staging host with an untrusted certificate without following redirects.",
+                example: "http delete --insecure --redirect-mode error https://staging.example.com/items/1",
+                result: None,
+            },
+            Example {
+                description: "Delete a container through the Docker daemon's Unix socket.",
+                example: "http delete --unix-socket /var/run/docker.sock http://localhost/containers/1",
+                result: None,
+            },
+            Example {
+                description: "Send the deletion through the shared connection pool.",
+                example: "http delete --pool https://api.example.com/items/1",
                 result: None,
             },
         ]

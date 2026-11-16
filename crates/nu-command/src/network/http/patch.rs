@@ -121,33 +121,48 @@ impl Command for HttpPatch {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Patch content to example.com.",
-                example: "http patch https://www.example.com 'body'",
+                description: "Update one field of a resource with a JSON merge patch.",
+                example: "http patch --content-type application/json https://api.example.com/items/1 {price: 7.5}",
                 result: None,
             },
             Example {
-                description: "Patch content to example.com, with username and password.",
-                example: "http patch --user myuser --password mypass https://www.example.com 'body'",
+                description: "Patch a resource on behalf of an authenticated user.",
+                example: "http patch --user myuser --password mypass https://api.example.com/items/1 {price: 7.5}",
                 result: None,
             },
             Example {
-                description: "Patch content to example.com, with custom header using a record.",
-                example: "http patch --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Send a JSON patch document that was built in the pipeline.",
+                example: "[{op: replace, path: /price, value: 7.5}] | to json | http patch --content-type application/json-patch+json https://api.example.com/items/1",
                 result: None,
             },
             Example {
-                description: "Patch content to example.com, with custom header using a list.",
-                example: "http patch --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Check the status of a patch request without raising on an error status.",
+                example: "http patch --allow-errors --full https://api.example.com/items/1 {price: 7.5} | get status",
                 result: None,
             },
             Example {
-                description: "Patch content to example.com, with JSON body.",
-                example: "http patch --content-type application/json https://www.example.com { field: value }",
+                description: "Patch a resource with a request id header and a short timeout.",
+                example: "http patch --max-time 10sec --headers {X-Request-Id: 'req-42'} --content-type application/json https://api.example.com/items/1 {price: 7.5}",
                 result: None,
             },
             Example {
-                description: "Patch JSON content from a pipeline to example.com.",
-                example: "open --raw foo.json | http patch https://www.example.com",
+                description: "Read the server's plain-text confirmation of a patch.",
+                example: "http patch --raw --content-type application/json https://api.example.com/items/1 {price: 7.5} | str trim",
+                result: None,
+            },
+            Example {
+                description: "Patch a staging resource over a self-signed connection without following redirects.",
+                example: "http patch --insecure --redirect-mode error --content-type application/json https://staging.example.com/items/1 {price: 7.5}",
+                result: None,
+            },
+            Example {
+                description: "Patch a container over the Docker daemon's Unix socket.",
+                example: "http patch --unix-socket /var/run/docker.sock --content-type application/json http://localhost/containers/1 {RestartPolicy: {Name: always}}",
+                result: None,
+            },
+            Example {
+                description: "Send the patch through the shared connection pool.",
+                example: "http patch --pool --content-type application/json https://api.example.com/items/1 {price: 7.5}",
                 result: None,
             },
         ]

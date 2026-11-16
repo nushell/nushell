@@ -177,18 +177,28 @@ impl Command for Http {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get content from example.com with default verb.",
+                description: "Fetch a page; a URL alone performs a GET.",
                 example: "http https://www.example.com",
                 result: None,
             },
             Example {
-                description: "Post content to example.com with default verb.",
-                example: "http https://www.example.com 'body'",
+                description: "Pass a body to perform a POST instead.",
+                example: "http https://www.example.com/echo 'hello'",
                 result: None,
             },
             Example {
-                description: "Get content from example.com with explicit verb.",
-                example: "http get https://www.example.com",
+                description: "Post JSON with an explicit content type.",
+                example: r#"http --content-type application/json https://www.example.com/items '{"name": "nu"}'"#,
+                result: None,
+            },
+            Example {
+                description: "Send a custom header and read the body as text.",
+                example: "http --headers {X-Api-Version: 2} --raw https://www.example.com/items",
+                result: None,
+            },
+            Example {
+                description: "Authenticate and give up after ten seconds.",
+                example: "http --user myuser --password mypass --max-time 10sec https://www.example.com/private",
                 result: None,
             },
             Example {
@@ -281,4 +291,14 @@ fn run_with_method(
     }
 
     command.run(engine_state, stack, call, input)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Http)
+    }
 }

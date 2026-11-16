@@ -107,23 +107,43 @@ impl Command for HttpHead {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get headers from example.com.",
-                example: "http head https://www.example.com",
+                description: "Check the content type of a file before downloading it.",
+                example: "http head https://www.example.com/report.pdf | where name == 'content-type' | get value",
                 result: None,
             },
             Example {
-                description: "Get headers from example.com, with username and password.",
-                example: "http head --user myuser --password mypass https://www.example.com",
+                description: "Read the status of a HEAD request, which is otherwise discarded.",
+                example: "http head --full https://www.example.com | get status",
                 result: None,
             },
             Example {
-                description: "Get headers from example.com, with custom header using a record.",
-                example: "http head --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Check a protected endpoint with credentials.",
+                example: "http head --user myuser --password mypass https://api.example.com/me",
                 result: None,
             },
             Example {
-                description: "Get headers from example.com, with custom header using a list.",
-                example: "http head --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Check that a staging link still resolves when its certificate is not trusted.",
+                example: "http head --max-time 5sec --insecure --allow-errors https://staging.example.com",
+                result: None,
+            },
+            Example {
+                description: "Check a protected endpoint with a bearer token header.",
+                example: "http head --headers {Authorization: 'Bearer 1234567890'} https://api.example.com/me | where name == 'content-type' | get value",
+                result: None,
+            },
+            Example {
+                description: "Check where a moved resource points without following the redirect.",
+                example: "http head --full --redirect-mode manual https://www.example.com/old-report.pdf | select status headers",
+                result: None,
+            },
+            Example {
+                description: "Check that a daemon answers over its Unix socket.",
+                example: "http head --full --unix-socket /var/run/docker.sock http://localhost/_ping | get status",
+                result: None,
+            },
+            Example {
+                description: "Check an endpoint through the shared connection pool.",
+                example: "http head --pool --full https://api.example.com/health | get status",
                 result: None,
             },
         ]
