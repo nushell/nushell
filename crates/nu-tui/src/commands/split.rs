@@ -64,8 +64,13 @@ impl Command for TuiSplit {
             },
             Example {
                 description: "Two tables with their own rows",
-                example: "tui split [(ls | tui table) (ps | tui table)] | tui run",
+                example: "tui split [(ls | tui table) ([{name: a} {name: b}] | tui table)] | tui run",
                 result: None,
+            },
+            Example {
+                description: "Stack vertically, give the first child 60%, and focus the split so its divider is draggable",
+                example: "tui split --vertical --ratio 60 --id main --focus [(tui table --data [a]) (tui preview)] | tui debug | get widgets.0.id",
+                result: Some(Value::test_string("main")),
             },
         ]
     }
@@ -105,5 +110,15 @@ impl Command for TuiSplit {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiSplit)
     }
 }
