@@ -62,6 +62,13 @@ impl Command for BytesReverse {
                 example: "0x[FF AA AA] | bytes reverse",
                 result: Some(Value::binary(vec![0xAA, 0xAA, 0xFF], Span::test_data())),
             },
+            Example {
+                description: "Reverse bytes in a record field using a cell path.",
+                example: "{data: 0x[01 02]} | bytes reverse data",
+                result: Some(Value::test_record(record! {
+                    "data" => Value::test_binary(vec![0x02, 0x01]),
+                })),
+            },
         ]
     }
 }

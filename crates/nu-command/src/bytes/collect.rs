@@ -91,6 +91,11 @@ impl Command for BytesCollect {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Collecting an empty list produces empty binary data.",
+                example: "[] | bytes collect",
+                result: Some(Value::test_binary(vec![])),
+            },
         ]
     }
 }

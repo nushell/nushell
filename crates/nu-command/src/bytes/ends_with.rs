@@ -112,17 +112,17 @@ impl Command for BytesEndsWith {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Checks if binary ends with `0x[AA]`.",
+                description: "Check that binary ends with a single byte.",
                 example: "0x[1F FF AA AA] | bytes ends-with 0x[AA]",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Checks if binary ends with `0x[FF AA AA]`.",
+                description: "Check that binary ends with a multi-byte pattern.",
                 example: "0x[1F FF AA AA] | bytes ends-with 0x[FF AA AA]",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Checks if binary ends with `0x[11]`.",
+                description: "A pattern that is not at the end reports false.",
                 example: "0x[1F FF AA AA] | bytes ends-with 0x[11]",
                 result: Some(Value::test_bool(false)),
             },

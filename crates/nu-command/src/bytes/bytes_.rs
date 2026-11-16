@@ -24,6 +24,26 @@ impl Command for Bytes {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Count the bytes in a binary value.",
+                example: "0x[01 02 03] | bytes length",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Reverse a binary value.",
+                example: "0x[01 02 03] | bytes reverse",
+                result: Some(Value::test_binary(vec![0x03, 0x02, 0x01])),
+            },
+            Example {
+                description: "Select a range of bytes.",
+                example: "0x[01 02 03] | bytes at 1..2",
+                result: Some(Value::test_binary(vec![0x02, 0x03])),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -36,5 +56,15 @@ impl Command for Bytes {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Bytes)
     }
 }

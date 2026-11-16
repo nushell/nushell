@@ -50,6 +50,14 @@ impl Command for BytesSplit {
                     Value::test_binary("c"),
                 ])),
             },
+            Example {
+                example: "0x[68 69 21] | bytes split '!'",
+                description: "A trailing separator produces a final empty item.",
+                result: Some(Value::test_list(vec![
+                    Value::test_binary("hi"),
+                    Value::test_binary(""),
+                ])),
+            },
         ]
     }
 

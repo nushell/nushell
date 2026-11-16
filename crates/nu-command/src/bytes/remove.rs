@@ -87,36 +87,29 @@ impl Command for BytesRemove {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Remove contents.",
+                description: "Remove the first occurrence of a pattern.",
                 example: "0x[10 AA FF AA FF] | bytes remove 0x[10 AA]",
                 result: Some(Value::test_binary(vec![0xFF, 0xAA, 0xFF])),
             },
             Example {
-                description: "Remove all occurrences of find binary in record field.",
+                description: "Remove every occurrence of a pattern in a record field.",
                 example: "{ data: 0x[10 AA 10 BB 10] } | bytes remove --all 0x[10] data",
                 result: Some(Value::test_record(record! {
                     "data" => Value::test_binary(vec![0xAA, 0xBB])
                 })),
             },
             Example {
-                description: "Remove occurrences of find binary from end.",
+                description: "Remove a pattern starting from the end.",
                 example: "0x[10 AA 10 BB CC AA 10] | bytes remove --end 0x[10]",
                 result: Some(Value::test_binary(vec![0x10, 0xAA, 0x10, 0xBB, 0xCC, 0xAA])),
             },
             Example {
-                description: "Remove find binary from end not found.",
-                example: "0x[10 AA 10 BB CC AA 10] | bytes remove --end 0x[11]",
-                result: Some(Value::test_binary(vec![
-                    0x10, 0xAA, 0x10, 0xBB, 0xCC, 0xAA, 0x10,
-                ])),
-            },
-            Example {
-                description: "Remove find binary from end not found (multi-byte pattern).",
+                description: "Removing a pattern that is not present leaves the data unchanged.",
                 example: "0x[10 11 12 13] | bytes remove --end 0x[AA BB]",
                 result: Some(Value::test_binary(vec![0x10, 0x11, 0x12, 0x13])),
             },
             Example {
-                description: "Remove all occurrences of find binary in table.",
+                description: "Remove a pattern from specific columns of every row.",
                 example: "[[ColA ColB ColC]; [0x[11 12 13] 0x[14 15 16] 0x[17 18 19]]] | bytes remove 0x[11] ColA ColC",
                 result: Some(Value::test_list(vec![Value::test_record(record! {
                     "ColA" => Value::test_binary ( vec![0x12, 0x13],),
