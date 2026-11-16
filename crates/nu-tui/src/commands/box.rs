@@ -36,11 +36,28 @@ impl Command for TuiBox {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "A titled box inside a split",
-            example: r#"ls | tui split [(tui box "list" [(tui table)]) (tui preview)] | tui run"#,
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "A titled box inside a split",
+                example: r#"[{name: a} {name: b}] | tui split [(tui box "list" [(tui table)]) (tui preview)] | tui run"#,
+                result: None,
+            },
+            Example {
+                description: "A box of two widgets stacked vertically (headless)",
+                example: r#"tui box "filters" [(tui search) (tui table)] | tui debug | get widgets.0.children | length"#,
+                result: Some(Value::test_int(2)),
+            },
+            Example {
+                description: "Nest a box inside another box",
+                example: r#"tui box "outer" [(tui box "inner" [(tui textbox)])] | tui debug | get widgets.0.children.0.id"#,
+                result: Some(Value::test_string("box-1")),
+            },
+            Example {
+                description: "Give the box an id and rounded border; focus still lands on the table inside it",
+                example: r#"tui box --border rounded --id files --focus "files" [(tui table --data [{name: a}])] | tui debug | get widgets.0.border"#,
+                result: Some(Value::test_string("rounded")),
+            },
+        ]
     }
 
     fn run(
@@ -64,5 +81,15 @@ impl Command for TuiBox {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiBox)
     }
 }

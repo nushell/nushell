@@ -47,14 +47,29 @@ impl Command for TuiTree {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Nested record as a tree",
-                example: "{a: {b: 1, c: 2}, d: [3, 4]} | tui tree | tui debug | get screen",
-                result: None,
+                description: "Nested record as a tree; the top-level keys show collapsed",
+                example: "{a: {b: 1, c: 2}, d: [3, 4]} | tui tree | tui debug | get screen | str contains a",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Directory walk next to a preview",
                 example: "ls | tui split [(tui tree --walk) (tui preview)] | tui run",
                 result: None,
+            },
+            Example {
+                description: "Expand a node and read a nested value (headless)",
+                example: "{a: {b: 1}, c: 2} | tui tree | tui debug --keys [right right] | get screen | str contains b",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "A titled, bordered tree with its own data, a path column, an id, focus, multi-select, and an on-select hook",
+                example: "tui tree --data {a: {b: 1}} --title dirs --border rounded --column name --id tree --focus --multi --on-select {|s| null} | tui debug --keys [right enter] | get selected | first | get b",
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Follow the highlighted row of a table by id",
+                example: "[a b] | tui table --id t | tui tree --from t --title tree --border rounded --column name --id tr | tui debug | get widgets.1.id",
+                result: Some(Value::test_string("tr")),
             },
         ]
     }
@@ -86,5 +101,15 @@ impl Command for TuiTree {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiTree)
     }
 }

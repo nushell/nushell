@@ -120,18 +120,18 @@ impl Command for Explore {
                 result: None,
             },
             Example {
-                description: "Explore the output of `ls` without column names",
-                example: "ls | explore --head false",
+                description: "Explore a table without its column headers",
+                example: "[[name score]; [Ada 92] [Grace 97]] | explore --head false",
                 result: None,
             },
             Example {
-                description: "Explore a list of Markdown files' contents, with row indexes",
-                example: "glob *.md | each {|| open } | explore --index",
+                description: "Explore a list with row indexes",
+                example: "[alpha beta gamma] | explore --index",
                 result: None,
             },
             Example {
-                description: "Explore a JSON file, then save the last visited sub-structure to a file",
-                example: "open file.json | explore --peek | to json | save part.json",
+                description: "Pick a cell, then return its value when you quit",
+                example: "[[a b]; [1 2] [3 4]] | explore --peek | to nuon",
                 result: None,
             },
         ]

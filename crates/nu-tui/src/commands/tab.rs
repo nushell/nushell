@@ -39,11 +39,28 @@ impl Command for TuiTab {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "The same rows as a table and as a tree, on two tabs",
-            example: r#"ls | tui tab "table" [(tui table)] | tui tab "tree" [(tui tree --walk)] | tui run"#,
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "The same rows as a table and as a tree, on two tabs",
+                example: r#"ls | tui tab "table" [(tui table)] | tui tab "tree" [(tui tree --walk)] | tui run"#,
+                result: None,
+            },
+            Example {
+                description: "A tab holding a single text box (headless)",
+                example: r#"tui tab "one" [(tui textbox)] | tui debug | get widgets.0.children | length"#,
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Submit a form on the first tab and read it back",
+                example: r#"tui tab "form" [(tui label "your name") (tui textbox --id name)] | tui debug --keys "type:Ada,enter" | get selected"#,
+                result: Some(Value::test_string("Ada")),
+            },
+            Example {
+                description: "Give a page an id and mark it focused; focus goes to the table inside it",
+                example: r#"tui tab --id first --focus "files" [(tui table --data [a])] | tui tab "more" [(tui log --data [b])] | tui debug | get pages.0.id"#,
+                result: Some(Value::test_string("first")),
+            },
+        ]
     }
 
     fn run(
@@ -67,5 +84,15 @@ impl Command for TuiTab {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiTab)
     }
 }

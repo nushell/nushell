@@ -36,11 +36,28 @@ impl Command for TuiTextBox {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Type into a text box and submit (headless)",
-            example: r#"tui textbox --placeholder "name" | tui debug --keys "type:Ada,enter" | get selected"#,
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Type into a text box and submit (headless)",
+                example: r#"tui textbox --placeholder "name" | tui debug --keys "type:Ada,enter" | get selected"#,
+                result: Some(Value::test_string("Ada")),
+            },
+            Example {
+                description: "Submit the initial value without typing",
+                example: "tui textbox --value Ada | tui debug --keys enter | get selected",
+                result: Some(Value::test_string("Ada")),
+            },
+            Example {
+                description: "Read typed text back by widget id (headless)",
+                example: r#"tui textbox --placeholder search --id q | tui debug --keys "type:nu" | get values.q"#,
+                result: Some(Value::test_string("nu")),
+            },
+            Example {
+                description: "A titled, bordered text box that starts focused",
+                example: r#"tui textbox --title name --border double --focus --placeholder "your name" | tui debug --keys "type:Ada,enter" | get selected"#,
+                result: Some(Value::test_string("Ada")),
+            },
+        ]
     }
 
     fn run(
@@ -70,5 +87,15 @@ impl Command for TuiTextBox {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiTextBox)
     }
 }

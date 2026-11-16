@@ -427,11 +427,23 @@ impl Command for Tui {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "List TUI subcommands",
-            example: "tui",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "List the TUI subcommands",
+                example: "tui | str contains 'tui debug'",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Render an empty TUI headlessly and inspect its screen",
+                example: "tui debug | get screen | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example {
+                description: "Build a text box, submit it, and read the selection",
+                example: "tui textbox --value Ada | tui debug --keys enter | get selected",
+                result: Some(Value::test_string("Ada")),
+            },
+        ]
     }
 
     fn run(
@@ -476,5 +488,10 @@ mod tests {
             Some(Size::Min(10))
         );
         assert!(parse_size(&Value::test_string("wide")).is_err());
+    }
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(super::Tui)
     }
 }
