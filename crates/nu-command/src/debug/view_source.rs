@@ -55,13 +55,13 @@ and an explicit type annotation is lost. `$nu` and the record bound by
         vec![
             Example {
                 description: "View the source of a code block.",
-                example: "let abc = {|| echo 'hi' }; view source $abc",
-                result: Some(Value::test_string("{|| echo 'hi' }")),
+                example: "let abc = {|| print 'hi' }; view source $abc",
+                result: Some(Value::test_string("{|| print 'hi' }")),
             },
             Example {
                 description: "View the source of a custom command.",
-                example: "def hi [] { echo 'Hi!' }; view source hi",
-                result: Some(Value::test_string("def hi [] { echo 'Hi!' }")),
+                example: "def hi [] { print 'Hi!' }; view source hi",
+                result: Some(Value::test_string("def hi [] { print 'Hi!' }")),
             },
             Example {
                 description: "View the source of a custom command, which participates in the caller environment.",
@@ -77,9 +77,9 @@ and an explicit type annotation is lost. `$nu` and the record bound by
             },
             Example {
                 description: "View the source of a custom command with flags and arguments.",
-                example: "def test [a?:any --b:int ...rest:string] { echo 'test' }; view source test",
+                example: "def test [a?:any --b:int ...rest:string] { print 'test' }; view source test",
                 result: Some(Value::test_string(
-                    "def test [ a?: any --b: int ...rest: string] { echo 'test' }",
+                    "def test [ a?: any --b: int ...rest: string] { print 'test' }",
                 )),
             },
             Example {
@@ -91,8 +91,8 @@ and an explicit type annotation is lost. `$nu` and the record bound by
             },
             Example {
                 description: "View the source of an alias.",
-                example: "alias hello = echo hi; view source hello",
-                result: Some(Value::test_string("echo hi")),
+                example: "alias hello = print hi; view source hello",
+                result: Some(Value::test_string("print hi")),
             },
             Example {
                 description: "View a command together with the commands it calls.",
@@ -102,9 +102,9 @@ and an explicit type annotation is lost. `$nu` and the record bound by
                 )),
             },
             Example {
-                description: "View the file where a definition lives via metadata.",
-                example: "view source some_command | metadata",
-                result: None,
+                description: "View the metadata attached to a definition's source.",
+                example: "def helper [] { 42 }; view source helper | metadata | columns | to nuon",
+                result: Some(Value::test_string("[span, source, content_type]")),
             },
         ]
     }

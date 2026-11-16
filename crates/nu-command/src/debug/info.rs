@@ -46,11 +46,30 @@ impl Command for DebugInfo {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "View process information.",
-            example: "debug info",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "View process information.",
+                example: "debug info",
+                result: None,
+            },
+            Example {
+                description: "Check the type of the current process ID.",
+                example: "debug info | get pid | describe",
+                result: Some(Value::test_string("int")),
+            },
+            Example {
+                description: "List the fields reported for system memory.",
+                example: "debug info | get system | columns | to nuon",
+                result: Some(Value::test_string(
+                    "[total_memory, free_memory, used_memory, available_memory]",
+                )),
+            },
+            Example {
+                description: "Read the memory used by the current process.",
+                example: "debug info | get process.memory",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -190,5 +209,15 @@ fn get_thread_id() -> u64 {
     {
         // wasm doesn't have any threads accessible, so we return 0 as a fallback
         0
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(DebugInfo)
     }
 }

@@ -62,10 +62,32 @@ impl Command for ViewBlocks {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "View the blocks registered in Nushell's EngineState memory.",
-            example: "view blocks",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "View the blocks registered in Nushell's EngineState memory.",
+                example: "view blocks",
+                result: None,
+            },
+            Example {
+                description: "List the columns describing each block.",
+                example: "view blocks | columns | to nuon",
+                result: Some(Value::test_string("[block_id, content, start, end]")),
+            },
+            Example {
+                description: "Check the type of the registered block contents.",
+                example: "view blocks | get content | describe",
+                result: Some(Value::test_string("list<string>")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ViewBlocks)
     }
 }
