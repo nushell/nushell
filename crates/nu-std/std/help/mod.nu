@@ -409,6 +409,19 @@ def build-extern-page [extern: record] {
 }
 
 # Show help on nushell externs.
+@example "find an extern by name" {
+    module demo { export extern demo-cmd [--flag] }
+    use demo
+    help externs --find demo-cmd | get name.0 | str contains "demo-cmd"
+} --result true
+@example "count the externs that match a search" {
+    module demo { export extern demo-cmd [--flag] }
+    use demo
+    help externs --find demo-cmd | length
+} --result 1
+@example "search for an extern that does not exist" {
+    help externs --find "no-such-extern-xyz"
+} --result []
 export def externs [
     ...extern: string@"nu-complete list-externs"  # the name of extern to get help on
     --find (-f): string  # string to find in extern names
@@ -788,6 +801,15 @@ def external-commands [
 }
 
 # Show help on commands.
+@example "find a command by name" {
+    help commands --find "str join" | get name.0 | ansi strip
+} --result "str join"
+@example "count the commands that match a search" {
+    help commands --find "random" | length
+}
+@example "search for a command that does not exist" {
+    help commands --find "no-such-command-xyz"
+} --result []
 export def commands [
     ...command: string@"nu-complete list-commands"  # the name of command to get help on
     --find (-f): string  # string to find in command names and description

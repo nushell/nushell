@@ -14,6 +14,12 @@
 @example "the hosts of a config and a known_hosts file" {
     ssh-hosts --config ~/.ssh/config --known-hosts ~/.ssh/known_hosts
 }
+@example "missing files add no hosts" {
+    ssh-hosts --config ($nu.temp-dir | path join "no-config") --known-hosts ($nu.temp-dir | path join "no-known-hosts")
+} --result []
+@example "count the hosts ssh knows about" {
+    ssh-hosts | length
+}
 export def ssh-hosts [
     --config: path       # The ssh client config to read (default: ~/.ssh/config)
     --known-hosts: path  # The known_hosts file to read (default: ~/.ssh/known_hosts)
@@ -33,6 +39,12 @@ export def ssh-hosts [
 @example "complete from byte 4 of the line as a command line of its own, with these commands" {
     delegate 4 --commands {|| [ls cat grep] }
 }
+@example "delegate the whole buffer as a command line" {
+    delegate 0
+} --result {delegate: {from: 0}}
+@example "delegate one path instead of a command line" {
+    delegate 4 --path
+} --result {delegate: {from: 4, path: true}}
 export def delegate [
     from: int            # Byte offset into the completer's `buffer` where the command line starts
     --paths: closure     # {|dir| ...}: the names in `dir`, directories ending in `/` (`.` if none is typed)

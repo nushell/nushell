@@ -1,4 +1,13 @@
 # Returns a dark-mode theme that can be assigned to $env.config.color_config
+@example "assign the dark theme to the current config" {
+    $env.config.color_config = (dark-theme)
+}
+@example "look up the color used for booleans" {
+    dark-theme | get bool
+} --result light_cyan
+@example "look up the color used for headers" {
+    dark-theme | get header
+} --result green_bold
 export def dark-theme [] {
     {
         # color for nushell primitives
@@ -78,6 +87,15 @@ export def dark-theme [] {
 }
 
 # Returns a light-mode theme that can be assigned to $env.config.color_config
+@example "assign the light theme to the current config" {
+    $env.config.color_config = (light-theme)
+}
+@example "look up the color used for integers" {
+    light-theme | get int
+} --result dark_gray
+@example "look up the separator color" {
+    light-theme | get separator
+} --result dark_gray
 export def light-theme [] {
     {
         # color for nushell primitives
@@ -157,6 +175,15 @@ export def light-theme [] {
 }
 
 # Returns helper closures that can be used for ENV_CONVERSIONS and other purposes
+@example "list the variables with conversions" {
+    env-conversions | columns
+} --result [path]
+@example "list the conversions for PATH" {
+    env-conversions | get path | columns
+} --result [from_string, to_string]
+@example "assign the conversions to the current environment" {
+    $env.ENV_CONVERSIONS = (env-conversions)
+}
 export def env-conversions [] {
     {
         "path": {

@@ -9,6 +9,9 @@ alias "random dice" = dice
 @example "Roll 10 dice with 12 sides each" {
     random dice --dice 10 --sides 12
 }
+@example "Roll two dice and count the results" {
+    random dice --dice 2 --sides 6 | length
+} --result 2
 export def dice [
     --dice = 1  # The amount of dice being rolled
     --sides = 6  # The amount of sides a die has

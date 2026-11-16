@@ -6,6 +6,15 @@ const LOG_ANSI = {
     "DEBUG": (ansi default_dimmed)
 }
 
+@example "list the log levels that have colors" {
+    log log-ansi | columns
+} --result [CRITICAL, ERROR, WARNING, INFO, DEBUG]
+@example "look up the color of error messages" {
+    log log-ansi | get ERROR
+}
+@example "count the configured colors" {
+    log log-ansi | values | length
+} --result 5
 export def log-ansi [] {$LOG_ANSI}
 
 const LOG_LEVEL = {
@@ -16,6 +25,15 @@ const LOG_LEVEL = {
     "DEBUG": 10
 }
 
+@example "look up the number for the INFO level" {
+    log log-level | get INFO
+} --result 20
+@example "show every log level number" {
+    log log-level | values
+} --result [50, 40, 30, 20, 10]
+@example "find the highest log level" {
+    log log-level | values | math max
+} --result 50
 export def log-level [] {$LOG_LEVEL}
 
 const LOG_PREFIX = {
@@ -26,6 +44,15 @@ const LOG_PREFIX = {
     "DEBUG": "DBG"
 }
 
+@example "look up the prefix for a critical message" {
+    log log-prefix | get CRITICAL
+} --result CRT
+@example "look up the prefix for an info message" {
+    log log-prefix | get INFO
+} --result INF
+@example "show every log prefix" {
+    log log-prefix | values
+} --result [CRT, ERR, WRN, INF, DBG]
 export def log-prefix [] {$LOG_PREFIX}
 
 const LOG_SHORT_PREFIX = {
@@ -36,6 +63,15 @@ const LOG_SHORT_PREFIX = {
     "DEBUG": "D"
 }
 
+@example "look up the short prefix for a warning" {
+    log log-short-prefix | get WARNING
+} --result W
+@example "look up the short prefix for DEBUG" {
+    log log-short-prefix | get DEBUG
+} --result D
+@example "show every short log prefix" {
+    log log-short-prefix | values
+} --result [C, E, W, I, D]
 export def log-short-prefix [] {$LOG_SHORT_PREFIX}
 
 const LOG_FORMATS = {
@@ -181,9 +217,33 @@ def handle-log [
 # Note: All placeholders are optional, so "" is still a valid format
 #
 # Example: $"%ANSI_START%%DATE%|%LEVEL%|(ansi u)%MSG%%ANSI_STOP%"
+@example "log an informational message" {
+    $env.config.use_ansi_coloring = false
+    log info "Server started" --format "%LEVEL%|%MSG%"
+}
+@example "log a warning with a short prefix" {
+    $env.config.use_ansi_coloring = false
+    log warning "Low disk space" --short --format "%LEVEL%|%MSG%"
+}
+@example "choose the log level" {
+    log set-level 10
+    $env.NU_LOG_LEVEL
+} --result "10"
 export def main [] {}
 
 # Log a critical message
+@example "log a critical message" {
+    $env.config.use_ansi_coloring = false
+    log critical "Disk failure" --format "%LEVEL%|%MSG%"
+}
+@example "log a critical message with a short prefix" {
+    $env.config.use_ansi_coloring = false
+    log critical "Disk failure" --short --format "%LEVEL%|%MSG%"
+}
+@example "log a critical message with context" {
+    $env.config.use_ansi_coloring = false
+    log critical "Disk failure" --format "%LEVEL%|%MSG%%CONTEXT%" --context {disk: sda}
+}
 export def critical [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -196,6 +256,18 @@ export def critical [
 }
 
 # Log an error message
+@example "log an error message" {
+    $env.config.use_ansi_coloring = false
+    log error "Request failed" --format "%LEVEL%|%MSG%"
+}
+@example "log an error message with a short prefix" {
+    $env.config.use_ansi_coloring = false
+    log error "Request failed" --short --format "%LEVEL%|%MSG%"
+}
+@example "log an error message with context" {
+    $env.config.use_ansi_coloring = false
+    log error "Request failed" --format "%LEVEL%|%MSG%%CONTEXT%" --context {status: 500}
+}
 export def error [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -208,6 +280,18 @@ export def error [
 }
 
 # Log a warning message
+@example "log a warning message" {
+    $env.config.use_ansi_coloring = false
+    log warning "Low disk space" --format "%LEVEL%|%MSG%"
+}
+@example "log a warning message with a short prefix" {
+    $env.config.use_ansi_coloring = false
+    log warning "Low disk space" --short --format "%LEVEL%|%MSG%"
+}
+@example "log a warning message with context" {
+    $env.config.use_ansi_coloring = false
+    log warning "Low disk space" --format "%LEVEL%|%MSG%%CONTEXT%" --context {free: "1GB"}
+}
 export def warning [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -220,6 +304,18 @@ export def warning [
 }
 
 # Log an info message
+@example "log an info message" {
+    $env.config.use_ansi_coloring = false
+    log info "Server started" --format "%LEVEL%|%MSG%"
+}
+@example "log an info message with a short prefix" {
+    $env.config.use_ansi_coloring = false
+    log info "Server started" --short --format "%LEVEL%|%MSG%"
+}
+@example "log an info message with context" {
+    $env.config.use_ansi_coloring = false
+    log info "Server started" --format "%LEVEL%|%MSG%%CONTEXT%" --context {port: 8080}
+}
 export def info [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -232,6 +328,21 @@ export def info [
 }
 
 # Log a debug message
+@example "log a debug message after lowering the log level" {
+    $env.config.use_ansi_coloring = false
+    log set-level 10
+    log debug "Cache hit" --format "%LEVEL%|%MSG%"
+}
+@example "log a debug message with a short prefix" {
+    $env.config.use_ansi_coloring = false
+    log set-level 10
+    log debug "Cache hit" --short --format "%LEVEL%|%MSG%"
+}
+@example "log a debug message with context" {
+    $env.config.use_ansi_coloring = false
+    log set-level 10
+    log debug "Cache hit" --format "%LEVEL%|%MSG%%CONTEXT%" --context {key: user}
+}
 export def debug [
     message: string, # A message
     --short (-s) # Whether to use a short prefix
@@ -262,6 +373,18 @@ def log-level-deduction-error [
 }
 
 # Log a message with a specific format and verbosity level, with either configurable or auto-deduced %LEVEL% and %ANSI_START% placeholder extensions
+@example "log with an explicit level prefix" {
+    $env.config.use_ansi_coloring = false
+    log custom "hello" "[%LEVEL%] %MSG%" 20 --level-prefix INF
+}
+@example "let the level decide the prefix" {
+    $env.config.use_ansi_coloring = false
+    log custom "disk almost full" "%LEVEL%|%MSG%" 30
+}
+@example "include context in a custom format" {
+    $env.config.use_ansi_coloring = false
+    log custom "request done" "%LEVEL% %MSG%%CONTEXT%" 40 --context {id: 7}
+}
 export def custom [
     message: string, # A message
     format: string, # A format (for further reference: help std log)
@@ -343,6 +466,20 @@ def "nu-complete log-level" [] {
 }
 
 # Change logging level
+@example "set the log level to error" {
+    log set-level 40
+    $env.NU_LOG_LEVEL
+} --result "40"
+@example "raise the log level so info messages are hidden" {
+    log set-level 50
+    log info "not shown" --format "%LEVEL%|%MSG%"
+    "done"
+} --result done
+@example "lower the level and log a debug message" {
+    $env.config.use_ansi_coloring = false
+    log set-level 10
+    log debug "verbose output" --format "%LEVEL%|%MSG%"
+}
 export def --env set-level [level: int@"nu-complete log-level"] {
     # Keep it as a string so it can be passed to child processes
     $env.NU_LOG_LEVEL = $level | into string

@@ -105,6 +105,12 @@ def borrow-microsecond [current: record] {
     microsecond: 439,
     nanosecond: 667,
 }
+@example "The difference between equal dates is zero" {
+    dt datetime-diff 2024-01-01 2024-01-01 | values | math sum
+} --result 0
+@example "Compare two dates one day apart" {
+    dt datetime-diff 2024-01-02 2024-01-01 | get day
+} --result 1
 export def datetime-diff [
     later: datetime, # a later datetime
     earlier: datetime  # earlier (starting) datetime
@@ -189,6 +195,12 @@ export def datetime-diff [
 @example "Format the difference between two dates into a human readable string" {
     dt pretty-print-duration (dt datetime-diff 2023-05-07T04:08:45+12:00 2019-05-10T09:59:12+12:00)
 } --result "3yrs 11months 26days 18hrs 9mins 33secs"
+@example "Format a difference of one year" {
+    dt pretty-print-duration (dt datetime-diff 2020-01-01 2019-01-01)
+}
+@example "Format days, hours, minutes and seconds" {
+    dt pretty-print-duration (dt datetime-diff 2024-01-02T03:04:05 2024-01-01T00:00:00)
+}
 export def pretty-print-duration [dur: record]: [nothing -> string] {
     mut result = ""
     if $dur.year != 0 {
