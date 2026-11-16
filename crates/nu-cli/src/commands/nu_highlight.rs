@@ -81,10 +81,32 @@ impl Command for NuHighlight {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Describe the type of a string",
-            example: "'let x = 3' | nu-highlight",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show a command line with syntax colors, as the prompt would.",
+                example: "'let x = 3' | nu-highlight",
+                result: None,
+            },
+            Example {
+                description: "Highlight a line and strip the color codes again.",
+                example: "'let x = 3' | nu-highlight | ansi strip",
+                result: Some(Value::test_string("let x = 3")),
+            },
+            Example {
+                description: "Highlight some valid syntax while rejecting garbage.",
+                example: "'[1 2 3]' | nu-highlight --reject-garbage | ansi strip",
+                result: Some(Value::test_string("[1 2 3]")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(NuHighlight)
     }
 }

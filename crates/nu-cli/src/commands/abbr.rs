@@ -39,4 +39,42 @@ impl Command for Abbreviations {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "See the abbreviation subcommands.",
+                example: r#"abbr | str contains "abbr list""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Look up an abbreviation defined in the config.",
+                example: r#"$env.config.abbreviations = {gco: "git checkout"}; abbr list | where name == gco | get expansion | first"#,
+                result: Some(Value::test_string("git checkout")),
+            },
+            Example {
+                description: "Count the configured abbreviations.",
+                example: r#"$env.config.abbreviations = {gco: "git checkout", gs: "git status"}; abbr list | length"#,
+                result: Some(Value::test_int(2)),
+            },
+            Example {
+                description: "See the columns of `abbr list`.",
+                example: r#"$env.config.abbreviations = {ll: "ls -l"}; abbr list | columns"#,
+                result: Some(Value::test_list(vec![
+                    Value::test_string("name"),
+                    Value::test_string("expansion"),
+                ])),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Abbreviations)
+    }
 }
