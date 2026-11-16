@@ -52,11 +52,23 @@ impl Command for Whoami {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Get the current username.",
-            example: "whoami",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Get the current username.",
+                example: "whoami",
+                result: None,
+            },
+            Example {
+                description: "The username is always a string.",
+                example: "whoami | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example {
+                description: "A username is never empty.",
+                example: "whoami | is-empty",
+                result: Some(Value::test_bool(false)),
+            },
+        ]
     }
 }
 
