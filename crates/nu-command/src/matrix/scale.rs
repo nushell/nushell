@@ -69,6 +69,11 @@ impl Command for MatrixScale {
                 example: "matrix identity 2 | matrix scale 0.5 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[0.5, 0.0], [0.0, 0.5]]")),
             },
+            Example {
+                description: "Double every element of a matrix built from a table",
+                example: "[[1 2] [3 4]] | into matrix | matrix scale 2 | matrix into-nu | to nuon",
+                result: Some(Value::test_string("[[2.0, 4.0], [6.0, 8.0]]")),
+            },
         ]
     }
 }
