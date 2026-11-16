@@ -17,7 +17,10 @@ pub(crate) fn variables(ctx: &Context) -> Candidates {
     // Variable completion (e.g: $en<tab> to complete $env)
     let mut variables = HashMap::new();
     variables.insert("$nu".into(), &NU_VARIABLE_ID);
-    variables.insert("$in".into(), &IN_VARIABLE_ID);
+    // `$in` is only a name worth offering where something flows in to stand for.
+    if ctx.piped.is_some() || ctx.rows.is_some() || ctx.feed.is_some() {
+        variables.insert("$in".into(), &IN_VARIABLE_ID);
+    }
     variables.insert("$env".into(), &ENV_VARIABLE_ID);
     variables.insert(format!("${LAST_RESULT_VAR_NAME}"), &LAST_VARIABLE_ID);
 

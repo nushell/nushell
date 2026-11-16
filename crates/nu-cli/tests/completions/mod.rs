@@ -3168,9 +3168,22 @@ fn variables_completions() {
     match_suggestions(&expected, &suggestions);
 
     let suggestions = completer.complete_blocking("$", 1);
-    let expected: Vec<_> = vec!["$actor", "$ans", "$env", "$in", "$nu"];
+    let expected: Vec<_> = vec!["$actor", "$ans", "$env", "$nu"];
 
     match_suggestions(&expected, &suggestions);
+
+    // `$in` stands for what flows in, so it is offered where something does.
+    let suggestions = completer.complete_blocking("ls | $", 6);
+    assert!(
+        suggestions
+            .iter()
+            .any(|suggestion| suggestion.value == "$in"),
+        "{:?}",
+        suggestions
+            .iter()
+            .map(|suggestion| &suggestion.value)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

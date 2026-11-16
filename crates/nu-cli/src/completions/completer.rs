@@ -2833,6 +2833,14 @@ impl<'engine> CompletionEngine<'engine> {
             let nest = &site.nests[at];
             (nest.input.clone()).or_else(|| piped::block_input(working_set, &site.nests[..at]))
         });
+        // A site with no element of its own (a variable, an operator, an operand) is still in
+        // one: the nest whose element holds the cursor says what flows into it.
+        if site.piped.is_none() {
+            site.piped = (site.nests.iter().rev())
+                .find(|nest| touches(nest.element.span, absolute_position))
+                .and_then(|nest| nest.input.clone())
+                .or_else(|| piped::block_input(working_set, &site.nests));
+        }
         site.prior = own.and_then(|at| {
             let nest = &site.nests[at];
             nest.prior.or(nest.feed)
