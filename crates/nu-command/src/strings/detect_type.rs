@@ -44,6 +44,7 @@ impl Command for DetectType {
         vec!["convert", "conversion"]
     }
 
+    #[allow(clippy::approx_constant)]
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {

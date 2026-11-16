@@ -92,6 +92,13 @@ impl Command for StrReverse {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Reverse a string inside a record using a cell path.",
+                example: "{name: 'abc'} | str reverse name",
+                result: Some(Value::test_record(record! {
+                    "name" => Value::test_string("cba"),
+                })),
+            },
         ]
     }
 }

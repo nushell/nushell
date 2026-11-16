@@ -73,6 +73,14 @@ impl Command for SplitChars {
                 )),
             },
             Example {
+                description: "Split on code points, which separates combined characters.",
+                example: "'🇯🇵' | split chars --code-points",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("🇯"),
+                    Value::test_string("🇵"),
+                ])),
+            },
+            Example {
                 description: "Split multiple strings into lists of characters.",
                 example: "['hello', 'world'] | split chars",
                 result: Some(Value::test_list(vec![

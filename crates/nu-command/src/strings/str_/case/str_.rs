@@ -24,6 +24,26 @@ impl Command for Str {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Lowercase a string.",
+                example: "'Hello World' | str downcase",
+                result: Some(Value::test_string("hello world")),
+            },
+            Example {
+                description: "Capitalize the first character of a string.",
+                example: "'hello' | str capitalize",
+                result: Some(Value::test_string("Hello")),
+            },
+            Example {
+                description: "Join a list of strings with a separator.",
+                example: "['a' 'b'] | str join '-'",
+                result: Some(Value::test_string("a-b")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -36,5 +56,15 @@ impl Command for Str {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Str)
     }
 }

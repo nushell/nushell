@@ -76,6 +76,11 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
                 example: "0x[00 53 00 6F 00 6D 00 65 00 20 00 44 00 61 00 74 00 61] | decode utf-16be",
                 result: Some(Value::string("Some Data".to_owned(), Span::test_data())),
             },
+            Example {
+                description: "Decode UTF-8 bytes containing non-ASCII characters",
+                example: "0x[E4 BD A0 E5 A5 BD] | decode utf-8",
+                result: Some(Value::string("你好".to_owned(), Span::test_data())),
+            },
         ]
     }
 

@@ -89,8 +89,21 @@ impl Command for SplitWords {
                 )),
             },
             Example {
+                description: "Measure the minimum word length in grapheme clusters, so a wide character counts once.",
+                example: "'漢字 test' | split words --min-word-length 4 --grapheme-clusters",
+                result: Some(Value::test_list(vec![Value::test_string("test")])),
+            },
+            Example {
+                description: "Measure the minimum word length in UTF-8 bytes, so a wide character counts more.",
+                example: "'漢字 test' | split words --min-word-length 4 --utf-8-bytes",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("漢字"),
+                    Value::test_string("test"),
+                ])),
+            },
+            Example {
                 description: "A real-world example of splitting words.",
-                example: "http get https://www.gutenberg.org/files/11/11-0.txt | str downcase | split words --min-word-length 2 | uniq --count | sort-by count --reverse | first 10",
+                example: "\"The quick brown fox jumps over the lazy dog. The dog barks.\" | str lowercase | split words | uniq --count | sort-by count --reverse | first 3",
                 result: None,
             },
         ]
