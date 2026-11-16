@@ -109,6 +109,11 @@ impl Command for BitsRol {
                 example: "0x[c0 ff ee] | bits rol 10",
                 result: Some(Value::binary(vec![0xff, 0xbb, 0x03], Span::test_data())),
             },
+            Example {
+                description: "rotate left a negative number as a signed 4-byte integer",
+                example: "-17 | bits rol 2 --signed --number-bytes 4",
+                result: Some(Value::test_int(-65)),
+            },
         ]
     }
 }

@@ -22,6 +22,26 @@ impl Command for Bits {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Apply a bitwise AND to two numbers.",
+                example: "2 | bits and 3",
+                result: Some(Value::test_int(2)),
+            },
+            Example {
+                description: "Apply a bitwise OR to two numbers.",
+                example: "2 | bits or 3",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Apply a bitwise XOR to two numbers.",
+                example: "2 | bits xor 3",
+                result: Some(Value::test_int(1)),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -34,5 +54,15 @@ impl Command for Bits {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Bits)
     }
 }

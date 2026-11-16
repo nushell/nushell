@@ -64,6 +64,14 @@ impl Command for MathArcSin {
                 example: "1 | math arcsin --degrees",
                 result: Some(Value::test_float(90.0)),
             },
+            Example {
+                description: "Get the arcsine of a list of values in degrees",
+                example: "[0 1] | math arcsin --degrees",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(0.0),
+                    Value::test_float(90.0),
+                ])),
+            },
         ]
     }
 }

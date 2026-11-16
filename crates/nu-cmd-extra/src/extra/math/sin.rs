@@ -80,6 +80,14 @@ impl Command for MathSin {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "The sine of 0 radians is 0",
+                example: "[0 1.570796] | math sin | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(0f64),
+                    Value::test_float(1f64),
+                ])),
+            },
         ]
     }
 }

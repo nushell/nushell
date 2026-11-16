@@ -47,11 +47,29 @@ impl Command for MathTanH {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Apply the hyperbolic tangent to 10*π",
-            example: "3.141592 * 10 | math tanh | math round --precision 4",
-            result: Some(Value::test_float(1f64)),
-        }]
+        vec![
+            Example {
+                description: "Apply the hyperbolic tangent to 10*π",
+                example: "3.141592 * 10 | math tanh | math round --precision 4",
+                result: Some(Value::test_float(1f64)),
+            },
+            Example {
+                description: "Apply the hyperbolic tangent to a list of values",
+                example: "[0 0.5] | math tanh | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(0.0),
+                    Value::test_float(0.4621),
+                ])),
+            },
+            Example {
+                description: "The hyperbolic tangent is bounded between -1 and 1",
+                example: "[-10 10] | math tanh | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(-1f64),
+                    Value::test_float(1f64),
+                ])),
+            },
+        ]
     }
 }
 

@@ -247,6 +247,15 @@ impl Command for SubCommand {
                     "\u{1b}[48;2;69;55;48mH\u{1b}[48;2;75;58;49me\u{1b}[48;2;82;63;51ml\u{1b}[48;2;89;68;53ml\u{1b}[48;2;96;71;55mo\u{1b}[48;2;103;76;57m,\u{1b}[48;2;110;81;59m \u{1b}[48;2;117;85;61mN\u{1b}[48;2;123;89;63mu\u{1b}[48;2;127;92;64ms\u{1b}[48;2;117;88;63mh\u{1b}[48;2;107;84;62me\u{1b}[48;2;97;82;61ml\u{1b}[48;2;87;78;60ml\u{1b}[48;2;77;74;59m!\u{1b}[48;2;68;70;58m \u{1b}[48;2;58;67;58mT\u{1b}[48;2;48;63;56mh\u{1b}[48;2;44;63;56mi\u{1b}[48;2;47;66;58ms\u{1b}[48;2;49;69;59m \u{1b}[48;2;52;73;61mi\u{1b}[48;2;54;76;62ms\u{1b}[48;2;56;79;64m \u{1b}[48;2;59;81;65ma\u{1b}[48;2;61;85;67m \u{1b}[48;2;64;88;68mg\u{1b}[48;2;68;91;70mr\u{1b}[48;2;72;93;72ma\u{1b}[48;2;77;96;74md\u{1b}[48;2;83;99;76mi\u{1b}[48;2;87;101;78me\u{1b}[48;2;92;103;80mn\u{1b}[48;2;97;106;82mt\u{1b}[48;2;102;109;84m.\u{1b}[0m",
                 )),
             },
+            Example {
+                description: "list the available named gradients",
+                example: "ansi gradient --list | get name | first 3",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("atlast"),
+                    Value::test_string("crystal"),
+                    Value::test_string("teen"),
+                ])),
+            },
         ]
     }
 }

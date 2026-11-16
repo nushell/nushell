@@ -64,6 +64,14 @@ impl Command for MathArcTan {
                 example: "-1 | math arctan --degrees",
                 result: Some(Value::test_float(-45.0)),
             },
+            Example {
+                description: "Get the arctangent of a list of values in degrees",
+                example: "[0 1] | math arctan --degrees",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(0.0),
+                    Value::test_float(45.0),
+                ])),
+            },
         ]
     }
 }

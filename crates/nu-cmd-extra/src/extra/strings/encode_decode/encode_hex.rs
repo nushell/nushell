@@ -1,4 +1,4 @@
-use super::hex::{operate, ActionType};
+use super::hex::{ActionType, operate};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -34,11 +34,23 @@ impl Command for EncodeHex {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Encode binary data",
-            example: "0x[09 F9 11 02 9D 74 E3 5B D8 41 56 C5 63 56 88 C0] | encode hex",
-            result: Some(Value::test_string("09F911029D74E35BD84156C5635688C0")),
-        }]
+        vec![
+            Example {
+                description: "Encode binary data as uppercase hex.",
+                example: "0x[09 F9 11 02 9D 74 E3 5B D8 41 56 C5 63 56 88 C0] | encode hex",
+                result: Some(Value::test_string("09F911029D74E35BD84156C5635688C0")),
+            },
+            Example {
+                description: "Encode a text value by turning it into bytes first.",
+                example: "'Nushell' | into binary | encode hex",
+                result: Some(Value::test_string("4E757368656C6C")),
+            },
+            Example {
+                description: "Encode lowercase hex for a color value.",
+                example: "0x[DE AD BE EF] | encode hex --lower",
+                result: Some(Value::test_string("deadbeef")),
+            },
+        ]
     }
 
     fn run(

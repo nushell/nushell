@@ -22,6 +22,26 @@ impl Command for Str {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Capitalize the first letter of a string.",
+                example: "'hello' | str capitalize",
+                result: Some(Value::test_string("Hello")),
+            },
+            Example {
+                description: "Reverse the characters of a string.",
+                example: "'abc' | str reverse",
+                result: Some(Value::test_string("cba")),
+            },
+            Example {
+                description: "Convert a string to uppercase.",
+                example: "'Hello' | str uppercase",
+                result: Some(Value::test_string("HELLO")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -34,5 +54,15 @@ impl Command for Str {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Str)
     }
 }
