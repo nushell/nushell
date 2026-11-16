@@ -114,38 +114,48 @@ impl Command for HttpGet {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get content from example.com.",
-                example: "http get https://www.example.com",
+                description: "Fetch a JSON API and read one field from it.",
+                example: "http get https://api.github.com/repos/nushell/nushell | get stargazers_count",
                 result: None,
             },
             Example {
-                description: "Get content from example.com, with username and password.",
-                example: "http get --user myuser --password mypass https://www.example.com",
+                description: "Send a bearer token as a request header.",
+                example: "http get --headers {Authorization: 'Bearer 1234567890'} https://api.example.com/me",
                 result: None,
             },
             Example {
-                description: "Get content from example.com, with custom header using a record.",
-                example: "http get --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Inspect the status code and response headers.",
+                example: "http get --full https://www.example.com | select status headers",
                 result: None,
             },
             Example {
-                description: "Get content from example.com, with custom headers using a list.",
-                example: "http get --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Fetch a page as text, giving up after five seconds.",
+                example: "http get --raw --max-time 5sec https://www.example.com",
                 result: None,
             },
             Example {
-                description: "Get the response status code.",
-                example: "http get https://www.example.com | metadata | get http_response.status",
+                description: "Keep the body and status of a request that returns an error.",
+                example: "http get --allow-errors --full https://www.example.com/missing | select status body",
                 result: None,
             },
             Example {
-                description: "Check response status while streaming.",
-                example: r#"http get --allow-errors https://example.com/file | metadata access {|m| if $m.http_response.status != 200 { error make {msg: "failed"} } else { } } | lines"#,
+                description: "Authenticate with a username and password instead of a bearer token.",
+                example: "http get --user myuser --password mypass https://api.example.com/me | get login",
                 result: None,
             },
             Example {
-                description: "Get from Docker daemon via Unix socket.",
-                example: "http get --unix-socket /var/run/docker.sock http://localhost/containers/json",
+                description: "Fetch from a service with a self-signed certificate and return redirects without following them.",
+                example: "http get --insecure --redirect-mode manual --full https://staging.example.com/health | select status headers",
+                result: None,
+            },
+            Example {
+                description: "Query a local daemon over its Unix socket and parse the JSON response.",
+                example: "http get --unix-socket /var/run/docker.sock --raw http://localhost/containers/json | from json | length",
+                result: None,
+            },
+            Example {
+                description: "Reuse the configured connection pool for a repeated health check.",
+                example: "http get --pool --full https://api.example.com/health | get status",
                 result: None,
             },
         ]

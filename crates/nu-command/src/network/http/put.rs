@@ -125,33 +125,48 @@ impl Command for HttpPut {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Put content to example.com.",
-                example: "http put https://www.example.com 'body'",
+                description: "Replace a resource with a JSON representation.",
+                example: "http put --content-type application/json https://api.example.com/items/1 {name: widget, price: 7.5}",
                 result: None,
             },
             Example {
-                description: "Put content to example.com, with username and password.",
-                example: "http put --user myuser --password mypass https://www.example.com 'body'",
+                description: "Replace a resource on behalf of an authenticated user.",
+                example: "http put --user myuser --password mypass https://api.example.com/items/1 {name: widget}",
                 result: None,
             },
             Example {
-                description: "Put content to example.com, with custom header using a record.",
-                example: "http put --headers {my-header-key: my-header-value} https://www.example.com",
+                description: "Upload a file as the request body.",
+                example: "open --raw notes.txt | http put --content-type text/plain https://upload.example.com/notes.txt",
                 result: None,
             },
             Example {
-                description: "Put content to example.com, with custom header using a list.",
-                example: "http put --headers [my-header-key-A my-header-value-A my-header-key-B my-header-value-B] https://www.example.com",
+                description: "Read the status of the replacement.",
+                example: "http put --full https://api.example.com/items/1 {name: widget} | get status",
                 result: None,
             },
             Example {
-                description: "Put content to example.com, with JSON body.",
-                example: "http put --content-type application/json https://www.example.com { field: value }",
+                description: "Fail instead of following a redirect.",
+                example: "http put --redirect-mode error https://www.example.com/items/1 'body'",
                 result: None,
             },
             Example {
-                description: "Put JSON content from a pipeline to example.com.",
-                example: "open --raw foo.json | http put https://www.example.com",
+                description: "Replace a resource with a request id header and a short timeout, keeping error responses.",
+                example: "http put --max-time 10sec --headers {X-Request-Id: 'req-42'} --allow-errors --full --content-type application/json https://api.example.com/items/1 {name: widget} | select status body",
+                result: None,
+            },
+            Example {
+                description: "Replace a resource on a staging host with a self-signed certificate.",
+                example: "http put --insecure --content-type application/json https://staging.example.com/items/1 {name: widget}",
+                result: None,
+            },
+            Example {
+                description: "Replace a resource through the shared connection pool.",
+                example: "http put --pool --content-type application/json https://api.example.com/items/1 {name: widget}",
+                result: None,
+            },
+            Example {
+                description: "Replace the configuration of a service listening on a Unix socket.",
+                example: "http put --unix-socket /run/app/app.sock --content-type application/json http://localhost/config {debug: false}",
                 result: None,
             },
         ]
