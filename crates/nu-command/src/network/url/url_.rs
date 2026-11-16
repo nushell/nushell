@@ -28,6 +28,26 @@ impl Command for Url {
         vec!["network", "parse"]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Parse a URL and read its host.",
+                example: "'https://example.com/path' | url parse | get host",
+                result: Some(Value::test_string("example.com")),
+            },
+            Example {
+                description: "Build a URL from a record.",
+                example: "{scheme: https, host: example.com, path: /a} | url join",
+                result: Some(Value::test_string("https://example.com/a")),
+            },
+            Example {
+                description: "Build a query string from a record.",
+                example: "{page: 1, q: 'a b'} | url build-query",
+                result: Some(Value::test_string("page=1&q=a+b")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -40,5 +60,15 @@ impl Command for Url {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Url)
     }
 }

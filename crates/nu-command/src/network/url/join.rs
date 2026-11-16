@@ -33,66 +33,28 @@ impl Command for UrlJoin {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Outputs a URL representing the contents of this record, `params` and `query` fields must be equivalent.",
-                example: r#"{
-        "scheme": "http",
-        "username": "",
-        "password": "",
-        "host": "www.pixiv.net",
-        "port": "",
-        "path": "/member_illust.php",
-        "query": "mode=medium&illust_id=99260204",
-        "fragment": "",
-        "params":
-        {
-            "mode": "medium",
-            "illust_id": "99260204"
-        }
-    } | url join"#,
+                description: "Change the port of a parsed URL and put the URL back together.",
+                example: "'https://example.com/search?q=nu' | url parse | update port 8080 | url join",
+                result: Some(Value::test_string("https://example.com:8080/search?q=nu")),
+            },
+            Example {
+                description: "Build an authenticated URL and expand a list in `params` into repeated parameters.",
+                example: "{scheme: https, username: deploy, password: s3cret, host: git.example.com, port: 8443, path: /repo.git, params: {ref: [main dev]}, fragment: notes} | url join",
                 result: Some(Value::test_string(
-                    "http://www.pixiv.net/member_illust.php?mode=medium&illust_id=99260204",
+                    "https://deploy:s3cret@git.example.com:8443/repo.git?ref=main&ref=dev#notes",
                 )),
             },
             Example {
-                description: "Outputs a URL representing the contents of this record, \"exploding\" the list in `params` into multiple parameters.",
-                example: r#"{
-        "scheme": "http",
-        "username": "user",
-        "password": "pwd",
-        "host": "www.pixiv.net",
-        "port": "1234",
-        "params": {a: ["one", "two"], b: "three"},
-        "fragment": ""
-    } | url join"#,
+                description: "Build a URL from an already-encoded query string.",
+                example: "{scheme: https, host: example.com, path: /search, query: 'q=nushell&page=2'} | url join",
                 result: Some(Value::test_string(
-                    "http://user:pwd@www.pixiv.net:1234?a=one&a=two&b=three",
+                    "https://example.com/search?q=nushell&page=2",
                 )),
             },
             Example {
-                description: "Outputs a URL representing the contents of this record.",
-                example: r#"{
-        "scheme": "http",
-        "username": "user",
-        "password": "pwd",
-        "host": "www.pixiv.net",
-        "port": "1234",
-        "query": "test=a",
-        "fragment": ""
-    } | url join"#,
-                result: Some(Value::test_string(
-                    "http://user:pwd@www.pixiv.net:1234?test=a",
-                )),
-            },
-            Example {
-                description: "Outputs a URL representing the contents of this record.",
-                example: r#"{
-        "scheme": "http",
-        "host": "www.pixiv.net",
-        "port": "1234",
-        "path": "user",
-        "fragment": "frag"
-    } | url join"#,
-                result: Some(Value::test_string("http://www.pixiv.net:1234/user#frag")),
+                description: "Encode a `params` value that contains spaces.",
+                example: "{scheme: http, host: example.com, path: /a, params: {q: 'a b'}} | url join",
+                result: Some(Value::test_string("http://example.com/a?q=a+b")),
             },
         ]
     }
