@@ -27,3 +27,6 @@ sxd-xpath = "0.4"
 webpage = { version = "2.1.0", features = ["serde"] }
 serde_json.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+nu-plugin-test-support = { workspace = true, features = ["local-socket"] }

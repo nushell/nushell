@@ -78,35 +78,91 @@ impl SimplePluginCommand for FromVcf {
 }
 
 pub fn examples() -> Vec<Example<'static>> {
-    vec![Example {
-        example: "'BEGIN:VCARD
+    vec![
+        Example {
+            example: "'BEGIN:VCARD
 N:Foo
 FN:Bar
 EMAIL:foo@bar.com
 END:VCARD' | from vcf",
-        description: "Converts ics formatted string to table",
-        result: Some(Value::test_list(vec![Value::test_record(record! {
-            "properties" => Value::test_list(
-                vec![
-                    Value::test_record(record! {
-                            "name" =>   Value::test_string("N"),
-                            "value" =>  Value::test_string("Foo"),
+            description: "Parse a vCard into a table of properties",
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                "properties" => Value::test_list(
+                    vec![
+                        Value::test_record(record! {
+                                "name" =>   Value::test_string("N"),
+                                "value" =>  Value::test_string("Foo"),
+                                "params" => Value::nothing(Span::test_data()),
+                        }),
+                        Value::test_record(record! {
+                                "name" =>   Value::test_string("FN"),
+                                "value" =>  Value::test_string("Bar"),
+                                "params" => Value::nothing(Span::test_data()),
+                        }),
+                        Value::test_record(record! {
+                                "name" =>   Value::test_string("EMAIL"),
+                                "value" =>  Value::test_string("foo@bar.com"),
+                                "params" => Value::nothing(Span::test_data()),
+                        }),
+                    ],
+                ),
+            })])),
+        },
+        Example {
+            example: "'BEGIN:VCARD
+N:Foo
+END:VCARD
+BEGIN:VCARD
+N:Bar
+END:VCARD' | from vcf",
+            description: "Parse a file that contains several contacts",
+            result: Some(Value::test_list(vec![
+                Value::test_record(record! {
+                    "properties" => Value::test_list(vec![
+                        Value::test_record(record! {
+                            "name" => Value::test_string("N"),
+                            "value" => Value::test_string("Foo"),
                             "params" => Value::nothing(Span::test_data()),
+                        }),
+                    ]),
+                }),
+                Value::test_record(record! {
+                    "properties" => Value::test_list(vec![
+                        Value::test_record(record! {
+                            "name" => Value::test_string("N"),
+                            "value" => Value::test_string("Bar"),
+                            "params" => Value::nothing(Span::test_data()),
+                        }),
+                    ]),
+                }),
+            ])),
+        },
+        Example {
+            example: "'BEGIN:VCARD
+N:Foo
+TEL;TYPE=WORK:123
+END:VCARD' | from vcf",
+            description: "Keep the parameters attached to a property",
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                "properties" => Value::test_list(vec![
+                    Value::test_record(record! {
+                        "name" => Value::test_string("N"),
+                        "value" => Value::test_string("Foo"),
+                        "params" => Value::nothing(Span::test_data()),
                     }),
                     Value::test_record(record! {
-                            "name" =>   Value::test_string("FN"),
-                            "value" =>  Value::test_string("Bar"),
-                            "params" => Value::nothing(Span::test_data()),
+                        "name" => Value::test_string("TEL"),
+                        "value" => Value::test_string("123"),
+                        "params" => Value::test_record(record! {
+                            "TYPE" => Value::test_list(vec![
+                                Value::test_string("WORK"),
+                            ]),
+                        }),
                     }),
-                    Value::test_record(record! {
-                            "name" =>   Value::test_string("EMAIL"),
-                            "value" =>  Value::test_string("foo@bar.com"),
-                            "params" => Value::nothing(Span::test_data()),
-                    }),
-                ],
-            ),
-        })])),
-    }]
+                ]),
+            })])),
+        },
+    ]
 }
 
 fn contact_to_value(contact: VcardContact, span: Span) -> Value {

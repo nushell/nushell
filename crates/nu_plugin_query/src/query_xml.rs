@@ -21,13 +21,13 @@ impl SimplePluginCommand for QueryXml {
     }
 
     fn extra_description(&self) -> &str {
-        r#"Scalar results (Number, String, Boolean) are returned as nu scalars.
+        "Scalar results (Number, String, Boolean) are returned as nu scalars.
 Output of the nodeset results depends on the flags used:
     - No flags: returns a table with `string_value` column.
     - You have to specify `--output-string-value` to include `string_value` in the output when using any other `--output-*` flags.
     - `--output-type` includes `type` column with node type.
     - `--output-names` includes `local_name`, `prefixed_name`, and `namespace` columns.
-        "#
+        "
     }
 
     fn signature(&self) -> Signature {
@@ -62,35 +62,49 @@ Output of the nodeset results depends on the flags used:
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            // full output
             Example {
-                description: "Query namespaces on the root element of an SVG file",
-                example: r#"http get --raw https://www.w3.org/TR/SVG/images/conform/smiley.svg
-    | query xml '/svg:svg/namespace::*' --output-string-value --output-names --output-type --namespaces {svg: "http://www.w3.org/2000/svg"}"#,
-                result: None,
+                description: "Select every item element together with its text.",
+                example: r#"'<root><item id="1">one</item><item id="2">two</item></root>' | query xml '//item'"#,
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "string_value" => Value::test_string("one"),
+                    }),
+                    Value::test_record(record! {
+                        "string_value" => Value::test_string("two"),
+                    }),
+                ])),
             },
-            // scalar output
             Example {
-                description: "Query the language of Nushell blog (`xml:` prefix is always available)",
-                example: r#"http get --raw https://www.nushell.sh/atom.xml
-    | query xml 'string(/*/@xml:lang)'"#,
-                result: None,
+                description: "Select an attribute instead of an element.",
+                example: r#"'<root><item id="7">one</item></root>' | query xml '//item/@id'"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "string_value" => Value::test_string("7"),
+                })])),
             },
-            // query attributes
             Example {
-                description: "Query all XLink targets in SVG document",
-                example: r#"http get --raw https://www.w3.org/TR/SVG/images/conform/smiley.svg
-    | query xml '//*/@xlink:href' --namespaces {xlink: "http://www.w3.org/1999/xlink"}"#,
-                result: None,
+                description: "Read a single value with an XPath string function.",
+                example: r#"'<root><item id="1">one</item><item id="2">two</item></root>' | query xml 'string(//item[@id="2"])'"#,
+                result: Some(Value::test_string("two")),
             },
-            // default output
             Example {
-                description: "Get recent Nushell news",
-                example: r#"http get --raw https://www.nushell.sh/atom.xml
-    | query xml '//atom:entry/atom:title|//atom:entry/atom:link/@href' --namespaces {atom: "http://www.w3.org/2005/Atom"}
-    | window 2 --stride 2
-    | each { {title: $in.0.string_value, link: $in.1.string_value} }"#,
-                result: None,
+                description: "Count the matching elements with an XPath function.",
+                example: r#"'<root><item id="1">one</item><item id="2">two</item></root>' | query xml 'count(//item)'"#,
+                result: Some(Value::test_float(2.0)),
+            },
+            Example {
+                description: "Check whether an element exists before reading it.",
+                example: "'<root><item>one</item></root>' | query xml 'boolean(//missing)'",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Query a namespaced element and show its full name.",
+                example: r#"'<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:g id="a"/></svg>' | query xml '//svg:g' --namespaces {svg: "http://www.w3.org/2000/svg"} --output-type --output-names"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "type" => Value::test_string("element"),
+                    "local_name" => Value::test_string("g"),
+                    "namespace" => Value::test_string("http://www.w3.org/2000/svg"),
+                    "prefixed_name" => Value::test_string("svg:g"),
+                })])),
             },
         ]
     }
@@ -583,5 +597,18 @@ mod tests {
         let actual = query(&call, &text, Some(spanned_str), None).expect("test should not fail");
 
         assert_eq!(actual, Value::test_string("en"));
+    }
+}
+
+#[cfg(test)]
+// `Result<_, ShellError>` is what plugin example tests return; the workspace allows it too.
+#[allow(clippy::result_large_err)]
+mod test_examples {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> Result<(), nu_protocol::ShellError> {
+        use nu_plugin_test_support::PluginTest;
+        PluginTest::new("query", Query.into())?.test_command_examples(&QueryXml)
     }
 }

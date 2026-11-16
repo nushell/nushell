@@ -76,6 +76,11 @@ apparent the next time `nu` is next launched with that plugin registry file.
                 description: "Run the `nu_plugin_polars` plugin from the current directory or $env.NU_PLUGIN_DIRS, and install its signatures to the \"polars.msgpackz\" plugin registry file.",
                 result: None,
             },
+            Example {
+                example: "plugin add --shell python3 nu_plugin_python",
+                description: "Run a plugin through an interpreter and install its signatures.",
+                result: None,
+            },
         ]
     }
 

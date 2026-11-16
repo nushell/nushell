@@ -81,20 +81,71 @@ impl SimplePluginCommand for FromIcs {
 }
 
 pub fn examples() -> Vec<Example<'static>> {
-    vec![Example {
-        example: "'BEGIN:VCALENDAR
+    vec![
+        Example {
+            example: "'BEGIN:VCALENDAR
 END:VCALENDAR' | from ics",
-        description: "Converts ics formatted string to table",
-        result: Some(Value::test_list(vec![Value::test_record(record! {
-                "properties" => Value::test_list(vec![]),
-                "events" =>     Value::test_list(vec![]),
-                "alarms" =>     Value::test_list(vec![]),
-                "to-Dos" =>     Value::test_list(vec![]),
-                "journals" =>   Value::test_list(vec![]),
-                "free-busys" => Value::test_list(vec![]),
-                "timezones" =>  Value::test_list(vec![]),
-        })])),
-    }]
+            description: "Parse an empty calendar into its record shape",
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "properties" => Value::test_list(vec![]),
+                    "events" =>     Value::test_list(vec![]),
+                    "alarms" =>     Value::test_list(vec![]),
+                    "to-Dos" =>     Value::test_list(vec![]),
+                    "journals" =>   Value::test_list(vec![]),
+                    "free-busys" => Value::test_list(vec![]),
+                    "timezones" =>  Value::test_list(vec![]),
+            })])),
+        },
+        Example {
+            example: "'BEGIN:VCALENDAR
+BEGIN:VEVENT
+SUMMARY:Meet
+END:VEVENT
+END:VCALENDAR' | from ics",
+            description: "Parse a calendar that contains one event",
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "properties" => Value::test_list(vec![]),
+                    "events" => Value::test_list(vec![
+                        Value::test_record(record! {
+                            "properties" => Value::test_list(vec![
+                                Value::test_record(record! {
+                                    "name" => Value::test_string("SUMMARY"),
+                                    "value" => Value::test_string("Meet"),
+                                    "params" => Value::nothing(Span::test_data()),
+                                }),
+                            ]),
+                            "alarms" => Value::test_list(vec![]),
+                        }),
+                    ]),
+                    "alarms" => Value::test_list(vec![]),
+                    "to-Dos" => Value::test_list(vec![]),
+                    "journals" => Value::test_list(vec![]),
+                    "free-busys" => Value::test_list(vec![]),
+                    "timezones" => Value::test_list(vec![]),
+            })])),
+        },
+        Example {
+            example: "'BEGIN:VCALENDAR
+X-WR-CALNAME:Work
+END:VCALENDAR' | from ics",
+            description: "Read a calendar-level property such as its display name",
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "properties" => Value::test_list(vec![
+                        Value::test_record(record! {
+                            "name" => Value::test_string("X-WR-CALNAME"),
+                            "value" => Value::test_string("Work"),
+                            "params" => Value::nothing(Span::test_data()),
+                        }),
+                    ]),
+                    "events" => Value::test_list(vec![]),
+                    "alarms" => Value::test_list(vec![]),
+                    "to-Dos" => Value::test_list(vec![]),
+                    "journals" => Value::test_list(vec![]),
+                    "free-busys" => Value::test_list(vec![]),
+                    "timezones" => Value::test_list(vec![]),
+            })])),
+        },
+    ]
 }
 
 fn calendar_to_value(calendar: IcalCalendar, span: Span) -> Value {
