@@ -88,6 +88,80 @@ impl Command for ToYamlLike {
                 },
                 result: Some(Value::test_string("!cell-path $.1.abc\n")),
             },
+            Example {
+                description: "Serialize nested records and lists as block YAML.",
+                example: match self.name() {
+                    "to yaml" => "{a: 1, b: [2 3]} | to yaml",
+                    "to yml" => "{a: 1, b: [2 3]} | to yml",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("a: 1\nb:\n- 2\n- 3\n")),
+            },
+            Example {
+                description: "Add YAML directives and emit the 1.1 spec version.",
+                example: match self.name() {
+                    "to yaml" => "{a: 1} | to yaml --add-directives --spec 1.1",
+                    "to yml" => "{a: 1} | to yml --add-directives --spec 1.1",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string(
+                    "%YAML 1.1\n%TAG ! tag:nushell.sh,2026:\n---\na: 1\n",
+                )),
+            },
+            Example {
+                description: "Serialize a list as a multi-document stream.",
+                example: match self.name() {
+                    "to yaml" => "[{a: 1} {b: 2}] | to yaml --multiple",
+                    "to yml" => "[{a: 1} {b: 2}] | to yml --multiple",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("a: 1\n---\nb: 2\n")),
+            },
+            Example {
+                description: "Nest mappings with a four-space indent.",
+                example: match self.name() {
+                    "to yaml" => "{a: {b: 1}} | to yaml --indent 4",
+                    "to yml" => "{a: {b: 1}} | to yml --indent 4",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("a:\n    b: 1\n")),
+            },
+            Example {
+                description: "Indent nested lists under their parent list item.",
+                example: match self.name() {
+                    "to yaml" => "{list: [1 [2 3]]} | to yaml --list-indent indented",
+                    "to yml" => "{list: [1 [2 3]]} | to yml --list-indent indented",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("list:\n  - 1\n  - - 2\n    - 3\n")),
+            },
+            Example {
+                description: "Quote every string with single quotes.",
+                example: match self.name() {
+                    "to yaml" => r#"{a: "1", b: "true"} | to yaml --quote single"#,
+                    "to yml" => r#"{a: "1", b: "true"} | to yml --quote single"#,
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("a: '1'\nb: 'true'\n")),
+            },
+            Example {
+                description: "Serialize a closure with its type tag.",
+                example: match self.name() {
+                    "to yaml" => "{f: {|| 1 + 1}} | to yaml --serialize",
+                    "to yml" => "{f: {|| 1 + 1}} | to yml --serialize",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("f: !closure \"{|| 1 + 1}\"\n")),
+            },
+            Example {
+                description: "Write a non-roundtrippable closure as null instead of failing.",
+                example: match self.name() {
+                    "to yaml" => "{f: {|| 1 + 1}} | to yaml --non-roundtrip null",
+                    "to yml" => "{f: {|| 1 + 1}} | to yml --non-roundtrip null",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                result: Some(Value::test_string("f: null\n")),
+            },
         ]
     }
 

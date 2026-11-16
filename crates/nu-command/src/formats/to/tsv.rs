@@ -55,17 +55,17 @@ impl Command for ToTsv {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Outputs a TSV string representing the contents of this table.",
+                description: "Output a TSV string representing the contents of this table.",
                 example: "[[foo bar]; [1 2]] | to tsv",
                 result: Some(Value::test_string("foo\tbar\n1\t2\n")),
             },
             Example {
-                description: "Outputs a TSV string representing the contents of this record.",
+                description: "Output a TSV string representing the contents of this record.",
                 example: "{a: 1 b: 2} | to tsv",
                 result: Some(Value::test_string("a\tb\n1\t2\n")),
             },
             Example {
-                description: "Outputs a TSV stream with column names pre-determined.",
+                description: "Output only the chosen columns, in the chosen order.",
                 example: "[[foo bar baz]; [1 2 3]] | to tsv --columns [baz foo]",
                 result: Some(Value::test_string("baz\tfoo\n3\t1\n")),
             },
@@ -78,6 +78,11 @@ impl Command for ToTsv {
                 description: "Outputs a TSV string, quoting fields with a custom character.",
                 example: r#"[[foo]; ["a\tb"]] | to tsv --quote '|'"#,
                 result: Some(Value::test_string("foo\n|a\tb|\n")),
+            },
+            Example {
+                description: "Omit the column names from the first row.",
+                example: "[[foo bar]; [1 2]] | to tsv --noheaders",
+                result: Some(Value::test_string("1\t2\n")),
             },
         ]
     }

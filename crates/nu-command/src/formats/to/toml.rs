@@ -28,11 +28,30 @@ impl Command for ToToml {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Outputs an TOML string representing the contents of this record.",
-            example: "{foo: 1 bar: 'qwe'} | to toml",
-            result: Some(Value::test_string("foo = 1\nbar = \"qwe\"\n")),
-        }]
+        vec![
+            Example {
+                description: "Output a TOML string representing the contents of this record.",
+                example: "{foo: 1 bar: 'qwe'} | to toml",
+                result: Some(Value::test_string("foo = 1\nbar = \"qwe\"\n")),
+            },
+            Example {
+                description: "Nested records become TOML sections.",
+                example: "{server: {host: 'localhost' port: 8080}} | to toml",
+                result: Some(Value::test_string(
+                    "[server]\nhost = \"localhost\"\nport = 8080\n",
+                )),
+            },
+            Example {
+                description: "Lists are written as TOML arrays with multi-line formatting.",
+                example: "{tags: [a b]} | to toml",
+                result: Some(Value::test_string("tags = [\n    \"a\",\n    \"b\",\n]\n")),
+            },
+            Example {
+                description: "Serialize a value that has no TOML equivalent, such as a closure.",
+                example: "{f: {|| 1 + 1}} | to toml --serialize",
+                result: Some(Value::test_string("f = \"{|| 1 + 1}\"\n")),
+            },
+        ]
     }
 
     fn run(

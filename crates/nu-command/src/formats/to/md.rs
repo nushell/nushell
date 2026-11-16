@@ -159,6 +159,13 @@ impl Command for ToMd {
                 )),
             },
             Example {
+                description: "Escape both Markdown and HTML special characters.",
+                example: r#"[ {a: "_1_", b: "<b>"}] | to md --escape-all"#,
+                result: Some(Value::test_string(
+                    "| a | b |\n| --- | --- |\n| \\_1\\_ | &lt;b&gt; |",
+                )),
+            },
+            Example {
                 description: "Render a list as an ordered markdown list.",
                 example: "[one two three] | to md --list ordered",
                 result: Some(Value::test_string("1. one\n2. two\n3. three")),

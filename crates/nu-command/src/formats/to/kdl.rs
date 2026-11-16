@@ -127,11 +127,6 @@ impl Command for ToKdl {
                 result: Some(Value::test_string("- a=1 b=#true\n")),
             },
             Example {
-                description: "Emit KDL v2 explicitly with --spec 2.",
-                example: "{a: 1, b: true} | to kdl --spec 2",
-                result: Some(Value::test_string("- a=1 b=#true\n")),
-            },
-            Example {
                 description: "Emit KDL v1 keywords with --spec 1 (bare true/false/null).",
                 example: "{a: 1, b: true} | to kdl --spec 1",
                 result: Some(Value::test_string("- a=1 b=true\n")),
@@ -162,11 +157,6 @@ impl Command for ToKdl {
                 result: Some(Value::test_string("item 1 enabled=true\n")),
             },
             Example {
-                description: "Round-trip a KDL v2 document with --spec 2 on both sides.",
-                example: r#""item 1 enabled=#true" | from kdl --spec 2 | to kdl --spec 2"#,
-                result: Some(Value::test_string("item 1 enabled=#true\n")),
-            },
-            Example {
                 description: "Override metadata: parse as v1 but emit as v2.",
                 example: r#""item 1 enabled=true" | from kdl --spec 1 | to kdl --spec 2"#,
                 result: Some(Value::test_string("item 1 enabled=#true\n")),
@@ -174,6 +164,11 @@ impl Command for ToKdl {
             Example {
                 description: "Serialize a closure as a string.",
                 example: "{|| 1 + 1} | to kdl --serialize",
+                result: Some(Value::test_string("- \"{|| 1 + 1}\"\n")),
+            },
+            Example {
+                description: "Encode non-roundtrippable values lossily instead of failing.",
+                example: "{|| 1 + 1} | to kdl --non-roundtrip lossy",
                 result: Some(Value::test_string("- \"{|| 1 + 1}\"\n")),
             },
             Example {
