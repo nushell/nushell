@@ -82,9 +82,9 @@ impl Command for MathMin {
                 })),
             },
             Example {
-                description: "Find the minimum of a list of arbitrary values (Warning: Weird).",
-                example: "[-50 'hello' true] | math min",
-                result: Some(Value::test_bool(true)),
+                description: "Find the shortest duration in a list.",
+                example: "[2sec 1min 30sec] | math min",
+                result: Some(Value::test_duration(2_000_000_000)),
             },
             Example {
                 description: "Compute the minimum of list-valued columns in a record.",
