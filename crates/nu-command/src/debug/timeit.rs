@@ -93,35 +93,25 @@ This command will bubble up any errors encountered when running the closure. The
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            #[cfg(not(test))]
             Example {
-                description: "Time a closure containing one command.",
-                example: "timeit { sleep 500ms }",
-                result: Some(Value::test_duration(500_631_800)),
+                description: "Time a closure applied to pipeline input.",
+                example: "'A really long string' | timeit { str uppercase } | describe",
+                result: Some(Value::test_string("duration")),
             },
             Example {
-                description: "Time a closure with an input value.",
-                example: "'A really long string' | timeit { split chars }",
-                result: None,
+                description: "Time a closure and keep its output with --output.",
+                example: "timeit --output { 1 + 1 } | get output",
+                result: Some(Value::test_int(2)),
             },
             Example {
-                description: "Time a closure with an input stream.",
-                example: "open some_file.txt | collect | timeit { split chars }",
-                result: None,
+                description: "Time a pipeline and inspect both result columns.",
+                example: "timeit --output { [1 2 3] | math sum } | columns | to nuon",
+                result: Some(Value::test_string("[time, output]")),
             },
             Example {
-                description: "Time a closure containing a pipeline.",
-                example: "timeit { open some_file.txt | split chars }",
-                result: None,
-            },
-            #[cfg(not(test))]
-            Example {
-                description: "Time a closure and also return the output.",
-                example: "timeit --output { 'example text' }",
-                result: Some(Value::test_record(record! {
-                    "time" => Value::test_duration(14328),
-                    "output" => Value::test_string("example text")
-                })),
+                description: "Time a closure that consumes a stream.",
+                example: "[1 2 3] | timeit { math sum } | describe",
+                result: Some(Value::test_string("duration")),
             },
         ]
     }
@@ -151,5 +141,15 @@ mod tests {
         test().run(code).expect_value_eq(test_record! {
             "result" => test_value!([2, 3, 4]),
         })
+    }
+}
+
+#[cfg(test)]
+mod example_tests {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TimeIt)
     }
 }

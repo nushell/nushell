@@ -48,11 +48,28 @@ impl Command for Explain {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Explain a command within a closure.",
-            example: "explain {|| ls | sort-by name type --ignore-case | get name } | table --expand",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Count the commands inside a closure.",
+                example: "explain {|| ls | sort-by name type --ignore-case | get name } | length",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "List the commands that a closure is made of.",
+                example: "explain {|| ls | sort-by name type } | get cmd_name | to nuon",
+                result: Some(Value::test_string("[ls, sort-by]")),
+            },
+            Example {
+                description: "See the result type inferred for an expression.",
+                example: "explain {|| 1 + 1 } | select cmd_name type | to nuon",
+                result: Some(Value::test_string("[[cmd_name, type]; [no-op, int]]")),
+            },
+            Example {
+                description: "Show the position of each element in the closure's pipeline.",
+                example: "explain {|| ls | sort-by name type } | get cmd_index | to nuon",
+                result: Some(Value::test_string("[\"0_0\", \"0_1\"]")),
+            },
+        ]
     }
 }
 
@@ -304,5 +321,15 @@ pub fn debug_string_without_formatting(engine_state: &EngineState, value: &Value
             .to_base_value(value.span())
             .map(|val| debug_string_without_formatting(engine_state, &val))
             .unwrap_or_else(|_| format!("<{}>", val.type_name())),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Explain)
     }
 }
