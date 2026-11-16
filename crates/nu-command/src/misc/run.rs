@@ -225,24 +225,24 @@ impl Command for Run {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Run a simple transformation script in a pipeline.",
-                example: r#""hello" | run transform.nu"#,
-                result: None,
+                description: "Run a script file and collect its return value.",
+                example: "run tests/fixtures/formats/script.nu",
+                result: Some(Value::test_string("done")),
             },
             Example {
-                description: "Run a script with arguments.",
-                example: r#""test" | run format.nu --prefix ">>>" "#,
-                result: None,
+                description: "Collect the value returned by an early `return`.",
+                example: "run tests/fixtures/formats/early_return.nu",
+                result: Some(Value::test_int(1)),
             },
             Example {
-                description: "Run a script as part of a larger pipeline.",
-                example: "ls | run process.nu | select name size",
-                result: None,
+                description: "Use the script's output in a larger pipeline.",
+                example: "run tests/fixtures/formats/script.nu | str uppercase",
+                result: Some(Value::test_string("DONE")),
             },
             Example {
-                description: "Always reload and reparse a script before each invocation.",
-                example: "watch . -g *.nu | each -f { run --full-reparse ./test.nu }",
-                result: None,
+                description: "Reload and reparse the script on every invocation.",
+                example: "run --full-reparse tests/fixtures/formats/script.nu",
+                result: Some(Value::test_string("done")),
             },
         ]
     }
@@ -522,5 +522,15 @@ impl ArgumentTarget for MainArguments<'_> {
             value.map(|(value, _)| Cow::Owned(value)),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Run)
     }
 }
