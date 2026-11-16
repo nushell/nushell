@@ -59,36 +59,36 @@ impl Command for IntoSqliteDb {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Convert ls entries into a SQLite database with 'main' as the table name.",
-                example: "ls | into sqlite my_ls.db",
-                result: None,
-            },
-            Example {
-                description: "Convert ls entries into a SQLite database with 'my_table' as the table name.",
-                example: "ls | into sqlite my_ls.db -t my_table",
-                result: None,
-            },
-            Example {
-                description: "Convert table literal into a SQLite database with 'main' as the table name.",
-                example: "[[name]; [-----] [someone] [=====] [somename] ['(((((']] | into sqlite filename.db",
-                result: None,
-            },
-            Example {
-                description: "Insert a single record into a SQLite database.",
-                example: "{ foo: bar, baz: quux } | into sqlite filename.db",
-                result: None,
-            },
-            Example {
-                description: "Insert data that contains records, lists or tables, that will be stored as JSONB columns
-These columns will be automatically turned back into nu objects when read directly via cell-path",
-                example: "{a_record: {foo: bar, baz: quux}, a_list: [1 2 3], a_table: [[a b]; [0 1] [2 3]]} | into sqlite filename.db -t my_table
-(open filename.db).my_table.0.a_list",
+                description: "Store a table in a SQLite file and read a column back.",
+                example: "let d = (mktemp -d); let f = ($d | path join people.db); \
+                          [[name]; [alice] [bob]] | into sqlite $f -t people; \
+                          let names = ((open $f).people | get name); rm -r $d; $names",
                 result: Some(Value::test_list(vec![
-                    Value::test_int(1),
-                    Value::test_int(2),
-                    Value::test_int(3)
-                ]))
-            }
+                    Value::test_string("alice"),
+                    Value::test_string("bob"),
+                ])),
+            },
+            Example {
+                description: "Store a record in the default `main` table and read a field back.",
+                example: "let d = (mktemp -d); let f = ($d | path join scores.db); \
+                          [{player: ana, score: 3}] | into sqlite $f; \
+                          let score = ((open $f).main | get score.0); rm -r $d; $score",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Choose the table name with --table-name.",
+                example: "let d = (mktemp -d); let f = ($d | path join t.db); \
+                          [[a]; [1]] | into sqlite $f -t measurements; \
+                          let a = ((open $f).measurements | get a | to nuon); rm -r $d; $a",
+                result: Some(Value::test_string("[1]")),
+            },
+            Example {
+                description: "Lists and records are stored as JSONB and return as nu values.",
+                example: "let d = (mktemp -d); let f = ($d | path join json.db); \
+                          {tags: [a b], meta: {ok: true}} | into sqlite $f -t docs; \
+                          let tags = ((open $f).docs.0.tags | to nuon); rm -r $d; $tags",
+                result: Some(Value::test_string("[a, b]")),
+            },
         ]
     }
 }
@@ -401,4 +401,14 @@ fn get_columns_with_sqlite_types(
     }
 
     Ok(columns)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IntoSqliteDb)
+    }
 }
