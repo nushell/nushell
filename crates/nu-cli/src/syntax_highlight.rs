@@ -1,18 +1,40 @@
+//! Syntax highlighting of the line being edited.
+//!
+//! A line is parsed once per edit ([`LineParseCache`]) and laid out once: the flattened shapes of
+//! the parse are cut into [`Segment`]s that cover the line exactly, each naming the [`Slot`] whose
+//! `$env.config.color_config` style paints it. Everything that depends on the cursor or the
+//! configuration is left to the paint, which is a walk over the segments:
+//!
+//! * the layout refines the shapes the parser flattens coarsely: `10kb` and `5sec` are one
+//!   filesize or duration rather than an int next to a string, the members of a cell path are
+//!   not strings, the operators of a range are range operators, and a signature is cut into
+//!   names, flags, types and the separators between the choices of a `oneof`;
+//! * the brackets of the line are paired once per parse, from the pieces of the layout that are
+//!   code, so those of a string or a comment are never taken for code, and the pair under the
+//!   cursor is found without walking the syntax tree;
+//! * a token the parser rejects is only drawn as an error once the cursor has left it, so that
+//!   typing `$en` or `1 +` does not flash red on the way to `$env` or `1 + 2`;
+//! * the styles of a configuration and the externals resolved on `PATH` are kept between paints.
+
 use log::trace;
 use nu_ansi_term::Style;
 use nu_color_config::{get_matching_brackets_style, get_shape_color};
 use nu_engine::env;
 use nu_parser::{FlatShape, TokenContents, flatten_block, lex, lex_with_delimiter_pairs, parse};
+use nu_path::AbsolutePathBuf;
 use nu_protocol::{
-    AutoPair, AutoPairsConfig, BlockId, ParseError, Span,
-    ast::{Block, Expr, Expression, PipelineRedirection, RecordItem},
+    AutoPair, AutoPairsConfig, Config, ParseError, Span,
+    ast::{Block, Expr, Expression, PathMember, Traverse, Unit},
     engine::{EngineState, Stack, StateDelta, StateWorkingSet},
 };
+use nu_utils::time::Instant;
 use reedline::{AbbrExpandContext, AutoPairAction, AutoPairContext, Highlighter, StyledText};
 use std::{
     borrow::Cow,
+    collections::HashMap,
     ffi::OsStr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 /// A highlighter that does nothing
@@ -27,6 +49,643 @@ impl Highlighter for NoOpHighlighter {
         StyledText::new()
     }
 }
+
+/// How long an external found, or not found, on `PATH` is believed. A program installed in
+/// another terminal shows as one within this long of being typed.
+const EXTERNAL_LIFETIME: Duration = Duration::from_secs(3);
+
+/// How many externals are remembered before the answers are dropped.
+const EXTERNALS_KEPT: usize = 256;
+
+/// Locks `mutex`, taking the data of a poisoned one: a cache holds nothing worth a panic.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slots: what a piece of the line is painted as.
+// ---------------------------------------------------------------------------------------------
+
+/// A style the highlighter paints with, named by the `color_config` key that sets it.
+///
+/// There is one for every [`FlatShape`] (see [`Slot::of`], which is exhaustive so that a shape
+/// added to the parser cannot go unpainted), and one for each kind of value or piece of syntax
+/// that the flattened shapes lack: [`Slot::Filesize`], [`Slot::Duration`], [`Slot::CellPath`]
+/// and [`Slot::Type`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Binary,
+    Block,
+    Bool,
+    Closure,
+    Custom,
+    DateTime,
+    Directory,
+    External,
+    ExternalArg,
+    ExternalResolved,
+    Filepath,
+    Flag,
+    Float,
+    Garbage,
+    GlobInterpolation,
+    GlobPattern,
+    Int,
+    InternalCall,
+    Keyword,
+    List,
+    Literal,
+    MatchPattern,
+    Nothing,
+    Operator,
+    Pipe,
+    Range,
+    RawString,
+    Record,
+    Redirection,
+    Signature,
+    String,
+    StringInterpolation,
+    Table,
+    Variable,
+    VarDecl,
+    /// A filesize literal, `10kb`.
+    Filesize,
+    /// A duration literal, `5sec`.
+    Duration,
+    /// A member of a cell path, `name` and `0` in `$x.name.0`.
+    CellPath,
+    /// A type in a signature, `int` and `string` in `oneof<int, string>`.
+    Type,
+}
+
+impl Slot {
+    /// How many slots there are.
+    const COUNT: usize = 39;
+
+    /// Every slot, in the order of the variants, so that the styles of a configuration are
+    /// built in one pass and found by the slot's number.
+    const ALL: [Slot; Self::COUNT] = [
+        Slot::Binary,
+        Slot::Block,
+        Slot::Bool,
+        Slot::Closure,
+        Slot::Custom,
+        Slot::DateTime,
+        Slot::Directory,
+        Slot::External,
+        Slot::ExternalArg,
+        Slot::ExternalResolved,
+        Slot::Filepath,
+        Slot::Flag,
+        Slot::Float,
+        Slot::Garbage,
+        Slot::GlobInterpolation,
+        Slot::GlobPattern,
+        Slot::Int,
+        Slot::InternalCall,
+        Slot::Keyword,
+        Slot::List,
+        Slot::Literal,
+        Slot::MatchPattern,
+        Slot::Nothing,
+        Slot::Operator,
+        Slot::Pipe,
+        Slot::Range,
+        Slot::RawString,
+        Slot::Record,
+        Slot::Redirection,
+        Slot::Signature,
+        Slot::String,
+        Slot::StringInterpolation,
+        Slot::Table,
+        Slot::Variable,
+        Slot::VarDecl,
+        Slot::Filesize,
+        Slot::Duration,
+        Slot::CellPath,
+        Slot::Type,
+    ];
+
+    /// The slot a flattened shape is painted as.
+    fn of(shape: &FlatShape) -> Self {
+        match shape {
+            FlatShape::Binary => Self::Binary,
+            FlatShape::Block => Self::Block,
+            FlatShape::Bool => Self::Bool,
+            FlatShape::Closure => Self::Closure,
+            FlatShape::Custom(_) => Self::Custom,
+            FlatShape::DateTime => Self::DateTime,
+            FlatShape::Directory => Self::Directory,
+            FlatShape::External(_) => Self::External,
+            FlatShape::ExternalArg => Self::ExternalArg,
+            FlatShape::ExternalResolved => Self::ExternalResolved,
+            FlatShape::Filepath => Self::Filepath,
+            FlatShape::Flag => Self::Flag,
+            FlatShape::Float => Self::Float,
+            FlatShape::Garbage => Self::Garbage,
+            FlatShape::GlobInterpolation => Self::GlobInterpolation,
+            FlatShape::GlobPattern => Self::GlobPattern,
+            FlatShape::Int => Self::Int,
+            FlatShape::InternalCall(_) => Self::InternalCall,
+            FlatShape::Keyword => Self::Keyword,
+            FlatShape::List => Self::List,
+            FlatShape::Literal => Self::Literal,
+            FlatShape::MatchPattern => Self::MatchPattern,
+            FlatShape::Nothing => Self::Nothing,
+            FlatShape::Operator => Self::Operator,
+            FlatShape::Pipe => Self::Pipe,
+            FlatShape::Range => Self::Range,
+            FlatShape::RawString => Self::RawString,
+            FlatShape::Record => Self::Record,
+            FlatShape::Redirection => Self::Redirection,
+            FlatShape::Signature => Self::Signature,
+            FlatShape::String => Self::String,
+            FlatShape::StringInterpolation => Self::StringInterpolation,
+            FlatShape::Table => Self::Table,
+            FlatShape::Variable(_) => Self::Variable,
+            FlatShape::VarDecl(_) => Self::VarDecl,
+        }
+    }
+
+    /// The `color_config` key that styles this slot. For the slots of a shape it is the key
+    /// [`FlatShape::as_str`] names, which the tests hold it to.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Binary => "shape_binary",
+            Self::Block => "shape_block",
+            Self::Bool => "shape_bool",
+            Self::Closure => "shape_closure",
+            Self::Custom => "shape_custom",
+            Self::DateTime => "shape_datetime",
+            Self::Directory => "shape_directory",
+            Self::External => "shape_external",
+            Self::ExternalArg => "shape_externalarg",
+            Self::ExternalResolved => "shape_external_resolved",
+            Self::Filepath => "shape_filepath",
+            Self::Flag => "shape_flag",
+            Self::Float => "shape_float",
+            Self::Garbage => "shape_garbage",
+            Self::GlobInterpolation => "shape_glob_interpolation",
+            Self::GlobPattern => "shape_globpattern",
+            Self::Int => "shape_int",
+            Self::InternalCall => "shape_internalcall",
+            Self::Keyword => "shape_keyword",
+            Self::List => "shape_list",
+            Self::Literal => "shape_literal",
+            Self::MatchPattern => "shape_match_pattern",
+            Self::Nothing => "shape_nothing",
+            Self::Operator => "shape_operator",
+            Self::Pipe => "shape_pipe",
+            Self::Range => "shape_range",
+            Self::RawString => "shape_raw_string",
+            Self::Record => "shape_record",
+            Self::Redirection => "shape_redirection",
+            Self::Signature => "shape_signature",
+            Self::String => "shape_string",
+            Self::StringInterpolation => "shape_string_interpolation",
+            Self::Table => "shape_table",
+            Self::Variable => "shape_variable",
+            Self::VarDecl => "shape_vardecl",
+            Self::Filesize => "shape_filesize",
+            Self::Duration => "shape_duration",
+            Self::CellPath => "shape_cell_path",
+            Self::Type => "shape_type",
+        }
+    }
+
+    /// The slot a rejected token is drawn as until the cursor has left it: what it is on the
+    /// way to being, from its first character. `None` leaves it unstyled.
+    fn pending(text: &str) -> Option<Self> {
+        Some(match text.chars().next()? {
+            '$' => Self::Variable,
+            '"' | '\'' | '`' => Self::String,
+            '(' => Self::Block,
+            '[' => Self::List,
+            '{' => Self::Record,
+            '+' | '-' | '*' | '/' | '=' | '<' | '>' | '!' | '%' | '^' | '&' | '|' | '~' => {
+                Self::Operator
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// The styles of one configuration, one for each [`Slot`].
+struct ShapeStyles([Style; Slot::COUNT]);
+
+impl ShapeStyles {
+    fn of(config: &Config) -> Self {
+        Self(Slot::ALL.map(|slot| get_shape_color(slot.key(), config)))
+    }
+
+    fn get(&self, slot: Slot) -> Style {
+        self.0[slot as usize]
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The layout: the line cut into painted pieces.
+// ---------------------------------------------------------------------------------------------
+
+/// What paints a [`Segment`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Text no shape covers: whitespace, comments, the brackets of an empty block.
+    Gap,
+    /// The style of a slot.
+    Slot(Slot),
+    /// An external command, whose word is the span: it is painted as resolved when `PATH` has
+    /// it and the configuration asks for that.
+    External(Span),
+}
+
+/// A piece of the line, as byte offsets into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Segment {
+    start: usize,
+    end: usize,
+    kind: Kind,
+}
+
+/// Spans the parser flattens as one shape that the syntax tree knows better, and what they are
+/// painted as instead. Sorted, for a lookup by span.
+#[derive(Default)]
+struct Refinements(Vec<(Span, Slot)>);
+
+impl Refinements {
+    /// What the syntax tree of `block` says of the spans of the line.
+    fn of(working_set: &StateWorkingSet, block: &Block) -> Self {
+        let mut found = Vec::new();
+        block.flat_map(working_set, &Self::refine, &mut found);
+        found.sort_unstable_by_key(|(span, _)| *span);
+        Self(found)
+    }
+
+    /// The spans `expression` itself refines.
+    fn refine(expression: &Expression) -> Vec<(Span, Slot)> {
+        let member = |member: &PathMember| match member {
+            PathMember::String { span, .. } | PathMember::Int { span, .. } => {
+                (*span, Slot::CellPath)
+            }
+        };
+        match &expression.expr {
+            // A number and its unit are one value; the parser flattens the unit as a string.
+            Expr::ValueWithUnit(value) => {
+                let slot = match value.unit.item {
+                    Unit::Filesize(_) => Slot::Filesize,
+                    _ => Slot::Duration,
+                };
+                vec![(value.expr.span, slot), (value.unit.span, slot)]
+            }
+            Expr::Range(range) => {
+                let next = range.next.as_ref().map(|_| range.operator.next_op_span);
+                std::iter::once(range.operator.span)
+                    .chain(next)
+                    .map(|span| (span, Slot::Range))
+                    .collect()
+            }
+            Expr::FullCellPath(path) => path.tail.iter().map(member).collect(),
+            Expr::CellPath(path) => path.members.iter().map(member).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The slot `span` is refined to, if it is.
+    fn get(&self, span: Span) -> Option<Slot> {
+        let at = self.0.binary_search_by_key(&span, |(span, _)| *span).ok()?;
+        Some(self.0[at].1)
+    }
+}
+
+/// The line cut into segments, with its brackets paired.
+struct Layout {
+    /// Ordered, adjacent, and covering the line.
+    segments: Vec<Segment>,
+    /// Each bracket of the line that is code, with the one it pairs with, sorted by position.
+    pairs: Vec<(usize, usize)>,
+}
+
+impl Layout {
+    /// Cuts `line` along `shapes`, which are spans of the engine state where the line starts at
+    /// `offset`, as refined by `refinements`.
+    fn new(
+        line: &str,
+        shapes: &[(Span, FlatShape)],
+        refinements: &Refinements,
+        offset: usize,
+    ) -> Self {
+        // Both ends of a span are moved to a character boundary, so that cutting never panics.
+        let snap = |at: usize| (at..=line.len()).find(|&at| line.is_char_boundary(at));
+        let mut cut: Vec<Segment> = Vec::with_capacity(shapes.len() * 2 + 1);
+        let mut laid = 0;
+        for (raw, shape) in shapes {
+            // The shape of an aliased external is painted where the alias is written.
+            let (span, kind) = match shape {
+                FlatShape::External(alias) => (**alias, Kind::External(*raw)),
+                _ => (
+                    *raw,
+                    Kind::Slot(refinements.get(*raw).unwrap_or_else(|| Slot::of(shape))),
+                ),
+            };
+            // Text of the engine state, such as the definition of an alias, is not on the line.
+            let Some(start) = span.start.checked_sub(offset) else {
+                continue;
+            };
+            let end = span.end.saturating_sub(offset).min(line.len());
+            let (Some(start), Some(end)) = (snap(start), snap(end)) else {
+                continue;
+            };
+            if end <= laid {
+                // The same text again. The generic shape of a word, a string, gives way to a
+                // more telling one the parser also flattened for it, such as a variable.
+                if let Some(last) = cut.last_mut()
+                    && (last.start, last.end) == (start, end)
+                    && last.kind == Kind::Slot(Slot::String)
+                {
+                    last.kind = kind;
+                }
+                continue;
+            }
+            let start = start.max(laid);
+            if start >= end {
+                continue;
+            }
+            if start > laid {
+                cut.push(Segment {
+                    start: laid,
+                    end: start,
+                    kind: Kind::Gap,
+                });
+            }
+            cut.push(Segment { start, end, kind });
+            laid = end;
+        }
+        if laid < line.len() {
+            cut.push(Segment {
+                start: laid,
+                end: line.len(),
+                kind: Kind::Gap,
+            });
+        }
+
+        // Signatures are cut finer, and the brackets of everything that is code are collected.
+        let mut segments = Vec::with_capacity(cut.len());
+        let mut brackets = Vec::new();
+        for segment in cut {
+            match segment.kind {
+                Kind::Slot(Slot::Signature) => {
+                    lex_signature(line, segment, &mut segments, &mut brackets);
+                }
+                Kind::Gap
+                | Kind::Slot(
+                    Slot::List
+                    | Slot::Table
+                    | Slot::Record
+                    | Slot::Block
+                    | Slot::Closure
+                    | Slot::MatchPattern,
+                ) => {
+                    scan_brackets(line, segment.start, segment.end, &mut brackets);
+                    segments.push(segment);
+                }
+                _ => segments.push(segment),
+            }
+        }
+        Self {
+            segments,
+            pairs: pair_up(&brackets),
+        }
+    }
+
+    /// The pair of brackets the cursor is at, as their positions in order: the one it is on,
+    /// or failing that the one it has just passed.
+    fn matching(&self, line: &str, cursor: usize) -> Option<[usize; 2]> {
+        let on = (cursor < line.len()).then_some(cursor);
+        let before = line[..cursor]
+            .chars()
+            .next_back()
+            .map(|c| cursor - c.len_utf8());
+        [on, before].into_iter().flatten().find_map(|at| {
+            let found = self
+                .pairs
+                .binary_search_by_key(&at, |(open, _)| *open)
+                .ok()?;
+            let other = self.pairs[found].1;
+            Some([at.min(other), at.max(other)])
+        })
+    }
+}
+
+/// Records the brackets of `line[start..end]` in `out`, as their positions and bytes, leaving
+/// out those in a comment.
+fn scan_brackets(line: &str, start: usize, end: usize, out: &mut Vec<(usize, u8)>) {
+    let bytes = line.as_bytes();
+    let mut at = start;
+    while at < end {
+        match bytes[at] {
+            // A comment starts a word, and runs to the end of its line.
+            b'#' if at == 0 || bytes[at - 1].is_ascii_whitespace() => {
+                at = line[at..end].find('\n').map_or(end, |newline| at + newline);
+                continue;
+            }
+            byte @ (b'{' | b'}' | b'[' | b']' | b'(' | b')') => out.push((at, byte)),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+/// Pairs the brackets of `brackets`, in order of position: each closing bracket with the last
+/// one open if it is of its kind, and with none otherwise, so that a stray one pairs with
+/// nothing and leaves the rest as they were. Both ways, sorted by the first.
+fn pair_up(brackets: &[(usize, u8)]) -> Vec<(usize, usize)> {
+    let mut open: Vec<(usize, u8)> = Vec::new();
+    let mut pairs = Vec::new();
+    for &(at, byte) in brackets {
+        let opens = match byte {
+            b'}' => b'{',
+            b']' => b'[',
+            b')' => b'(',
+            _ => {
+                open.push((at, byte));
+                continue;
+            }
+        };
+        if let Some(&(opened, kind)) = open.last()
+            && kind == opens
+        {
+            open.pop();
+            pairs.extend([(opened, at), (at, opened)]);
+        }
+    }
+    pairs.sort_unstable();
+    pairs
+}
+
+// ---------------------------------------------------------------------------------------------
+// Signatures.
+// ---------------------------------------------------------------------------------------------
+
+/// What the next word of a signature is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// A parameter, after a comma or the bracket.
+    Name,
+    /// A type, after a colon or an arrow.
+    Type,
+    /// A default value, after an equals sign.
+    Value,
+}
+
+/// Whether `c` ends a word of a signature.
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | ':' | '=' | '?' | '<' | '>' | '(' | ')' | '[' | ']')
+}
+
+/// Cuts the signature `whole` of `line` into segments pushed to `out`, and records its brackets
+/// in `brackets`.
+///
+/// The parser flattens a signature as one piece. Cut here, a parameter is a name, a flag is a
+/// flag, each type is a type, and what joins them is an operator, so that the choices of a
+/// `oneof<int, string>` read as two types apart. A comment is left unstyled, and a default value
+/// is painted as the kind of value it is.
+fn lex_signature(
+    line: &str,
+    whole: Segment,
+    out: &mut Vec<Segment>,
+    brackets: &mut Vec<(usize, u8)>,
+) {
+    let text = &line[whole.start..whole.end];
+    let bytes = text.as_bytes();
+    let (mut at, mut angles, mut next) = (0, 0usize, Next::Name);
+    while at < text.len() {
+        let rest = &text[at..];
+        let byte = bytes[at];
+        let (len, kind) = match byte {
+            b'#' if at == 0 || bytes[at - 1].is_ascii_whitespace() => {
+                (rest.find('\n').unwrap_or(rest.len()), Kind::Gap)
+            }
+            b'[' | b']' | b'(' | b')' => {
+                brackets.push((whole.start + at, byte));
+                (1, Kind::Slot(Slot::Signature))
+            }
+            b'"' | b'\'' | b'`' => {
+                // A string runs to its closing quote; in double quotes a backslash escapes one.
+                let mut chars = rest.char_indices().skip(1);
+                let mut len = rest.len();
+                while let Some((index, c)) = chars.next() {
+                    if byte == b'"' && c == '\\' {
+                        chars.next();
+                    } else if c as u32 == u32::from(byte) {
+                        len = index + 1;
+                        break;
+                    }
+                }
+                next = Next::Name;
+                (len, Kind::Slot(Slot::String))
+            }
+            b'-' if rest.starts_with("->") => {
+                next = Next::Type;
+                (2, Kind::Slot(Slot::Operator))
+            }
+            b'-' if next != Next::Value
+                && rest[1..].starts_with(|c: char| c == '-' || c.is_alphanumeric()) =>
+            {
+                let dashes = rest.len() - rest.trim_start_matches('-').len();
+                let name = rest[dashes..]
+                    .find(ends_word)
+                    .unwrap_or(rest.len() - dashes);
+                (dashes + name, Kind::Slot(Slot::Flag))
+            }
+            b'.' if rest.starts_with("...") => (3, Kind::Slot(Slot::Operator)),
+            b':' => {
+                next = Next::Type;
+                (1, Kind::Slot(Slot::Signature))
+            }
+            b'=' => {
+                next = Next::Value;
+                (1, Kind::Slot(Slot::Operator))
+            }
+            b'<' => {
+                angles += 1;
+                (1, Kind::Slot(Slot::Operator))
+            }
+            b'>' => {
+                angles = angles.saturating_sub(1);
+                if angles == 0 {
+                    next = Next::Name;
+                }
+                (1, Kind::Slot(Slot::Operator))
+            }
+            // The commas between the choices of a type are told apart from those between
+            // parameters.
+            b',' if angles > 0 => (1, Kind::Slot(Slot::Operator)),
+            b',' => {
+                next = Next::Name;
+                (1, Kind::Slot(Slot::Signature))
+            }
+            b'?' => (1, Kind::Slot(Slot::Operator)),
+            _ if byte.is_ascii_whitespace() => (
+                rest.len() - rest.trim_start().len(),
+                Kind::Slot(Slot::Signature),
+            ),
+            _ => {
+                let len = rest
+                    .find(ends_word)
+                    .filter(|&len| len > 0)
+                    .unwrap_or_else(|| rest.chars().next().map_or(1, char::len_utf8));
+                // A name in a record type, `a` in `record<a: int>`, is followed by its colon.
+                let named = rest[len..].trim_start_matches([' ', '\t']).starts_with(':');
+                let slot = match next {
+                    Next::Value => {
+                        next = Next::Name;
+                        value_slot(&rest[..len])
+                    }
+                    Next::Type if !named => {
+                        // `list<int>` goes on with its types; a plain one ends the annotation.
+                        if angles == 0 && !rest[len..].starts_with('<') {
+                            next = Next::Name;
+                        }
+                        Slot::Type
+                    }
+                    Next::Name if angles > 0 && !named => Slot::Type,
+                    _ => Slot::Signature,
+                };
+                (len, Kind::Slot(slot))
+            }
+        };
+        let len = len.max(1);
+        out.push(Segment {
+            start: whole.start + at,
+            end: whole.start + at + len,
+            kind,
+        });
+        at += len;
+    }
+}
+
+/// The slot a default value in a signature is painted as, from how it is written.
+fn value_slot(word: &str) -> Slot {
+    match word {
+        "true" | "false" => Slot::Bool,
+        "null" => Slot::Nothing,
+        _ if word.starts_with('$') => Slot::Variable,
+        _ if word.parse::<i64>().is_ok() => Slot::Int,
+        _ if word.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.')
+            && word.parse::<f64>().is_ok() =>
+        {
+            Slot::Float
+        }
+        // A number with a unit.
+        _ if word.starts_with(|c: char| c.is_ascii_digit()) => Slot::Int,
+        _ => Slot::Signature,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The parse.
+// ---------------------------------------------------------------------------------------------
 
 /// Engine bits that change span / block IDs. Overlay or file loads must miss the cache.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +718,9 @@ pub(crate) struct ParsedHighlight {
     /// names it imports are unknown to this parse.
     pub(crate) skipped_module_load: bool,
     shapes: Arc<Vec<(Span, FlatShape)>>,
+    /// The line cut into the pieces that are painted, which need not be cut again unless the
+    /// line changes.
+    layout: Arc<Layout>,
     pub(crate) global_span_offset: usize,
 }
 
@@ -87,18 +749,15 @@ impl LineParseCache {
     /// line against the same engine state.
     pub(crate) fn parsed(&self, engine_state: &EngineState, line: &str) -> ParsedHighlight {
         let engine = HighlightEngineKey::of(engine_state);
+        if let Some(cache) = lock(&self.0).as_ref()
+            && cache.line == line
+            && cache.engine == engine
         {
-            let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(cache) = guard.as_ref()
-                && cache.line == line
-                && cache.engine == engine
-            {
-                return cache.parsed.clone();
-            }
+            return cache.parsed.clone();
         }
 
         let parsed = parse_highlight_line(engine_state, line);
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(HighlightCache {
+        *lock(&self.0) = Some(HighlightCache {
             line: line.to_string(),
             engine,
             parsed: parsed.clone(),
@@ -107,10 +766,121 @@ impl LineParseCache {
     }
 }
 
+#[cfg(test)]
+impl LineParseCache {
+    /// Whether the last parse kept is of `line`.
+    pub(crate) fn holds(&self, line: &str) -> bool {
+        lock(&self.0)
+            .as_ref()
+            .is_some_and(|cache| cache.line == line)
+    }
+}
+
+fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
+    trace!("highlighting: {line}");
+
+    let mut working_set = StateWorkingSet::new(engine_state);
+    // Color `use` without parse-time-loading modules (the `d` hitch on `use std`).
+    working_set.skip_module_load = true;
+    let block = parse(&mut working_set, None, line.as_bytes(), false);
+    let shapes = flatten_block(&working_set, &block);
+    let global_span_offset = engine_state.next_span_start();
+    let refinements = Refinements::of(&working_set, &block);
+    let layout = Layout::new(line, &shapes, &refinements, global_span_offset);
+    ParsedHighlight {
+        block,
+        errors: working_set.parse_errors.into(),
+        skipped_module_load: working_set.skipped_module_load,
+        delta: Arc::new(working_set.delta),
+        shapes: Arc::new(shapes),
+        layout: Arc::new(layout),
+        global_span_offset,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kept between paints.
+// ---------------------------------------------------------------------------------------------
+
+/// What the line's externals were found to be on `PATH`, kept briefly: a program resolves or it
+/// does not, and searching every directory of `PATH` again on each keystroke buys nothing.
+#[derive(Default)]
+struct ResolvedExternals {
+    /// The directory and `PATH` the answers are for. Another one drops them all.
+    surroundings: Option<(Option<AbsolutePathBuf>, Option<String>)>,
+    seen: HashMap<String, (Instant, bool)>,
+}
+
+/// What a highlighter keeps from one paint to the next.
+#[derive(Default)]
+struct Caches {
+    /// The styles of the configuration last painted with.
+    styles: Mutex<Option<(Arc<Config>, Arc<ShapeStyles>)>>,
+    externals: Mutex<ResolvedExternals>,
+}
+
+impl Caches {
+    /// The styles of `config`: those of the last paint if it was with the same configuration.
+    fn styles(&self, config: &Arc<Config>) -> Arc<ShapeStyles> {
+        let mut kept = lock(&self.styles);
+        match kept.as_ref() {
+            Some((seen, styles)) if Arc::ptr_eq(seen, config) => Arc::clone(styles),
+            _ => {
+                let styles = Arc::new(ShapeStyles::of(config));
+                *kept = Some((Arc::clone(config), Arc::clone(&styles)));
+                styles
+            }
+        }
+    }
+
+    /// Whether the external whose word is `raw_span` resolves, as [`external_is_resolved`] says,
+    /// unless a paint a moment ago already asked.
+    fn external_is_resolved(
+        &self,
+        engine_state: &EngineState,
+        stack: &Stack,
+        line: &str,
+        global_span_offset: usize,
+        raw_span: Span,
+    ) -> bool {
+        let word = span_text(line, global_span_offset, engine_state, raw_span).into_owned();
+        let surroundings = (
+            engine_state.cwd(Some(stack)).ok(),
+            env::path_str(engine_state, stack, raw_span).ok(),
+        );
+        {
+            let mut kept = lock(&self.externals);
+            if kept.surroundings.as_ref() != Some(&surroundings) {
+                kept.seen.clear();
+                kept.surroundings = Some(surroundings);
+            }
+            if let Some(&(at, resolved)) = kept.seen.get(&word)
+                && at.elapsed() < EXTERNAL_LIFETIME
+            {
+                return resolved;
+            }
+        }
+        // The search is the slow part, and the lock is not held for it.
+        let resolved =
+            external_is_resolved(engine_state, stack, line, global_span_offset, raw_span);
+        let mut kept = lock(&self.externals);
+        if kept.seen.len() >= EXTERNALS_KEPT {
+            kept.seen.clear();
+        }
+        kept.seen.insert(word, (Instant::now(), resolved));
+        resolved
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The highlighter.
+// ---------------------------------------------------------------------------------------------
+
 pub struct NuHighlighter {
     pub engine_state: Arc<EngineState>,
     pub stack: Arc<Stack>,
     cache: LineParseCache,
+    caches: Caches,
 }
 
 impl NuHighlighter {
@@ -119,6 +889,7 @@ impl NuHighlighter {
             engine_state,
             stack,
             cache: LineParseCache::default(),
+            caches: Caches::default(),
         }
     }
 
@@ -131,7 +902,15 @@ impl NuHighlighter {
 impl Highlighter for NuHighlighter {
     fn highlight(&self, line: &str, cursor: usize) -> StyledText {
         let parsed = self.parsed_line(line);
-        style_parsed(&self.engine_state, &self.stack, line, cursor, &parsed).text
+        style_parsed(
+            &self.engine_state,
+            &self.stack,
+            line,
+            Cursor::Editing(cursor),
+            &parsed,
+            &self.caches,
+        )
+        .text
     }
 
     fn should_expand_abbr(&self, line: &str, cursor: usize, context: AbbrExpandContext) -> bool {
@@ -373,6 +1152,24 @@ pub(crate) struct HighlightResult {
     pub(crate) found_garbage: Option<Span>,
 }
 
+/// Where the cursor is, and what that means for a paint.
+#[derive(Clone, Copy)]
+enum Cursor {
+    /// A line being edited: a token the parser rejects is not drawn as an error while the cursor
+    /// is on it, or the line ends in it, as it is probably not finished.
+    Editing(usize),
+    /// A line as it stands, such as one `nu-highlight` is given: every error is drawn.
+    Settled(usize),
+}
+
+impl Cursor {
+    fn at(self) -> usize {
+        match self {
+            Self::Editing(at) | Self::Settled(at) => at,
+        }
+    }
+}
+
 pub(crate) fn highlight_syntax(
     engine_state: &EngineState,
     stack: &Stack,
@@ -380,210 +1177,101 @@ pub(crate) fn highlight_syntax(
     cursor: usize,
 ) -> HighlightResult {
     let parsed = parse_highlight_line(engine_state, line);
-    style_parsed(engine_state, stack, line, cursor, &parsed)
+    style_parsed(
+        engine_state,
+        stack,
+        line,
+        Cursor::Settled(cursor),
+        &parsed,
+        &Caches::default(),
+    )
 }
 
-fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
-    trace!("highlighting: {line}");
-
-    let mut working_set = StateWorkingSet::new(engine_state);
-    // Color `use` without parse-time-loading modules (the `d` hitch on `use std`).
-    working_set.skip_module_load = true;
-    let block = parse(&mut working_set, None, line.as_bytes(), false);
-    // TODO: Traverse::flat_map based highlighting?
-    let shapes = flatten_block(&working_set, &block);
-    ParsedHighlight {
-        block,
-        errors: working_set.parse_errors.into(),
-        skipped_module_load: working_set.skipped_module_load,
-        delta: Arc::new(working_set.delta),
-        shapes: Arc::new(shapes),
-        global_span_offset: engine_state.next_span_start(),
-    }
+/// Whether the rejected token at `start..end` of `line` may yet be finished by a typist at
+/// `cursor`: the cursor is in it or at its end, or the line ends in it and the cursor is beyond.
+fn is_pending(line: &str, start: usize, end: usize, cursor: usize) -> bool {
+    (start..=end).contains(&cursor) || (cursor > end && line[end..].trim().is_empty())
 }
 
 fn style_parsed(
     engine_state: &EngineState,
     stack: &Stack,
     line: &str,
-    cursor: usize,
+    cursor: Cursor,
     parsed: &ParsedHighlight,
+    caches: &Caches,
 ) -> HighlightResult {
     let config = stack.get_config(engine_state);
-    let highlight_resolved_externals = config.highlight_resolved_externals;
-    let global_span_offset = parsed.global_span_offset;
-    let shapes = parsed.shapes.as_ref();
+    let styles = caches.styles(&config);
+    let layout = parsed.layout.as_ref();
     let mut result = HighlightResult::default();
-    result.text.buffer.reserve(shapes.len().saturating_mul(2));
-    let mut last_seen_span_end = global_span_offset;
+    result.text.buffer.reserve(layout.segments.len());
 
-    let get_block = |id: BlockId| get_highlight_block(engine_state, &parsed.delta.blocks, id);
-    let global_cursor_offset = cursor + global_span_offset;
-    let matching_brackets_pos = find_matching_brackets(
-        line,
-        &get_block,
-        &parsed.block,
-        global_span_offset,
-        global_cursor_offset,
-    );
+    let mut at = cursor.at().min(line.len());
+    while !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    let marks = layout.matching(line, at);
+    let mark_style = |style: Style| get_matching_brackets_style(style, &config);
 
-    for (raw_span, flat_shape) in shapes {
-        // NOTE: Currently we expand aliases while flattening for tasks such as completion
-        // https://github.com/nushell/nushell/issues/16944
-        let span = if let FlatShape::External(alias_span) = flat_shape {
-            alias_span
-        } else {
-            raw_span
-        };
-
-        if span.end <= last_seen_span_end
-            || last_seen_span_end < global_span_offset
-            || span.start < global_span_offset
-        {
-            // We've already output something for this span
-            // so just skip this one
-            continue;
+    // Neighbours of one style are one piece of text.
+    let mut push = |style: Style, from: usize, to: usize| {
+        if from >= to {
+            return;
         }
-        if span.start > last_seen_span_end {
-            push_line_slice(
-                &mut result.text,
-                Style::new(),
-                line,
-                last_seen_span_end - global_span_offset,
-                span.start - global_span_offset,
-            );
+        let text = &line[from..to];
+        match result.text.buffer.last_mut() {
+            Some((last, buffer)) if *last == style => buffer.push_str(text),
+            _ => result.text.buffer.push((style, text.to_owned())),
         }
+    };
 
-        let token_start = span.start - global_span_offset;
-        let token_end = span.end - global_span_offset;
-
-        match flat_shape {
-            FlatShape::Garbage => {
-                result.found_garbage.get_or_insert_with(|| {
-                    Span::new(
-                        span.start - global_span_offset,
-                        span.end - global_span_offset,
-                    )
-                });
-                push_shaped_slice(
-                    &mut result.text,
-                    flat_shape,
-                    &config,
-                    line,
-                    token_start,
-                    token_end,
-                );
-            }
-            FlatShape::External(_) => {
-                // Highlighting externals has a config point because of concerns that using which to resolve
-                // externals may slow down things too much.
-                let resolved = highlight_resolved_externals
-                    && external_is_resolved(
+    for &Segment { start, end, kind } in &layout.segments {
+        let style = match kind {
+            Kind::Gap => Style::new(),
+            // Highlighting externals has a config point because of concerns that using which to
+            // resolve externals may slow down things too much.
+            Kind::External(raw) => {
+                let resolved = config.highlight_resolved_externals
+                    && caches.external_is_resolved(
                         engine_state,
                         stack,
                         line,
-                        global_span_offset,
-                        *raw_span,
+                        parsed.global_span_offset,
+                        raw,
                     );
-                let shape = if resolved {
-                    &FlatShape::ExternalResolved
+                styles.get(if resolved {
+                    Slot::ExternalResolved
                 } else {
-                    flat_shape
-                };
-                push_shaped_slice(
-                    &mut result.text,
-                    shape,
-                    &config,
-                    line,
-                    token_start,
-                    token_end,
-                );
+                    Slot::External
+                })
             }
-            FlatShape::List
-            | FlatShape::Table
-            | FlatShape::Record
-            | FlatShape::Block
-            | FlatShape::Closure => {
-                let spans = split_span_by_highlight_positions(
-                    line,
-                    *span,
-                    &matching_brackets_pos,
-                    global_span_offset,
-                );
-                for (part, highlight) in spans {
-                    let mut style = get_shape_color(flat_shape.as_str(), &config);
-                    if highlight {
-                        style = get_matching_brackets_style(style, &config);
-                    }
-                    push_line_slice(
-                        &mut result.text,
-                        style,
-                        line,
-                        part.start - global_span_offset,
-                        part.end - global_span_offset,
-                    );
+            Kind::Slot(Slot::Garbage) => {
+                result
+                    .found_garbage
+                    .get_or_insert_with(|| Span::new(start, end));
+                if matches!(cursor, Cursor::Editing(_)) && is_pending(line, start, end, at) {
+                    Slot::pending(&line[start..end]).map_or_else(Style::new, |s| styles.get(s))
+                } else {
+                    styles.get(Slot::Garbage)
                 }
             }
-            _ => push_shaped_slice(
-                &mut result.text,
-                flat_shape,
-                &config,
-                line,
-                token_start,
-                token_end,
-            ),
+            Kind::Slot(slot) => styles.get(slot),
+        };
+        let mut from = start;
+        for &mark in marks
+            .iter()
+            .flatten()
+            .filter(|&&m| (start..end).contains(&m))
+        {
+            push(style, from, mark);
+            push(mark_style(style), mark, mark + 1);
+            from = mark + 1;
         }
-        last_seen_span_end = span.end;
+        push(style, from, end);
     }
-
-    push_line_slice(
-        &mut result.text,
-        Style::new(),
-        line,
-        last_seen_span_end - global_span_offset,
-        line.len(),
-    );
 
     result
-}
-
-fn push_line_slice(out: &mut StyledText, style: Style, line: &str, start: usize, end: usize) {
-    if start < end && end <= line.len() {
-        out.push((style, line[start..end].to_string()));
-    }
-}
-
-fn push_shaped_slice(
-    out: &mut StyledText,
-    shape: &FlatShape,
-    config: &nu_protocol::Config,
-    line: &str,
-    start: usize,
-    end: usize,
-) {
-    push_line_slice(
-        out,
-        get_shape_color(shape.as_str(), config),
-        line,
-        start,
-        end,
-    );
-}
-
-fn get_highlight_block<'a>(
-    engine_state: &'a EngineState,
-    delta_blocks: &'a [Arc<Block>],
-    id: BlockId,
-) -> &'a Block {
-    let n = engine_state.num_blocks();
-    if id.get() < n {
-        engine_state.get_block(id).as_ref()
-    } else {
-        delta_blocks
-            .get(id.get() - n)
-            .expect("internal error: missing highlight block")
-            .as_ref()
-    }
 }
 
 /// Contents of `span` for `which`: the current line when the span is on it,
@@ -603,7 +1291,7 @@ fn span_text<'a>(
     }
 }
 
-fn external_is_resolved(
+pub(crate) fn external_is_resolved(
     engine_state: &EngineState,
     stack: &Stack,
     line: &str,
@@ -624,390 +1312,62 @@ fn external_is_resolved(
     }
 }
 
-fn split_span_by_highlight_positions(
-    line: &str,
-    span: Span,
-    highlight_positions: &[usize],
-    global_span_offset: usize,
-) -> Vec<(Span, bool)> {
-    let mut start = span.start;
-    let mut result: Vec<(Span, bool)> = Vec::new();
-    for pos in highlight_positions {
-        if start <= *pos && pos < &span.end {
-            if start < *pos {
-                result.push((Span::new(start, *pos), false));
-            }
-            let span_str = &line[pos - global_span_offset..span.end - global_span_offset];
-            let end = span_str
-                .chars()
-                .next()
-                .map(|c| pos + get_char_length(c))
-                .unwrap_or(pos + 1);
-            result.push((Span::new(*pos, end), true));
-            start = end;
-        }
-    }
-    if start < span.end {
-        result.push((Span::new(start, span.end), false));
-    }
-    result
-}
-
-fn find_matching_brackets<'a>(
-    line: &str,
-    get_block: &dyn Fn(BlockId) -> &'a Block,
-    block: &Block,
-    global_span_offset: usize,
-    global_cursor_offset: usize,
-) -> Vec<usize> {
-    const BRACKETS: &str = "{}[]()";
-
-    // calculate first bracket position
-    let global_end_offset = line.len() + global_span_offset;
-    let global_bracket_pos =
-        if global_cursor_offset == global_end_offset && global_end_offset > global_span_offset {
-            // cursor is at the end of a non-empty string -- find block end at the previous position
-            if let Some(last_char) = line.chars().last() {
-                global_cursor_offset - get_char_length(last_char)
-            } else {
-                global_cursor_offset
-            }
-        } else {
-            // cursor is in the middle of a string -- find block end at the current position
-            global_cursor_offset
-        };
-
-    // check that position contains bracket
-    let match_idx = global_bracket_pos - global_span_offset;
-    if match_idx >= line.len()
-        || !BRACKETS.contains(get_char_at_index(line, match_idx).unwrap_or_default())
-    {
-        return Vec::new();
-    }
-
-    // find matching bracket by finding matching block end
-    let matching_block_end = find_matching_block_end_in_block(
-        line,
-        get_block,
-        block,
-        global_span_offset,
-        global_bracket_pos,
-    );
-    if let Some(pos) = matching_block_end {
-        let matching_idx = pos - global_span_offset;
-        if BRACKETS.contains(get_char_at_index(line, matching_idx).unwrap_or_default()) {
-            return if global_bracket_pos < pos {
-                vec![global_bracket_pos, pos]
-            } else {
-                vec![pos, global_bracket_pos]
-            };
-        }
-    }
-    Vec::new()
-}
-
-fn find_matching_block_end_in_block<'a>(
-    line: &str,
-    get_block: &dyn Fn(BlockId) -> &'a Block,
-    block: &Block,
-    global_span_offset: usize,
-    global_cursor_offset: usize,
-) -> Option<usize> {
-    for p in &block.pipelines {
-        for e in &p.elements {
-            if e.expr.span.contains(global_cursor_offset)
-                && let Some(pos) = find_matching_block_end_in_expr(
-                    line,
-                    get_block,
-                    &e.expr,
-                    global_span_offset,
-                    global_cursor_offset,
-                )
-            {
-                return Some(pos);
-            }
-
-            if let Some(redirection) = e.redirection.as_ref() {
-                match redirection {
-                    PipelineRedirection::Single { target, .. }
-                    | PipelineRedirection::Separate { out: target, .. }
-                    | PipelineRedirection::Separate { err: target, .. }
-                        if target.span().contains(global_cursor_offset) =>
-                    {
-                        if let Some(pos) = target.expr().and_then(|expr| {
-                            find_matching_block_end_in_expr(
-                                line,
-                                get_block,
-                                expr,
-                                global_span_offset,
-                                global_cursor_offset,
-                            )
-                        }) {
-                            return Some(pos);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    None
-}
-
-fn find_matching_block_end_in_expr<'a>(
-    line: &str,
-    get_block: &dyn Fn(BlockId) -> &'a Block,
-    expression: &Expression,
-    global_span_offset: usize,
-    global_cursor_offset: usize,
-) -> Option<usize> {
-    if expression.span.contains(global_cursor_offset) && expression.span.start >= global_span_offset
-    {
-        let expr_first = expression.span.start;
-        let span_str = &line
-            [expression.span.start - global_span_offset..expression.span.end - global_span_offset];
-        let expr_last = span_str
-            .chars()
-            .last()
-            .map(|c| expression.span.end - get_char_length(c))
-            .unwrap_or(expression.span.start);
-
-        return match &expression.expr {
-            // TODO: Can't these be handled with an `_ => None` branch? Refactor
-            Expr::Bool(_) => None,
-            Expr::Int(_) => None,
-            Expr::Float(_) => None,
-            Expr::Binary(_) => None,
-            Expr::Range(..) => None,
-            Expr::Var(_) => None,
-            Expr::VarDecl(_) => None,
-            Expr::Pattern(_) => None,
-            Expr::AssignmentPattern(_) => None,
-            Expr::ExternalCall(..) => None,
-            Expr::Operator(_) => None,
-            Expr::Keyword(..) => None,
-            Expr::ValueWithUnit(..) => None,
-            Expr::DateTime(_) => None,
-            Expr::Filepath(_, _) => None,
-            Expr::Directory(_, _) => None,
-            Expr::GlobPattern(_, _) => None,
-            Expr::String(_) => None,
-            Expr::RawString(_) => None,
-            Expr::CellPath(_) => None,
-            Expr::ImportPattern(_) => None,
-            Expr::Overlay(_) => None,
-            Expr::Signature(_) => None,
-            Expr::MatchBlock(_) => None,
-            Expr::Nothing => None,
-            Expr::Garbage => None,
-
-            Expr::AttributeBlock(ab) => ab
-                .attributes
-                .iter()
-                .find_map(|attr| {
-                    find_matching_block_end_in_expr(
-                        line,
-                        get_block,
-                        &attr.expr,
-                        global_span_offset,
-                        global_cursor_offset,
-                    )
-                })
-                .or_else(|| {
-                    find_matching_block_end_in_expr(
-                        line,
-                        get_block,
-                        &ab.item,
-                        global_span_offset,
-                        global_cursor_offset,
-                    )
-                }),
-
-            Expr::Table(table) => {
-                if expr_last == global_cursor_offset {
-                    // cursor is at table end
-                    Some(expr_first)
-                } else if expr_first == global_cursor_offset {
-                    // cursor is at table start
-                    Some(expr_last)
-                } else {
-                    // cursor is inside table
-                    table
-                        .columns
-                        .iter()
-                        .chain(table.rows.iter().flat_map(AsRef::as_ref))
-                        .find_map(|expr| {
-                            find_matching_block_end_in_expr(
-                                line,
-                                get_block,
-                                expr,
-                                global_span_offset,
-                                global_cursor_offset,
-                            )
-                        })
-                }
-            }
-
-            Expr::Record(exprs) => {
-                if expr_last == global_cursor_offset {
-                    // cursor is at record end
-                    Some(expr_first)
-                } else if expr_first == global_cursor_offset {
-                    // cursor is at record start
-                    Some(expr_last)
-                } else {
-                    // cursor is inside record
-                    exprs.iter().find_map(|expr| match expr {
-                        RecordItem::Pair(k, v) => find_matching_block_end_in_expr(
-                            line,
-                            get_block,
-                            k,
-                            global_span_offset,
-                            global_cursor_offset,
-                        )
-                        .or_else(|| {
-                            find_matching_block_end_in_expr(
-                                line,
-                                get_block,
-                                v,
-                                global_span_offset,
-                                global_cursor_offset,
-                            )
-                        }),
-                        RecordItem::Spread(_, record) => find_matching_block_end_in_expr(
-                            line,
-                            get_block,
-                            record,
-                            global_span_offset,
-                            global_cursor_offset,
-                        ),
-                    })
-                }
-            }
-
-            Expr::Call(call) => call.arguments.iter().find_map(|arg| {
-                arg.expr().and_then(|expr| {
-                    find_matching_block_end_in_expr(
-                        line,
-                        get_block,
-                        expr,
-                        global_span_offset,
-                        global_cursor_offset,
-                    )
-                })
-            }),
-
-            Expr::FullCellPath(b) => find_matching_block_end_in_expr(
-                line,
-                get_block,
-                &b.head,
-                global_span_offset,
-                global_cursor_offset,
-            ),
-
-            Expr::BinaryOp(lhs, op, rhs) => [lhs, op, rhs].into_iter().find_map(|expr| {
-                find_matching_block_end_in_expr(
-                    line,
-                    get_block,
-                    expr,
-                    global_span_offset,
-                    global_cursor_offset,
-                )
-            }),
-
-            Expr::UnaryNot(expr) | Expr::UnaryMinus(expr) | Expr::Collect(_, expr) => {
-                find_matching_block_end_in_expr(
-                    line,
-                    get_block,
-                    expr,
-                    global_span_offset,
-                    global_cursor_offset,
-                )
-            }
-
-            Expr::Block(block_id)
-            | Expr::Closure(block_id)
-            | Expr::RowCondition(block_id)
-            | Expr::Subexpression(block_id) => {
-                if expr_last == global_cursor_offset {
-                    // cursor is at block end
-                    Some(expr_first)
-                } else if expr_first == global_cursor_offset {
-                    // cursor is at block start
-                    Some(expr_last)
-                } else {
-                    // cursor is inside block
-                    let nested_block = get_block(*block_id);
-                    find_matching_block_end_in_block(
-                        line,
-                        get_block,
-                        nested_block,
-                        global_span_offset,
-                        global_cursor_offset,
-                    )
-                }
-            }
-
-            Expr::StringInterpolation(exprs) | Expr::GlobInterpolation(exprs, _) => {
-                exprs.iter().find_map(|expr| {
-                    find_matching_block_end_in_expr(
-                        line,
-                        get_block,
-                        expr,
-                        global_span_offset,
-                        global_cursor_offset,
-                    )
-                })
-            }
-
-            Expr::List(list) => {
-                if expr_last == global_cursor_offset {
-                    // cursor is at list end
-                    Some(expr_first)
-                } else if expr_first == global_cursor_offset {
-                    // cursor is at list start
-                    Some(expr_last)
-                } else {
-                    list.iter().find_map(|item| {
-                        find_matching_block_end_in_expr(
-                            line,
-                            get_block,
-                            item.expr(),
-                            global_span_offset,
-                            global_cursor_offset,
-                        )
-                    })
-                }
-            }
-        };
-    }
-    None
-}
-
-fn get_char_at_index(s: &str, index: usize) -> Option<char> {
-    s[index..].chars().next()
-}
-
-fn get_char_length(c: char) -> usize {
-    c.len_utf8()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        NuHighlighter, StringOrComment, candidate_closer_offsets, is_escaped_quote,
-        is_quote_in_code, should_insert_pair, string_or_comment_at_end, unique_ordered_matches,
-    };
-    use nu_protocol::{
-        AutoPair, AutoPairsAlso, AutoPairsConfig, Config,
-        engine::{EngineState, Stack},
-    };
+    use super::*;
+    use nu_protocol::{AutoPairsAlso, DeclId, VarId, default_color_config};
     use reedline::{AbbrExpandContext, AutoPairs, EditCommand, Highlighter, Reedline};
     use rstest::rstest;
-    use std::sync::Arc;
 
     fn make_highlighter() -> NuHighlighter {
         NuHighlighter::new(Arc::new(EngineState::new()), Arc::new(Stack::new()))
+    }
+
+    /// A highlighter that knows the shell's commands, for lines whose arguments are parsed.
+    fn shell_highlighter() -> NuHighlighter {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()))
+    }
+
+    /// The default style of the `color_config` key `key`.
+    fn style(key: &str) -> Style {
+        get_shape_color(key, &Config::default())
+    }
+
+    /// The style `text` is painted in when it is the first of `line` that reads so.
+    fn style_of(h: &NuHighlighter, line: &str, text: &str) -> Style {
+        let at = line.find(text).expect("the text is in the line");
+        styles_at(h, line, line.len(), at..at + text.len())
+            .into_iter()
+            .reduce(|first, next| {
+                assert_eq!(first, next, "{text:?} is of one style in {line:?}");
+                first
+            })
+            .expect("the text is not empty")
+    }
+
+    /// The style of each byte in `range` of `line` painted with the cursor at `cursor`.
+    fn styles_at(
+        h: &NuHighlighter,
+        line: &str,
+        cursor: usize,
+        range: std::ops::Range<usize>,
+    ) -> Vec<Style> {
+        let mut styles = Vec::new();
+        for (style, text) in h.highlight(line, cursor).buffer {
+            styles.extend(std::iter::repeat_n(style, text.len()));
+        }
+        styles[range].to_vec()
+    }
+
+    /// The positions of the characters of `line` painted with an underline, as the matching
+    /// brackets are, when the cursor is at `cursor`.
+    fn underlined(h: &NuHighlighter, line: &str, cursor: usize) -> Vec<usize> {
+        let styles = styles_at(h, line, cursor, 0..line.len());
+        (0..line.len())
+            .filter(|&at| styles[at].is_underline)
+            .collect()
     }
 
     #[test]
@@ -1133,6 +1493,296 @@ mod tests {
             h.should_expand_abbr(line, cursor, AbbrExpandContext::BangExpansion),
             expected
         );
+    }
+
+    /// Every flattened shape is painted by the slot of its own `color_config` key.
+    #[test]
+    fn slots_are_styled_by_the_key_of_their_shape() {
+        let span = Span::unknown();
+        let shapes = [
+            FlatShape::Binary,
+            FlatShape::Block,
+            FlatShape::Bool,
+            FlatShape::Closure,
+            FlatShape::Custom(DeclId::new(0)),
+            FlatShape::DateTime,
+            FlatShape::Directory,
+            FlatShape::External(Box::new(span)),
+            FlatShape::ExternalArg,
+            FlatShape::ExternalResolved,
+            FlatShape::Filepath,
+            FlatShape::Flag,
+            FlatShape::Float,
+            FlatShape::Garbage,
+            FlatShape::GlobInterpolation,
+            FlatShape::GlobPattern,
+            FlatShape::Int,
+            FlatShape::InternalCall(DeclId::new(0)),
+            FlatShape::Keyword,
+            FlatShape::List,
+            FlatShape::Literal,
+            FlatShape::MatchPattern,
+            FlatShape::Nothing,
+            FlatShape::Operator,
+            FlatShape::Pipe,
+            FlatShape::Range,
+            FlatShape::RawString,
+            FlatShape::Record,
+            FlatShape::Redirection,
+            FlatShape::Signature,
+            FlatShape::String,
+            FlatShape::StringInterpolation,
+            FlatShape::Table,
+            FlatShape::Variable(VarId::new(0)),
+            FlatShape::VarDecl(VarId::new(0)),
+        ];
+        for shape in shapes {
+            assert_eq!(Slot::of(&shape).key(), shape.as_str(), "{shape:?}");
+        }
+    }
+
+    /// The slots are in the order their styles are looked up by, and each has a default style
+    /// in the configuration.
+    #[test]
+    fn every_slot_has_a_place_and_a_default() {
+        let defaults = default_color_config();
+        for (place, slot) in Slot::ALL.into_iter().enumerate() {
+            assert_eq!(slot as usize, place, "{slot:?}");
+            assert!(defaults.contains_key(slot.key()), "{}", slot.key());
+        }
+    }
+
+    /// Whatever the line, its segments follow one another from its start to its end.
+    #[rstest]
+    #[case::empty("")]
+    #[case::unfinished_string("echo \"abc")]
+    #[case::unfinished_block("if true { 1 } else {")]
+    #[case::empty_block("let a = ()")]
+    #[case::unicode("$\"é(1 + 2)é\" | str trim # ü")]
+    #[case::signature("def f [a: oneof<int, string>, --flag(-f): int = 5, ...rest] { }")]
+    #[case::alias("alias ll = ls -l; ll")]
+    fn the_layout_covers_the_line(#[case] line: &str) {
+        let engine_state = shell_highlighter().engine_state;
+        let layout = parse_highlight_line(&engine_state, line).layout;
+        let mut at = 0;
+        for segment in &layout.segments {
+            assert_eq!(segment.start, at, "{:?} in {line:?}", layout.segments);
+            assert!(segment.end > segment.start, "{segment:?} in {line:?}");
+            at = segment.end;
+        }
+        assert_eq!(at, line.len());
+    }
+
+    /// A number and its unit are one value, in the style of its type, not an int by a string.
+    #[rstest]
+    #[case::filesize("10kb", "shape_filesize")]
+    #[case::duration("5min", "shape_duration")]
+    fn a_value_with_a_unit_is_painted_whole(#[case] line: &str, #[case] key: &str) {
+        let h = shell_highlighter();
+        assert_eq!(style_of(&h, line, line), style(key));
+        assert_ne!(style(key), style("shape_int"));
+        assert_ne!(style(key), style("shape_string"));
+    }
+
+    #[test]
+    fn the_operators_of_a_range_are_range_operators() {
+        let h = shell_highlighter();
+        assert_eq!(style_of(&h, "1..10", ".."), style("shape_range"));
+        assert_eq!(style_of(&h, "1..10", "10"), style("shape_int"));
+        // The operator of the step too.
+        assert_eq!(
+            styles_at(&h, "1..2..10", 0, 1..3),
+            [style("shape_range"); 2]
+        );
+        assert_eq!(
+            styles_at(&h, "1..2..10", 0, 4..6),
+            [style("shape_range"); 2]
+        );
+    }
+
+    #[test]
+    fn the_members_of_a_cell_path_are_not_strings() {
+        let h = shell_highlighter();
+        let member = style("shape_cell_path");
+        assert_eq!(style_of(&h, "$env.PATH.0", "PATH"), member);
+        assert_eq!(style_of(&h, "$env.PATH.0", "0"), member);
+        assert_eq!(style_of(&h, "ls | get name", "name"), member);
+        // The column of a row condition is read as the cell path it is, not as a word.
+        assert_eq!(style_of(&h, "ls | where size > 1", "size"), member);
+        assert_ne!(member, style("shape_string"));
+    }
+
+    /// The choices of a `oneof` are types, and the commas and brackets between them are not.
+    #[test]
+    fn the_choices_of_a_oneof_are_told_apart() {
+        let h = shell_highlighter();
+        let line = "def f [a: oneof<int, string>, b?: int = 5, --flag(-f): bool = true] { }";
+        let (ty, op) = (style("shape_type"), style("shape_operator"));
+        let name = style("shape_signature");
+        assert_eq!(style_of(&h, line, "oneof"), ty);
+        let open = line.find("<int").expect("an angle bracket");
+        assert_eq!(styles_at(&h, line, 0, open..open + 1), [op]);
+        let first = line.find("int,").expect("a choice");
+        assert_eq!(styles_at(&h, line, 0, first..first + 3), [ty; 3]);
+        assert_eq!(style_of(&h, line, "string"), ty);
+        let comma = line.find("int,").map(|at| at + 3).expect("a comma");
+        assert_eq!(styles_at(&h, line, 0, comma..comma + 1), [op]);
+        // The comma between two parameters is not one of the choices.
+        let between = line.find("string>,").map(|at| at + 7).expect("a comma");
+        assert_eq!(styles_at(&h, line, 0, between..between + 1), [name]);
+        assert_eq!(style_of(&h, line, "--flag"), style("shape_flag"));
+        assert_eq!(style_of(&h, line, "-f"), style("shape_flag"));
+        assert_eq!(style_of(&h, line, "5"), style("shape_int"));
+        assert_eq!(style_of(&h, line, "true"), style("shape_bool"));
+        assert_eq!(style_of(&h, line, "a:"), name);
+        assert_ne!(ty, op);
+        assert_ne!(ty, name);
+    }
+
+    #[test]
+    fn a_record_type_names_its_fields_and_types_its_values() {
+        let h = shell_highlighter();
+        let line = "def f [r: record<name: string, size: int>] { }";
+        let (ty, name) = (style("shape_type"), style("shape_signature"));
+        assert_eq!(style_of(&h, line, "name"), name);
+        assert_eq!(style_of(&h, line, "string"), ty);
+        assert_eq!(style_of(&h, line, "size"), name);
+        assert_eq!(style_of(&h, line, "int"), ty);
+    }
+
+    /// The brackets of the pair under the cursor, as positions in the line.
+    #[rstest]
+    #[case::block_at_the_end("if true { 1 } else { 2 }", 23, &[19, 23])]
+    #[case::keyword_branch_on_open("if true { 1 } else { 2 }", 19, &[19, 23])]
+    #[case::match_arms("let x = 1; match $x { 1 => 2 }", 20, &[20, 29])]
+    #[case::empty_subexpression("let a = ()", 8, &[8, 9])]
+    #[case::just_passed("(1 + 2) | math abs", 7, &[0, 6])]
+    #[case::list("[1, [2], 3]", 0, &[0, 10])]
+    #[case::inner_list("[1, [2], 3]", 4, &[4, 6])]
+    #[case::not_the_one_in_a_string("echo \"(\" (1)", 9, &[9, 11])]
+    #[case::not_the_one_in_a_comment("(1) # (", 0, &[0, 2])]
+    #[case::signature("def f [a: int] { }", 6, &[6, 13])]
+    #[case::unclosed("(1 + 2", 0, &[])]
+    #[case::mismatched("(1 + 2]", 0, &[])]
+    #[case::not_on_a_bracket("(1 + 2)", 3, &[])]
+    #[case::nothing_before_the_start("1 + (2)", 0, &[])]
+    fn the_pair_under_the_cursor_is_underlined(
+        #[case] line: &str,
+        #[case] cursor: usize,
+        #[case] expected: &[usize],
+    ) {
+        let h = shell_highlighter();
+        assert_eq!(
+            underlined(&h, line, cursor),
+            expected,
+            "{line:?} at {cursor}"
+        );
+    }
+
+    /// A token the parser rejects is not an error while it is being typed, only once the cursor
+    /// has gone on.
+    #[test]
+    fn an_unfinished_token_is_not_drawn_as_an_error() {
+        let h = shell_highlighter();
+        let garbage = style("shape_garbage");
+        for (line, cursor) in [
+            ("echo $e", 7),
+            ("1 +", 3),
+            ("1 + ", 4),
+            ("$", 1),
+            ("echo $e", 6),
+        ] {
+            let painted = styles_at(&h, line, cursor, 0..line.len());
+            assert!(
+                !painted.contains(&garbage),
+                "{line:?} at {cursor} is drawn as an error"
+            );
+        }
+        // The variable being typed is drawn as the variable it is on the way to being.
+        assert_eq!(style_of(&h, "echo $e", "$e"), style("shape_variable"));
+
+        // Once the cursor has left it, or there is more after it, it is one.
+        for (line, cursor) in [("echo $e | ls", 12), ("echo $e", 2), ("echo $e | ls", 8)] {
+            let painted = styles_at(&h, line, cursor, 5..7);
+            assert_eq!(painted, [garbage, garbage], "{line:?} at {cursor}");
+        }
+    }
+
+    /// `nu-highlight` and the like draw a line as it stands, errors and all.
+    #[test]
+    fn a_settled_line_draws_every_error() {
+        let engine_state = shell_highlighter().engine_state;
+        let stack = Stack::new();
+        let result = highlight_syntax(&engine_state, &stack, "echo $e", 7);
+        assert_eq!(result.found_garbage, Some(Span::new(5, 7)));
+        let (style, text) = &result.text.buffer[result.text.buffer.len() - 1];
+        assert_eq!(
+            (text.as_str(), *style),
+            ("$e", self::style("shape_garbage"))
+        );
+    }
+
+    /// Moving the cursor over text with no bracket in it repaints nothing: no flicker, and no
+    /// shifting of what is drawn.
+    #[test]
+    fn the_cursor_moves_over_plain_text_without_a_change() {
+        let h = shell_highlighter();
+        let line = "ls | where size > 10kb | get name # é";
+        let first = h.highlight(line, 0).buffer;
+        for cursor in (0..=line.len()).filter(|&at| line.is_char_boundary(at)) {
+            assert_eq!(
+                h.highlight(line, cursor).buffer,
+                first,
+                "cursor at {cursor}"
+            );
+        }
+    }
+
+    /// Typing a line one character at a time paints each prefix whole, wherever the cursor is.
+    #[rstest]
+    #[case("def f [a: oneof<int, string>] { \"é\" | str trim }")]
+    #[case("ls | where size > 10kb # (c")]
+    #[case("$\"é(1 + 2)é\" | [1 ..2] | get 0.é")]
+    #[case("r#'a'# | { a: [1 2] } | to nuon")]
+    fn every_prefix_of_a_line_is_painted_whole(#[case] line: &str) {
+        let h = shell_highlighter();
+        for end in (0..=line.len()).filter(|&at| line.is_char_boundary(at)) {
+            let prefix = &line[..end];
+            for cursor in (0..=end).filter(|&at| prefix.is_char_boundary(at)) {
+                assert_eq!(h.highlight(prefix, cursor).raw_string(), prefix);
+            }
+        }
+    }
+
+    #[test]
+    fn the_styles_of_a_configuration_are_built_once() {
+        let caches = Caches::default();
+        let config = Arc::new(Config::default());
+        let first = caches.styles(&config);
+        assert!(Arc::ptr_eq(&first, &caches.styles(&config)));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &caches.styles(&Arc::new(Config::default()))
+        ));
+    }
+
+    #[test]
+    fn an_external_is_looked_for_on_path_once_in_a_while() {
+        let engine_state = EngineState::new();
+        let stack = Stack::new();
+        let caches = Caches::default();
+        let line = "definitely-not-a-program-here";
+        let span = Span::new(
+            engine_state.next_span_start(),
+            engine_state.next_span_start() + line.len(),
+        );
+        let resolved = |caches: &Caches| {
+            caches.external_is_resolved(&engine_state, &stack, line, span.start, span)
+        };
+        assert!(!resolved(&caches));
+        assert!(lock(&caches.externals).seen.contains_key(line));
+        assert!(!resolved(&caches));
+        assert_eq!(lock(&caches.externals).seen.len(), 1);
     }
 
     #[rstest]

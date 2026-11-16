@@ -17,16 +17,34 @@ pub struct ActiveCall<'a> {
     pub in_head: bool,
 }
 
-impl ActiveCall<'_> {
+impl<'a> ActiveCall<'a> {
     /// How many positional arguments end before `pos`, which is the index of
-    /// the positional parameter an argument at `pos` fills.
+    /// the positional parameter an argument at `pos` fills. One that takes
+    /// more than it has is not over yet: a keyword awaiting its value, as
+    /// `catch ` of a `try`, and a row condition at the end of the call, which
+    /// goes on through `and`, `or` and whatever the cursor rests after.
     pub fn positionals_before(&self, pos: usize) -> usize {
-        self.call
-            .arguments
+        let arguments = &self.call.arguments;
+        arguments
             .iter()
-            .filter(|arg| !matches!(arg, Argument::Named(..)))
-            .take_while(|arg| arg.span().end < pos)
+            .enumerate()
+            .filter(|(_, arg)| !matches!(arg, Argument::Named(..)))
+            .take_while(|&(at, arg)| {
+                let open = match arg.expr().map(|expr| &expr.expr) {
+                    Some(Expr::Keyword(keyword)) => matches!(keyword.expr.expr, Expr::Garbage),
+                    Some(Expr::RowCondition(_)) => at + 1 == arguments.len(),
+                    _ => false,
+                };
+                arg.span().end < pos && !open
+            })
             .count()
+    }
+
+    /// The positional argument an argument at `pos` fills, when the call has it.
+    pub fn positional_at(&self, pos: usize) -> Option<&'a Expression> {
+        let mut positionals =
+            (self.call.arguments.iter()).filter(|arg| !matches!(arg, Argument::Named(..)));
+        positionals.nth(self.positionals_before(pos))?.expr()
     }
 
     /// Whether the token at `cursor` belongs to a flag: the cursor is on a
@@ -78,8 +96,18 @@ fn find_active_call_in<'a>(
     if !expr.span.contains(pos) {
         return ControlFlow::Break(None);
     }
-    let Expr::Call(call) = &expr.expr else {
-        return ControlFlow::Continue(());
+    let call = match &expr.expr {
+        Expr::Call(call) => call,
+        // The parameters of a closure being typed are no command.
+        Expr::Closure(_) if in_closure_params(expr, working_set, pos) => {
+            return ControlFlow::Break(None);
+        }
+        // An operator typed after a command goes on its last argument: the `=` that is on the
+        // way to the `==` of `where name ==` is not the end of `where`.
+        Expr::BinaryOp(lhs, ..) if matches!(lhs.expr, Expr::Call(_)) && lhs.span.end <= pos => {
+            return find_active_call_in(lhs, working_set, lhs.span.end.saturating_sub(1), on_name);
+        }
+        _ => return ControlFlow::Continue(()),
     };
     if call.head.contains(pos) {
         return ControlFlow::Break(on_name.then_some(ActiveCall {
@@ -96,6 +124,27 @@ fn find_active_call_in<'a>(
         call,
         in_head: false,
     })))
+}
+
+/// Whether `pos` is in the parameters of the closure `expr`, the `|f, g|` of `{|f, g| ...}`. One
+/// still being typed has no closing `|`, and the parser reads what is typed as a command.
+pub fn in_closure_params(expr: &Expression, working_set: &StateWorkingSet, pos: usize) -> bool {
+    if !matches!(expr.expr, Expr::Closure(_)) {
+        return false;
+    }
+    let text = working_set.get_span_contents(expr.span);
+    let Some(rest) = text.strip_prefix(b"{").map(<[u8]>::trim_ascii_start) else {
+        return false;
+    };
+    if !rest.starts_with(b"|") {
+        return false;
+    }
+    let start = text.len() - rest.len();
+    let end = rest[1..]
+        .iter()
+        .position(|&byte| byte == b'|')
+        .map_or(text.len(), |close| start + 2 + close);
+    (expr.span.start + start..expr.span.start + end).contains(&pos)
 }
 
 /// A signature as signature help shows it, `str substring {flags} <range>
@@ -167,5 +216,113 @@ impl SignatureLabel {
 impl fmt::Display for SignatureLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.parts.join(" "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax_highlight::LineParseCache;
+    use rstest::rstest;
+
+    /// The name of the command that `find_active_call` finds around the last character of
+    /// `before`, in `line`, and the index of the positional parameter an argument at the end of
+    /// `before` fills.
+    fn call_at(line: &str, before: &str, on_name: bool) -> Option<(String, usize)> {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let parsed = LineParseCache::default().parsed(&engine_state, line);
+        let working_set = parsed.working_set(&engine_state);
+        let offset = parsed.global_span_offset;
+        let search = offset + before.trim_end().len() - 1;
+        let active = find_active_call(&parsed.block, &working_set, search, on_name)?;
+        let name = working_set.get_decl(active.call.decl_id).name().to_owned();
+        Some((name, active.positionals_before(offset + before.len())))
+    }
+
+    #[rstest]
+    #[case::the_name_of_a_call("ls | each {|f| $f.name }", "ls | ea", true, Some("each"))]
+    #[case::the_name_is_the_call_around("ls | each {|f| $f.name }", "ls | ea", false, None)]
+    #[case::in_the_parameters("ls | each {|f| $f.name }", "ls | each {|f", false, Some("each"))]
+    #[case::in_unfinished_parameters("ls | each {|f", "ls | each {|f", false, Some("each"))]
+    #[case::in_the_body(
+        "ls | each {|f| $f.name | first 2 }",
+        "ls | each {|f| $f.name | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::in_a_try_block(
+        "try { ls | first 2 } catch { 1 }",
+        "try { ls | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::in_a_catch_block(
+        "try { ls } catch { ls | first 2 }",
+        "try { ls } catch { ls | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::around_the_blocks("try { ls } catch { 1 }", "try { ls } catch { 1", false, Some("try"))]
+    #[case::in_a_subexpression(
+        "if (ls | first 2) > 3 { 1 }",
+        "if (ls | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::around_a_subexpression(
+        "if (ls | first 2) > 3 { 1 }",
+        "if (ls | first 2) > 3",
+        false,
+        Some("if")
+    )]
+    #[case::after_an_operator("ls | where name =", "ls | where name =", false, Some("where"))]
+    #[case::on_nothing("ls | each {|f| $f.name }", "l", false, None)]
+    fn the_innermost_call_around_a_position(
+        #[case] line: &str,
+        #[case] before: &str,
+        #[case] on_name: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let found = call_at(line, before, on_name).map(|(name, _)| name);
+        assert_eq!(found.as_deref(), expected, "{line:?} after {before:?}");
+    }
+
+    #[rstest]
+    #[case::block("try { ls } ", 1)]
+    #[case::keyword_awaiting_its_value("try { ls } catch ", 1)]
+    #[case::keyword_with_its_value("try { ls } catch { 1 } ", 2)]
+    #[case::keyword_with_its_value_typed("try { ls } catch { 1 }", 1)]
+    #[case::condition_with_trailing_space("ls | where size > 1kb ", 0)]
+    #[case::second_positional("def f [a, b] {}; f 1 ", 1)]
+    fn the_positional_parameter_an_argument_fills(#[case] line: &str, #[case] expected: usize) {
+        let (_, index) = call_at(line, line, false).expect("a call");
+        assert_eq!(index, expected, "{line:?}");
+    }
+
+    #[rstest]
+    #[case::unfinished("{|f", 1, true)]
+    #[case::unfinished_second("{|f, g", 5, true)]
+    #[case::finished("{|f| $f}", 2, true)]
+    #[case::closing_bar("{|f| $f}", 3, true)]
+    #[case::body("{|f| $f}", 4, false)]
+    #[case::no_parameters("{ $f }", 2, false)]
+    #[case::spaced("{ |f| $f }", 2, true)]
+    #[case::a_record("{a: 1}", 1, false)]
+    fn closure_parameters(#[case] closure: &str, #[case] at: usize, #[case] expected: bool) {
+        let line = format!("do {closure}");
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let parsed = LineParseCache::default().parsed(&engine_state, &line);
+        let working_set = parsed.working_set(&engine_state);
+        let pos = parsed.global_span_offset + 3 + at;
+        let found = parsed.block.find_map(&working_set, &|expr| {
+            if matches!(expr.expr, Expr::Closure(_)) {
+                ControlFlow::Break(Some(in_closure_params(expr, &working_set, pos)))
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(found.unwrap_or(false), expected, "{closure:?} at {at}");
     }
 }
