@@ -42,3 +42,4 @@ pub use parser::{
     parse_external_call, parse_fresh, parse_shorter_head_reading, parse_unit_value, trim_quotes,
     trim_quotes_str, unescape_unquote_string,
 };
+pub use type_check::math_result_type;
