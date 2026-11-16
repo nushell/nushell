@@ -122,6 +122,15 @@ impl Command for SortBy {
                     Value::test_int(8),
                 ])),
             },
+            Example {
+                description: "Sort names naturally, so that file2 comes before file10.",
+                example: "[[name]; [file1] [file10] [file2]] | sort-by --natural name | get name",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("file1"),
+                    Value::test_string("file2"),
+                    Value::test_string("file10"),
+                ])),
+            },
         ]
     }
 

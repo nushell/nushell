@@ -203,6 +203,11 @@ impl Command for Find {
                 )),
             },
             Example {
+                description: "Find a multi-line string as a whole, with `.` also matching newlines.",
+                example: r#"$"a\nb" | find --multiline --regex 'a.b' --dotall --no-highlight"#,
+                result: Some(Value::test_string("a\nb")),
+            },
+            Example {
                 description: "Remove ANSI sequences from result.",
                 example: "[[foo bar]; [abc 123] [def 456]] | find --no-highlight 123",
                 result: Some(Value::list(

@@ -132,6 +132,56 @@ impl Command for UniqBy {
                     }),
                 ])),
             },
+            Example {
+                description: "Get the rows whose column value occurs more than once.",
+                example: "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --repeated",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "fruit" => Value::test_string("apple"),
+                    "count" => Value::test_int(9),
+                })])),
+            },
+            Example {
+                description: "Count how many times each distinct value occurs.",
+                example: "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --count",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "value" => Value::test_record(record! {
+                            "fruit" => Value::test_string("apple"),
+                            "count" => Value::test_int(9),
+                        }),
+                        "count" => Value::test_int(2),
+                    }),
+                    Value::test_record(record! {
+                        "value" => Value::test_record(record! {
+                            "fruit" => Value::test_string("pear"),
+                            "count" => Value::test_int(3),
+                        }),
+                        "count" => Value::test_int(1),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Treat values that differ only in case as duplicates.",
+                example: "[[fruit count]; [apple 9] [Apple 2] [pear 3]] | uniq-by fruit --ignore-case",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "fruit" => Value::test_string("apple"),
+                        "count" => Value::test_int(9),
+                    }),
+                    Value::test_record(record! {
+                        "fruit" => Value::test_string("pear"),
+                        "count" => Value::test_int(3),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Return only the values that occur once.",
+                example: "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --unique",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "fruit" => Value::test_string("pear"),
+                    "count" => Value::test_int(3),
+                })])),
+            },
         ]
     }
 }

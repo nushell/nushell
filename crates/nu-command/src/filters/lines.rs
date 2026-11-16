@@ -118,6 +118,16 @@ impl Command for Lines {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Join the lines of a string back together",
+                example: r#""a\nb\nc" | lines | str join ",""#,
+                result: Some(Value::test_string("a,b,c")),
+            },
+            Example {
+                description: "Validate UTF-8 strictly when reading the lines of a byte stream",
+                example: "^cat fixture.txt | lines --strict",
+                result: None,
+            },
         ]
     }
 }

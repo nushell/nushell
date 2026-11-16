@@ -44,10 +44,36 @@ impl Command for Shuffle {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Shuffle rows randomly (execute it several times and see the difference).",
-            example: "[[version patch]; ['1.0.0' false] ['3.0.1' true] ['2.0.0' false]] | shuffle",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Shuffle rows randomly (execute it several times and see the difference).",
+                example: "[[version patch]; ['1.0.0' false] ['3.0.1' true] ['2.0.0' false]] | shuffle",
+                result: None,
+            },
+            Example {
+                description: "Randomly pick one item from a list.",
+                example: "['rock' 'paper' 'scissors'] | shuffle | first | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example {
+                description: "Shuffle a table, then sort it back into a known order.",
+                example: "[[n]; [3] [1] [2]] | shuffle | sort-by n | get n",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                    Value::test_int(3),
+                ])),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Shuffle)
     }
 }

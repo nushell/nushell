@@ -202,6 +202,14 @@ produce a table, a list will produce a list, and a record will produce a record.
                     }),
                 ])),
             },
+            Example {
+                description: "Select a column whose name differs only in case.",
+                example: "[{A: a0} {A: a1}] | select --ignore-case a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "a" => Value::test_string("a0") }),
+                    Value::test_record(record! { "a" => Value::test_string("a1") }),
+                ])),
+            },
         ]
     }
 }

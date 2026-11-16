@@ -193,6 +193,15 @@ impl Command for ParEach {
                 description: "Iterate over each element, producing a list showing indexes of any 2s.",
                 result: Some(Value::test_list(vec![Value::test_string("found 2 at 1!")])),
             },
+            Example {
+                example: "[1 2 3] | par-each --threads 2 {|e| $e * 2 } | sort",
+                description: "Run the closure with two worker threads, then sort to restore the original order.",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(2),
+                    Value::test_int(4),
+                    Value::test_int(6),
+                ])),
+            },
         ]
     }
 

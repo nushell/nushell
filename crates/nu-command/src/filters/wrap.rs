@@ -98,6 +98,13 @@ impl Command for Wrap {
                     }),
                 ])),
             },
+            Example {
+                description: "Wrap a single value into a record with a given column name.",
+                example: "1 | wrap one",
+                result: Some(Value::test_record(record! {
+                    "one" => Value::test_int(1),
+                })),
+            },
         ]
     }
 }

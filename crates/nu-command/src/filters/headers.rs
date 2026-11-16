@@ -58,6 +58,11 @@ impl Command for Headers {
                     "x_2" => Value::test_int(3),
                 })])),
             },
+            Example {
+                description: "Read a cell by its new column name after replacing the headers",
+                example: r#""name age|alice 30" | split row "|" | split column " " | headers | get 0.age"#,
+                result: Some(Value::test_string("30")),
+            },
         ]
     }
 

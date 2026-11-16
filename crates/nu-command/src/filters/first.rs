@@ -120,6 +120,11 @@ impl Command for First {
                 example: "0x[01 23 45] | first 2b",
                 result: Some(Value::test_binary(vec![0x01, 0x23])),
             },
+            Example {
+                description: "Error instead of returning null when the input is empty.",
+                example: "[] | first --strict",
+                result: None,
+            },
         ]
     }
 }
