@@ -150,33 +150,28 @@ impl Command for NuCheck {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Parse a input file as script(Default)",
-                example: "nu-check script.nu",
-                result: None,
+                description: "Check that a script parses.",
+                example: "'let x = 1' | nu-check",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Parse a input file as module",
-                example: "nu-check --as-module module.nu",
-                result: None,
+                description: "Check an invalid script, which reports false.",
+                example: "'let x = ' | nu-check",
+                result: Some(Value::test_bool(false)),
             },
             Example {
-                description: "Parse a input file by showing error message",
-                example: "nu-check --debug script.nu",
-                result: None,
+                description: "Check that a module parses with --as-module.",
+                example: "'export def hi [] { \"hi\" }' | nu-check --as-module",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Parse a byte stream as script by showing error message",
-                example: "open foo.nu | nu-check --debug script.nu",
-                result: None,
+                description: "Check a script stored in a file.",
+                example: "let f = (mktemp); 'let x = 1' | save -f $f; let ok = (nu-check $f); rm $f; $ok",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Parse an internal stream as module by showing error message",
-                example: "open module.nu | lines | nu-check --debug --as-module module.nu",
-                result: None,
-            },
-            Example {
-                description: "Parse a string as script",
-                example: "$'two(char nl)lines' | nu-check ",
+                description: "Show the parse error message with --debug.",
+                example: "'let x = ' | nu-check --debug",
                 result: None,
             },
         ]
@@ -323,5 +318,15 @@ fn check_path(
         ))
     } else {
         Ok(filename)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(NuCheck)
     }
 }

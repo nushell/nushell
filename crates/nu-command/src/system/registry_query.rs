@@ -74,6 +74,11 @@ impl Command for RegistryQuery {
                 example: r"registry query --hklm 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'",
                 result: None,
             },
+            Example {
+                description: "Find a specific value in the current user's environment key",
+                example: "registry query --hkcu environment | where name == Path",
+                result: None,
+            },
         ]
     }
 }
@@ -332,5 +337,15 @@ mod tests {
         let nu_val_skip_expand = reg_value_to_nu_string(reg_val(), Span::unknown(), true);
         assert!(nu_val_skip_expand.coerce_string().is_ok());
         assert_eq!(nu_val_skip_expand.coerce_string().unwrap(), unexpanded);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(RegistryQuery)
     }
 }

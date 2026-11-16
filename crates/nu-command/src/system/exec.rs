@@ -128,15 +128,35 @@ On Windows based systems, Nushell will wait for the command to finish and then e
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Execute external 'ps aux' tool",
-                example: "exec ps aux",
+                description: "Replace the current process with an external command.",
+                example: "exec ls",
                 result: None,
             },
             Example {
-                description: "Execute 'nautilus'",
-                example: "exec nautilus",
+                description: "Pass several arguments to the external command.",
+                example: "exec ls -la",
+                result: None,
+            },
+            Example {
+                description: "Replace the shell with another nushell process.",
+                example: "exec nu -c 'print replaced'",
+                result: None,
+            },
+            Example {
+                description: "Replace the shell with a login shell.",
+                example: "exec sh -l",
                 result: None,
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Exec)
     }
 }
