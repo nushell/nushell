@@ -247,7 +247,7 @@ completions, which is the supported way to develop and test a completer from ins
                 result: Some(Value::list(
                     vec![
                         Value::string("--flag", Span::test_data()),
-                        Value::string("-f", Span::test_data()),
+                        Value::string("--help", Span::test_data()),
                     ],
                     Span::test_data(),
                 )),
@@ -264,36 +264,61 @@ completions, which is the supported way to develop and test a completer from ins
             Example {
                 description: "See why a completion ranks where it does: the nonzero terms of its \
                               score.",
-                example: "'ls' | commandline complete --explain | first | get why",
-                result: None,
+                example: "'str up' | commandline complete --explain | first | get why",
+                result: Some(Value::test_record(record! {
+                    "matched" => Value::test_int(142),
+                    "prefix" => Value::test_int(400),
+                })),
             },
             Example {
-                description: "Complete filepath or glob arguments.",
-                example: "'./' | commandline complete --type path",
-                result: None,
+                description: "Complete a variable name.",
+                example: "let alpha = 1; '$al' | commandline complete",
+                result: Some(Value::test_list(vec![Value::test_string("$alpha")])),
             },
             Example {
-                description: "Extend builtin completions for the current commandline.",
-                example: "commandline complete | append 'foo'",
-                result: None,
+                description: "Complete paths in a directory made for the example, then remove it.",
+                example: "let d = (mktemp -d); touch ($d | path join a.txt); touch ($d | path join b.md); \
+                          let out = ($\"($d)/\" | commandline complete --type path | each { path basename }); \
+                          rm -r $d; $out",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("a.txt"),
+                    Value::test_string("b.md"),
+                ])),
+            },
+            Example {
+                description: "Add your own candidate after the built-in ones.",
+                example: "def my-task [] {}; 'my-' | commandline complete | append 'my-alias' | last",
+                result: Some(Value::test_string("my-alias")),
             },
             Example {
                 description: "Compose a built-in source inside a completer: the engine's \
                               command names beside your own.",
-                example: "def comp [token: record] { [my-alias] ++ ($token.text | commandline complete --type command) }",
-                result: None,
+                example: "def comp [token: record] { [my-alias] ++ ($token.text | commandline complete --type command) }; \
+                          def cmd [x: string@comp] {}; \
+                          'cmd str|' | debug complete | get shown.value | first 2",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("str"),
+                    Value::test_string("str join"),
+                ])),
             },
             Example {
                 description: "Return `fallback: true` to add completions beside the built-in \
                               ones rather than replacing them.",
-                example: "def comp [token: record] { {completions: [my-preset], fallback: true} }",
-                result: None,
+                example: "def comp [token: record] { {completions: [my-preset], fallback: true} }; \
+                          def cmd [x: string@comp] {}; \
+                          'cmd |' | debug complete | get shown.value | first",
+                result: Some(Value::test_string("my-preset")),
             },
             Example {
                 description: "Inspect what a completer would be handed at the cursor, including \
                               the argument's declared shape.",
                 example: "'cd ma' | commandline complete --input | get place.shape",
-                result: None,
+                result: Some(Value::test_string("directory")),
+            },
+            Example {
+                description: "Get completions as records, the format custom completers return.",
+                example: "def my-bar [] {}; 'my-' | commandline complete --detailed | first | get value",
+                result: Some(Value::test_string("my-bar")),
             },
         ]
     }
@@ -388,5 +413,15 @@ fn generate_typed_suggestions(
         ),
         CompletionType::Variable => ask([Source::Variables], &context),
         CompletionType::EnvVar => ask([Source::EnvVars], &context),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(CommandlineComplete)
     }
 }

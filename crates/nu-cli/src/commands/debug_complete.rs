@@ -180,32 +180,57 @@ as given, with the `reason` and the position `at` in the returned list."
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "See which sources were asked for an argument, and what each did.",
-                example: "'ls ' | debug complete | get sources | select name role outcome kept",
-                result: None,
+                description: "Complete a partial command name; a `|` at the end of the line marks the cursor.",
+                example: "'str up|' | debug complete | get shown.value",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("str upcase"),
+                    Value::test_string("str uppercase"),
+                ])),
             },
             Example {
-                description: "See what the argument a completer is attached to is, and what the \
-                              completer is handed there. A `|` ends the line and marks the cursor.",
+                description: "See what the command source did for an argument.",
+                example: "'str up' | debug complete | get sources | where name == command | select outcome kept",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "outcome" => Value::test_string("answered"),
+                    "kept" => Value::test_int(2),
+                })])),
+            },
+            Example {
+                description: "See what a custom completer is attached to and what it is handed.",
                 example: "def pick [place: record] { [a b] }; def cmd [x: string@pick] {}; \
-                          'cmd |' | debug complete | get inputs.place",
-                result: None,
+                          'cmd |' | debug complete | get inputs.place | select kind shape index",
+                result: Some(Value::test_record(record! {
+                    "kind" => Value::test_string("positional"),
+                    "shape" => Value::test_string("string"),
+                    "index" => Value::test_int(0),
+                })),
             },
             Example {
-                description: "Give the line as an argument; a `|` at its end marks the cursor.",
-                example: "debug complete 'git checkout ma|' | get shown.value",
-                result: None,
+                description: "See which token is under the cursor.",
+                example: "'str up' | debug complete | get inputs.token | select text kind",
+                result: Some(Value::test_record(record! {
+                    "text" => Value::test_string("up"),
+                    "kind" => Value::test_string("value"),
+                })),
             },
             Example {
-                description: "See why a candidate is not offered.",
-                example: "'ls Car' | debug complete | get dropped",
-                result: None,
-            },
-            Example {
-                description: "Put the cursor in the middle of the line.",
+                description: "Put the cursor in the middle of the line and read the span it completes.",
                 example: "'ls Cargo.toml' | debug complete --cursor 4 | get target",
-                result: None,
+                result: Some(Value::test_record(record! {
+                    "start" => Value::test_int(3),
+                    "end" => Value::test_int(4),
+                })),
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(DebugComplete)
     }
 }

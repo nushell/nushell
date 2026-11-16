@@ -47,4 +47,34 @@ impl Command for CommandlineGetCursor {
             ))),
         }
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Get the cursor position after moving it.",
+                example: r#"commandline edit "ls"; commandline set-cursor 1; commandline get-cursor"#,
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "The cursor is at the end after replacing the buffer.",
+                example: r#"commandline edit "ls -l"; commandline get-cursor"#,
+                result: Some(Value::test_int(5)),
+            },
+            Example {
+                description: "Move the cursor to the end and read its position.",
+                example: r#"commandline edit "abc"; commandline set-cursor --end; commandline get-cursor"#,
+                result: Some(Value::test_int(3)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(CommandlineGetCursor)
+    }
 }

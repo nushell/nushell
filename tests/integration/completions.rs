@@ -28,8 +28,10 @@ fn documented_completer_examples_declare_a_typed_token() -> Result {
         "no completer examples found at all — has the query gone stale?"
     );
 
+    // Only a completer declares one: `[token` or `|token`. `get inputs.token` reads one.
     let untyped: Vec<&String> = examples
         .iter()
+        .filter(|example| example.contains("[token") || example.contains("|token"))
         .filter(|example| !example.contains("token: record"))
         .collect();
 
