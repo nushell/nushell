@@ -25,11 +25,28 @@ impl Command for ConfigReset {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Reset nushell configuration files.",
-            example: "config reset",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Reset nushell configuration files.",
+                example: "config reset",
+                result: None,
+            },
+            Example {
+                description: "Reset only `config.nu`, keeping `env.nu` untouched.",
+                example: "config reset --nu",
+                result: None,
+            },
+            Example {
+                description: "Reset only `env.nu`, keeping `config.nu` untouched.",
+                example: "config reset --env",
+                result: None,
+            },
+            Example {
+                description: "Reset the configuration files without making backups.",
+                example: "config reset --without-backup",
+                result: None,
+            },
+        ]
     }
 
     fn run(
@@ -107,5 +124,15 @@ impl Command for ConfigReset {
             }
         }
         Ok(PipelineData::empty())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ConfigReset)
     }
 }

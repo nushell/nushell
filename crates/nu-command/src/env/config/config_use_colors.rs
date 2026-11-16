@@ -42,4 +42,34 @@ impl Command for ConfigUseColors {
             None,
         ))
     }
+
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Check the type of the color output setting.",
+                example: "config use-colors | describe",
+                result: Some(Value::test_string("bool")),
+            },
+            Example {
+                description: "Disabling ANSI coloring makes this report false.",
+                example: "$env.config.use_ansi_coloring = false; config use-colors",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Enabling ANSI coloring makes this report true.",
+                example: "$env.config.use_ansi_coloring = true; config use-colors",
+                result: Some(Value::test_bool(true)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ConfigUseColors)
+    }
 }
