@@ -163,6 +163,11 @@ impl Command for Cd {
                 result: None,
             },
             Example {
+                description: "Change to the parent directory, resolving symbolic links to their physical location first.",
+                example: "cd --physical ..",
+                result: None,
+            },
+            Example {
                 description: "Changing directory with a custom command requires 'def --env'.",
                 example: "def --env gohome [] { cd ~ }",
                 result: None,
@@ -183,5 +188,15 @@ impl Command for Cd {
                 result: None,
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Cd)
     }
 }

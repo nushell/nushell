@@ -190,6 +190,11 @@ impl Command for Glob {
                 example: r#"glob "**/*.txt" --follow-symlinks"#,
                 result: None,
             },
+            Example {
+                description: "Search for files only, skipping directories.",
+                example: r#"glob "**/*" --no-dir"#,
+                result: None,
+            },
         ]
     }
 
@@ -1064,5 +1069,15 @@ mod tests {
     #[case(r"\\server\share", false)]
     fn allows_relative_paths_windows(#[case] path: &str, #[case] expected: bool) {
         assert_eq!(allows_relative_paths(path), expected);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Glob)
     }
 }

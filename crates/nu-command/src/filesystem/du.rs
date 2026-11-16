@@ -230,8 +230,38 @@ impl Command for Du {
                 result: None,
             },
             Example {
+                description: "Disk usage of a temporary directory that holds one file.",
+                example: "let d = (mktemp -d); 'hello' | save ($d | path join a.txt); let usage = (du $d); rm -r $d; $usage",
+                result: None,
+            },
+            Example {
+                description: "Measure the size of each top-level entry in a directory.",
+                example: "du --max-depth 1 .",
+                result: None,
+            },
+            Example {
+                description: "Skip build output while measuring a directory tree.",
+                example: "du --exclude target",
+                result: None,
+            },
+            Example {
+                description: "List every file that makes up a directory's size.",
+                example: "du --long src",
+                result: None,
+            },
+            Example {
                 description: "Show only the entries of at least 1 MB.",
                 example: "du | where apparent >= 1MB",
+                result: None,
+            },
+            Example {
+                description: "Measure every top-level entry, including hidden ones.",
+                example: "du --all *",
+                result: None,
+            },
+            Example {
+                description: "Follow symbolic links and measure their targets instead of the links.",
+                example: "du --deref link-to-dir",
                 result: None,
             },
         ]
@@ -332,7 +362,7 @@ mod tests {
     use super::Du;
 
     #[test]
-    fn examples_work_as_expected() -> nu_test_support::Result {
+    fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Du)
     }
 }
