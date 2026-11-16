@@ -106,6 +106,16 @@ impl Command for SemverBump {
                 example: "'v1.2.3' | into semver --loose | semver bump major | to text",
                 result: Some(Value::test_string("v2.0.0")),
             },
+            Example {
+                description: "Leave an invalid version unchanged with --ignore-errors",
+                example: "'not-a-version' | semver bump patch --ignore-errors | to text",
+                result: Some(Value::test_string("not-a-version")),
+            },
+            Example {
+                description: "Set new build metadata while bumping",
+                example: "'1.2.3' | semver bump patch --build-metadata build.9 | to text",
+                result: Some(Value::test_string("1.2.4+build.9")),
+            },
         ]
     }
 

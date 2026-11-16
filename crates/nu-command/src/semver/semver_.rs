@@ -22,6 +22,26 @@ impl Command for Semver {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Bump the major version.",
+                example: "'1.2.3' | semver bump major | to text",
+                result: Some(Value::test_string("2.0.0")),
+            },
+            Example {
+                description: "Bump the minor version.",
+                example: "'1.2.3' | semver bump minor | to text",
+                result: Some(Value::test_string("1.3.0")),
+            },
+            Example {
+                description: "Bump the patch version.",
+                example: "'1.2.3' | semver bump patch | to text",
+                result: Some(Value::test_string("1.2.4")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -34,5 +54,15 @@ impl Command for Semver {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Semver)
     }
 }
