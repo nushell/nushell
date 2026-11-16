@@ -167,6 +167,36 @@ impl Command for Rm {
             example: "ls | where size == 0KB and type == file | each { rm $in.name } | null",
             result: None,
         });
+        examples.push(Example {
+            description: "Delete a directory and everything in it.",
+            example: "rm --recursive dir_a",
+            result: None,
+        });
+        examples.push(Example {
+            description: "Delete a file and report what was removed.",
+            example: "rm --verbose file.txt",
+            result: None,
+        });
+        examples.push(Example {
+            description: "Delete a temporary file and confirm it is gone.",
+            example: "let f = (mktemp); rm --force $f; $f | path exists",
+            result: Some(Value::test_bool(false)),
+        });
+        examples.push(Example {
+            description: "Ask for confirmation before deleting each file.",
+            example: "rm --interactive file.txt",
+            result: None,
+        });
+        examples.push(Example {
+            description: "Ask once for confirmation, then delete the remaining files without asking again.",
+            example: "rm --interactive-once *.txt",
+            result: None,
+        });
+        examples.push(Example {
+            description: "Delete every file matched by a glob, including hidden ones.",
+            example: "rm --all *",
+            result: None,
+        });
         examples
     }
 }
@@ -681,5 +711,10 @@ mod tests {
     #[test]
     fn not_found_on_first_call_is_an_error() {
         assert_eq!(run(&[Err(NotFound)]), (Err(NotFound), 1));
+    }
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(super::Rm)
     }
 }

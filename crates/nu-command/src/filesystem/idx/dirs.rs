@@ -35,6 +35,11 @@ impl Command for IdxDirs {
                 example: "idx dirs src",
                 result: None,
             },
+            Example {
+                description: "Check whether any indexed directory lives under src",
+                example: "idx init . --wait; idx dirs | get relative_path | any {|path| $path | str starts-with 'src' }",
+                result: None,
+            },
         ]
     }
 
@@ -50,5 +55,15 @@ impl Command for IdxDirs {
             call.head,
             engine_state.signals(),
         )
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IdxDirs)
     }
 }

@@ -62,6 +62,16 @@ Filesystem watching is enabled by default so the index stays warm and `idx watch
                 example: "idx init . --no-watch",
                 result: None,
             },
+            Example {
+                description: "Initialize idx without indexing file contents.",
+                example: "idx init . --no-content-indexing",
+                result: None,
+            },
+            Example {
+                description: "Initialize idx, following symbolic links.",
+                example: "idx init . --follow-symlinks",
+                result: None,
+            },
         ]
     }
 
@@ -83,5 +93,15 @@ Filesystem watching is enabled by default so the index stays warm and `idx watch
         let content_indexing = !no_indexing;
         let status = init_runtime(&abs, watch, wait, follow, content_indexing, call.head)?;
         Ok(PipelineData::value(status.to_value(call.head), None))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IdxInit)
     }
 }

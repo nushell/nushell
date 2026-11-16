@@ -297,12 +297,27 @@ impl Command for Watch {
             },
             Example {
                 description: "Note: if you are looking to run a command every N units of time, this can be accomplished with a loop and sleep.",
-                example: "loop { command; sleep duration }",
+                example: "loop { ls; sleep 1sec }",
                 result: None,
             },
             Example {
                 description: "Run `cargo test` whenever a Rust file changes (with the deprecated closure argument).",
                 example: "watch . --glob=**/*.rs {|| cargo test }",
+                result: None,
+            },
+            Example {
+                description: "Watch a directory without recursing into its subdirectories.",
+                example: "watch . --recursive false | each { print }",
+                result: None,
+            },
+            Example {
+                description: "Hide the initial status message.",
+                example: "watch . --quiet | each { print }",
+                result: None,
+            },
+            Example {
+                description: "Print extra detail about each event.",
+                example: "watch . --verbose | each { print }",
                 result: None,
             },
         ]
@@ -487,5 +502,15 @@ impl Iterator for WatchIterator {
         }
         self.rx = None;
         None
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Watch)
     }
 }

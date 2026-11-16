@@ -20,11 +20,23 @@ impl Command for IdxStatus {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the current idx runtime status.",
-            example: "idx status",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the current idx runtime status.",
+                example: "idx status",
+                result: None,
+            },
+            Example {
+                description: "Check whether idx has been initialized in this session.",
+                example: "idx status | get initialized",
+                result: None,
+            },
+            Example {
+                description: "List the fields reported by idx status.",
+                example: "idx status | columns",
+                result: None,
+            },
+        ]
     }
 
     fn run(
@@ -38,5 +50,15 @@ impl Command for IdxStatus {
             current_status().to_value(call.head),
             None,
         ))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IdxStatus)
     }
 }

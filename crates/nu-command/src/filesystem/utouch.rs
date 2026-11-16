@@ -357,6 +357,26 @@ impl Command for UTouch {
                 example: r#"touch -r fixture.json -d "-1 month" a"#,
                 result: None,
             },
+            Example {
+                description: "Update a file's timestamps, failing instead of creating it when it does not exist.",
+                example: "touch --no-create fixture.json",
+                result: None,
+            },
+            Example {
+                description: "Update the timestamp of a symbolic link itself rather than its target.",
+                example: "touch --no-deref link-to-file",
+                result: None,
+            },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(UTouch)
     }
 }

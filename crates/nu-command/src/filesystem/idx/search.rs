@@ -82,6 +82,16 @@ impl Command for IdxSearch {
                 example: "idx search pattern *.{rs,js}",
                 result: None,
             },
+            Example {
+                description: "Use fuzzy line matching instead of plain text matching.",
+                example: "idx search --fuzzy helo",
+                result: None,
+            },
+            Example {
+                description: "Limit the number of matches returned.",
+                example: "idx search --limit 10 error",
+                result: None,
+            },
         ]
     }
 
@@ -211,5 +221,15 @@ fn parse_context(value: Option<Value>, span: Span) -> Result<(usize, usize), She
             "Context must be an integer or range, but got {}",
             other.get_type()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IdxSearch)
     }
 }

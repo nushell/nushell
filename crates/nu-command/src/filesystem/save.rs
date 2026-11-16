@@ -224,6 +224,21 @@ impl Command for Save {
 "#,
                 result: None,
             },
+            Example {
+                description: "Save a value as raw bytes instead of serializing it for the file extension.",
+                example: "[1 2 3] | save --raw numbers.txt",
+                result: None,
+            },
+            Example {
+                description: "Overwrite an existing file, creating any missing parent directories.",
+                example: "'new content' | save --force subdir/foo.txt",
+                result: None,
+            },
+            Example {
+                description: "Show a progress bar while saving a large stream.",
+                example: "open big.log | save --progress big-copy.log",
+                result: None,
+            },
         ]
     }
 
@@ -723,5 +738,15 @@ fn stream_to_file(
     } else {
         copy_with_signals(source, file, span, signals)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Save)
     }
 }

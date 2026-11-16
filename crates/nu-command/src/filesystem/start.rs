@@ -275,4 +275,9 @@ mod tests {
             OpenTarget::Url(url) if url == "https://example.com/%C3%B6"
         ));
     }
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(super::Start)
+    }
 }
