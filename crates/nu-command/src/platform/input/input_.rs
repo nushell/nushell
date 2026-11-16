@@ -222,33 +222,28 @@ impl Command for Input {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get input from the user, and assign to a variable.",
-                example: "let user_input = (input)",
+                description: "Ask for a name and keep the answer.",
+                example: "let name = (input 'Your name? ')",
                 result: None,
             },
             Example {
-                description: "Get two characters from the user, and assign to a variable.",
-                example: "let user_input = (input --numchar 2)",
+                description: "Read exactly a two-letter state code.",
+                example: "let code = (input --numchar 2 'State code? ')",
                 result: None,
             },
             Example {
-                description: "Get input from the user with default value, and assign to a variable.",
-                example: "let user_input = (input --default 10)",
+                description: "Offer a default that Enter accepts.",
+                example: "let threads = (input --default 4 'Worker threads? ')",
                 result: None,
             },
             Example {
-                description: "Get multiple lines of input from the user (newlines can be entered using `Alt` + `Enter` or `Ctrl` + `Enter`), and assign to a variable.",
-                example: "let multiline_input = (input --reedline)",
+                description: "Read a paragraph with the line editor; Alt+Enter or Ctrl+Enter adds a newline.",
+                example: "let notes = (input --reedline 'Notes? ')",
                 result: None,
             },
             Example {
-                description: "Get input from the user with history, and assign to a variable.",
-                example: "let user_input = ([past,command,entries] | input --reedline)",
-                result: None,
-            },
-            Example {
-                description: "Get input from the user with history backed by a file, and assign to a variable.",
-                example: "let user_input = (input --reedline --history-file ./history.txt)",
+                description: "Let the user recall earlier entries with Up and Down.",
+                example: "let command = ([ls ps sys] | input --reedline 'Command? ')",
                 result: None,
             },
         ]

@@ -85,6 +85,21 @@ impl Command for Clear {
                 example: "clear --keep-scrollback",
                 result: None,
             },
+            Example {
+                description: "Clear the terminal and then continue with another command.",
+                example: "clear; print 'cleared'",
+                result: None,
+            },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Clear)
     }
 }

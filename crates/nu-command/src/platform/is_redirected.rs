@@ -95,3 +95,13 @@ Typical pattern for pretty-vs-data custom commands:
         ))
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IsRedirected)
+    }
+}

@@ -143,77 +143,127 @@ impl Command for Table {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "List the files in current directory, with indexes starting from 1",
-                example: "ls | table --index 1",
-                result: None,
+                description: "Render literal rows as a table at a fixed width.",
+                example: "[[a b]; [1 2]] | table --width 20",
+                result: Some(Value::test_string(
+                    "╭───┬───┬───╮\n\
+                     │ # │ a │ b │\n\
+                     ├───┼───┼───┤\n\
+                     │ 0 │ 1 │ 2 │\n\
+                     ╰───┴───┴───╯\n",
+                )),
             },
             Example {
-                description: "Render data in table view",
-                example: "[[a b]; [1 2] [3 4]] | table",
-                result: Some(Value::test_list(vec![
-                    Value::test_record(record! {
-                        "a" =>  Value::test_int(1),
-                        "b" =>  Value::test_int(2),
-                    }),
-                    Value::test_record(record! {
-                        "a" =>  Value::test_int(3),
-                        "b" =>  Value::test_int(4),
-                    }),
-                ])),
+                description: "Number the rows starting from 1.",
+                example: "[[name]; [Ada] [Grace]] | table --index 1 --width 20",
+                result: Some(Value::test_string(
+                    "╭───┬───────╮\n\
+                     │ # │ name  │\n\
+                     ├───┼───────┤\n\
+                     │ 1 │ Ada   │\n\
+                     │ 2 │ Grace │\n\
+                     ╰───┴───────╯\n",
+                )),
             },
             Example {
-                description: "Render data in table view (expanded)",
-                example: "[[a b]; [1 2] [3 [4 4]]] | table --expand",
-                result: Some(Value::test_list(vec![
-                    Value::test_record(record! {
-                        "a" =>  Value::test_int(1),
-                        "b" =>  Value::test_int(2),
-                    }),
-                    Value::test_record(record! {
-                        "a" =>  Value::test_int(3),
-                        "b" =>  Value::test_list(vec![
-                            Value::test_int(4),
-                            Value::test_int(4),
-                        ])
-                    }),
-                ])),
+                description: "Hide the row index for one render.",
+                example: "[[a b]; [1 2]] | table --index false --width 20",
+                result: Some(Value::test_string(
+                    "╭───┬───╮\n\
+                     │ a │ b │\n\
+                     ├───┼───┤\n\
+                     │ 1 │ 2 │\n\
+                     ╰───┴───╯\n",
+                )),
             },
             Example {
-                description: "Render data in table view (collapsed)",
-                example: "[[a b]; [1 2] [3 [4 4]]] | table --collapse",
-                result: Some(Value::test_list(vec![
-                    Value::test_record(record! {
-                        "a" =>  Value::test_int(1),
-                        "b" =>  Value::test_int(2),
-                    }),
-                    Value::test_record(record! {
-                        "a" =>  Value::test_int(3),
-                        "b" =>  Value::test_list(vec![
-                            Value::test_int(4),
-                            Value::test_int(4),
-                        ])
-                    }),
-                ])),
+                description: "Expand a nested list into a table inside its cell.",
+                example: "[[a b]; [1 [2 3]]] | table --expand --width 30",
+                result: Some(Value::test_string(
+                    "╭───┬───┬───────────╮\n\
+                     │ # │ a │     b     │\n\
+                     ├───┼───┼───────────┤\n\
+                     │ 0 │ 1 │ ╭───┬───╮ │\n\
+                     │   │   │ │ 0 │ 2 │ │\n\
+                     │   │   │ │ 1 │ 3 │ │\n\
+                     │   │   │ ╰───┴───╯ │\n\
+                     ╰───┴───┴───────────╯\n",
+                )),
             },
             Example {
-                description: "Change the table theme to the specified theme for a single run",
-                example: "[[a b]; [1 2] [3 [4 4]]] | table --theme basic",
-                result: None,
+                description: "Expand nested lists two levels deep inside their cells.",
+                example: "[[a b]; [1 [2 [3 4]]]] | table --expand --expand-deep 2 --width 30",
+                result: Some(Value::test_string(
+                    "╭───┬────┬───────────────────╮\n\
+                     │ # │ a  │         b         │\n\
+                     ├───┼────┼───────────────────┤\n\
+                     │ 0 │  1 │ ╭───┬───────────╮ │\n\
+                     │   │    │ │ 0 │         2 │ │\n\
+                     │   │    │ │ 1 │ ╭───┬───╮ │ │\n\
+                     │   │    │ │   │ │ 0 │ 3 │ │ │\n\
+                     │   │    │ │   │ │ 1 │ 4 │ │ │\n\
+                     │   │    │ │   │ ╰───┴───╯ │ │\n\
+                     │   │    │ ╰───┴───────────╯ │\n\
+                     ╰───┴────┴───────────────────╯\n",
+                )),
             },
             Example {
-                description: "Force showing of the #/index column for a single run",
-                example: "[[a b]; [1 2] [3 [4 4]]] | table -i true",
-                result: None,
+                description: "Flatten a nested list into one cell while expanding it.",
+                example: "[[a b]; [1 [2 3]]] | table --expand --flatten --flatten-separator ', ' --width 30",
+                result: Some(Value::test_string(
+                    "╭───┬───┬──────╮\n\
+                     │ # │ a │  b   │\n\
+                     ├───┼───┼──────┤\n\
+                     │ 0 │ 1 │ 2, 3 │\n\
+                     ╰───┴───┴──────╯\n",
+                )),
             },
             Example {
-                description: "Set the starting number of the #/index column to 100 for a single run",
-                example: "[[a b]; [1 2] [3 [4 4]]] | table -i 100",
-                result: None,
+                description: "Collapse a nested list into stacked rows.",
+                example: "[[a b]; [1 [2 3]]] | table --collapse",
+                result: Some(Value::test_string(
+                    "╭───┬───╮\n\
+                     │ a │ b │\n\
+                     ├───┼───┤\n\
+                     │ 1 │ 2 │\n\
+                     │   ├───┤\n\
+                     │   │ 3 │\n\
+                     ╰───┴───╯\n",
+                )),
             },
             Example {
-                description: "Force hiding of the #/index column for a single run",
-                example: "[[a b]; [1 2] [3 [4 4]]] | table -i false",
-                result: None,
+                description: "Abbreviate a long table to its first and last rows.",
+                example: "[[a b]; [1 2] [3 4] [5 6] [7 8]] | table --abbreviated 1 --width 20",
+                result: Some(Value::test_string(
+                    "╭───┬─────┬─────╮\n\
+                     │ # │  a  │  b  │\n\
+                     ├───┼─────┼─────┤\n\
+                     │ 0 │   1 │   2 │\n\
+                     │ 1 │ ... │ ... │\n\
+                     │ 2 │   7 │   8 │\n\
+                     ╰───┴─────┴─────╯\n",
+                )),
+            },
+            Example {
+                description: "Use ASCII borders with the basic theme.",
+                example: "[[a b]; [1 2]] | table --theme basic --width 20",
+                result: Some(Value::test_string(
+                    "+---+---+---+\n\
+                     | # | a | b |\n\
+                     +---+---+---+\n\
+                     | 0 | 1 | 2 |\n\
+                     +---+---+---+\n",
+                )),
+            },
+            Example {
+                description: "Count the available table themes.",
+                example: "table --list | length",
+                result: Some(Value::test_int(20)),
+            },
+            Example {
+                description: "Add icons to file paths in a table.",
+                example: "[{name: Cargo.toml}] | table --icons --width 20 | str contains Cargo.toml",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Render a table without column headers",
@@ -1419,5 +1469,15 @@ fn get_hex_styles(engine_state: &EngineState, stack: &mut Stack) -> HexStyles {
         whitespace: comp.compute("binary_whitespace", &null),
         ascii_other: comp.compute("binary_ascii_other", &null),
         non_ascii: comp.compute("binary_non_ascii", &null),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Table)
     }
 }
