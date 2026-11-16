@@ -35,4 +35,34 @@ impl Command for Stor {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Open the in-memory sqlite database and inspect its type.",
+                example: "stor open | describe",
+                result: Some(Value::test_string("SQLiteDatabase")),
+            },
+            Example {
+                description: "Run a query against the in-memory database without any tables.",
+                example: "stor open | query db 'select 6 * 7 as answer' | to nuon",
+                result: Some(Value::test_string("[[answer]; [42]]")),
+            },
+            Example {
+                description: "Read a single value from a query result.",
+                example: "stor open | query db 'select 6 * 7 as answer' | get answer.0",
+                result: Some(Value::test_int(42)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Stor)
+    }
 }

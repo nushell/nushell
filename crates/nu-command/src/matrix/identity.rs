@@ -63,6 +63,11 @@ impl Command for MatrixIdentity {
                 example: "matrix identity 2 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 0.0], [0.0, 1.0]]")),
             },
+            Example {
+                description: "The smallest identity matrix has a single element",
+                example: "matrix identity 1 | matrix into-nu | to nuon",
+                result: Some(Value::test_string("[[1.0]]")),
+            },
         ]
     }
 }

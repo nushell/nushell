@@ -62,6 +62,11 @@ impl Command for MatrixMean {
                 example: "matrix identity 2 | matrix mean",
                 result: Some(Value::test_float(0.5)),
             },
+            Example {
+                description: "The mean of an all-zero vector is zero",
+                example: "matrix zeros 3 | matrix mean",
+                result: Some(Value::test_float(0.0)),
+            },
         ]
     }
 }
