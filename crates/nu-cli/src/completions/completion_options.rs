@@ -684,6 +684,13 @@ impl Candidates<SemanticSuggestion> {
         if let Some(split) = split.filter(|_| !found.iter().any(meant)) {
             found.insert(0, split);
         }
+        // A suggestion that corrects what was typed replaces it: none of it is a match to
+        // highlight, even when ranking matched the correction's own display text.
+        for item in &mut found {
+            if item.fixes.is_some() {
+                item.suggestion.match_indices = Some(Vec::new());
+            }
+        }
         found
     }
 
