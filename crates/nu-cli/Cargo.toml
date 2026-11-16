@@ -24,6 +24,7 @@ nu-cmd-lang = { workspace = true, features = ["os"] }
 nu-command = { workspace = true, features = ["os"] }
 nu-std.workspace = true
 nu-test-support = { path = "../nu-test-support", features = ["os"] }
+proptest = { workspace = true }
 rstest = { workspace = true, default-features = false }
 tempfile = { workspace = true }
 
@@ -41,7 +42,10 @@ nu-plugin-engine = { workspace = true, optional = true }
 nu-protocol = { workspace = true, features = ["os"] }
 nu-utils.workspace = true
 nu-color-config.workspace = true
+nu-config.workspace = true
+nu-table.workspace = true
 nu-experimental.workspace = true
+nu-system.workspace = true
 nu-ansi-term.workspace = true
 reedline = { workspace = true, features = ["bashisms"] }
 
@@ -63,6 +67,9 @@ unicode-width = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 which = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["user"] }
 
 [features]
 plugin = ["nu-plugin-engine"]
