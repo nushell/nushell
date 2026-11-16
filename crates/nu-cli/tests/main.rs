@@ -3,6 +3,7 @@
 mod commands;
 mod completions;
 mod highlight_use;
+mod hints;
 mod last_result;
 mod validate_line;
 
