@@ -38,22 +38,22 @@ impl Command for History {
         vec![
             Example {
                 example: "history | length",
-                description: "Get current history length",
+                description: "Count the commands in this session's history.",
                 result: None,
             },
             Example {
                 example: "history | last 5",
-                description: "Show last 5 commands you have ran",
+                description: "Show the five commands you ran most recently.",
                 result: None,
             },
             Example {
                 example: "history --long | last 5",
-                description: "Show last 5 commands with full details",
+                description: "Show dates, durations, and exit codes for the five most recent commands.",
                 result: None,
             },
             Example {
                 example: "history | where command =~ cargo | get command",
-                description: "Search all the commands from history that contains 'cargo'",
+                description: "Find every command in the history that mentions cargo.",
                 result: None,
             },
         ]
@@ -205,5 +205,15 @@ impl Command for History {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(History)
     }
 }
