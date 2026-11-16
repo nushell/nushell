@@ -47,11 +47,26 @@ impl Command for MathArcCosH {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Get the arccosh of 1",
-            example: "1 | math arccosh",
-            result: Some(Value::test_float(0.0f64)),
-        }]
+        vec![
+            Example {
+                description: "Get the arccosh of 1",
+                example: "1 | math arccosh",
+                result: Some(Value::test_float(0.0f64)),
+            },
+            Example {
+                description: "Get the arccosh of several values, rounded for readability",
+                example: "[2 10] | math arccosh | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(1.317),
+                    Value::test_float(2.9932),
+                ])),
+            },
+            Example {
+                description: "Undo cosh with arccosh",
+                example: "3 | math cosh | math arccosh | math round --precision 4",
+                result: Some(Value::test_float(3.0)),
+            },
+        ]
     }
 }
 

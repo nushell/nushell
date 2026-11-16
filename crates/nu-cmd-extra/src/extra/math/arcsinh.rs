@@ -47,11 +47,27 @@ impl Command for MathArcSinH {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Get the arcsinh of 0",
-            example: "0 | math arcsinh",
-            result: Some(Value::test_float(0.0f64)),
-        }]
+        vec![
+            Example {
+                description: "Get the arcsinh of 0",
+                example: "0 | math arcsinh",
+                result: Some(Value::test_float(0.0f64)),
+            },
+            Example {
+                description: "Get the arcsinh of negative and positive values",
+                example: "[-1 0 1] | math arcsinh | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(-0.8814),
+                    Value::test_float(0.0),
+                    Value::test_float(0.8814),
+                ])),
+            },
+            Example {
+                description: "Undo sinh with arcsinh",
+                example: "0.75 | math sinh | math arcsinh | math round --precision 4",
+                result: Some(Value::test_float(0.75)),
+            },
+        ]
     }
 }
 
