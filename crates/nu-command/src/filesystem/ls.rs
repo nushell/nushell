@@ -310,6 +310,26 @@ impl Command for Ls {
                 example: "['/path/to/directory' '/path/to/file'] | each {|| ls -D $in } | flatten",
                 result: None,
             },
+            Example {
+                description: "Inspect the largest five entries in a directory, using the long form for sizes.",
+                example: "ls --long | sort-by size --reverse | first 5",
+                result: None,
+            },
+            Example {
+                description: "Collect just the names of the entries, for scripting.",
+                example: "ls --short-names | get name",
+                result: None,
+            },
+            Example {
+                description: "Show the disk usage and MIME type of each entry.",
+                example: "ls --du --mime-type | select name size type",
+                result: None,
+            },
+            Example {
+                description: "List using multiple threads (the output order is non-deterministic).",
+                example: "ls --threads",
+                result: None,
+            },
         ]
     }
 }
@@ -1175,5 +1195,15 @@ mod tests {
             escape_filename_control_chars("\x01a\x02b"),
             "\\u{1}a\\u{2}b"
         );
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Ls)
     }
 }

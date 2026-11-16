@@ -124,3 +124,13 @@ Patterns must be inside the indexed base path. Use plain `watch` for ad-hoc path
         })
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IdxWatch)
+    }
+}
