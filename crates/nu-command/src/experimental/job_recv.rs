@@ -121,6 +121,11 @@ in no particular order, regardless of the specified timeout parameter.
                 description: "Receive a message from a newly-spawned job.",
                 result: None,
             },
+            Example {
+                example: "job spawn { sleep 100ms; 'hi' | job send 0 --tag 7 }; job recv --tag 7",
+                description: "Receive only a message tagged 7.",
+                result: None,
+            },
         ]
     }
 }
@@ -182,5 +187,15 @@ fn recv_with_time_limit(
         if time_until_deadline.is_zero() {
             return Err(JobError::RecvTimeout { span }.into());
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobRecv)
     }
 }

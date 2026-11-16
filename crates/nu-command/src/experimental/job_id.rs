@@ -41,10 +41,32 @@ was instead spawned by main nushell execution thread."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "job id",
-            description: "Get id of current job.",
-            result: None,
-        }]
+        vec![
+            Example {
+                example: "job id",
+                description: "Get id of current job.",
+                result: None,
+            },
+            Example {
+                example: "job id | describe",
+                description: "Check that the job id is an integer.",
+                result: Some(Value::test_string("int")),
+            },
+            Example {
+                example: "job spawn { job id }",
+                description: "Read the id from inside a background job.",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobId)
     }
 }
