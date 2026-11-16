@@ -22,6 +22,33 @@ impl Command for Query {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Run a SQL query against the in-memory SQLite database.",
+                example: r#"stor open | query db "SELECT 1 AS one""#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "one" => Value::test_int(1),
+                })])),
+            },
+            Example {
+                description: "Select several columns in one query.",
+                example: r#"stor open | query db "SELECT 1 AS one, 2 AS two""#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "one" => Value::test_int(1),
+                    "two" => Value::test_int(2),
+                })])),
+            },
+            Example {
+                description: "Pass a named parameter to the query.",
+                example: r#"stor open | query db "SELECT :n AS n" -p {n: 42}"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "n" => Value::test_int(42),
+                })])),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -34,5 +61,15 @@ impl Command for Query {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Query)
     }
 }

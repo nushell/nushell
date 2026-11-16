@@ -45,23 +45,28 @@ impl Command for RandomInt {
         vec![
             Example {
                 description: "Generate a non-negative random integer.",
-                example: "random int",
-                result: None,
+                example: "random int | $in >= 0",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Generate a random integer between 0 (inclusive) and 500 (inclusive).",
-                example: "random int ..500",
-                result: None,
+                description: "Generate a random integer between 0 and 500 (inclusive).",
+                example: "random int ..500 | $in <= 500",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Generate a random integer greater than or equal to 100000.",
-                example: "random int 100000..",
-                result: None,
+                example: "random int 100000.. | $in >= 100000",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Generate a random integer between -10 (inclusive) and 10 (inclusive).",
-                example: "random int (-10)..10",
-                result: None,
+                description: "Generate a random integer between -10 and 10 (inclusive).",
+                example: "random int (-10)..10 | $in >= -10 and $in <= 10",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "A range with one value always produces that value.",
+                example: "random int 5..5",
+                result: Some(Value::test_int(5)),
             },
         ]
     }

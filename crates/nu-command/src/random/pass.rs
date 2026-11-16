@@ -143,29 +143,44 @@ impl Command for RandomPass {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Generate a 12-character password with defaults",
-                example: "random pass",
-                result: None,
+                description: "Generate a password with the default length of 12 characters.",
+                example: "random pass | str length",
+                result: Some(Value::test_int(12)),
             },
             Example {
-                description: "Generate a 20-character password",
-                example: "random pass --chars 20",
-                result: None,
+                description: "Generate a 20-character password.",
+                example: "random pass --chars 20 | str length",
+                result: Some(Value::test_int(20)),
             },
             Example {
-                description: "Generate a password without symbols",
-                example: "random pass --no-symbols",
-                result: None,
+                description: "Generate a password made only of letters and digits.",
+                example: "random pass --no-symbols | $in =~ '^[a-zA-Z0-9]+$'",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Generate a password with only uppercase letters and numbers",
-                example: "random pass --no-lowercase --no-symbols",
-                result: None,
+                description: "Generate a password made only of lowercase letters.",
+                example: "random pass --no-uppercase --no-numbers --no-symbols | $in =~ '^[a-z]+$'",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Generate a password including ambiguous characters and requiring each type",
-                example: "random pass --include-ambiguous --require-each-type",
-                result: None,
+                description: "Require every character class in the password.",
+                example: "random pass --require-each-type --chars 8 | $in =~ '[A-Z]' and $in =~ '[a-z]' and $in =~ '[0-9]' and $in =~ '[^a-zA-Z0-9]'",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Generate a password without lowercase letters.",
+                example: "random pass --no-lowercase --chars 40 | $in =~ '[a-z]'",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Generate a password whose pool includes ambiguous characters such as O and 0 instead of excluding them.",
+                example: "random pass --include-ambiguous --chars 24 | str length",
+                result: Some(Value::test_int(24)),
+            },
+            Example {
+                description: "Generate a password whose pool includes similar-looking characters such as i and l instead of excluding them.",
+                example: "random pass --include-similar --chars 24 | str length",
+                result: Some(Value::test_int(24)),
             },
         ]
     }

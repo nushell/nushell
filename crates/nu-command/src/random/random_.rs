@@ -26,6 +26,26 @@ impl Command for Random {
         vec!["generate", "generator"]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "A boolean bias of 0 always produces false.",
+                example: "random bool --bias 0.0",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "A boolean bias of 1 always produces true.",
+                example: "random bool --bias 1.0",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Generate an integer from a range with a single value.",
+                example: "random int 5..5",
+                result: Some(Value::test_int(5)),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -38,5 +58,15 @@ impl Command for Random {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Random)
     }
 }
