@@ -112,6 +112,21 @@ This command never blocks.
                 description: "Send a message from a newly-spawned job to the main thread (which always has an ID of 0).",
                 result: None,
             },
+            Example {
+                example: "let id = job spawn { job recv --tag 1 }; 'hi' | job send $id --tag 1",
+                description: "Send a tagged message that the receiver can filter on.",
+                result: None,
+            },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobSend)
     }
 }

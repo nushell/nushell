@@ -183,6 +183,11 @@ impl Command for JobSpawn {
                 description: "Spawn a job that `exit` kills without warning about it.",
                 result: None,
             },
+            Example {
+                example: "job spawn -d 'waiting for input' { job recv }",
+                description: "Spawn a described job that waits for a message.",
+                result: None,
+            },
         ]
     }
 
@@ -196,5 +201,15 @@ The --auto-kill flag applies to the spawned thread job. If an external process
 inside it is suspended and registered as a separate frozen job, it would still
 trigger the exit warning.
             "
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobSpawn)
     }
 }

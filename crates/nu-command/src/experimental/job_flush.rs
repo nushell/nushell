@@ -69,10 +69,32 @@ If a message is received while this command is executing, it may also be discard
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "job flush",
-            description: "Clear the mailbox of the current job.",
-            result: None,
-        }]
+        vec![
+            Example {
+                example: "job flush",
+                description: "Clear the mailbox of the current job.",
+                result: None,
+            },
+            Example {
+                example: "job flush --tag 1",
+                description: "Discard only the messages of the current job that carry tag 1.",
+                result: None,
+            },
+            Example {
+                example: "job spawn { job flush }",
+                description: "Clear the mailbox of a background job from inside the job.",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobFlush)
     }
 }

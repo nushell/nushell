@@ -76,6 +76,11 @@ impl Command for JobUnfreeze {
                 description: "Unfreeze a specific frozen job by its PID.",
                 result: None,
             },
+            Example {
+                example: "job list | where type == frozen | each {|job| job unfreeze $job.pids.0 }",
+                description: "Unfreeze every job that is currently frozen.",
+                result: None,
+            },
         ]
     }
 
@@ -147,5 +152,15 @@ fn unfreeze_job(
                 ))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobUnfreeze)
     }
 }

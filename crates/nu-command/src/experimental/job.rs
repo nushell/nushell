@@ -35,4 +35,34 @@ impl Command for Job {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Spawn a background job and get its id.",
+                example: "job spawn { sleep 10sec }",
+                result: None,
+            },
+            Example {
+                description: "List the currently running background jobs.",
+                example: "job list",
+                result: None,
+            },
+            Example {
+                description: "Send a message to a job and then read it back.",
+                example: "let id = job spawn { job recv }; 'hello' | job send $id; job recv",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Job)
+    }
 }
