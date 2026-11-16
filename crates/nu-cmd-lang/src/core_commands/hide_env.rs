@@ -95,10 +95,32 @@ impl Command for HideEnv {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Hide an environment variable.",
-            example: "$env.HZ_ENV_ABC = 1; hide-env HZ_ENV_ABC; 'HZ_ENV_ABC' in $env",
-            result: Some(Value::test_bool(false)),
-        }]
+        vec![
+            Example {
+                description: "Hide an environment variable.",
+                example: "$env.HZ_ENV_ABC = 1; hide-env HZ_ENV_ABC; 'HZ_ENV_ABC' in $env",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Hide more than one environment variable with separate calls.",
+                example: "$env.HZ_ONE = 1; $env.HZ_TWO = 2; hide-env HZ_ONE; hide-env HZ_TWO; 'HZ_TWO' in $env",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Ignore a variable that is not set.",
+                example: r#"hide-env --ignore-errors HZ_NEVER_SET; "done""#,
+                result: Some(Value::test_string("done")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(HideEnv)
     }
 }

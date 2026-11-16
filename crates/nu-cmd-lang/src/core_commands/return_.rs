@@ -49,10 +49,32 @@ impl Command for Return {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Return early.",
-            example: "def foo [] { return }",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Return early.",
+                example: "def foo [] { return }",
+                result: None,
+            },
+            Example {
+                description: "Return a value before the rest of the body runs.",
+                example: "def foo [] { return 42; 100 }; foo",
+                result: Some(Value::test_int(42)),
+            },
+            Example {
+                description: "Return early from inside a conditional.",
+                example: r#"def check [ok: bool] { if $ok { return "early" }; "late" }; check true"#,
+                result: Some(Value::test_string("early")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Return)
     }
 }

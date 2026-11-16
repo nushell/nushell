@@ -86,6 +86,16 @@ impl Command for Const {
                 example: "const x = { a: 10, b: 20 }",
                 result: None,
             },
+            Example {
+                description: "Use a constant in a calculation.",
+                example: "const x = 10; $x * 2",
+                result: Some(Value::test_int(20)),
+            },
+            Example {
+                description: "Interpolate a constant into a string.",
+                example: r#"const greeting = "hello"; $"($greeting) world""#,
+                result: Some(Value::test_string("hello world")),
+            },
         ]
     }
 }

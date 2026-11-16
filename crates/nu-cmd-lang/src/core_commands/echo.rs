@@ -70,6 +70,18 @@ little reason to use this over just writing the values as-is."
                 example: "echo $in",
                 result: None,
             },
+            Example {
+                description: "Evaluate an expression and put the result in the pipeline.",
+                example: "echo (1 + 2)",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Put a record in the pipeline.",
+                example: "echo {a: 1}",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                })),
+            },
         ]
     }
 }

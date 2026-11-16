@@ -46,11 +46,23 @@ impl Command for Loop {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Loop while a condition is true.",
-            example: "mut x = 0; loop { if $x > 10 { break }; $x = $x + 1 }; $x",
-            result: Some(Value::test_int(11)),
-        }]
+        vec![
+            Example {
+                description: "Loop while a condition is true.",
+                example: "mut x = 0; loop { if $x > 10 { break }; $x = $x + 1 }; $x",
+                result: Some(Value::test_int(11)),
+            },
+            Example {
+                description: "Loop until an exact value is reached.",
+                example: "mut x = 0; loop { $x += 1; if $x == 3 { break } }; $x",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Leave the loop immediately.",
+                example: "loop { break }",
+                result: Some(Value::test_nothing()),
+            },
+        ]
     }
 }
 

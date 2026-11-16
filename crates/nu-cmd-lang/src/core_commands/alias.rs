@@ -49,10 +49,32 @@ impl Command for Alias {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Alias ll to ls -l.",
-            example: "alias ll = ls -l",
-            result: Some(Value::nothing(Span::test_data())),
-        }]
+        vec![
+            Example {
+                description: "Alias ll to ls -l.",
+                example: "alias ll = ls -l",
+                result: Some(Value::test_nothing()),
+            },
+            Example {
+                description: "Alias a command and call the alias.",
+                example: "alias greet = echo hello; greet",
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Alias a command that takes pipeline input.",
+                example: "alias absolute = math abs; -3 | absolute",
+                result: Some(Value::test_int(3)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Alias)
     }
 }
