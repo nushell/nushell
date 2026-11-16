@@ -63,19 +63,19 @@ impl Command for IntoGlob {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Convert string to glob.",
-                example: "'1234' | into glob",
-                result: Some(Value::test_glob("1234")),
+                description: "Convert a string with a wildcard to a glob.",
+                example: "'*.txt' | into glob",
+                result: Some(Value::test_glob("*.txt")),
             },
             Example {
-                description: "Convert glob to glob.",
-                example: "'1234' | into glob | into glob",
-                result: Some(Value::test_glob("1234")),
+                description: "Converting a glob to a glob leaves it unchanged.",
+                example: "'~/*.nu' | into glob | into glob",
+                result: Some(Value::test_glob("~/*.nu")),
             },
             Example {
-                description: "Convert filepath to glob.",
-                example: "ls Cargo.toml | get name | into glob",
-                result: None,
+                description: "Build a glob inside a path so it can be matched later.",
+                example: "[ 'main.nu' 'test.nu' ] | each {|f| $f | into glob } | to nuon",
+                result: Some(Value::test_string("[\"main.nu\", \"test.nu\"]")),
             },
         ]
     }

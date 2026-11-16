@@ -100,6 +100,7 @@ impl Command for PathSelf {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
+                // The value is the file being parsed, so it cannot be asserted here.
                 description: "Get the path of the current file.",
                 example: "const current_file = path self",
                 result: None,

@@ -117,14 +117,14 @@ impl Command for IntoBinary {
                 )),
             },
             Example {
-                description: "convert a filesize to a nushell binary primitive.",
-                example: "ls | where name == LICENSE | get size | into binary",
-                result: None,
+                description: "Convert a filesize to a nushell binary primitive (8 bytes for an int).",
+                example: "2KB | into binary | bytes length",
+                result: Some(Value::test_int(8)),
             },
             Example {
-                description: "convert a filepath to a nushell binary primitive.",
-                example: "ls | where name == LICENSE | get name | path expand | into binary",
-                result: None,
+                description: "Round-trip an int through its binary representation.",
+                example: "7 | into binary | into int",
+                result: Some(Value::test_int(7)),
             },
             Example {
                 description: "convert a float to a nushell binary primitive.",

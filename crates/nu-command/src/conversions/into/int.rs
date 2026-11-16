@@ -142,9 +142,13 @@ impl Command for IntoInt {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Convert string to int in table.",
+                description: "Convert each value in a column to an int.",
                 example: "[[num]; ['-5'] [4] [1.5]] | into int num",
-                result: None,
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "num" => Value::test_int(-5) }),
+                    Value::test_record(record! { "num" => Value::test_int(4) }),
+                    Value::test_record(record! { "num" => Value::test_int(1) }),
+                ])),
             },
             Example {
                 description: "Convert string to int.",
@@ -213,6 +217,16 @@ impl Command for IntoInt {
                 description: "Convert binary value to signed int.",
                 example: "0x[a0] | into int --signed",
                 result: Some(Value::test_int(-96)),
+            },
+            Example {
+                description: "Convert two bytes of binary data to int as big endian.",
+                example: "0x[01 02] | into int --endian big",
+                result: Some(Value::test_int(258)),
+            },
+            Example {
+                description: "Convert two bytes of binary data to int as little endian.",
+                example: "0x[01 02] | into int --endian little",
+                result: Some(Value::test_int(513)),
             },
         ]
     }

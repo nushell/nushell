@@ -55,6 +55,11 @@ impl Command for IntoMatrix {
                 example: "[{a: 1 b: 2} {a: 3 b: 4}] | into matrix | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0], [3.0, 4.0]]")),
             },
+            Example {
+                description: "Report the type of the matrix value",
+                example: "[[1 2] [3 4]] | into matrix | describe",
+                result: Some(Value::test_string("matrix")),
+            },
         ]
     }
 }

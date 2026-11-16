@@ -33,7 +33,27 @@ impl Command for IntoValue {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![]
+        vec![
+            Example {
+                description: "Base values pass through unchanged.",
+                example: "42 | into value",
+                result: Some(Value::test_int(42)),
+            },
+            Example {
+                description: "Strings are already base values.",
+                example: "'hello' | into value",
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Lists of base values pass through unchanged.",
+                example: "[1 2 3] | into value",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                    Value::test_int(3),
+                ])),
+            },
+        ]
     }
 
     fn run(
@@ -50,5 +70,15 @@ impl Command for IntoValue {
         }
 
         Ok(input)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IntoValue)
     }
 }

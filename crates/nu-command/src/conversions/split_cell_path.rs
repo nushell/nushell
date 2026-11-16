@@ -116,6 +116,15 @@ impl Command for SplitCellPath {
                     }),
                 ])),
             },
+            Example {
+                description: "Extract just the values from a mixed cell-path.",
+                example: "$.a.b.0 | split cell-path | get value",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("a"),
+                    Value::test_string("b"),
+                    Value::test_int(0),
+                ])),
+            },
         ]
     }
 }

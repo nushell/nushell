@@ -114,6 +114,11 @@ impl Command for PathSplit {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Split a path and join it back together.",
+                example: r"'C:\Users\viking\spam.txt' | path split | path join",
+                result: Some(Value::test_string(r"C:\Users\viking\spam.txt")),
+            },
         ]
     }
 
@@ -153,6 +158,11 @@ impl Command for PathSplit {
                     ],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Split a path and join it back together.",
+                example: "'/home/viking/spam.txt' | path split | path join",
+                result: Some(Value::test_string("/home/viking/spam.txt")),
             },
         ]
     }

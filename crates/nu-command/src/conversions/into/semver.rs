@@ -77,29 +77,40 @@ impl Command for IntoSemver {
     fn examples(&self) -> Vec<Example<'static>> {
         vec![
             Example {
-                description: "Convert a string to a semver value",
-                example: "'1.2.3' | into semver",
-                result: None,
+                // Assert via `to text`: SemverValue equality ignores the display prefix.
+                description: "Convert a string to a semver value.",
+                example: "'1.2.3' | into semver | to text",
+                result: Some(Value::test_string("1.2.3")),
             },
             Example {
-                description: "Convert a string with prerelease",
-                example: "'1.2.3-alpha.1+build.2' | into semver",
-                result: None,
+                description: "Convert a string with a prerelease and build metadata.",
+                example: "'1.2.3-alpha.1+build.2' | into semver | to text",
+                result: Some(Value::test_string("1.2.3-alpha.1+build.2")),
             },
             Example {
-                description: "Convert a record to a semver value",
-                example: "{major: 1, minor: 2, patch: 3} | into semver",
-                result: None,
+                description: "Convert a record of version components.",
+                example: "{major: 1, minor: 2, patch: 3} | into semver | to text",
+                result: Some(Value::test_string("1.2.3")),
             },
             Example {
-                description: "Parse a version with a common leading v prefix",
-                example: "'v1.2.3' | into semver --loose",
-                result: None,
+                description: "Parse a version with a common leading v prefix.",
+                example: "'v1.2.3' | into semver --loose | to text",
+                result: Some(Value::test_string("v1.2.3")),
             },
             Example {
-                description: "Parse versions like v.1.2.3, v:1.2.3, v-1.2.3, or v_1.2.3",
-                example: "['v.1.2.3' 'v:2.0.0' 'v-3.0.0' 'v_4.0.0'] | into semver --loose",
-                result: None,
+                description: "Parse versions like v.1.2.3, v:1.2.3, v-1.2.3, or v_1.2.3.",
+                example: "['v.1.2.3' 'v:2.0.0' 'v-3.0.0' 'v_4.0.0'] | into semver --loose | each { to text }",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("v.1.2.3"),
+                    Value::test_string("v:2.0.0"),
+                    Value::test_string("v-3.0.0"),
+                    Value::test_string("v_4.0.0"),
+                ])),
+            },
+            Example {
+                description: "Compare semantic versions numerically, not as strings.",
+                example: "'1.10.0' | into semver | $in > ('1.9.0' | into semver)",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }
