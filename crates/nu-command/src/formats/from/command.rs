@@ -24,6 +24,32 @@ impl Command for From {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Parse a JSON string into a record.",
+                example: r#"'{"a": 1}' | from json"#,
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                })),
+            },
+            Example {
+                description: "Parse a TOML assignment into a record.",
+                example: "'a = 1' | from toml",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                })),
+            },
+            Example {
+                description: "Parse a YAML mapping into a record.",
+                example: "'name: nushell' | from yaml",
+                result: Some(Value::test_record(record! {
+                    "name" => Value::test_string("nushell"),
+                })),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -36,5 +62,15 @@ impl Command for From {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(From)
     }
 }

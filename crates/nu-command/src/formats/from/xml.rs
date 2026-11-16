@@ -133,6 +133,71 @@ string. This way content of every tag is always a table and is easier to parse"#
                     ),
                 })),
             },
+            Example {
+                example: r#"'<root id="1"><item>a</item></root>' | from xml"#,
+                description: "Attributes are collected into the attributes record.",
+                result: Some(Value::test_record(record! {
+                    COLUMN_TAG_NAME => Value::test_string("root"),
+                    COLUMN_ATTRS_NAME => Value::test_record(record! {
+                        "id" => Value::test_string("1"),
+                    }),
+                    COLUMN_CONTENT_NAME => Value::test_list(vec![
+                        Value::test_record(record! {
+                            COLUMN_TAG_NAME => Value::test_string("item"),
+                            COLUMN_ATTRS_NAME => Value::test_record(Record::new()),
+                            COLUMN_CONTENT_NAME => Value::test_list(vec![
+                                Value::test_record(record! {
+                                    COLUMN_TAG_NAME => Value::test_nothing(),
+                                    COLUMN_ATTRS_NAME => Value::test_nothing(),
+                                    COLUMN_CONTENT_NAME => Value::test_string("a"),
+                                }),
+                            ]),
+                        }),
+                    ]),
+                })),
+            },
+            Example {
+                example: "'<a><!-- hi --></a>' | from xml --keep-comments",
+                description: "Keep comment nodes instead of discarding them.",
+                result: Some(Value::test_record(record! {
+                    COLUMN_TAG_NAME => Value::test_string("a"),
+                    COLUMN_ATTRS_NAME => Value::test_record(Record::new()),
+                    COLUMN_CONTENT_NAME => Value::test_list(vec![
+                        Value::test_record(record! {
+                            COLUMN_TAG_NAME => Value::test_string("!"),
+                            COLUMN_ATTRS_NAME => Value::test_nothing(),
+                            COLUMN_CONTENT_NAME => Value::test_string(" hi "),
+                        }),
+                    ]),
+                })),
+            },
+            Example {
+                example: r#"'<!DOCTYPE note SYSTEM "note.dtd">
+<note><?target data?><to>Alice</to></note>' | from xml --allow-dtd --keep-pi"#,
+                description: "Allow a document with a DTD and keep its processing instruction nodes.",
+                result: Some(Value::test_record(record! {
+                    COLUMN_TAG_NAME => Value::test_string("note"),
+                    COLUMN_ATTRS_NAME => Value::test_record(Record::new()),
+                    COLUMN_CONTENT_NAME => Value::test_list(vec![
+                        Value::test_record(record! {
+                            COLUMN_TAG_NAME => Value::test_string("?target"),
+                            COLUMN_ATTRS_NAME => Value::test_nothing(),
+                            COLUMN_CONTENT_NAME => Value::test_string("data"),
+                        }),
+                        Value::test_record(record! {
+                            COLUMN_TAG_NAME => Value::test_string("to"),
+                            COLUMN_ATTRS_NAME => Value::test_record(Record::new()),
+                            COLUMN_CONTENT_NAME => Value::test_list(vec![
+                                Value::test_record(record! {
+                                    COLUMN_TAG_NAME => Value::test_nothing(),
+                                    COLUMN_ATTRS_NAME => Value::test_nothing(),
+                                    COLUMN_CONTENT_NAME => Value::test_string("Alice"),
+                                }),
+                            ]),
+                        }),
+                    ]),
+                })),
+            },
         ]
     }
 }
@@ -588,6 +653,11 @@ mod tests {
     use indexmap::indexmap;
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
 
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(FromXml)
+    }
+
     fn string(input: impl Into<String>) -> Value {
         Value::test_string(input)
     }
@@ -745,11 +815,6 @@ mod tests {
         );
 
         Ok(())
-    }
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(FromXml)
     }
 
     #[test]

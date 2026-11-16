@@ -106,7 +106,7 @@ impl Command for FromTsv {
                 result: None,
             },
             Example {
-                description: "Convert comma-separated data to a table, allowing variable number of columns per row and ignoring headers.",
+                description: "Convert tab-separated data to a table, allowing a variable number of columns per row and ignoring headers.",
                 example: "\"value 1\nvalue 2\tdescription 2\" | from tsv --flexible --noheaders",
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
@@ -119,29 +119,50 @@ impl Command for FromTsv {
                 ])),
             },
             Example {
-                description: "Create a tsv file with header columns and open it.",
-                example: "$'c1(char tab)c2(char tab)c3(char nl)1(char tab)2(char tab)3' | save tsv-data | open tsv-data | from tsv",
-                result: None,
+                description: "Read headerless data, naming the columns column0, column1, and so on.",
+                example: "\"Alice\t42\nBob\t37\" | from tsv --noheaders",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("Alice"),
+                        "column1" => Value::test_string("42"),
+                    }),
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("Bob"),
+                        "column1" => Value::test_string("37"),
+                    }),
+                ])),
             },
             Example {
-                description: "Create a tsv file without header columns and open it.",
-                example: "$'a1(char tab)b1(char tab)c1(char nl)a2(char tab)b2(char tab)c2' | save tsv-data | open tsv-data | from tsv --noheaders",
-                result: None,
+                description: "Trim padding around both header names and field values.",
+                example: "\" name \t score \n amy \t 10 \" | from tsv --trim all",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("amy"),
+                    "score" => Value::test_string("10"),
+                })])),
             },
             Example {
-                description: "Create a tsv file without header columns and open it, removing all unnecessary whitespaces.",
-                example: "$'a1(char tab)b1(char tab)c1(char nl)a2(char tab)b2(char tab)c2' | save tsv-data | open tsv-data | from tsv --trim all",
-                result: None,
+                description: "Trim only the header names and keep the padding inside a field.",
+                example: "\" name \t note \n amy \t  two words \" | from tsv --trim headers",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string(" amy "),
+                    "note" => Value::test_string("  two words "),
+                })])),
             },
             Example {
-                description: "Create a tsv file without header columns and open it, removing all unnecessary whitespaces in the header names.",
-                example: "$'a1(char tab)b1(char tab)c1(char nl)a2(char tab)b2(char tab)c2' | save tsv-data | open tsv-data | from tsv --trim headers",
-                result: None,
+                description: "Convert tab-separated data to a table, ignoring lines starting with '#'.",
+                example: r##""# note\nColA\tColB\n1\t2" | from tsv --comment '#'"##,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "ColA" => Value::test_string("1"),
+                    "ColB" => Value::test_string("2"),
+                })])),
             },
             Example {
-                description: "Create a tsv file without header columns and open it, removing all unnecessary whitespaces in the field values.",
-                example: "$'a1(char tab)b1(char tab)c1(char nl)a2(char tab)b2(char tab)c2' | save tsv-data | open tsv-data | from tsv --trim fields",
-                result: None,
+                description: "Parse single-quoted fields that escape quotes with a backslash.",
+                example: r#""ColA\tColB\n'x\\'y'\t2" | from tsv --quote "'" --escape '\'"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "ColA" => Value::test_string("x'y"),
+                    "ColB" => Value::test_string("2"),
+                })])),
             },
         ]
     }

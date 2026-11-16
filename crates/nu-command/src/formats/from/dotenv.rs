@@ -107,14 +107,20 @@ GREETING=\"hello ${NAME}\"" | from dotenv"#,
                 })),
             },
             Example {
-                description: "Read a .env file from disk.",
-                example: "open .env",
-                result: None,
+                description: "Build a connection string from variables defined earlier in the file.",
+                example: r#""DB_HOST=localhost
+DB_PORT=5432
+DB_URL=postgres://${DB_HOST}:${DB_PORT}/app" | from dotenv"#,
+                result: Some(Value::test_record(record! {
+                    "DB_HOST" => Value::test_string("localhost"),
+                    "DB_PORT" => Value::test_string("5432"),
+                    "DB_URL" => Value::test_string("postgres://localhost:5432/app"),
+                })),
             },
             Example {
-                description: "Load a .env file into the environment.",
-                example: "open .env | load-env",
-                result: None,
+                description: "Read one value and use it in an expression.",
+                example: r#""APP_PORT=8080" | from dotenv | get APP_PORT | into int"#,
+                result: Some(Value::test_int(8080)),
             },
         ]
     }

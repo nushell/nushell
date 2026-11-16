@@ -133,34 +133,66 @@ impl Command for FromCsv {
                 ])),
             },
             Example {
-                description: "Convert comma-separated data to a table, ignoring headers.",
-                example: "open data.txt | from csv --noheaders",
-                result: None,
+                description: "Read headerless data, naming the columns column0, column1, and so on.",
+                example: "\"Alice,42\nBob,37\" | from csv --noheaders",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("Alice"),
+                        "column1" => Value::test_string("42"),
+                    }),
+                    Value::test_record(record! {
+                        "column0" => Value::test_string("Bob"),
+                        "column1" => Value::test_string("37"),
+                    }),
+                ])),
             },
             Example {
-                description: "Convert semicolon-separated data to a table.",
-                example: "open data.txt | from csv --separator ';'",
-                result: None,
+                description: "Parse a European export that uses semicolons between fields.",
+                example: "\"name;price\nwidget;9.99\" | from csv --separator ';'",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("widget"),
+                    "price" => Value::test_string("9.99"),
+                })])),
             },
             Example {
-                description: "Convert comma-separated data to a table, ignoring lines starting with '#'.",
-                example: "open data.txt | from csv --comment '#'",
-                result: None,
+                description: "Skip comment lines produced by a generator.",
+                example: "\"# generated 2026-01-01\nname,score\namy,10\" | from csv --comment '#'",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("amy"),
+                    "score" => Value::test_string("10"),
+                })])),
             },
             Example {
-                description: "Convert comma-separated data to a table, dropping all possible whitespaces around header names and field values.",
-                example: "open data.txt | from csv --trim all",
-                result: None,
+                description: "Trim padding around both header names and field values.",
+                example: "\" name , score \n amy , 10 \" | from csv --trim all",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("amy"),
+                    "score" => Value::test_string("10"),
+                })])),
             },
             Example {
-                description: "Convert comma-separated data to a table, dropping all possible whitespaces around header names.",
-                example: "open data.txt | from csv --trim headers",
-                result: None,
+                description: "Trim only the header names and keep the padding inside a field.",
+                example: "\" name , note \n amy ,  two words \" | from csv --trim headers",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string(" amy "),
+                    "note" => Value::test_string("  two words "),
+                })])),
             },
             Example {
-                description: "Convert comma-separated data to a table, dropping all possible whitespaces around field values.",
-                example: "open data.txt | from csv --trim fields",
-                result: None,
+                description: "Trim only the field values, keeping the header names as they appear.",
+                example: "\" name , note \n amy ,  two words \" | from csv --trim fields",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    " name " => Value::test_string("amy"),
+                    " note " => Value::test_string("two words"),
+                })])),
+            },
+            Example {
+                description: "Parse single-quoted fields that escape quotes with a backslash.",
+                example: r#""ColA,ColB\n'x\\'y',2" | from csv --quote "'" --escape '\'"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "ColA" => Value::test_string("x'y"),
+                    "ColB" => Value::test_string("2"),
+                })])),
             },
         ]
     }

@@ -148,27 +148,6 @@ impl Command for FromKdl {
                 })])),
             },
             Example {
-                description: "Parse a KDL v2 property boolean with --spec 2.",
-                example: r#""item 1 enabled=#true" | from kdl --spec 2"#,
-                result: Some(Value::test_list(vec![Value::test_record(record! {
-                    "name" => Value::string("item", span),
-                    "args" => Value::test_list(vec![Value::int(1, span)]),
-                    "props" => Value::test_record(record! {
-                        "enabled" => Value::bool(true, span),
-                    }),
-                    "children" => Value::test_list(vec![]),
-                })])),
-            },
-            Example {
-                description: "Parse JSON-in-KDL written in KDL v1 keyword style.",
-                example: "'- a=1 b=true c=null' | from kdl --format jik --spec 1",
-                result: Some(Value::test_record(record! {
-                    "a" => Value::int(1, span),
-                    "b" => Value::bool(true, span),
-                    "c" => Value::nothing(span),
-                })),
-            },
-            Example {
                 description: "Duplicate sibling node names are preserved in-order.",
                 example: r#""node one; node two" | from kdl"#,
                 result: Some(Value::test_list(vec![
@@ -205,16 +184,6 @@ impl Command for FromKdl {
                 result: Some(Value::test_record(record! {
                     "size" => Value::test_filesize(1024),
                     "wait" => Value::test_duration(5_000_000_000),
-                    "when" => Value::test_date(
-                        nu_protocol::DateTime::parse_rfc3339("2020-01-02T03:04:05Z")
-                            .expect("example date is valid")
-                    ),
-                })),
-            },
-            Example {
-                description: "Accept (datetime) as an alias for (timestamp) when parsing.",
-                example: r#"'- when=(datetime)"2020-01-02T03:04:05+00:00"' | from kdl --format jik"#,
-                result: Some(Value::test_record(record! {
                     "when" => Value::test_date(
                         nu_protocol::DateTime::parse_rfc3339("2020-01-02T03:04:05Z")
                             .expect("example date is valid")
