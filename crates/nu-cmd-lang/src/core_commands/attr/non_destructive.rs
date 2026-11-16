@@ -58,14 +58,45 @@ terminal and is never run in the background, and a command that changes the envi
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Let completion run a command that only reads, to offer its values.",
-            example: "\
+        vec![
+            Example {
+                description: "Let completion run a command that only reads, to offer its values.",
+                example: "\
                 @non-destructive\n\
                 def branches [] { ^git branch --format '%(refname:short)' | lines | wrap name }\n\n\
-                branches | where name == \
+                branches | where name != \"main\" | get name\
             ",
-            result: None,
-        }]
+                result: None,
+            },
+            Example {
+                description: "Offer a command's values as completions for an argument.",
+                example: "\
+                @non-destructive\n\
+                def nums [] { [1 2 3] }\n\
+                def pick [n: int@nums] { $n }\n\
+                pick 2\
+            ",
+                result: Some(Value::test_int(2)),
+            },
+            Example {
+                description: "Use the marked command like any other.",
+                example: "\
+                @non-destructive\n\
+                def words [] { [\"a\" \"b\"] }\n\
+                words | str join \"-\"\
+            ",
+                result: Some(Value::test_string("a-b")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrNonDestructive)
     }
 }

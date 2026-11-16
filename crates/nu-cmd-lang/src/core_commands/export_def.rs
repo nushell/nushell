@@ -44,14 +44,46 @@ impl Command for ExportDef {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Define a custom command in a module and call it.",
-            example: r#"module spam { export def foo [] { "foo" } }; use spam foo; foo"#,
-            result: Some(Value::test_string("foo")),
-        }]
+        vec![
+            Example {
+                description: "Define a custom command in a module and call it.",
+                example: r#"module spam { export def foo [] { "foo" } }; use spam foo; foo"#,
+                result: Some(Value::test_string("foo")),
+            },
+            Example {
+                description: "Export a command with typed parameters.",
+                example: "module math { export def add [a: int, b: int] { $a + $b } }; use math add; add 2 3",
+                result: Some(Value::test_int(5)),
+            },
+            Example {
+                description: "Export a command that builds a string from its argument.",
+                example: r#"module greet { export def hi [name: string] { $"hello ($name)" } }; use greet hi; hi nu"#,
+                result: Some(Value::test_string("hello nu")),
+            },
+            Example {
+                description: "Export a command that can change the environment with `--env`.",
+                example: "module env { export def --env set-greeting [value: string] { $env.GREETING = $value } }; use env set-greeting; set-greeting hello; $env.GREETING",
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Export a `--wrapped` command that forwards unknown flags to another command.",
+                example: r#"module wrap { export def --wrapped call [...args] { $args | str join " " } }; use wrap call; call --verbose --extra value"#,
+                result: Some(Value::test_string("--verbose --extra value")),
+            },
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {
         vec!["module"]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ExportDef)
     }
 }

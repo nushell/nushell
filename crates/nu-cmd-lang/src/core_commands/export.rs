@@ -43,14 +43,36 @@ impl Command for ExportCommand {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Export a definition from a module.",
-            example: r#"module utils { export def my-command [] { "hello" } }; use utils my-command; my-command"#,
-            result: Some(Value::test_string("hello")),
-        }]
+        vec![
+            Example {
+                description: "Export a definition from a module.",
+                example: r#"module utils { export def my-command [] { "hello" } }; use utils my-command; my-command"#,
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Export an environment variable from a module.",
+                example: r#"module utils { export-env { $env.MY_FLAG = "on" } }; use utils; $env.MY_FLAG"#,
+                result: Some(Value::test_string("on")),
+            },
+            Example {
+                description: "Export an alias from a module.",
+                example: "module utils { export alias double = math abs }; use utils double; -7 | double",
+                result: Some(Value::test_int(7)),
+            },
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {
         vec!["module"]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ExportCommand)
     }
 }

@@ -49,10 +49,32 @@ impl Command for ExportAlias {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Alias ll to ls -l and export it from a module.",
-            example: "module spam { export alias ll = ls -l }",
-            result: Some(Value::nothing(Span::test_data())),
-        }]
+        vec![
+            Example {
+                description: "Alias ll to ls -l and export it from a module.",
+                example: "module spam { export alias ll = ls -l }",
+                result: Some(Value::test_nothing()),
+            },
+            Example {
+                description: "Use an exported alias after importing it.",
+                example: "module spam { export alias greet = echo hi }; use spam greet; greet",
+                result: Some(Value::test_string("hi")),
+            },
+            Example {
+                description: "Import every definition from a module with a glob.",
+                example: "module spam { export alias double = math abs }; use spam *; -7 | double",
+                result: Some(Value::test_int(7)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ExportAlias)
     }
 }

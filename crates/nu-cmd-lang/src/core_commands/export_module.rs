@@ -46,17 +46,29 @@ impl Command for ExportModule {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Define a custom command in a submodule of a module and call it.",
-            example: r#"module spam {
+        vec![
+            Example {
+                description: "Define a custom command in a submodule of a module and call it.",
+                example: r#"module spam {
         export module eggs {
             export def foo [] { "foo" }
         }
     }
     use spam eggs
     eggs foo"#,
-            result: Some(Value::test_string("foo")),
-        }]
+                result: Some(Value::test_string("foo")),
+            },
+            Example {
+                description: "Give a nested module a different name and call its command.",
+                example: r#"module spam { export module eggs { export def foo [] { "eggs" } } }; use spam eggs; eggs foo"#,
+                result: Some(Value::test_string("eggs")),
+            },
+            Example {
+                description: "Read a constant from an exported submodule.",
+                example: "module outer { export module inner { export const answer = 42 } }; use outer inner; $inner.answer",
+                result: Some(Value::test_int(42)),
+            },
+        ]
     }
 }
 

@@ -174,3 +174,13 @@ fn structured_record(args: Value, decode: Value, pipe_only: bool, span: Span) ->
         span,
     )
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrStructured)
+    }
+}

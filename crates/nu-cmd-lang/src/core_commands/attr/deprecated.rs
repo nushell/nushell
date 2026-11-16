@@ -97,12 +97,23 @@ impl Command for AttrDeprecated {
             Example {
                 description: "Add a deprecation warning with a custom message.",
                 example: r###"@deprecated "Use my-new-command instead."
-    @category deprecated
-    def my-old-command [] {}"###,
-                result: Some(Value::string(
-                    "Use my-new-command instead.",
-                    Span::test_data(),
-                )),
+    def my-old-command [] { "old" }
+    my-old-command"###,
+                result: Some(Value::test_string("old")),
+            },
+            Example {
+                description: "Announce when a command was deprecated and when it is removed.",
+                example: r#"@deprecated --since 0.100.0 --remove 0.110.0
+    def old-cmd [] { "old" }
+    old-cmd"#,
+                result: Some(Value::test_string("old")),
+            },
+            Example {
+                description: "Deprecate a flag and report every use of it.",
+                example: r#"@deprecated --flag old-flag --report every "Use --new-flag instead."
+    def greet [--old-flag] { "hello" }
+    greet --old-flag"#,
+                result: Some(Value::test_string("hello")),
             },
         ]
     }
@@ -147,4 +158,14 @@ fn deprecated_record(call: WrapCall) -> Result<Value, ShellError> {
     record.push("report", report);
 
     Ok(Value::record(record, call.head()))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrDeprecated)
+    }
 }

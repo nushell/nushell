@@ -51,12 +51,38 @@ impl Command for AttrCategory {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Add a category to a custom command.",
-            example: "# Double numbers
+        vec![
+            Example {
+                description: "Add a category to a custom command.",
+                example: "# Double numbers
     @category math
     def double []: [number -> number] { $in * 2 }",
-            result: None,
-        }]
+                result: None,
+            },
+            Example {
+                description: "Categorize a string command and call it.",
+                example: r#"@category strings
+def shout [] { $in | str uppercase }
+"hi" | shout"#,
+                result: Some(Value::test_string("HI")),
+            },
+            Example {
+                description: "Categorize a math command and use it with pipeline input.",
+                example: "@category math
+def dbl [] { $in * 2 }
+3 | dbl",
+                result: Some(Value::test_int(6)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrCategory)
     }
 }

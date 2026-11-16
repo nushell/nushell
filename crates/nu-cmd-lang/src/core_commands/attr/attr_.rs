@@ -38,4 +38,40 @@ impl Command for Attr {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Mark a command's category with `@category`.",
+                example: "@category math
+def double [] { $in * 2 }
+3 | double",
+                result: Some(Value::test_int(6)),
+            },
+            Example {
+                description: "Add search terms with `@search-terms`.",
+                example: r#"@search-terms upper shout
+def yell [] { $in | str uppercase }
+"hi" | yell"#,
+                result: Some(Value::test_string("HI")),
+            },
+            Example {
+                description: "Attach a runnable example with `@example`.",
+                example: r#"@example "double 2" { 2 | double } --result 4
+def double [] { $in * 2 }
+2 | double"#,
+                result: Some(Value::test_int(4)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Attr)
+    }
 }

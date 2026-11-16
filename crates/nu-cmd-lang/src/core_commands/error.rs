@@ -35,4 +35,34 @@ impl Command for Error {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Raise a custom error with `error make`.",
+                example: r#"error make {msg: "my custom error"}"#,
+                result: None,
+            },
+            Example {
+                description: "Catch an error and turn it into a value.",
+                example: r#"try { error make {msg: "boom"} } catch { "caught" }"#,
+                result: Some(Value::test_string("caught")),
+            },
+            Example {
+                description: "Read the message of a caught error.",
+                example: r#"try { error make {msg: "boom"} } catch {|err| $err.msg }"#,
+                result: Some(Value::test_string("boom")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Error)
+    }
 }

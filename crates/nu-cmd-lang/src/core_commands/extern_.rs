@@ -68,6 +68,21 @@ impl Command for Extern {
                 example: r#"extern --strict "git status" [--short(-s)]"#,
                 result: None,
             },
+            Example {
+                description: "Check that a declared external appears in the scope.",
+                example: "extern grep [pattern: string]; scope externs | where name == grep | length",
+                result: Some(Value::test_int(1)),
+            },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Extern)
     }
 }
