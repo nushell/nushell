@@ -5163,6 +5163,7 @@ fn external_completer_place_command_is_the_command_being_completed(#[case] input
     let suggestions = run_external_completion("{|place| $place.command}", input);
     match_suggestions(&vec!["cargo", "bld"], &suggestions);
 }
+
 #[test]
 fn declared_process_arguments_complete_running_processes() {
     let (_, _, engine, stack) = new_engine();
@@ -5195,6 +5196,35 @@ fn declared_process_arguments_find_a_process_by_name() {
     let suggestions = completer.complete_blocking(&line, line.len());
     assert!(
         suggestions.iter().any(|s| s.value == own),
+        "{suggestions:?}"
+    );
+}
+
+#[rstest]
+#[case::all("ls | uniq-by ", vec!["modified", "name", "size", "type"])]
+#[case::prefix("ls | uniq-by na", vec!["name"])]
+#[case::rename("ls | rename -c ", vec!["modified", "name", "size", "type"])]
+fn declared_column_arguments_complete_the_piped_columns(
+    #[case] line: &str,
+    #[case] expected: Vec<&str>,
+) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let suggestions = completer.complete_blocking(line, line.len());
+    match_suggestions(&expected, &suggestions);
+}
+
+#[test]
+fn declared_column_arguments_without_piped_columns_fall_back() {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    // Nothing typed flows in, so the column slot keeps its previous completion.
+    let line = "uniq-by ";
+    let suggestions = completer.complete_blocking(line, line.len());
+    assert!(
+        suggestions
+            .iter()
+            .all(|s| s.description.as_deref() != Some("string")),
         "{suggestions:?}"
     );
 }
