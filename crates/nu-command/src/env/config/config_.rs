@@ -46,6 +46,26 @@ impl Command for ConfigMeta {
     fn search_terms(&self) -> Vec<&str> {
         vec!["options", "setup"]
     }
+
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Print the default `config.nu` file shipped with Nushell.",
+                example: "config nu --default | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example {
+                description: "Print the default `env.nu` file and look at its first line.",
+                example: "config env --default | lines | first",
+                result: Some(Value::test_string("# Built-in default environment file.")),
+            },
+            Example {
+                description: "Check that the default `config.nu` mentions the version.",
+                example: "config nu --default | str contains 'version'",
+                result: Some(Value::test_bool(true)),
+            },
+        ]
+    }
 }
 
 #[cfg(not(feature = "os"))]
@@ -169,4 +189,14 @@ pub(super) fn handle_call(
     .into_pipeline_data_with_metadata(
         PipelineMetadata::default().with_content_type(Some("application/x-nuscript".into())),
     ))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ConfigMeta)
+    }
 }

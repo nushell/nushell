@@ -21,11 +21,23 @@ impl Command for ConfigFlatten {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the current configuration in a flattened form.",
-            example: "config flatten",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the current configuration in a flattened form.",
+                example: "config flatten",
+                result: None,
+            },
+            Example {
+                description: "Read the flattened `use_ansi_coloring` setting.",
+                example: "config flatten | get use_ansi_coloring",
+                result: Some(Value::test_string("Auto")),
+            },
+            Example {
+                description: "Confirm that the flattened configuration is a flat record.",
+                example: "config flatten | describe | str starts-with 'record'",
+                result: Some(Value::test_bool(true)),
+            },
+        ]
     }
 
     fn run(
@@ -172,5 +184,15 @@ fn expand_closure(
                 String::from_utf8_lossy(contents).to_string()
             }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ConfigFlatten)
     }
 }
