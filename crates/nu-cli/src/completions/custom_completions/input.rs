@@ -1,10 +1,29 @@
+//! The record a custom completer is handed, built from only the inputs it declares.
+//!
+//! - `token`: the token being completed, `{text, kind, span}`.
+//! - `place`: where in the line that is.
+//!   - `cursor`: the byte offset of the cursor.
+//!   - `target`: the `{start, end}` range a suggestion replaces.
+//!   - `kind`: what is completed (`command`, `flag-name`, `flag-value`, `positional`, ...).
+//!   - `flag` (long name, or the short name of a short-only flag) or `index` (position), and
+//!     `shape` (the declared type, as a string), where a value is completed.
+//!   - `arguments`: where an argument of a call is completed, the call's other arguments known
+//!     before it runs, keyed by the parameter they bind.
+//!   - `command`: the words of the command the cursor is in.
+//! - `buffer`: the line up to the cursor.
+
 use crate::completions::{
     Context,
-    completer::{CompletionContext, ResolvedCursor, is_flag_text},
+    completer::{Level, ResolvedCursor, is_flag_text, touches},
     to_reedline_span,
 };
-use nu_parser::{FlatShape, flatten_expression};
-use nu_protocol::{Record, Signature, Span, SyntaxShape, Value, ast::Expr, record};
+use nu_parser::{FlatShape, TokenContents, flatten_expression, lex};
+use nu_protocol::{
+    Record, Signature, Span, SyntaxShape, Value,
+    ast::{Argument, Call, Expr, Expression, FlagRef},
+    eval_const::eval_constant,
+    record,
+};
 
 /// A `{start, end}` record of byte offsets into the commandline.
 fn span_record(start: usize, end: usize, span: Span) -> Value {
@@ -72,7 +91,7 @@ impl Token {
 }
 
 /// The tokens of one context's command.
-fn context_tokens(context: &Context, level: &CompletionContext) -> Vec<Token> {
+fn context_tokens(context: &Context, level: &Level) -> Vec<Token> {
     let cursor = context.buffer.len();
     let element_span = level.element.map(|element| element.span);
 
@@ -176,14 +195,17 @@ fn locate(tokens: &[Token], offset: usize) -> Option<(usize, usize)> {
     Some((index, offset - start))
 }
 
-/// Return the declared shape for the argument under the cursor.
-fn expected_shape(context: &Context, level: &CompletionContext) -> Option<SyntaxShape> {
+/// The call the level is in and its signature.
+fn call_of<'a>(context: &Context, level: &Level<'a>) -> Option<(&'a Call, Signature)> {
     let Expr::Call(call) = &level.element?.expr else {
         return None;
     };
-    let signature = context.working_set.get_decl(call.decl_id).signature();
+    Some((call, context.working_set.get_decl(call.decl_id).signature()))
+}
 
-    match level.cursor {
+/// Return the declared shape for the argument under the cursor.
+fn expected_shape(signature: &Signature, cursor: ResolvedCursor) -> Option<SyntaxShape> {
+    match cursor {
         ResolvedCursor::Positional { index } => signature
             .get_positional(index)
             .map(|positional| positional.shape.clone()),
@@ -200,6 +222,78 @@ fn expected_shape(context: &Context, level: &CompletionContext) -> Option<Syntax
     }
 }
 
+/// The arguments of `call` known before it runs, by the parameter they bind.
+///
+/// - A positional maps to its value, and the rest parameter to a list of its values.
+/// - A flag maps by long name, or by short name when it has only a short one; a switch maps to
+///   `true`, and a flag with a value to that value.
+/// - A value is its constant evaluation where there is one, else its source text.
+/// - The argument under the cursor is left out, as it is what is being completed.
+fn call_arguments(
+    context: &Context,
+    call: &Call,
+    signature: &Signature,
+    cursor: ResolvedCursor,
+) -> Record {
+    let span = context.span;
+    let at = context.offset + context.buffer.len();
+    let fixed = signature.required_positional.len() + signature.optional_positional.len();
+    let value_of = |expression: &Expression| {
+        eval_constant(context.working_set, expression).unwrap_or_else(|_| {
+            let text = context.working_set.get_span_contents(expression.span);
+            Value::string(String::from_utf8_lossy(text), span)
+        })
+    };
+
+    let (mut arguments, mut rest, mut index) = (Record::new(), Vec::new(), 0);
+    for argument in &call.arguments {
+        // A flag still awaiting its value is the one completed, though the cursor is past it.
+        let completed = touches(argument.span(), at)
+            || matches!(
+                (argument, cursor),
+                (Argument::Named((long, short, None)), ResolvedCursor::FlagValue { flag })
+                    if FlagRef::from_named(long, short.as_ref()).name() == flag
+            );
+        match argument {
+            Argument::Positional(expression) | Argument::Unknown(expression) => {
+                index += 1;
+                if completed {
+                    continue;
+                }
+                match signature.get_positional(index - 1) {
+                    Some(positional) if index <= fixed => {
+                        arguments.insert(positional.name.clone(), value_of(expression));
+                    }
+                    _ => rest.push(value_of(expression)),
+                }
+            }
+            Argument::Spread(expression) if !completed => match value_of(expression) {
+                Value::List { vals, .. } => rest.extend(vals),
+                other => rest.push(other),
+            },
+            Argument::Named((long, short, value)) if !completed => {
+                let flag = FlagRef::from_named(long, short.as_ref()).name();
+                arguments.insert(
+                    flag,
+                    value
+                        .as_ref()
+                        .map_or_else(|| Value::bool(true, span), value_of),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(parameter) = signature
+        .rest_positional
+        .as_ref()
+        .filter(|_| !rest.is_empty())
+    {
+        arguments.insert(parameter.name.clone(), Value::list(rest, span));
+    }
+    arguments
+}
+
 fn place_value(context: &Context, cursor: Value, target: Value) -> Value {
     let span = context.span;
     let mut place = record! {
@@ -209,8 +303,21 @@ fn place_value(context: &Context, cursor: Value, target: Value) -> Value {
 
     if let Some(level) = context.contexts.last() {
         place.extend(level.cursor.into_record(span));
-        if let Some(shape) = expected_shape(context, level) {
-            place.insert("shape", Value::string(shape.to_string(), span));
+        if let Some((call, signature)) = call_of(context, level) {
+            if let Some(shape) = expected_shape(&signature, level.cursor) {
+                place.insert("shape", Value::string(shape.to_string(), span));
+            }
+            // Present, though maybe empty, wherever an argument is completed, so that
+            // `$place.arguments.x?` needs no guard.
+            if matches!(
+                level.cursor,
+                ResolvedCursor::FlagName
+                    | ResolvedCursor::FlagValue { .. }
+                    | ResolvedCursor::Positional { .. }
+            ) {
+                let arguments = call_arguments(context, call, &signature, level.cursor);
+                place.insert("arguments", Value::record(arguments, span));
+            }
         }
     }
 
@@ -218,6 +325,10 @@ fn place_value(context: &Context, cursor: Value, target: Value) -> Value {
     // One syntactic token per argument (no flatten), so `token`'s filtered walk
     // is never paid for when only `place` is asked for.
     place.insert("command", command_tokens(context));
+    place.insert(
+        "input",
+        crate::completions::piped::input_record(context.piped, span),
+    );
 
     Value::record(place, span)
 }
@@ -358,6 +469,13 @@ impl PlaceCommand {
         let words = Words::of(context);
         let mut argv: Vec<String> = match context.contexts.last().and_then(|level| level.element) {
             Some(element) => match &element.expr {
+                // A call's arguments are its words as typed: the parse splits a cluster such as
+                // `-vp` into one flag per letter, and leaves out words that are no flag of its.
+                // An alias that brings arguments of its own is read from the parse, which has
+                // them.
+                Expr::Call(call) if !words.spliced(call, element.span) => {
+                    words.typed(call, element.span)
+                }
                 Expr::Call(call) => words.call(call),
                 Expr::ExternalCall(head, args) => words.external(head, args),
                 // A bare word, variable, or cell path is its own command.
@@ -466,6 +584,30 @@ impl<'a> Words<'a> {
                 ExternalArgument::Regular(e) => self.word(e.span),
                 ExternalArgument::Spread(e) => self.spread(e.span),
             }))
+            .collect()
+    }
+
+    /// Whether `call`, written at `span`, has arguments an alias brought in from elsewhere.
+    fn spliced(&self, call: &nu_protocol::ast::Call, span: Span) -> bool {
+        call.arguments
+            .iter()
+            .any(|arg| !span.contains_span(arg.span()))
+    }
+
+    /// argv of `call` as typed at `span`: its declared name as one word, as [`Self::call`] has
+    /// it, then the shell words after its head, as the lexer splits them.
+    fn typed(&self, call: &nu_protocol::ast::Call, span: Span) -> Vec<String> {
+        let head = self.working_set.get_decl(call.decl_id).name().to_string();
+        let after = Span::new(call.head.end.min(span.end), span.end);
+        let text = self.working_set.get_span_contents(after);
+        let (tokens, _) = lex(text, after.start, &[], &[], true);
+        std::iter::once(head)
+            .chain(
+                tokens
+                    .into_iter()
+                    .filter(|token| token.contents == TokenContents::Item)
+                    .filter_map(|token| self.word(token.span)),
+            )
             .collect()
     }
 

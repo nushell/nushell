@@ -109,7 +109,8 @@ fn commandline_complete_uses_config_set_in_the_same_script() -> Result {
         "git che" | commandline complete
     "#;
 
-    assert_eq!(test().run::<Vec<String>>(source)?, ["checkout "]);
+    // The space a completer ends a value with is the one that follows it, not part of it.
+    assert_eq!(test().run::<Vec<String>>(source)?, ["checkout"]);
     Ok(())
 }
 
