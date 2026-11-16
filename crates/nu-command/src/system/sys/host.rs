@@ -64,11 +64,23 @@ impl Command for SysHost {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system host",
-            example: "sys host",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system host",
+                example: "sys host",
+                result: None,
+            },
+            Example {
+                description: "Show only the hostname",
+                example: "sys host | get hostname",
+                result: None,
+            },
+            Example {
+                description: "List the fields reported about the host",
+                example: "sys host | columns",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -121,4 +133,14 @@ fn boot_time() -> Option<DateTime> {
     // First, try to convert u64 to i64, and then try to create a `DateTime`.
     let secs = System::boot_time().ok()?.try_into().ok()?;
     DateTime::from_unix_seconds(secs, 0, jiff::tz::Offset::UTC).map(DateTime::to_local)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysHost)
+    }
 }

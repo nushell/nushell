@@ -52,11 +52,28 @@ impl Command for SysCpu {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system CPUs",
-            example: "sys cpu",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system CPUs",
+                example: "sys cpu",
+                result: None,
+            },
+            Example {
+                description: "Show the brand and frequency of each CPU",
+                example: "sys cpu | select brand freq",
+                result: None,
+            },
+            Example {
+                description: "Show how loaded each CPU is",
+                example: "sys cpu | select name load_average",
+                result: None,
+            },
+            Example {
+                description: "Show every available column, including CPU usage",
+                example: "sys cpu --long | select name cpu_usage",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -104,4 +121,14 @@ fn cpu(long: bool, span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(cpus, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysCpu)
+    }
 }

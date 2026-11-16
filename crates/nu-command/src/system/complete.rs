@@ -87,14 +87,55 @@ impl Command for Complete {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Run the external command to completion, capturing stdout, stderr, and exit_code",
-            example: "^external arg1 | complete",
-            result: None,
-        }]
+        vec![
+            Example {
+                // `$nu.current-exe` keeps the example portable and avoids depending
+                // on which external commands happen to be installed.
+                description: "Run an external command to completion and read its stdout.",
+                example: "^$nu.current-exe -c 'print hi' | complete | get stdout | str trim",
+                #[cfg(test)]
+                result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_string("hi")),
+            },
+            Example {
+                description: "Read the exit code of a command that fails.",
+                example: "^$nu.current-exe -c 'exit 3' | complete | get exit_code",
+                #[cfg(test)]
+                result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Capture standard error separately from standard output.",
+                example: "^$nu.current-exe -c 'print -e oops; exit 2' | complete | get stderr | str trim",
+                #[cfg(test)]
+                result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_string("oops")),
+            },
+            Example {
+                description: "A command that succeeds reports exit code zero.",
+                example: "^$nu.current-exe -c 'exit 0' | complete | get exit_code",
+                #[cfg(test)]
+                result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_int(0)),
+            },
+        ]
     }
 
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         (Some(OutDest::PipeSeparate), Some(OutDest::PipeSeparate))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Complete)
     }
 }

@@ -48,11 +48,23 @@ impl Command for SysDisks {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system disks",
-            example: "sys disks",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system disks",
+                example: "sys disks",
+                result: None,
+            },
+            Example {
+                description: "Show the mount point and free space of each disk",
+                example: "sys disks | select mount free",
+                result: None,
+            },
+            Example {
+                description: "Show only the removable disks",
+                example: "sys disks | where removable",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -79,4 +91,14 @@ fn disks(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(disks, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysDisks)
+    }
 }

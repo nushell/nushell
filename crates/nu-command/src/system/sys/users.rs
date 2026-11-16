@@ -51,11 +51,23 @@ impl Command for SysUsers {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system users",
-            example: "sys users",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system users",
+                example: "sys users",
+                result: None,
+            },
+            Example {
+                description: "Show the name and groups of each user",
+                example: "sys users | select name groups",
+                result: None,
+            },
+            Example {
+                description: "Count the users known to the system",
+                example: "sys users | length",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -92,4 +104,14 @@ fn users(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(users, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysUsers)
+    }
 }

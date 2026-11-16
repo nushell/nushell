@@ -71,14 +71,19 @@ impl Command for Which {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Find if the 'myapp' application is available",
-                example: "which myapp",
-                result: None,
+                description: "Check the type of a built-in command.",
+                example: "which ls | get 0.type",
+                result: Some(Value::test_string("built-in")),
             },
             Example {
-                description: "Find all executables across all paths without deduplication",
-                example: "which -a",
-                result: None,
+                description: "Confirm that an unknown command is not available.",
+                example: "which definitely-not-a-real-command | length",
+                result: Some(Value::test_int(0)),
+            },
+            Example {
+                description: "Find every match on PATH without deduplication.",
+                example: "(which -a ls | length) >= 1",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }

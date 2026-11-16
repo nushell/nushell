@@ -40,10 +40,32 @@ impl Command for Sys {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system",
-            example: "sys",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system",
+                example: "sys",
+                result: None,
+            },
+            Example {
+                description: "Show only the host information",
+                example: "sys host",
+                result: None,
+            },
+            Example {
+                description: "Show total and free memory",
+                example: "sys mem | select total free",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Sys)
     }
 }

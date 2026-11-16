@@ -48,11 +48,23 @@ impl Command for SysMem {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system memory",
-            example: "sys mem",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system memory",
+                example: "sys mem",
+                result: None,
+            },
+            Example {
+                description: "Show total, free and used memory",
+                example: "sys mem | select total free used",
+                result: None,
+            },
+            Example {
+                description: "Read the amount of memory available to new processes",
+                example: "sys mem | get available",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -71,4 +83,14 @@ fn mem(span: Span) -> Result<Value, ShellError> {
     };
 
     Ok(Value::record(record, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysMem)
+    }
 }

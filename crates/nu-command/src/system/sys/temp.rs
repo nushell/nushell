@@ -49,11 +49,23 @@ impl Command for SysTemp {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the system temperatures",
-            example: "sys temp",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the system temperatures",
+                example: "sys temp",
+                result: None,
+            },
+            Example {
+                description: "Show the unit and value of each sensor",
+                example: "sys temp | select unit temp",
+                result: None,
+            },
+            Example {
+                description: "Show sensors that also report a high threshold",
+                example: "sys temp | where high != null",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -77,4 +89,14 @@ fn temp(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(components, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysTemp)
+    }
 }

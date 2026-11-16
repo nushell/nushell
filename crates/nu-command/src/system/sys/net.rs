@@ -46,11 +46,23 @@ impl Command for SysNet {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system network",
-            example: "sys net",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system network",
+                example: "sys net",
+                result: None,
+            },
+            Example {
+                description: "Show the bytes sent and received per interface",
+                example: "sys net | select name sent recv",
+                result: None,
+            },
+            Example {
+                description: "List the network interface names",
+                example: "sys net | get name",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -91,4 +103,14 @@ fn net(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(networks, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysNet)
+    }
 }
