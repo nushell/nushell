@@ -53,17 +53,52 @@ impl Command for AttrComplete {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Use another command as completion source.",
-            example: "\
-                def complete-foo [token: record] {\n    \
-                    [bar baz qux spam eggs] | where $it != $token.text\n\
-                }\n\n\
-                @complete 'complete-foo'\n\
-                def foo [...args] { $args }\
+        vec![
+            Example {
+                description: "Use another command as completion source.",
+                example: r#"def complete-foo [token: record] {
+    [bar baz qux spam eggs] | where $it != $token.text
+}
+@complete "complete-foo"
+def foo [...args] { $args }"#,
+                result: None,
+            },
+            Example {
+                description: "Attach a completer and check the command still runs.",
+                example: "\
+                def complete-foo [token: record] { [bar baz] }\n\
+                @complete \"complete-foo\"\n\
+                def foo [...args] { $args | length }\n\
+                foo x y\
             ",
-            result: None,
-        }]
+                result: Some(Value::test_int(2)),
+            },
+            Example {
+                description: "Complete a single typed argument.",
+                example: "\
+                def complete-foo [token: record] { [bar baz] }\n\
+                @complete \"complete-foo\"\n\
+                def foo [arg: string] { $arg }\n\
+                foo bar\
+            ",
+                result: Some(Value::test_string("bar")),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrComplete)
+    }
+
+    #[test]
+    fn test_examples_external() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrCompleteExternal)
     }
 }
 
@@ -115,15 +150,35 @@ impl Command for AttrCompleteExternal {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Use the external completer for a wrapper command.",
-            example: "\
+        vec![
+            Example {
+                description: "Use the external completer for a wrapper command.",
+                example: "\
                 @complete external\n\
                 def --wrapped jc [...args] {\n    \
                     ^jc ...$args | from json\n\
                 }\
             ",
-            result: None,
-        }]
+                result: None,
+            },
+            Example {
+                description: "Let a wrapper join its arguments and call it.",
+                example: "\
+                @complete external\n\
+                def my-cmd [...args] { $args | str join \",\" }\n\
+                my-cmd a b\
+            ",
+                result: Some(Value::test_string("a,b")),
+            },
+            Example {
+                description: "Count the arguments a wrapped command receives.",
+                example: "\
+                @complete external\n\
+                def count-args [...args] { $args | length }\n\
+                count-args x y z\
+            ",
+                result: Some(Value::test_int(3)),
+            },
+        ]
     }
 }

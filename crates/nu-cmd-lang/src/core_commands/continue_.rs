@@ -45,10 +45,32 @@ impl Command for Continue {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Continue a loop from the next iteration.",
-            example: "for i in 1..10 { if $i == 5 { continue }; print $i }",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Continue a loop from the next iteration.",
+                example: "for i in 1..10 { if $i == 5 { continue }; print $i }",
+                result: Some(Value::test_nothing()),
+            },
+            Example {
+                description: "Skip the odd numbers and sum the even ones.",
+                example: "mut total = 0; for i in 1..10 { if $i mod 2 == 1 { continue }; $total += $i }; $total",
+                result: Some(Value::test_int(30)),
+            },
+            Example {
+                description: "Skip an item in a `while` loop.",
+                example: "mut n = 0; while $n < 5 { $n += 1; if $n == 3 { continue } }; $n",
+                result: Some(Value::test_int(5)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Continue)
     }
 }

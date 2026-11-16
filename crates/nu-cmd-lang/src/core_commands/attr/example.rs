@@ -100,14 +100,30 @@ impl Command for AttrExample {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Add examples to custom command.",
-            example: r###"# Double numbers
+        vec![
+            Example {
+                description: "Add examples to custom command.",
+                example: r###"# Double numbers
     @example "double an int" { 2 | double } --result 4
     @example "double a float" { 0.25 | double } --result 0.5
     def double []: [number -> number] { $in * 2 }"###,
-            result: None,
-        }]
+                result: None,
+            },
+            Example {
+                description: "Attach an example to a command and call the command.",
+                example: r#"@example "add two ints" { add 1 2 } --result 3
+    def add [a: int, b: int] { $a + $b }
+    add 2 3"#,
+                result: Some(Value::test_int(5)),
+            },
+            Example {
+                description: "Give an example that returns a string.",
+                example: r#"@example "greet nu" { greet nu } --result "hi nu"
+    def greet [name: string] { $"hi ($name)" }
+    greet nu"#,
+                result: Some(Value::test_string("hi nu")),
+            },
+        ]
     }
 }
 
@@ -178,4 +194,14 @@ fn attr_example_record(
     }
 
     Ok(Value::record(rec, head).into_pipeline_data())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AttrExample)
+    }
 }

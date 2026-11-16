@@ -53,17 +53,29 @@ For details, check:
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Export a type alias from a module and import it with a command.",
-            example: "module geo {
+        vec![
+            Example {
+                description: "Export a type alias from a module and import it with a command.",
+                example: "module geo {
         export type Point = record<x: int, y: int>
         export def origin []: nothing -> Point { {x: 0, y: 0} }
     }
     use geo [Point origin]
     let p: Point = origin
     $p.y",
-            result: Some(Value::test_int(0)),
-        }]
+                result: Some(Value::test_int(0)),
+            },
+            Example {
+                description: "Use an exported type alias as a command's return type.",
+                example: "module geo { export type Pair = list<int>; export def make []: nothing -> Pair { [1 2] } }; use geo make; make | describe",
+                result: Some(Value::test_string("list<int>")),
+            },
+            Example {
+                description: "Annotate a variable with a type alias exported from a module.",
+                example: r#"module geo { export type Name = string }; use geo Name; let who: Name = "nu"; $who"#,
+                result: Some(Value::test_string("nu")),
+            },
+        ]
     }
 }
 

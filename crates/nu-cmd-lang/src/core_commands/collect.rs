@@ -63,9 +63,28 @@ is particularly large, this can cause high memory usage."
                 result: Some(Value::test_int(2)),
             },
             Example {
+                description: "Sum a stream by collecting it into one value.",
+                example: "[1 2 3 4] | collect { |x| $x | math sum }",
+                result: Some(Value::test_int(10)),
+            },
+            Example {
+                description: "Join a stream's items with a separator.",
+                example: r#"[a b c] | collect { |x| $x | str join "-" }"#,
+                result: Some(Value::test_string("a-b-c")),
+            },
+            Example {
                 description: "Read and write to the same file.",
                 example: "open file.txt | collect | save -f file.txt",
                 result: None,
+            },
+            Example {
+                description: "Collect a stream into a list, then sort the whole list.",
+                example: "[3 1 2] | collect { |x| $x | sort }",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                    Value::test_int(3),
+                ])),
             },
         ]
     }
