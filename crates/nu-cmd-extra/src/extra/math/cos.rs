@@ -71,6 +71,14 @@ impl Command for MathCos {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "The cosine of 0 radians is 1",
+                example: "[0 1.570796] | math cos | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(1f64),
+                    Value::test_float(0f64),
+                ])),
+            },
         ]
     }
 }

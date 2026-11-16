@@ -47,11 +47,26 @@ impl Command for MathArcTanH {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Get the arctanh of 1",
-            example: "1 | math arctanh",
-            result: Some(Value::test_float(f64::INFINITY)),
-        }]
+        vec![
+            Example {
+                description: "Get the arctanh of 0",
+                example: "0 | math arctanh",
+                result: Some(Value::test_float(0.0f64)),
+            },
+            Example {
+                description: "Get the arctanh of two values in the open interval (-1, 1)",
+                example: "[0 0.5] | math arctanh | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(0.0),
+                    Value::test_float(0.5493),
+                ])),
+            },
+            Example {
+                description: "Undo tanh with arctanh",
+                example: "0.5 | math tanh | math arctanh | math round --precision 4",
+                result: Some(Value::test_float(0.5)),
+            },
+        ]
     }
 }
 

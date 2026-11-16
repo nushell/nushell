@@ -46,6 +46,7 @@ impl Command for MathExp {
         input.map(move |value| operate(value, head), engine_state.signals())
     }
 
+    #[allow(clippy::approx_constant)]
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
@@ -66,6 +67,15 @@ impl Command for MathExp {
                 description: "Get e (same as 'math e')",
                 example: "1 | math exp",
                 result: Some(Value::test_float(1.0f64.exp())),
+            },
+            Example {
+                description: "Raise e to a list of powers",
+                example: "[0 1 2] | math exp | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(1.0),
+                    Value::test_float(2.7183),
+                    Value::test_float(7.3891),
+                ])),
             },
         ]
     }
