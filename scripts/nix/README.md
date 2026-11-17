@@ -12,7 +12,8 @@ $ nix run github:nushell/nushell/<rev or branch>
 
 By default, the flake builds Nushell and its plugins with nixpkgs' `buildRustPackage`
 via `scripts/nix/default.nix`. For incremental builds and a shell that loads selected
-plugins at startup, use one of the [Naersk overlays][overlays].
+plugins at startup, use one of the [Naersk overlays][overlays]. To compile nothing, see
+[`nightly-bin`][nightly-bin], a second flake that installs the prebuilt nightly archives.
 
 `scripts/nix/flake.nix` is a symlink to the one in the root, so that inputs with the old
 `github:nushell/nushell?dir=scripts/nix` URL keep working. Do not add one for `flake.lock`: Nix
@@ -162,6 +163,7 @@ $ nix flake check
 ```
 
 [overlays]: #naersk-overlays
+[nightly-bin]: #prebuilt-nightlies-nightly-bin
 [Naersk]: https://github.com/nix-community/naersk
 
 ## Using without flakes
@@ -176,6 +178,36 @@ in
   nushell = pkgs.callPackage ./scripts/nix { };
 }
 ```
+
+## Prebuilt nightlies: `nightly-bin`
+
+`scripts/nix/nightly-bin` is a template for a second flake that compiles nothing. It installs `nu`
+and the plugins from the release archives of [nushell/nightly](https://github.com/nushell/nightly),
+patched to run from the Nix store. It has the same output names as the flake above (`packages`,
+`legacyPackages.<system>.nushellPlugins`, `overlays.default`), so a consumer switches between
+building from source and the prebuilt nightly by changing the input URL.
+
+The template becomes a flake once it has a `nightly.json`, which names a release and the URL and
+hash of its archive per system. `update.nu` writes it from the GitHub API:
+
+```console
+$ cd scripts/nix/nightly-bin
+$ nu update.nu                                    # the latest nightly
+$ nu update.nu --tag 0.117.1-nightly.5+4e65e63    # a specific one
+$ nix build $"path:($env.PWD)#full"               # in Nushell; "path:$PWD#full" in Bash
+```
+
+`path:` matters: the default `git+file:` would leave out the untracked `nightly.json`. The path
+has to be absolute, since Lix refuses `path:.`.
+
+`nightly.json` is not committed here, since the main branch is built before its nightly exists.
+To publish the flake, the nightly workflow has to run `update.nu` after the release assets are
+uploaded and commit `flake.nix`, `package.nix`, `nightly.json` and a `flake.lock` to a branch of
+their own in nushell/nightly, since its `main` is reset to this repo every night. That step is not
+part of the workflow yet.
+
+A published revision keeps working only as long as its release exists, and the nightly workflow
+deletes all but the newest ten.
 
 ## Keeping it working
 
