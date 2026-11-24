@@ -46,6 +46,17 @@ impl RepoCache {
     }
 }
 
+/// How much work goes into the `tag` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagMode {
+    /// None: the column reads `no_tag`.
+    Skip,
+    /// Only a tag that sits on `HEAD` itself, which needs no walk through the history.
+    Exact,
+    /// The nearest tag reachable from `HEAD`, like `git describe --tags`.
+    Nearest,
+}
+
 impl GStat {
     pub fn new() -> Self {
         Default::default()
@@ -57,7 +68,7 @@ impl GStat {
         value: &Value,
         current_dir: &str,
         path: Option<Spanned<String>>,
-        calculate_tag: bool,
+        tags: TagMode,
         span: Span,
     ) -> Result<Value, LabeledError> {
         // use std::any::Any;
@@ -136,10 +147,12 @@ impl GStat {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let tag = calculate_tag
-            .then(|| nearest_tag(&repo))
-            .flatten()
-            .unwrap_or_else(|| "no_tag".to_string());
+        let tag = match tags {
+            TagMode::Skip => None,
+            TagMode::Exact => describe_tag(&repo, true),
+            TagMode::Nearest => describe_tag(&repo, false),
+        }
+        .unwrap_or_else(|| "no_tag".to_string());
         cache.put(repo);
 
         // Leave this in case we want to turn it into a table instead of a list
@@ -458,7 +471,10 @@ impl Stats {
 /// cost hundreds of milliseconds on large repositories every time a prompt was drawn. Tags are
 /// few, so this maps every tag to the commit it points at once and then walks back from `HEAD`
 /// only until the first tagged commit.
-fn nearest_tag(repo: &Repository) -> Option<String> {
+///
+/// With `exact` the walk is skipped altogether: a tag is only reported when it is on `HEAD`. That
+/// is all a prompt wants to know, and it keeps the cost flat however far back the last tag is.
+fn describe_tag(repo: &Repository, exact: bool) -> Option<String> {
     let mut tagged_commits: HashMap<Oid, String> = HashMap::new();
     for reference in repo.references_glob("refs/tags/*").ok()?.flatten() {
         if let (Ok(name), Ok(commit)) = (reference.shorthand(), reference.peel_to_commit()) {
@@ -474,6 +490,9 @@ fn nearest_tag(repo: &Repository) -> Option<String> {
     let head = repo.head().ok()?.peel_to_commit().ok()?.id();
     if let Some(tag) = tagged_commits.get(&head) {
         return Some(tag.clone());
+    }
+    if exact {
+        return None;
     }
 
     // The default walk order yields commits lazily; a topological sort would load the whole
@@ -531,10 +550,10 @@ mod tests {
     }
 
     fn gstat(dir: &Path) -> Record {
-        gstat_with(&RepoCache::default(), dir, false)
+        gstat_with(&RepoCache::default(), dir, TagMode::Skip)
     }
 
-    fn gstat_with(cache: &RepoCache, dir: &Path, calculate_tag: bool) -> Record {
+    fn gstat_with(cache: &RepoCache, dir: &Path, tags: TagMode) -> Record {
         let span = Span::test_data();
         GStat::new()
             .gstat(
@@ -542,7 +561,7 @@ mod tests {
                 &Value::nothing(span),
                 dir.to_str().unwrap(),
                 None,
-                calculate_tag,
+                tags,
                 span,
             )
             .unwrap()
@@ -631,6 +650,27 @@ mod tests {
         assert_eq!(int(&record, "wt_untracked") + int(&record, "wt_renamed"), 2);
     }
 
+    #[test]
+    fn exact_tag_is_only_reported_on_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo(dir.path(), "main", &[("a.txt", "a\n")]);
+        let cache = RepoCache::default();
+        let tag = |mode| string(&gstat_with(&cache, dir.path(), mode), "tag").to_string();
+
+        assert_eq!(tag(TagMode::Exact), "no_tag");
+
+        let head = repo.head().unwrap().peel(git2::ObjectType::Commit).unwrap();
+        repo.tag_lightweight("v1", &head, false).unwrap();
+        assert_eq!(tag(TagMode::Exact), "v1");
+        assert_eq!(tag(TagMode::Nearest), "v1");
+
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&repo, "second");
+        assert_eq!(tag(TagMode::Exact), "no_tag");
+        assert!(tag(TagMode::Nearest).starts_with("v1-1-g"));
+        assert_eq!(tag(TagMode::Skip), "no_tag");
+    }
+
     /// Everything here changes the repository behind the back of the handle that the cache keeps,
     /// with a second handle, the way `git` run from the shell would between two prompts.
     #[test]
@@ -638,7 +678,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = init_repo(dir.path(), "main", &[("a.txt", "a\n")]);
         let cache = RepoCache::default();
-        let stat = || gstat_with(&cache, dir.path(), true);
+        let stat = || gstat_with(&cache, dir.path(), TagMode::Exact);
 
         let record = stat();
         assert_eq!(int(&record, "wt_untracked"), 0);
@@ -681,13 +721,13 @@ mod tests {
         let cache = RepoCache::default();
 
         for (name, branch) in [("one", "main"), ("two", "trunk"), ("one", "main")] {
-            let record = gstat_with(&cache, &dir.path().join(name), false);
+            let record = gstat_with(&cache, &dir.path().join(name), TagMode::Skip);
             assert_eq!(string(&record, "repo_name"), name);
             assert_eq!(string(&record, "branch"), branch);
         }
         // Outside any repository the kept one must not answer either.
         let outside = tempfile::tempdir().unwrap();
-        let record = gstat_with(&cache, outside.path(), false);
+        let record = gstat_with(&cache, outside.path(), TagMode::Skip);
         assert_eq!(string(&record, "repo_name"), "no_repository");
     }
 
