@@ -568,32 +568,45 @@ mod tests {
     }
 
     #[test]
-    fn raw_strings_fall_through_to_escaping_when_the_value_has_a_nul() {
-        // A raw string carries its content verbatim, so a NUL inside `r#'...'#` is a raw
-        // NUL in the output. `as_raw_string` only opts a value in when it holds a quote
-        // or a backslash, so `a\0"b` took the raw path and the escape added for bare
-        // NULs never ran.
+    fn raw_strings_fall_through_to_escaping_when_the_value_has_a_control_character() {
+        // A raw string carries its content verbatim, so a control character inside
+        // `r#'...'#` is that raw byte in the output. `as_raw_string` only opts a value in
+        // when it holds a quote or a backslash, so `a\0"b` took the raw path and the
+        // escape added for bare control characters never ran.
         let engine_state = EngineState::new();
-        for value in ["a\0\"b", "\0\"", "a\\b\0", "\0"] {
-            let result = to_nuon(
-                &engine_state,
-                &Value::test_string(value),
-                ToNuonConfig::default().raw_strings(true),
-            )
-            .unwrap();
-            assert!(
-                !result.contains('\0'),
-                "--raw-strings wrote a raw NUL for {value:?}: {result:?}"
-            );
-            assert!(
-                result.starts_with('"'),
-                "--raw-strings must fall back to escaping for {value:?}, got {result:?}"
-            );
-            assert_eq!(
-                from_nuon(&result, None).unwrap(),
-                Value::test_string(value),
-                "the escaped form has to read back as the same value"
-            );
+        // Every C0 control plus DEL, once in a value that would otherwise take the raw
+        // path (a quote or a backslash beside the character) and once on its own.
+        for c in ('\0'..='\u{1f}').chain(['\u{7f}']) {
+            for value in [
+                format!("a{c}\"b"),
+                format!("\"{c}"),
+                format!("a\\b{c}"),
+                c.to_string(),
+            ] {
+                let result = to_nuon(
+                    &engine_state,
+                    &Value::test_string(&value),
+                    ToNuonConfig::default().raw_strings(true),
+                )
+                .unwrap();
+                assert_eq!(
+                    from_nuon(&result, None).unwrap(),
+                    Value::test_string(&value),
+                    "the written form has to read back as the same value for {value:?}"
+                );
+                // The whitespace controls are the exception: they stay verbatim inside
+                // quotes, so a raw string may carry them and still read back unchanged.
+                if !matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r') {
+                    assert!(
+                        !result.contains(c),
+                        "--raw-strings wrote a raw {c:?} for {value:?}: {result:?}"
+                    );
+                    assert!(
+                        result.starts_with('"'),
+                        "--raw-strings must fall back to escaping for {value:?}, got {result:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -612,35 +625,69 @@ mod tests {
     }
 
     #[test]
-    fn nul_in_a_key_and_in_a_list_element_round_trips() {
+    fn control_characters_in_a_key_and_in_a_list_element_round_trips() {
         // A value nested in a container is written by `needs_quoting`, so the key and the
         // element each need a quoted form that reads back as the same string, not merely
         // as something that parses.
         let engine_state = EngineState::new();
-        let val = Value::test_record(record!(
-            "a\0b" => Value::test_list(vec![
-                Value::test_string("c\0d"),
-                Value::test_string("plain"),
-            ]),
-        ));
+        for c in ('\0'..='\u{1f}').chain(['\u{7f}']) {
+            let key = format!("a{c}b");
+            let element = format!("c{c}d");
+            let val = Value::test_record(record!(
+                key => Value::test_list(vec![
+                    Value::test_string(element),
+                    Value::test_string("plain"),
+                ]),
+            ));
 
-        let result = to_nuon(&engine_state, &val, ToNuonConfig::default()).unwrap();
-        assert!(
-            !result.contains('\0'),
-            "a raw NUL reached the output: {result:?}"
-        );
-        assert_eq!(from_nuon(&result, None).unwrap(), val);
+            for raw_strings in [false, true] {
+                let result = to_nuon(
+                    &engine_state,
+                    &val,
+                    ToNuonConfig::default().raw_strings(raw_strings),
+                )
+                .unwrap();
+                assert_eq!(
+                    from_nuon(&result, None).unwrap(),
+                    val,
+                    "the {c:?} record has to read back the same (raw_strings: {raw_strings})"
+                );
+                // The whitespace controls are the only ones the writer leaves inside the
+                // quotes; every other one is escaped, so its raw byte must not reach the
+                // output.
+                if !matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r') {
+                    assert!(
+                        !result.contains(c),
+                        "a raw {c:?} reached the output: {result:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_top_level_nul_string_round_trips() {
+    fn a_top_level_control_character_string_round_trips() {
         // The headline claim of the change is the round trip, so assert it where the writer
         // is called directly rather than only on a raw-strings configuration.
         let engine_state = EngineState::new();
-        let val = Value::test_string("a\0b");
-        let result = to_nuon(&engine_state, &val, ToNuonConfig::default()).unwrap();
-        assert_eq!(result, r#""a\0b""#);
-        assert_eq!(from_nuon(&result, None).unwrap(), val);
+        for c in ('\0'..='\u{1f}').chain(['\u{7f}']) {
+            let val = Value::test_string(format!("a{c}b"));
+            let result = to_nuon(&engine_state, &val, ToNuonConfig::default()).unwrap();
+            assert_eq!(
+                from_nuon(&result, None).unwrap(),
+                val,
+                "{c:?} did not round trip: {result:?}"
+            );
+            // The whitespace controls are the only ones the writer leaves inside the
+            // quotes; every other one is escaped, so its raw byte must not reach the
+            // output.
+            if !matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r') {
+                assert!(
+                    !result.contains(c),
+                    "the writer emitted a raw {c:?}: {result:?}"
+                );
+            }
+        }
     }
 
     #[test]

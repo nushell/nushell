@@ -30,6 +30,16 @@ pub fn needs_quoting(string: &str) -> bool {
     NEEDS_QUOTING_REGEX.is_match(string).unwrap_or(false)
 }
 
+/// A control character the writer escapes: every one except the five whitespace controls,
+/// which stay verbatim inside quotes.
+///
+/// The set is C0 plus DEL rather than every `char::is_control` character: C1 controls
+/// (U+0080..=U+009F) are written as they are, matching `to json` and the spec, which scopes
+/// the escapes to C0 and DEL.
+fn must_escape(c: char) -> bool {
+    c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r')
+}
+
 pub fn escape_quote_string(string: &str) -> String {
     let mut output = String::with_capacity(string.len() + 2);
     output.push('"');
@@ -48,11 +58,11 @@ pub fn escape_quote_string(string: &str) -> String {
             '\u{07}' => output.push_str("\\a"),
             '\u{08}' => output.push_str("\\b"),
             '\u{1b}' => output.push_str("\\e"),
-            // Whitespace controls stay verbatim inside the quotes: the spec allows it, it
-            // keeps multi-line strings readable, and it reads back unchanged.
-            '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' => output.push(c),
-            // Every other control character, DEL included, has no short form.
-            c if c.is_control() => {
+            // Every other control character that must be escaped, DEL included, has no
+            // short form. The whitespace controls fall through to the catch-all arm and
+            // stay verbatim inside the quotes: the spec allows it, it keeps multi-line
+            // strings readable, and it reads back unchanged.
+            c if must_escape(c) => {
                 let _ = write!(output, "\\u{{{:x}}}", c as u32);
             }
             _ => output.push(c),
@@ -79,10 +89,7 @@ pub fn as_raw_string(s: &str) -> Option<String> {
     // scan stays single-pass: a raw string cannot represent `\0` at all, and it cannot carry
     // the `\b` escape either, so a value holding a control character that must be escaped has
     // to fall through to `escape_quote_string`, which writes the escape.
-    if s.chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r'))
-        || !s.contains(['"', '\\'])
-    {
+    if s.chars().any(must_escape) || !s.contains(['"', '\\']) {
         return None;
     }
 
@@ -209,6 +216,20 @@ version = "1.0.0"
         assert_eq!(escape_quote_string("a\u{1}b"), r#""a\u{1}b""#);
         // Whitespace stays verbatim inside the quotes: the spec allows it and it reads back.
         assert_eq!(escape_quote_string("a\tb\nc\rd"), "\"a\tb\nc\rd\"");
+    }
+
+    #[test]
+    fn c1_controls_are_written_verbatim() {
+        // The escaper's scope is C0 plus DEL; C1 controls stay verbatim, like `to json`
+        // and like the writer on main. U+009B is an 8-bit CSI, so the narrow scope is a
+        // deliberate choice that keeps the writer in agreement with the spec.
+        assert_eq!(escape_quote_string("a\u{9b}b c"), "\"a\u{9b}b c\"");
+        // A C1 does not push a value off the raw form either: it is not escaped, so a raw
+        // string can still carry it verbatim.
+        assert_eq!(
+            as_raw_string("a\u{9b}b\"c"),
+            Some("r#'a\u{9b}b\"c'#".to_string())
+        );
     }
 
     #[test]
