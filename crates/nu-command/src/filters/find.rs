@@ -41,7 +41,7 @@ impl Command for Find {
             )
             .switch(
                 "dotall",
-                "Dotall regex mode: allow a dot . to match newlines \\n; equivalent to (?s).",
+                "Dotall regex mode: allow a dot . to match newlines \\n; equivalent to (?s). Implies --multiline.",
                 Some('s'),
             )
             .named(
@@ -298,7 +298,12 @@ impl Command for Find {
     ) -> Result<PipelineData, ShellError> {
         let pattern = get_match_pattern_from_arguments(engine_state, stack, call)?;
 
-        let multiline = call.has_flag(engine_state, stack, "multiline")?;
+        let multiline_flag = call.has_flag(engine_state, stack, "multiline")?;
+        // `--dotall` asks the regex to let `.` match newlines, which is only observable
+        // when the regex sees the whole string: without `--multiline` the input is split
+        // into lines before matching, so the `(?s)` flag can never match a newline
+        // (issue #16267). Treat `--dotall` as implying `--multiline`.
+        let multiline = multiline_flag || call.has_flag(engine_state, stack, "dotall")?;
 
         let columns_to_search: Vec<_> = call
             .get_flag(engine_state, stack, "columns")?
@@ -309,8 +314,15 @@ impl Command for Find {
                 // ByteStream inputs are processed by iterating over the lines, which necessarily
                 // breaks the multi-line text being streamed into a list of lines.
                 return Err(ShellError::IncompatibleParametersSingle {
-                    msg: "Flag `--multiline` currently doesn't work for byte stream inputs. Consider using `collect`".into(),
-                    span: call.get_flag_span(stack, "multiline").expect("has flag"),
+                    msg: if multiline_flag {
+                        "Flag `--multiline` currently doesn't work for byte stream inputs. Consider using `collect`".into()
+                    } else {
+                        "Flag `--dotall` (which implies `--multiline`) currently doesn't work for byte stream inputs. Consider using `collect`".into()
+                    },
+                    span: call
+                        .get_flag_span(stack, "multiline")
+                        .or_else(|| call.get_flag_span(stack, "dotall"))
+                        .expect("has flag"),
                 });
             };
             input

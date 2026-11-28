@@ -407,3 +407,51 @@ fn errors_without_search_terms() -> Result {
         .run("[1 2 3] | find")
         .expect_error_code_eq("nu::shell::missing_parameter")
 }
+
+// `--dotall` was inert on multi-line strings: the input was split into lines
+// before matching, so the `(?s)` flag could never see a newline (issue #16267).
+#[test]
+fn dotall_regex_matches_across_lines() -> Result {
+    test()
+        .run(r#""One\nTwo" | find --no-highlight --dotall --regex "One.*Two""#)
+        .expect_value_eq("One\nTwo")
+}
+
+#[test]
+fn dotall_regex_with_ignore_case_matches_across_lines() -> Result {
+    test()
+        .run(r#""One\nTwo" | find --no-highlight --ignore-case --dotall --regex "one.*two""#)
+        .expect_value_eq("One\nTwo")
+}
+
+// `--multiline --dotall` already matched across lines before `--dotall` implied
+// `--multiline`; make sure it keeps working.
+#[test]
+fn multiline_dotall_regex_matches_across_lines() -> Result {
+    test()
+        .run(r#""One\nTwo" | find --no-highlight --multiline --dotall --regex "One.*Two""#)
+        .expect_value_eq("One\nTwo")
+}
+
+// Without `--dotall`, the input is still split into lines, so only the matching
+// line is returned.
+#[test]
+fn regex_without_dotall_still_matches_per_line() -> Result {
+    test()
+        .run(r#""One\nTwo" | find --no-highlight --regex "One" | length"#)
+        .expect_value_eq(1)
+}
+
+#[test]
+fn dotall_regex_without_a_match_is_empty() -> Result {
+    test()
+        .run(r#""One\nTwo" | find --no-highlight --dotall --regex "Three.*Four" | is-empty"#)
+        .expect_value_eq(true)
+}
+
+#[test]
+fn dotall_without_regex_is_rejected() -> Result {
+    test()
+        .run(r#""One\nTwo" | find --dotall One"#)
+        .expect_error_code_eq("nu::shell::incompatible_parameters")
+}
