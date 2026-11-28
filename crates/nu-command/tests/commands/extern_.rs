@@ -194,7 +194,7 @@ fn extern_named_run_external_does_not_recurse_into_caret_call() -> Result {
 #[deps(TESTBIN_COCOCO)]
 fn extern_named_run_external_does_not_recurse_into_known_extern() -> Result {
     test()
-        .run(r#"extern run-external []; extern cococo []; cococo from-known"#)
+        .run("extern run-external []; extern cococo []; cococo from-known")
         .expect_value_eq("from-known")
 }
 
@@ -208,7 +208,7 @@ fn custom_run_external_still_replaces_the_builtin() -> Result {
 #[test]
 fn calling_extern_named_run_external_is_a_missing_program() -> Result {
     let err = test()
-        .run(r#"extern run-external []; run-external"#)
+        .run("extern run-external []; run-external")
         .expect_shell_error()?;
     match err {
         ShellError::ExternalCommand { label, .. } => {
