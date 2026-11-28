@@ -1,0 +1,659 @@
+use crate::{conversions::into::compound_to_duration, parse_date_from_string};
+use fancy_regex::Regex;
+use nu_engine::command_prelude::*;
+use nu_protocol::DateTime;
+use nu_protocol::PipelineMetadata;
+use std::sync::LazyLock;
+
+#[derive(Clone)]
+pub struct DetectType;
+
+impl Command for DetectType {
+    fn name(&self) -> &str {
+        "detect type"
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build(self.name())
+            .input_output_types(vec![(Type::String, Type::Any), (Type::Any, Type::Any)])
+            .switch(
+                "prefer-filesize",
+                "For ints display them as human-readable file sizes.",
+                Some('f'),
+            )
+            .switch(
+                "prefer-dmy",
+                "Prefer day-month-year format for ambiguous dates.",
+                None,
+            )
+            .category(Category::Strings)
+            .allow_variants_without_examples(true)
+    }
+
+    fn description(&self) -> &str {
+        "Infer Nushell datatype from a string."
+    }
+
+    fn extra_description(&self) -> &str {
+        "Strings with leading or trailing whitespace are preserved. If conversion fails, the original input is returned unchanged."
+    }
+
+    fn search_terms(&self) -> Vec<&str> {
+        vec!["convert", "conversion"]
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Bool from string",
+                example: "'true' | detect type",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Bool is case insensitive",
+                example: "'FALSE' | detect type",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Int from plain digits",
+                example: "'42' | detect type",
+                result: Some(Value::test_int(42)),
+            },
+            Example {
+                description: "Int with underscores",
+                example: "'1_000_000' | detect type",
+                result: Some(Value::test_int(1_000_000)),
+            },
+            Example {
+                description: "Int with commas",
+                example: "'1,234,567' | detect type",
+                result: Some(Value::test_int(1_234_567)),
+            },
+            #[allow(clippy::approx_constant, reason = "approx PI in examples is fine")]
+            Example {
+                description: "Float from decimal",
+                example: "'3.14' | detect type",
+                result: Some(Value::test_float(3.14)),
+            },
+            Example {
+                description: "Float in scientific notation",
+                example: "'6.02e23' | detect type",
+                result: Some(Value::test_float(6.02e23)),
+            },
+            Example {
+                description: "Prefer filesize for ints",
+                example: "'1024' | detect type -f",
+                result: Some(Value::test_filesize(1024)),
+            },
+            Example {
+                description: "Date Y-M-D",
+                example: "'2022-01-01' | detect type",
+                result: local_midnight(2022, 1, 1).map(Value::test_date),
+            },
+            Example {
+                description: "Date with time and offset",
+                example: "'2022-01-01T00:00:00Z' | detect type",
+                result: DateTime::parse_rfc3339("2022-01-01T00:00:00Z")
+                    .ok()
+                    .map(Value::test_date),
+            },
+            Example {
+                description: "Date D-M-Y",
+                example: "'31-12-2021' | detect type",
+                result: local_midnight(2021, 12, 31).map(Value::test_date),
+            },
+            Example {
+                description: "Date M-D-Y (default for ambiguous)",
+                example: "'01/02/2025' | detect type",
+                result: local_midnight(2025, 1, 2).map(Value::test_date),
+            },
+            Example {
+                description: "Prefer DMY for ambiguous dates",
+                example: "'01/02/2025' | detect type --prefer-dmy",
+                result: local_midnight(2025, 2, 1).map(Value::test_date),
+            },
+            Example {
+                description: "Composite durations",
+                example: "'5ns' | detect type",
+                result: Some(Value::test_duration(5)),
+            },
+            Example {
+                description: "Unknown stays a string",
+                example: "'not-a-number' | detect type",
+                result: Some(Value::test_string("not-a-number")),
+            },
+            Example {
+                description: "Numbers with leading whitespace stay strings",
+                example: "' 42' | detect type",
+                result: Some(Value::test_string(" 42")),
+            },
+            Example {
+                description: "Out-of-range integers stay strings",
+                example: "'9223372036854775808' | detect type",
+                result: Some(Value::test_string("9223372036854775808")),
+            },
+        ]
+    }
+
+    fn run(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        mut input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let span = call.head;
+        let display_as_filesize = call.has_flag(engine_state, stack, "prefer-filesize")?;
+        let prefer_dmy = call.has_flag(engine_state, stack, "prefer-dmy")?;
+        let metadata = input.take_metadata();
+        let val = input.into_value(call.head)?;
+        process(val, metadata, display_as_filesize, prefer_dmy, span)
+    }
+}
+
+// This function serves to modify the input string by swapping the day and month components
+// (e.g., turning `"01/02/2025"` into `"02/01/2025"`) so that `parse_date_from_string`, which reads
+// ambiguous dates as month-day-year (MDY), parses it as day-month-year (DMY) when `dayfirst` is true.
+// The swap keeps the parsing consistent with the regex match, and doesn't have to touch the time component.
+fn swap_day_month(input: &str) -> String {
+    static SLASH_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(\d{1,2})/(\d{1,2})/(\d{4,})").expect("regex should be valid")
+    });
+    static DASH_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(\d{1,2})-(\d{1,2})-(\d{4,})").expect("regex should be valid")
+    });
+    let swapped_slash = SLASH_RE.replace_all(input, "$2/$1/$3");
+    DASH_RE.replace_all(&swapped_slash, "$2-$1-$3").to_string()
+}
+
+/// Midnight local time on the given day, as the examples read their dates.
+fn local_midnight(year: i16, month: i8, day: i8) -> Option<DateTime> {
+    let date = jiff::civil::Date::new(year, month, day).ok()?;
+    DateTime::from_civil_local(date.to_datetime(jiff::civil::Time::midnight()))
+}
+
+/// Parse `input` the way `into datetime` does, reading `01/02/2025` as day-month-year when
+/// `dayfirst` is set.
+fn parse_date_from_string_with_dayfirst(
+    input: &str,
+    span: Span,
+    dayfirst: bool,
+) -> Result<DateTime, Value> {
+    if dayfirst {
+        parse_date_from_string(&swap_day_month(input), span)
+    } else {
+        parse_date_from_string(input, span)
+    }
+}
+
+// This function will check if a value matches a regular expression for a particular datatype.
+// If it does, it will convert the value to that datatype.
+fn process(
+    val: Value,
+    metadata: Option<PipelineMetadata>,
+    display_as_filesize: bool,
+    prefer_dmy: bool,
+    span: Span,
+) -> Result<PipelineData, ShellError> {
+    // step 1: convert value to string
+    let val_str = val.coerce_string().unwrap_or_default();
+
+    // Preserve padded input for every type, including durations, whose parser
+    // otherwise ignores surrounding whitespace.
+    if val_str.trim() != val_str {
+        return Ok(val.into_pipeline_data_with_metadata(metadata));
+    }
+
+    // Try the preferred date format first for ambiguous inputs.
+    let (first_regex, first_dayfirst, second_regex, second_dayfirst) = if prefer_dmy {
+        (&DATETIME_DMY_RE, true, &DATETIME_MDY_RE, false)
+    } else {
+        (&DATETIME_MDY_RE, false, &DATETIME_DMY_RE, true)
+    };
+
+    // Patterns identify candidate types; conversion must also succeed. A loose
+    // pattern or an out-of-range value should leave the original input intact.
+    let value = if val_str.eq_ignore_ascii_case("true") {
+        Some(Value::bool(true, span))
+    } else if val_str.eq_ignore_ascii_case("false") {
+        Some(Value::bool(false, span))
+    } else if FLOAT_RE.is_match(&val_str).unwrap_or(false) {
+        val_str.parse::<f64>().ok().map(|n| Value::float(n, span))
+    } else if INTEGER_RE.is_match(&val_str).unwrap_or(false)
+        || INTEGER_WITH_DELIMS_RE.is_match(&val_str).unwrap_or(false)
+    {
+        val_str
+            .replace([',', '_'], "")
+            .parse::<i64>()
+            .ok()
+            .map(|n| {
+                if display_as_filesize {
+                    Value::filesize(n, span)
+                } else {
+                    Value::int(n, span)
+                }
+            })
+    } else if first_regex.is_match(&val_str).unwrap_or(false) {
+        parse_date_from_string_with_dayfirst(&val_str, span, first_dayfirst)
+            .ok()
+            .map(|dt| Value::date(dt, span))
+    } else if second_regex.is_match(&val_str).unwrap_or(false) {
+        parse_date_from_string_with_dayfirst(&val_str, span, second_dayfirst)
+            .ok()
+            .map(|dt| Value::date(dt, span))
+    } else if DATETIME_YMD_RE.is_match(&val_str).unwrap_or(false)
+        || DATETIME_YMDZ_RE.is_match(&val_str).unwrap_or(false)
+    {
+        parse_date_from_string_with_dayfirst(&val_str, span, false)
+            .ok()
+            .map(|dt| Value::date(dt, span))
+    } else {
+        compound_to_duration(&val_str, span).ok()
+    };
+
+    Ok(match value {
+        Some(value) => value.into_pipeline_data_with_metadata(
+            metadata.map(|metadata| metadata.with_content_type(None)),
+        ),
+        None => val.into_pipeline_data_with_metadata(metadata),
+    })
+}
+
+// region: datatype regexes
+// Examples: "31-12-2021", "01/01/2022", "15-06-2023 12:30"
+const DATETIME_DMY_PATTERN: &str = r#"(?x)
+        ^
+        ['"]?                        # optional quotes
+        (?:\d{1,2})                  # day
+        [-/]                         # separator
+        (?P<month>0?[1-9]|1[0-2])        # month
+        [-/]                         # separator
+        (?:\d{4,})                   # year
+        (?:
+            [T\ ]                    # separator
+            (?:\d{2})                # hour
+            :?                       # separator
+            (?:\d{2})                # minute
+            (?:
+                :?                   # separator
+                (?:\d{2})            # second
+                (?:
+                    \.(?:\d{1,9})    # subsecond
+                )?
+            )?
+        )?
+        ['"]?                        # optional quotes
+        $
+        "#;
+
+static DATETIME_DMY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(DATETIME_DMY_PATTERN).expect("datetime_dmy_pattern should be valid")
+});
+// Examples: "2022-01-01", "2022/01/01", "2022-01-01T00:00:00"
+const DATETIME_YMD_PATTERN: &str = r#"(?x)
+        ^
+        ['"]?                      # optional quotes
+        (?:\d{4,})                 # year
+        [-/]                       # separator
+        (?P<month>0?[1-9]|1[0-2])      # month
+        [-/]                       # separator
+        (?:\d{1,2})                # day
+        (?:
+            [T\ ]                  # separator
+            (?:\d{2})              # hour
+            :?                     # separator
+            (?:\d{2})              # minute
+            (?:
+                :?                 # separator
+                (?:\d{2})          # seconds
+                (?:
+                    \.(?:\d{1,9})  # subsecond
+                )?
+            )?
+        )?
+        ['"]?                      # optional quotes
+        $
+        "#;
+static DATETIME_YMD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(DATETIME_YMD_PATTERN).expect("datetime_ymd_pattern should be valid")
+});
+// Examples: "2022-01-01T00:00:00Z", "2022-01-01T00:00:00+01:00"
+const DATETIME_YMDZ_PATTERN: &str = r#"(?x)
+        ^
+        ['"]?                  # optional quotes
+        (?:\d{4,})             # year
+        [-/]                   # separator
+        (?P<month>0?[1-9]|1[0-2])  # month
+        [-/]                   # separator
+        (?:\d{1,2})            # day
+        [T\ ]                  # separator
+        (?:\d{2})              # hour
+        :?                     # separator
+        (?:\d{2})              # minute
+        (?:
+            :?                 # separator
+            (?:\d{2})          # second
+            (?:
+                \.(?:\d{1,9})  # subsecond
+            )?
+        )?
+        \s?                    # optional space
+        (?:
+            # offset (e.g. +01:00)
+            [+-](?:\d{2})
+            :?
+            (?:\d{2})
+            # or Zulu suffix
+            |Z
+        )
+        ['"]?                  # optional quotes
+        $
+        "#;
+static DATETIME_YMDZ_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(DATETIME_YMDZ_PATTERN).expect("datetime_ymdz_pattern should be valid")
+});
+
+// Examples: "09/24/2012", "09/24/2012 02:43:48", "01/01/2022"
+const DATETIME_MDY_PATTERN: &str = r#"(?x)
+        ^
+        ['"]?                        # optional quotes
+        (?P<month>0?[1-9]|1[0-2])        # month
+        [-/]                         # separator
+        (?:\d{1,2})                  # day
+        [-/]                         # separator
+        (?:\d{4,})                   # year
+        (?:
+            [T\ ]                    # separator
+            (?:\d{2})                # hour
+            :?                       # separator
+            (?:\d{2})                # minute
+            (?:
+                :?                   # separator
+                (?:\d{2})            # second
+                (?:
+                    \.(?:\d{1,9})    # subsecond
+                )?
+            )?
+        )?
+        ['"]?                        # optional quotes
+        $
+        "#;
+
+static DATETIME_MDY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(DATETIME_MDY_PATTERN).expect("datetime_mdy_pattern should be valid")
+});
+
+// Numeric patterns use ASCII digits to match what Rust numeric parsers accept.
+// Examples: "0.1", "3.0", "3.00001", "-9.9990e-003", "inf", "NaN"
+static FLOAT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^[-+]?(([0-9]*\.[0-9]+)([eE][-+]?[0-9]+)?|inf|NaN|([0-9]+)[eE][-+]?[0-9]+|[0-9]+\.)$",
+    )
+    .expect("float pattern should be valid")
+});
+
+// Examples: "0", "1", "10", "100", "1000"
+static INTEGER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("^[-+]?[0-9]+$").expect("integer pattern should be valid"));
+
+// Examples: "1_000", "10_000", "100_000", "1,000", "10,000"
+static INTEGER_WITH_DELIMS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("^[-+]?[0-9]{1,3}(?:(?:,[0-9]{3})+|(?:_[0-9]{3})+)$")
+        .expect("integer with delimiters pattern should be valid")
+});
+// endregion:
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use rstest::rstest;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(DetectType)
+    }
+
+    #[test]
+    fn test_float_parse() {
+        // The regex should work on all these but nushell's float parser is more strict
+        assert!(FLOAT_RE.is_match("0.1").unwrap());
+        assert!(FLOAT_RE.is_match("3.0").unwrap());
+        assert!(FLOAT_RE.is_match("3.00001").unwrap());
+        assert!(FLOAT_RE.is_match("-9.9990e-003").unwrap());
+        assert!(FLOAT_RE.is_match("9.9990e+003").unwrap());
+        assert!(FLOAT_RE.is_match("9.9990E+003").unwrap());
+        assert!(FLOAT_RE.is_match("9.9990E+003").unwrap());
+        assert!(FLOAT_RE.is_match(".5").unwrap());
+        assert!(FLOAT_RE.is_match("2.5E-10").unwrap());
+        assert!(FLOAT_RE.is_match("2.5e10").unwrap());
+        assert!(FLOAT_RE.is_match("NaN").unwrap());
+        assert!(FLOAT_RE.is_match("-NaN").unwrap());
+        assert!(FLOAT_RE.is_match("-inf").unwrap());
+        assert!(FLOAT_RE.is_match("inf").unwrap());
+        assert!(FLOAT_RE.is_match("-7e-05").unwrap());
+        assert!(FLOAT_RE.is_match("7e-05").unwrap());
+        assert!(FLOAT_RE.is_match("+7e+05").unwrap());
+    }
+
+    #[test]
+    fn test_int_parse() {
+        assert!(INTEGER_RE.is_match("0").unwrap());
+        assert!(INTEGER_RE.is_match("1").unwrap());
+        assert!(INTEGER_RE.is_match("10").unwrap());
+        assert!(INTEGER_RE.is_match("100").unwrap());
+        assert!(INTEGER_RE.is_match("1000").unwrap());
+        assert!(INTEGER_RE.is_match("10000").unwrap());
+        assert!(INTEGER_RE.is_match("100000").unwrap());
+        assert!(INTEGER_RE.is_match("1000000").unwrap());
+        assert!(INTEGER_RE.is_match("10000000").unwrap());
+        assert!(INTEGER_RE.is_match("100000000").unwrap());
+        assert!(INTEGER_RE.is_match("1000000000").unwrap());
+        assert!(INTEGER_RE.is_match("10000000000").unwrap());
+        assert!(INTEGER_RE.is_match("100000000000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("1_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("10_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("100_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("1_000_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("10_000_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("100_000_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("1_000_000_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("10_000_000_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("100_000_000_000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("1,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("10,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("100,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("1,000,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("10,000,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("100,000,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("1,000,000,000").unwrap());
+        assert!(INTEGER_WITH_DELIMS_RE.is_match("10,000,000,000").unwrap());
+    }
+
+    #[test]
+    fn test_datetime_ymdz_pattern() {
+        assert!(DATETIME_YMDZ_RE.is_match("2022-01-01T00:00:00Z").unwrap());
+        assert!(
+            DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789Z")
+                .unwrap()
+        );
+        assert!(
+            DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00+01:00")
+                .unwrap()
+        );
+        assert!(
+            DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789+01:00")
+                .unwrap()
+        );
+        assert!(
+            DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00-01:00")
+                .unwrap()
+        );
+        assert!(
+            DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789-01:00")
+                .unwrap()
+        );
+        assert!(DATETIME_YMDZ_RE.is_match("'2022-01-01T00:00:00Z'").unwrap());
+
+        assert!(!DATETIME_YMDZ_RE.is_match("2022-01-01T00:00:00").unwrap());
+        assert!(!DATETIME_YMDZ_RE.is_match("2022-01-01T00:00:00.").unwrap());
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789")
+                .unwrap()
+        );
+        assert!(!DATETIME_YMDZ_RE.is_match("2022-01-01T00:00:00+01").unwrap());
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00+01:0")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00+1:00")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789+01")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789+01:0")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789+1:00")
+                .unwrap()
+        );
+        assert!(!DATETIME_YMDZ_RE.is_match("2022-01-01T00:00:00-01").unwrap());
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00-01:0")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00-1:00")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789-01")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789-01:0")
+                .unwrap()
+        );
+        assert!(
+            !DATETIME_YMDZ_RE
+                .is_match("2022-01-01T00:00:00.123456789-1:00")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn test_datetime_ymd_pattern() {
+        assert!(DATETIME_YMD_RE.is_match("2022-01-01").unwrap());
+        assert!(DATETIME_YMD_RE.is_match("2022/01/01").unwrap());
+        assert!(DATETIME_YMD_RE.is_match("2022-01-01T00:00:00").unwrap());
+        assert!(
+            DATETIME_YMD_RE
+                .is_match("2022-01-01T00:00:00.000000000")
+                .unwrap()
+        );
+        assert!(DATETIME_YMD_RE.is_match("'2022-01-01'").unwrap());
+
+        // The regex isn't this specific, but it would be nice if it were
+        // assert!(!DATETIME_YMD_RE.is_match("2022-13-01").unwrap());
+        // assert!(!DATETIME_YMD_RE.is_match("2022-01-32").unwrap());
+        // assert!(!DATETIME_YMD_RE.is_match("2022-01-01T24:00:00").unwrap());
+        // assert!(!DATETIME_YMD_RE.is_match("2022-01-01T00:60:00").unwrap());
+        // assert!(!DATETIME_YMD_RE.is_match("2022-01-01T00:00:60").unwrap());
+        assert!(
+            !DATETIME_YMD_RE
+                .is_match("2022-01-01T00:00:00.0000000000")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn test_datetime_dmy_pattern() {
+        assert!(DATETIME_DMY_RE.is_match("31-12-2021").unwrap());
+        assert!(DATETIME_DMY_RE.is_match("01/01/2022").unwrap());
+        assert!(DATETIME_DMY_RE.is_match("15-06-2023 12:30").unwrap());
+        assert!(!DATETIME_DMY_RE.is_match("2022-13-01").unwrap());
+        assert!(!DATETIME_DMY_RE.is_match("2022-01-32").unwrap());
+        assert!(!DATETIME_DMY_RE.is_match("2022-01-01 24:00").unwrap());
+    }
+
+    #[test]
+    fn test_datetime_mdy_pattern() {
+        assert!(DATETIME_MDY_RE.is_match("09/24/2012").unwrap());
+        assert!(DATETIME_MDY_RE.is_match("09/24/2012 02:43:48").unwrap());
+        assert!(DATETIME_MDY_RE.is_match("01/01/2022").unwrap());
+        assert!(!DATETIME_MDY_RE.is_match("09/24/123").unwrap());
+        assert!(!DATETIME_MDY_RE.is_match("09/24/2012 2:43:48").unwrap());
+        assert!(!DATETIME_MDY_RE.is_match("009/24/2012").unwrap());
+    }
+
+    #[rstest]
+    // Ambiguous date defaults to MDY (Jan 2)
+    #[case("01/02/2025", 2025, 1, 2)]
+    // Non-ambiguous DMY (Feb 13)
+    #[case("13/02/2025", 2025, 2, 13)]
+    // Non-ambiguous MDY (Feb 13)
+    #[case("02/13/2025", 2025, 2, 13)]
+    fn test_ambiguous_date_default(
+        #[case] input: &str,
+        #[case] year: i16,
+        #[case] month: i8,
+        #[case] day: i8,
+    ) {
+        let span = Span::test_data();
+        let result = process(Value::string(input, span), None, false, false, span)
+            .unwrap()
+            .into_value(span)
+            .unwrap();
+
+        if let Value::Date { val, .. } = result {
+            assert_eq!(Some(val), local_midnight(year, month, day));
+        } else {
+            panic!("Expected date");
+        }
+    }
+
+    #[rstest]
+    // Ambiguous date with prefer_dmy=true -> parsed as Feb 1 (DMY)
+    #[case("01/02/2025", 2025, 2, 1)]
+    // Non-ambiguous still works (Feb 13)
+    #[case("13/02/2025", 2025, 2, 13)]
+    // Non-ambiguous still works (Feb 13)
+    #[case("02/13/2025", 2025, 2, 13)]
+    fn test_ambiguous_date_prefer_dmy(
+        #[case] input: &str,
+        #[case] year: i16,
+        #[case] month: i8,
+        #[case] day: i8,
+    ) {
+        let span = Span::test_data();
+        let result = process(Value::string(input, span), None, false, true, span)
+            .unwrap()
+            .into_value(span)
+            .unwrap();
+
+        if let Value::Date { val, .. } = result {
+            assert_eq!(Some(val), local_midnight(year, month, day));
+        } else {
+            panic!("Expected date");
+        }
+    }
+}

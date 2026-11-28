@@ -1,0 +1,212 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    borrow::Borrow,
+    fmt::{Arguments, Display},
+    hash::Hash,
+    ops::Deref,
+};
+
+/// An owned, immutable string with compact storage.
+///
+/// `UniqueString` is designed for immutable strings that are not frequently cloned and hold ownership.
+/// It is a [`Box<str>`] with a string-like API:
+///
+/// - **Efficient for Unique Strings:**
+///   When strings are not frequently cloned, `UniqueString` can be more performant than
+///   reference-counted alternatives like [`SharedString`](super::SharedString) as it avoids the
+///   overhead of atomic reference counting.
+///
+/// - **Niche Optimization:**
+///   `UniqueString` allows niche-optimization, meaning that [`Option<UniqueString>`] has the same
+///   memory footprint as `UniqueString`.
+///
+/// - **Compact Size:**
+///   On 64-bit systems, `UniqueString` is 16 bytes.
+///   This is achieved by disregarding the capacity of a `String` since we only hold the string as
+///   immutable.
+///
+/// For short strings or `'static` strings that are cloned often, prefer
+/// [`SharedString`](super::SharedString), which stores them without allocating.
+#[derive(derive_more::Debug, Clone, Default)]
+#[debug("{_0:?}")]
+pub struct UniqueString(Box<str>);
+
+const _: () = const {
+    assert!(size_of::<UniqueString>() == size_of::<[usize; 2]>());
+    assert!(size_of::<UniqueString>() == size_of::<Option<UniqueString>>());
+};
+
+impl UniqueString {
+    /// Returns a string slice containing the entire `UniqueString`.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns a byte slice of this `UniqueString`'s contents.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// Returns the length of this `UniqueString`, in bytes.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if the `UniqueString` has a length of 0, `false` otherwise.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns a `UniqueString` by taking ownership of an allocation.
+    ///
+    /// Like [`String::into_boxed_str`], this drops any excess capacity.
+    #[inline]
+    pub fn from_string(string: String) -> Self {
+        Self(string.into_boxed_str())
+    }
+
+    /// Returns a `UniqueString` holding a copy of the given static string slice.
+    #[inline]
+    pub fn from_static_str(string: &'static str) -> Self {
+        Self(string.into())
+    }
+
+    /// Builds a new `UniqueString` from the given formatting arguments.
+    ///
+    /// You can get an [`Arguments`] instance by calling [`format_args!`].
+    /// This function is used when using [`uformat!`](crate::uformat) instead of [`format!`] to
+    /// create a `UniqueString`.
+    #[inline]
+    pub fn from_fmt(arguments: Arguments) -> Self {
+        Self::from_string(std::fmt::format(arguments))
+    }
+}
+
+impl AsRef<str> for UniqueString {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Borrow<str> for UniqueString {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Deref for UniqueString {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl Display for UniqueString {
+    #[inline]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&self.0, f)
+    }
+}
+
+impl Eq for UniqueString {}
+
+impl From<String> for UniqueString {
+    #[inline]
+    fn from(string: String) -> Self {
+        Self::from_string(string)
+    }
+}
+
+impl From<&'static str> for UniqueString {
+    #[inline]
+    fn from(string: &'static str) -> Self {
+        Self::from_static_str(string)
+    }
+}
+
+impl Hash for UniqueString {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl Ord for UniqueString {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl PartialEq for UniqueString {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialOrd for UniqueString {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Serialize for UniqueString {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UniqueString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        Ok(Self::from_string(s))
+    }
+}
+
+/// A macro for creating [`UniqueString`] instances from format arguments.
+///
+/// This macro works similarly to [`format!`] but returns a [`UniqueString`] instead of a [`String`].
+#[macro_export]
+macro_rules! uformat {
+    ($fmt:expr) => {
+        $crate::strings::UniqueString::from_fmt(::std::format_args!($fmt))
+    };
+
+    ($fmt:expr, $($args:tt)*) => {
+        $crate::strings::UniqueString::from_fmt(::std::format_args!($fmt, $($args)*))
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macro_works() {
+        assert!(uformat!("").is_empty());
+        assert_eq!(
+            uformat!("Hello World"),
+            UniqueString::from_static_str("Hello World")
+        );
+        assert_eq!(
+            uformat!("Hello {}", "World"),
+            UniqueString::from_static_str("Hello World")
+        );
+    }
+}
