@@ -103,10 +103,10 @@ fn as_record_on_empty_list_returns_empty_record() -> Result {
 
 #[test]
 fn as_record_round_trips_empty_record() -> Result {
-    // --as-record is the inverse of transpose for records, so the
+    // `transpose -r -d` is the inverse of `transpose` for records, so the
     // round trip of an empty record has to stay an empty record.
     test()
-        .run("{} | transpose | transpose --as-record | to nuon")
+        .run("{} | transpose | transpose -r -d | to nuon")
         .expect_value_eq("{}")
 }
 
