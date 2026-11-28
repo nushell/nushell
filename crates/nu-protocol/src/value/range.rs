@@ -1134,7 +1134,7 @@ mod tests {
         };
         assert_eq!(
             neg_to_max.distance(),
-            Bound::Included(i64::MAX.abs_diff(-1))
+            Bound::Included(9_223_372_036_854_775_808)
         );
 
         let full_inc = IntRange {
