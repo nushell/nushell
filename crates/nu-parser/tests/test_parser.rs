@@ -1,7 +1,9 @@
 use nu_parser::*;
 use nu_protocol::{
     DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
-    ast::{Argument, Expr, Expression, ExternalArgument, PathMember, Range, Traverse},
+    ast::{
+        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
+    },
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
 use rstest::rstest;
@@ -4839,4 +4841,98 @@ fn flatten_includes_a_match_guard() {
     ]
     .map(|(text, shape)| (text.to_string(), shape.to_string()));
     assert_eq!(shapes, expected);
+}
+
+#[test]
+fn math_expression_collapses_precedence_before_if_and_match() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    // `2 * 3 + if true { 1 } else { 2 }` must parse as `(2 * 3) + (if ...)`, not `2 * (3 + (if ...))`.
+    for (source, expected_outer_op) in [
+        ("2 * 3 + if true { 1 } else { 2 }", Math::Add),
+        ("10 - 3 - if true { 1 } else { 2 }", Math::Subtract),
+        ("2 * 3 + match 1 { 1 => 1, _ => 2 }", Math::Add),
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+
+        let expr = &block.pipelines[0].elements[0].expr;
+        let Expr::BinaryOp(lhs, op, rhs) = &expr.expr else {
+            panic!(
+                "expected outer BinaryOp for `{source}`, got {:?}",
+                expr.expr
+            );
+        };
+        assert_eq!(
+            op.expr,
+            Expr::Operator(Operator::Math(expected_outer_op)),
+            "wrong outer operator for `{source}`"
+        );
+        assert!(
+            matches!(lhs.expr, Expr::BinaryOp(..)),
+            "expected collapsed BinaryOp on lhs for `{source}`, got {:?}",
+            lhs.expr
+        );
+        assert!(
+            matches!(rhs.expr, Expr::Call(..)),
+            "expected Call on rhs for `{source}`, got {:?}",
+            rhs.expr
+        );
+    }
+}
+
+#[test]
+fn unary_not_accepts_if_and_match_operand() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    for source in [
+        "not if true { false } else { true }",
+        "not match 1 { 1 => false, _ => true }",
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+        let expr = &block.pipelines[0].elements[0].expr;
+        assert!(
+            matches!(&expr.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..))),
+            "expected UnaryNot(Call) for `{source}`, got {:?}",
+            expr.expr
+        );
+    }
+
+    let source = "true and not if true { false } else { true }";
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    let expr = &block.pipelines[0].elements[0].expr;
+    assert!(
+        matches!(
+            &expr.expr,
+            Expr::BinaryOp(_, _, rhs)
+                if matches!(&rhs.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..)))
+        ),
+        "expected BinaryOp(..., UnaryNot(Call)) for `{source}`, got {:?}",
+        expr.expr
+    );
 }

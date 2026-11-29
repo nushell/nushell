@@ -1569,8 +1569,16 @@ fn parse_math_operand(
 
     // Find where the negated operand ends: at the first operator that binds looser than `not`,
     // or anything else that isn't an operator. Operands in between may start with `not` too.
+    // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
+    let operand_end = |working_set: &StateWorkingSet, at: usize| match spans
+        .get(at)
+        .map(|span| working_set.get_span_contents(*span))
+    {
+        Some(b"if" | b"match") | None => spans.len(),
+        Some(_) => at + 1,
+    };
     let start = *idx;
-    let mut end = start + 1;
+    let mut end = operand_end(working_set, start);
     while let Some(&op_span) = spans.get(end)
         && operator_from_bytes(working_set.get_span_contents(op_span))
             .is_some_and(|op| op.precedence() > NOT_PRECEDENCE)
@@ -1579,14 +1587,7 @@ fn parse_math_operand(
         while end < spans.len() && is_not(working_set, spans[end]) {
             end += 1;
         }
-        // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
-        end = match spans
-            .get(end)
-            .map(|span| working_set.get_span_contents(*span))
-        {
-            Some(b"if" | b"match") | None => spans.len(),
-            Some(_) => end + 1,
-        };
+        end = operand_end(working_set, end);
     }
 
     let mut operand =
@@ -1676,18 +1677,19 @@ pub fn parse_math_expression(
         }
 
         let content = working_set.get_span_contents(spans[idx]);
-        // allow `if` to be a special value for assignment.
-
-        if content == b"if" || content == b"match" {
+        // `if` and `match` consume the rest of the expression, but must still go through the
+        // precedence-collapse loop below so higher- or equal-precedence operations fold first.
+        let rhs = if content == b"if" || content == b"match" {
             let rhs = parse_call(working_set, &spans[idx..], spans[0], None);
-            expr_stack.push(op);
-            expr_stack.push(rhs);
-            break;
-        }
-        let Some(rhs) =
-            parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
-        else {
-            return garbage(working_set, spans[spans.len() - 1]);
+            idx = spans.len();
+            rhs
+        } else {
+            let Some(rhs) =
+                parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
+            else {
+                return garbage(working_set, spans[spans.len() - 1]);
+            };
+            rhs
         };
 
         // Parsing power must be right-associative unlike most operations which are left

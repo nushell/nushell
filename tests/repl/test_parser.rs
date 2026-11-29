@@ -1494,6 +1494,48 @@ fn not_precedence_in_row_condition() -> Result {
         .expect_value_eq([3])
 }
 
+#[rstest]
+#[case::mul_then_add_if("2 * 3 + if true { 1 } else { 2 }", 7)]
+#[case::sub_left_assoc_if("10 - 3 - if true { 1 } else { 2 }", 6)]
+#[case::mul_then_add_match("2 * 3 + match 1 { 1 => 1, _ => 2 }", 7)]
+#[case::add_then_mul_if("2 + 3 * if true { 4 } else { 5 }", 14)]
+#[case::pow_right_assoc_if("2 ** 3 ** if true { 2 } else { 1 }", 512)]
+#[case::pow_then_mul_if("2 ** 3 * if true { 2 } else { 1 }", 16)]
+#[case::let_binding_if("let x = 2 * 3 + if true { 1 } else { 2 }; $x", 7)]
+#[case::assign_compound_if("mut x = 1; $x += 2 * 3 + if true { 1 } else { 2 }; $x", 8)]
+fn math_precedence_with_if_and_match_rhs(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::and_then_or_if("false and true or if true { true } else { false }", true)]
+#[case::cmp_then_and_if("1 + 2 == 3 and if true { true } else { false }", true)]
+#[case::cmp_then_and_match("1 + 2 == 3 and match 1 { 1 => true, _ => false }", true)]
+#[case::not_if("not if true { false } else { true }", true)]
+#[case::not_if_same_branches("not if true { false } else { false }", true)]
+#[case::not_match("not match 1 { 1 => false, _ => true }", true)]
+#[case::not_match_same_branches("not match 1 { 1 => false, _ => false }", true)]
+#[case::and_not_if("true and not if true { false } else { true }", true)]
+#[case::or_not_if("false and true or not if true { false } else { true }", true)]
+#[case::double_not_if("not not if true { true } else { false }", true)]
+fn boolean_precedence_with_if_and_match_rhs(#[case] code: &str, #[case] expected: bool) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn row_condition_precedence_with_if_and_match_rhs() -> Result {
+    test()
+        .run(
+            "[[a b]; [1 2] [3 4]] | where a == 1 and if $it.b == 2 { true } else { false } | get a",
+        )
+        .expect_value_eq([1])?;
+    test()
+        .run(
+            "[[a b]; [1 2] [3 4]] | where a == 1 and match $it.b { 2 => true, _ => false } | get a",
+        )
+        .expect_value_eq([1])
+}
+
 /// `-$x` and `-(expr)` negate a number, duration or filesize.
 #[rstest]
 #[case::variable("let x = 5; -$x", -5)]
