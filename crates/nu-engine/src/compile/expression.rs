@@ -255,7 +255,7 @@ pub(crate) fn compile_expression(
             }
         }
         Expr::Collect(var_id, expr)
-            if in_reg.is_some() && reads_input_once_at_head(working_set, *var_id, expr) =>
+            if in_reg.is_some() && can_skip_collect(working_set, *var_id, expr) =>
         {
             // Nothing else reads this `$in`, so there's no value to share: pass the input
             // through, stream and all, as if the block had used its input directly.
@@ -655,17 +655,14 @@ pub(crate) fn compile_expression(
     }
 }
 
-/// Whether the `$in` that a `Collect` binds to `var_id` can take the input without collecting it.
+/// Whether a `Collect` that binds `$in` to `var_id` can skip collecting and pass its input on as it
+/// is.
 ///
 /// That holds when `expr` reads it exactly once, and that read is the input of everything else.
 /// For a block that uses `$in`, the read has to be the head of the statement that gets the block's
 /// input (see [`input_pipeline`]), since that statement would otherwise read the input too. For a
-/// `$in` mid-pipeline, it has to be the head of `expr` (see [`starts_with_read`]).
-fn reads_input_once_at_head(
-    working_set: &StateWorkingSet,
-    var_id: VarId,
-    expr: &Expression,
-) -> bool {
+/// `$in` mid-pipeline, it has to be the head of `expr` (see [`starts_with_var`]).
+fn can_skip_collect(working_set: &StateWorkingSet, var_id: VarId, expr: &Expression) -> bool {
     let read_at_head = match &expr.expr {
         // The block the parser wrapped in this `Collect` for its `$in`.
         Expr::Subexpression(block_id) => {
@@ -675,10 +672,10 @@ fn reads_input_once_at_head(
                 .get(input_pipeline(working_set, var_id, block))
                 .and_then(|pipeline| pipeline.elements.first())
                 .is_some_and(|head| {
-                    head.redirection.is_none() && starts_with_read(working_set, var_id, &head.expr)
+                    head.redirection.is_none() && starts_with_var(working_set, var_id, &head.expr)
                 })
         }
-        _ => starts_with_read(working_set, var_id, expr),
+        _ => starts_with_var(working_set, var_id, expr),
     };
     if !read_at_head {
         return false;
@@ -753,16 +750,16 @@ fn compile_collect_body(
     }
 }
 
-/// Whether `expr` starts with a read of `var_id` that gets `expr`'s input: `expr` is the variable
-/// itself (a bare `$in`, also mid-pipeline), or a block or parenthesized subexpression whose first
-/// pipeline starts with such a read, with no redirection of its own. `($in | first 2)` counts, as
+/// Whether `expr` starts with the variable `var_id`, which then gets `expr`'s input: `expr` is the
+/// variable itself (a bare `$in`, also mid-pipeline), or a block or parenthesized subexpression
+/// whose first pipeline starts with it, with no redirection of its own. `($in | first 2)` counts, as
 /// the parentheses pass their input to their first pipeline.
-fn starts_with_read(working_set: &StateWorkingSet, var_id: VarId, expr: &Expression) -> bool {
+fn starts_with_var(working_set: &StateWorkingSet, var_id: VarId, expr: &Expression) -> bool {
     match &expr.expr {
         Expr::Var(id) => *id == var_id,
         // The parser gives `$in` and `(...)` on their own as cell paths with no members.
         Expr::FullCellPath(path) => {
-            path.tail.is_empty() && starts_with_read(working_set, var_id, &path.head)
+            path.tail.is_empty() && starts_with_var(working_set, var_id, &path.head)
         }
         Expr::Subexpression(block_id) => working_set
             .get_block(*block_id)
@@ -770,7 +767,7 @@ fn starts_with_read(working_set: &StateWorkingSet, var_id: VarId, expr: &Express
             .first()
             .and_then(|pipeline| pipeline.elements.first())
             .is_some_and(|head| {
-                head.redirection.is_none() && starts_with_read(working_set, var_id, &head.expr)
+                head.redirection.is_none() && starts_with_var(working_set, var_id, &head.expr)
             }),
         _ => false,
     }
