@@ -1570,7 +1570,14 @@ fn parse_math_operand(
     // Find where the negated operand ends: at the first operator that binds looser than `not`,
     // or anything else that isn't an operator. Operands in between may start with `not` too.
     let start = *idx;
-    let mut end = start + 1;
+    let mut end = if matches!(
+        working_set.get_span_contents(spans[start]),
+        b"if" | b"match"
+    ) {
+        spans.len()
+    } else {
+        start + 1
+    };
     while let Some(&op_span) = spans.get(end)
         && operator_from_bytes(working_set.get_span_contents(op_span))
             .is_some_and(|op| op.precedence() > NOT_PRECEDENCE)
@@ -1676,18 +1683,19 @@ pub fn parse_math_expression(
         }
 
         let content = working_set.get_span_contents(spans[idx]);
-        // allow `if` to be a special value for assignment.
-
-        if content == b"if" || content == b"match" {
+        // `if` and `match` consume the rest of the expression, but must still go through the
+        // precedence-collapse loop below so higher- or equal-precedence operations fold first.
+        let rhs = if content == b"if" || content == b"match" {
             let rhs = parse_call(working_set, &spans[idx..], spans[0], None);
-            expr_stack.push(op);
-            expr_stack.push(rhs);
-            break;
-        }
-        let Some(rhs) =
-            parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
-        else {
-            return garbage(working_set, spans[spans.len() - 1]);
+            idx = spans.len();
+            rhs
+        } else {
+            let Some(rhs) =
+                parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
+            else {
+                return garbage(working_set, spans[spans.len() - 1]);
+            };
+            rhs
         };
 
         // Parsing power must be right-associative unlike most operations which are left
