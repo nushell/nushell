@@ -369,7 +369,8 @@ pub fn debug(
     session.poll_images(true);
     for event in &opts.keys {
         session.handle_event(event);
-        if let Some(suspend) = session.suspend.take() {
+        // A suspended hook may queue another; run them all before the next key.
+        while let Some(suspend) = session.suspend.take() {
             session.run_suspended(suspend);
         }
         session.layout(session.dialog_content_area(frame));

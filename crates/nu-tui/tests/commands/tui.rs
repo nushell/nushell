@@ -126,10 +126,17 @@ fn bind_rejects_a_key_shadowing_a_sequence_and_an_unknown_when_id() -> Result {
     )?;
     assert_eq!(selected, "seq");
     // A modifier on its own is a chord typed with spaces, not a key.
-    let err = test()
-        .run("[a] | tui table | tui bind 'ctrl + s' {|| null }")
-        .expect_error()?;
-    assert_contains("a modifier is not a key", &format!("{err:?}"));
+    for chord in ["ctrl + s", "ctrl+ s", "ctrl +s"] {
+        let err = test()
+            .run(format!("[a] | tui table | tui bind '{chord}' {{|| null }}"))
+            .expect_error()?;
+        assert_contains("a modifier is not a key", &format!("{err:?}"));
+    }
+    // `+` is a key.
+    let action: String = test().run(
+        "[a] | tui table | tui bind '+' {|| {action: quit} } | tui debug --keys ['+'] | get action",
+    )?;
+    assert_eq!(action, "quit");
     let err = test()
         .run("[a] | tui table | tui bind --when nope x {|| null } | tui debug")
         .expect_error()?;
@@ -603,6 +610,14 @@ fn preview_shows_file_contents_on_selection(playground: Playground) -> Result {
         "#,
     )?;
     assert_eq!(text, "BMW notes");
+    let text: String = test().cwd(playground.path()).run(
+        r#"
+            "GIF89a is a format" | save -f gif.txt
+            [[name]; [gif.txt]] | tui split [(tui table --id t) (tui preview --id v)]
+            | tui debug | get values.v.text
+        "#,
+    )?;
+    assert_eq!(text, "GIF89a is a format");
     Ok(())
 }
 
@@ -1936,6 +1951,15 @@ fn a_suspended_hook_gets_its_area_and_its_result_is_applied() -> Result {
         ",
     )?;
     assert_eq!(focused, "b");
+    // So is a second `suspend`, without waiting for another key.
+    let focused: String = test().run(
+        "
+            [a] | tui split [(tui table --id a) (tui table --id b)]
+            | tui bind x {|| [{action: suspend, hook: {|| {action: focus, id: b} }} {action: suspend, hook: {|| null }} {action: focus, id: a}] }
+            | tui debug --keys [x] | get focused
+        ",
+    )?;
+    assert_eq!(focused, "a");
     Ok(())
 }
 

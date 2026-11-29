@@ -306,17 +306,14 @@ impl Images {
     }
 }
 
-/// Whether `bytes` are an image rather than text: a known magic number,
-/// followed by a header that gives the image's size. The magic alone is
-/// not enough, as text starting with `BM` or `P2` passes for a BMP or a
-/// PNM. Bytes that are not text either still count, so a damaged image is
-/// reported as one by [`decode`].
+/// Whether `bytes` are an image rather than text: a known magic number in
+/// bytes that are binary, which here means they hold a NUL, as the headers
+/// of the formats this build decodes do. The magic alone is not enough, as
+/// text starting with `BM` or `GIF89a` passes for a BMP or a GIF, and a
+/// GIF's header parses from any bytes. A damaged image still counts, to be
+/// reported as one by [`decode`]. The start of a file is enough to tell.
 pub fn is_image(bytes: &[u8]) -> bool {
-    image::guess_format(bytes).is_ok()
-        && (std::str::from_utf8(bytes).is_err()
-            || image::ImageReader::new(std::io::Cursor::new(bytes))
-                .with_guessed_format()
-                .is_ok_and(|reader| reader.into_dimensions().is_ok()))
+    image::guess_format(bytes).is_ok() && bytes.contains(&0)
 }
 
 /// Decode an image. `None` when the bytes are not in a recognised format,
@@ -468,9 +465,12 @@ pub(crate) mod tests {
     #[test]
     fn a_magic_number_alone_is_no_image() {
         assert!(is_image(&image_fixture()));
-        // `BM` opens a BMP and `P2` a PNM, but no header follows.
+        // `BM` opens a BMP, `P2` a PNM and `GIF89a` a GIF, but these are
+        // text, in UTF-8 or not.
         assert!(!is_image(b"BMW notes\nmore text\n"));
+        assert!(!is_image(b"BM\xe9 notes in Latin-1\n"));
         assert!(!is_image(b"P2P design\nmore text\n"));
+        assert!(!is_image(b"GIF89a is a format\nmore text\n"));
         assert!(!is_image(b"hello world"));
         // A damaged image is still one, for `decode` to report.
         assert!(is_image(&image_fixture()[..9]));

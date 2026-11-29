@@ -103,8 +103,14 @@ pub fn chord_from_value(value: &Value) -> Result<String, ShellError> {
         Value::String { val, .. } => val
             .split_whitespace()
             .map(|token| match normalize_bind(token) {
-                // No key of its own: `ctrl + s` was meant as `ctrl+s`.
-                chord if matches!(chord.as_str(), "ctrl" | "alt" | "shift" | "super") => {
+                // No key of its own: `ctrl + s` and `ctrl+ s` were meant as
+                // `ctrl+s`. A `+` after another (`ctrl++`) is the key `+`.
+                chord
+                    if matches!(chord.as_str(), "ctrl" | "alt" | "shift" | "super")
+                        || chord
+                            .strip_suffix('+')
+                            .is_some_and(|rest| !rest.is_empty() && !rest.ends_with('+')) =>
+                {
                     Err(ShellError::Generic(
                         GenericError::new(
                             "a modifier is not a key",

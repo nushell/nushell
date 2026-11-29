@@ -1045,7 +1045,7 @@ fn read_file_preview(path: &Path, max_bytes: usize, file_len: u64) -> Body {
         return plain(format!("cannot read: {err}"));
     }
     let n = buf.len();
-    if ::image::guess_format(&buf).is_ok() {
+    if image::is_image(&buf) {
         if file_len > MAX_IMAGE_BYTES {
             return plain(format!("(image, {file_len} bytes: too large to preview)"));
         }
@@ -1053,11 +1053,7 @@ fn read_file_preview(path: &Path, max_bytes: usize, file_len: u64) -> Body {
         if let Err(err) = (&file).read_to_end(&mut buf) {
             return plain(format!("cannot read: {err}"));
         }
-        if image::is_image(&buf) {
-            return Body::Image(buf);
-        }
-        // Text that only starts like an image (`BMW notes`).
-        buf.truncate(n);
+        return Body::Image(buf);
     }
     if buf.contains(&0) {
         return plain(format!("(binary file, {file_len} bytes)"));
