@@ -4901,14 +4901,38 @@ fn unary_not_accepts_if_and_match_operand() {
     for source in [
         "not if true { false } else { true }",
         "not match 1 { 1 => false, _ => true }",
-        "true and not if true { false } else { true }",
     ] {
         let mut working_set = StateWorkingSet::new(&engine_state);
-        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
         assert!(
             working_set.parse_errors.is_empty(),
             "unexpected parse errors for `{source}`: {:?}",
             working_set.parse_errors
         );
+        let expr = &block.pipelines[0].elements[0].expr;
+        assert!(
+            matches!(&expr.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..))),
+            "expected UnaryNot(Call) for `{source}`, got {:?}",
+            expr.expr
+        );
     }
+
+    let source = "true and not if true { false } else { true }";
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    let expr = &block.pipelines[0].elements[0].expr;
+    assert!(
+        matches!(
+            &expr.expr,
+            Expr::BinaryOp(_, _, rhs)
+                if matches!(&rhs.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..)))
+        ),
+        "expected BinaryOp(..., UnaryNot(Call)) for `{source}`, got {:?}",
+        expr.expr
+    );
 }

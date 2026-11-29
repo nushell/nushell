@@ -1569,15 +1569,16 @@ fn parse_math_operand(
 
     // Find where the negated operand ends: at the first operator that binds looser than `not`,
     // or anything else that isn't an operator. Operands in between may start with `not` too.
-    let start = *idx;
-    let mut end = if matches!(
-        working_set.get_span_contents(spans[start]),
-        b"if" | b"match"
-    ) {
-        spans.len()
-    } else {
-        start + 1
+    // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
+    let operand_end = |working_set: &StateWorkingSet, at: usize| match spans
+        .get(at)
+        .map(|span| working_set.get_span_contents(*span))
+    {
+        Some(b"if" | b"match") | None => spans.len(),
+        Some(_) => at + 1,
     };
+    let start = *idx;
+    let mut end = operand_end(working_set, start);
     while let Some(&op_span) = spans.get(end)
         && operator_from_bytes(working_set.get_span_contents(op_span))
             .is_some_and(|op| op.precedence() > NOT_PRECEDENCE)
@@ -1586,14 +1587,7 @@ fn parse_math_operand(
         while end < spans.len() && is_not(working_set, spans[end]) {
             end += 1;
         }
-        // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
-        end = match spans
-            .get(end)
-            .map(|span| working_set.get_span_contents(*span))
-        {
-            Some(b"if" | b"match") | None => spans.len(),
-            Some(_) => end + 1,
-        };
+        end = operand_end(working_set, end);
     }
 
     let mut operand =
