@@ -503,11 +503,27 @@ pub fn parse_module_block(
         working_set.error(err)
     }
 
+    let mut example_decls = vec![];
     for pipeline in &output.block {
-        if pipeline.commands.len() == 1 {
-            parse_def_predecl(working_set, pipeline.commands[0].command_parts());
+        if let [command] = pipeline.commands.as_slice() {
+            let parts = command.command_parts();
+            if let Some(decl_id) = parse_def_predecl(working_set, parts)
+                && parts
+                    .first()
+                    .is_some_and(|part| working_set.get_span_contents(*part) == b"export")
+            {
+                let name = working_set.get_decl(decl_id).name().as_bytes();
+                let public_name = if name == b"main" {
+                    module_name.to_vec()
+                } else {
+                    [module_name, b" ", name].concat()
+                };
+                example_decls.push((public_name, decl_id));
+            }
         }
     }
+    let outer_example_decls =
+        std::mem::replace(&mut working_set.module_example_decls, example_decls);
 
     let mut module = Module::from_span(module_name.to_vec(), span);
 
@@ -675,6 +691,7 @@ pub fn parse_module_block(
     }
 
     working_set.bracket_tables.truncate(bracket_tables);
+    working_set.module_example_decls = outer_example_decls;
     working_set.exit_scope();
 
     (block, module, module_comments)

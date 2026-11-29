@@ -1415,3 +1415,166 @@ fn hide_after_a_reload_hides_every_command(playground: Playground) -> Result {
         .run("spam bar")
         .expect_error_code_eq("nu::shell::external_command")
 }
+
+// A module's `@example` calls its commands by their public names (`mymod sub`). They resolve to
+// the module's own commands, not to the commands the caller of `use` has under those names.
+#[rstest]
+#[case::extra_positional("def mymod [] {}", "mymod sub", "export def sub [] { 'sub' }")]
+#[case::unknown_flag(
+    "def 'mymod sub' [] {}",
+    "mymod sub --loud",
+    "export def sub [--loud] { 'sub' }"
+)]
+#[case::missing_positional(
+    "def 'mymod sub' [x: int] {}",
+    "mymod sub",
+    "export def sub [] { 'sub' }"
+)]
+#[case::type_mismatch(
+    "def 'mymod sub' [x: int] {}",
+    "mymod sub abc",
+    "export def sub [x?: string] { 'sub' }"
+)]
+#[case::main_command(
+    "def mymod [x: int] {}",
+    "mymod",
+    "export def main [] {}\nexport def sub [] { 'sub' }"
+)]
+#[case::extern_command(
+    "def mymod [] {}",
+    "mymod ext --flag",
+    "export extern ext [--flag]\nexport def sub [] { 'sub' }"
+)]
+#[case::quoted_name(
+    "def mymod [] {}",
+    "mymod sub x 1",
+    "export def 'sub x' [n: int] {}\nexport def sub [] { 'sub' }"
+)]
+fn use_resolves_example_to_module_commands(
+    #[case] caller: &str,
+    #[case] example: &str,
+    #[case] module_defs: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(caller)?;
+    let () = tester.run(format!(
+        "module mymod {{\n@example 'call sub' {{ {example} }}\n{module_defs}\n}}"
+    ))?;
+    let () = tester.run("use mymod")?;
+    tester.run("mymod sub").expect_value_eq("sub")
+}
+
+// Each module's examples see that module's names: the outer module's names come back after a
+// nested module is parsed.
+#[test]
+fn use_resolves_examples_in_nested_module() -> Result {
+    let code = r#"
+        module spam {
+            export module eggs {
+                @example "call foo" { eggs foo }
+                export def foo [] { "foo" }
+            }
+            @example "call bar" { spam bar }
+            export def bar [] { "bar" }
+        }
+    "#;
+
+    let mut tester = test();
+    let () = tester.run("def spam [] {}; def eggs [] {}")?;
+    let () = tester.run(code)?;
+    let () = tester.run("use spam")?;
+    tester.run("spam bar").expect_value_eq("bar")
+}
+
+// The public names are in scope only for the example, not for the module's command bodies.
+#[test]
+fn module_example_names_stay_in_the_example() -> Result {
+    let code = r#"
+        def mymod [] { "caller" }
+        module mymod {
+            @example "call sub" { mymod sub }
+            export def sub [] { "sub" }
+            export def other [] { mymod }
+        }
+        use mymod
+        mymod other
+    "#;
+
+    test().run(code).expect_value_eq("caller")
+}
+
+// Parse errors in a module's example still fail `use`, checked against the module's commands.
+#[rstest]
+#[case::no_caller_command(None, "mymod sub --no-such-flag 1 2", "nu::parser::unknown_flag")]
+#[case::caller_command_has_the_flag(
+    Some("def 'mymod sub' [--loud] {}"),
+    "mymod sub --loud",
+    "nu::parser::unknown_flag"
+)]
+#[case::undefined_variable(
+    Some("def mymod [] {}"),
+    "$nope | mymod sub",
+    "nu::parser::variable_not_found"
+)]
+#[case::unexpected_end(Some("def mymod [] {}"), "mymod sub |", "nu::parser::unexpected_eof")]
+fn use_reports_errors_in_module_example(
+    #[case] caller: Option<&str>,
+    #[case] example: &str,
+    #[case] error_code: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        format!("@example 'call sub' {{ {example} }}\nexport def sub [] {{ 'sub' }}\n"),
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    if let Some(caller) = caller {
+        let () = tester.run(caller)?;
+    }
+    tester.run("use mymod").expect_error_code_eq(error_code)
+}
+
+#[test]
+fn use_reloaded_module_with_example_of_new_subcommand(playground: Playground) -> Result {
+    playground.file("mymod/mod.nu", "export def main [] { 'old' }")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("use mymod")?;
+    let () = tester.run(
+        r#"[
+            '@example "call sub" { mymod sub }'
+            'export def sub [] { "sub" }'
+        ] | str join "\n" | save -f mymod/mod.nu"#,
+    )?;
+    let () = tester.run("use mymod")?;
+    tester.run("mymod sub").expect_value_eq("sub")?;
+    tester
+        .run("scope commands | where name == 'mymod sub' | get 0.examples.0.example")
+        .expect_value_eq("mymod sub")
+}
+
+#[test]
+fn use_std_module_with_command_of_same_name_in_scope() -> Result {
+    let mut tester = test();
+    let () = tester.run("def iter [] {}")?;
+    let () = tester.run("use std/iter")?;
+    tester
+        .run("[1 2 3] | iter find {|e| $e == 2 }")
+        .expect_value_eq(2)
+}
+
+// An unclosed example block fails `use`. The export comes first, so the open block can't swallow
+// it, and the example is parsed with the module's names in scope.
+#[test]
+fn use_reports_unclosed_module_example(playground: Playground) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        "export def sub [] { 'sub' }\n@example 'call sub' { mymod sub\n",
+    )?;
+
+    test()
+        .cwd(playground.path())
+        .run("use mymod")
+        .expect_error_code_eq("nu::parser::unclosed_delimiter")
+}

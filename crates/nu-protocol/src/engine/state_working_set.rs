@@ -56,6 +56,10 @@ pub struct StateWorkingSet<'a> {
     /// has closed the body's scope, so the closure parser leaves the closure with this span
     /// uncompiled instead of compiling it a first time.
     pub def_body_span: Option<Span>,
+    /// The exported commands of the module being parsed, under the names `use <module>` gives
+    /// them (`mymod sub`, or `mymod` for `main`). The module's `@example` blocks are parsed with
+    /// these names in scope, because an example calls a command by its public name.
+    pub module_example_decls: Vec<(Vec<u8>, DeclId)>,
     /// The index in `delta.files` of the file the last span lookup found (see
     /// [`Self::get_span_contents`]).
     last_file_hit: FileHint,
@@ -153,6 +157,7 @@ impl<'a> StateWorkingSet<'a> {
             lex_once: true,
             bracket_tables: vec![],
             def_body_span: None,
+            module_example_decls: vec![],
             last_file_hit: FileHint::default(),
             custom_types: CustomTypeNames::default(),
         }

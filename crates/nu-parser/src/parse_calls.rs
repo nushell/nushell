@@ -2349,49 +2349,52 @@ pub fn parse_attribute(
         );
     };
 
-    let decl = working_set.get_decl(decl_id);
+    // TODO: Once `const def` is available, we should either disallow aliases as attributes OR
+    // allow them but rather than using the aliases' name, use the name of the aliased command
+    let alias_of_external = working_set
+        .get_decl(decl_id)
+        .as_alias()
+        .is_some_and(|alias| matches!(alias.wrapped_call.expr, Expr::ExternalCall(..)));
+    if alias_of_external {
+        let shell_error = ShellError::NotAConstCommand { span: name_span };
+        working_set.error(shell_error.wrap(working_set, attr_span));
+        return (
+            Attribute {
+                expr: garbage(working_set, Span::concat(spans)),
+            },
+            None,
+        );
+    }
 
-    let parsed_call = match decl.as_alias() {
-        // TODO: Once `const def` is available, we should either disallow aliases as attributes OR
-        // allow them but rather than using the aliases' name, use the name of the aliased command
-        Some(alias) => match &alias.clone().wrapped_call {
-            Expression {
-                expr: Expr::ExternalCall(..),
-                ..
-            } => {
-                let shell_error = ShellError::NotAConstCommand { span: name_span };
-                working_set.error(shell_error.wrap(working_set, attr_span));
-                return (
-                    Attribute {
-                        expr: garbage(working_set, Span::concat(spans)),
-                    },
-                    None,
-                );
-            }
-            _ => {
-                trace!("parsing: alias of internal call");
-                parse_internal_call(
-                    working_set,
-                    name_span,
-                    &spans[cmd_end..],
-                    decl_id,
-                    ArgumentParsingLevel::Full,
-                    None,
-                )
-            }
-        },
-        None => {
-            trace!("parsing: internal call");
-            parse_internal_call(
-                working_set,
-                name_span,
-                &spans[cmd_end..],
-                decl_id,
-                ArgumentParsingLevel::Full,
-                None,
-            )
-        }
-    };
+    // A module's example calls its commands by their public names (`mymod sub`), so parse it
+    // as if the module were imported. Otherwise those names resolve in the scope of the caller
+    // of `use`, to an external call or to an unrelated command.
+    let module_scope =
+        (name == "example" && !working_set.module_example_decls.is_empty()).then(|| {
+            let index = working_set.delta.scope.len();
+            working_set.enter_scope();
+            working_set.use_decls(working_set.module_example_decls.clone());
+            index
+        });
+
+    trace!("parsing: internal call");
+    let parsed_call = parse_internal_call(
+        working_set,
+        name_span,
+        &spans[cmd_end..],
+        decl_id,
+        ArgumentParsingLevel::Full,
+        None,
+    );
+
+    // An unclosed example block leaves its own scope open above this one (see `parse_oneof`),
+    // so remove this scope by its position rather than popping the last one. If the call popped
+    // more scopes than it pushed, this one is already gone, and removing it would panic.
+    if let Some(index) = module_scope
+        && index < working_set.delta.scope.len()
+    {
+        working_set.delta.scope.remove(index);
+    }
 
     (
         Attribute {

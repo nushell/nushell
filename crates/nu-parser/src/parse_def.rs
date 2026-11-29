@@ -52,7 +52,9 @@ fn rest_param_is_type_annotated(signature_source: &[u8], rest_name: &str) -> boo
     false
 }
 
-pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
+/// Predeclare the `def` or `extern` in `spans`, so that calls above the definition can see it.
+/// Returns the id of the predeclared command.
+pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> Option<DeclId> {
     let mut pos = 0;
 
     // This runs for every pipeline of every block, so decide on the borrowed head bytes
@@ -78,12 +80,12 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
                     let name = working_set.get_span_contents(name).to_vec();
                     working_set.add_type_predecl(name, Span::concat(spans));
                 }
-                return;
+                return None;
             }
-            _ => return,
+            _ => return None,
         }
     } else {
-        return;
+        return None;
     };
 
     while pos < spans.len() && working_set.get_span_contents(spans[pos]).starts_with(b"-") {
@@ -91,23 +93,21 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     }
 
     if pos >= spans.len() {
-        return;
+        return None;
     }
 
     let name_pos = pos;
 
-    let Some(name) = parse_string(working_set, spans[name_pos]).as_string() else {
-        return;
-    };
+    let name = parse_string(working_set, spans[name_pos]).as_string()?;
 
     // A name that could never be called is rejected where it is defined.
     if is_uncallable_name(working_set, &name, spans[name_pos]) {
         working_set.error(ParseError::CommandDefNotValid(spans[name_pos]));
-        return;
+        return None;
     }
 
     if reject_parser_keyword_name(working_set, &name, "command", spans[name_pos]) {
-        return;
+        return None;
     }
 
     let mut signature_pos = None;
@@ -123,9 +123,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
         pos += 1;
     }
 
-    let Some(signature_pos) = signature_pos else {
-        return;
-    };
+    let signature_pos = signature_pos?;
 
     let mut allow_unknown_args = false;
 
@@ -142,9 +140,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     working_set.parse_errors.truncate(starting_error_count);
     working_set.exit_scope();
 
-    let Some(mut signature) = sig.as_signature() else {
-        return;
-    };
+    let mut signature = sig.as_signature()?;
 
     signature.name = name;
 
@@ -171,6 +167,9 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     if working_set.add_predecl(decl).is_some() {
         working_set.error(ParseError::DuplicateCommandDef(spans[name_pos]));
     }
+
+    // `add_predecl` pushes the command as the last declaration.
+    Some(DeclId::new(working_set.num_decls() - 1))
 }
 
 pub fn parse_for(working_set: &mut StateWorkingSet, lite_command: &LiteCommand) -> Expression {
