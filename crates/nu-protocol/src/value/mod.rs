@@ -2629,23 +2629,12 @@ impl PartialOrd for Value {
                     lhs.sort_cols();
                     rhs.sort_cols();
 
-                    // Check columns first
-                    for (a, b) in lhs.columns().zip(rhs.columns()) {
-                        let result = a.partial_cmp(b);
-                        if result != Some(Ordering::Equal) {
-                            return result;
-                        }
+                    // Check columns first (including length when one column list is a prefix of
+                    // the other) so record ordering remains transitive across schemas.
+                    match lhs.columns().cmp(rhs.columns()) {
+                        Ordering::Equal => lhs.values().partial_cmp(rhs.values()),
+                        ord => Some(ord),
                     }
-                    // Then check the values
-                    for (a, b) in lhs.values().zip(rhs.values()) {
-                        let result = a.partial_cmp(b);
-                        if result != Some(Ordering::Equal) {
-                            return result;
-                        }
-                    }
-                    // If all of the comparisons were equal, then lexicographical order dictates
-                    // that the shorter sequence is less than the longer one
-                    lhs.len().partial_cmp(&rhs.len())
                 }
                 Value::List { .. } => Some(Ordering::Less),
                 Value::Closure { .. } => Some(Ordering::Less),
