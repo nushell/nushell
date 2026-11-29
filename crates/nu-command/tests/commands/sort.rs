@@ -116,3 +116,37 @@ fn sort_empty() -> Result {
 
     test().run(code).expect_value_eq("[]")
 }
+
+#[test]
+fn sort_records_with_prefix_columns() -> Result {
+    let code = "
+        1..7
+        | each { [{a: 3, b: 1}, {a: 1, c: 1}, {a: 2}, {a: 1, c: 1}] }
+        | flatten
+        | append 0
+        | sort
+        | each { to nuon }
+        | uniq
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(["0", "{a: 2}", "{a: 3, b: 1}", "{a: 1, c: 1}"])
+}
+
+#[test]
+fn sort_by_records_with_prefix_columns() -> Result {
+    let code = "
+        1..7
+        | each { [{k: {a: 3, b: 1}}, {k: {a: 1, c: 1}}, {k: {a: 2}}, {k: {a: 1, c: 1}}] }
+        | flatten
+        | sort-by k
+        | get k
+        | each { to nuon }
+        | uniq
+    ";
+
+    test()
+        .run(code)
+        .expect_value_eq(["{a: 2}", "{a: 3, b: 1}", "{a: 1, c: 1}"])
+}
