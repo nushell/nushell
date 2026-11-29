@@ -241,8 +241,8 @@ fn pad(s: &str, width: usize, pad_char: &str, alignment: FillAlignment, truncate
     // Attribution: Most of this function was taken from https://github.com/ogham/rust-pad and tweaked. Thank you!
     // Measure the terminal columns the string occupies, not its bytes or its
     // grapheme clusters: a wide character such as `\u{65e5}` occupies two columns, so counting
-    // clusters pads it two columns too far. This is the same measurement
-    // `table` applies to a cell, so a filled value and a tabled one agree.
+    // clusters pads it two columns too far. `table` measures cells with the same
+    // function, but only after it expands each tab to four spaces and drops `\r`.
 
     let cols = nu_table::string_width(s);
 
