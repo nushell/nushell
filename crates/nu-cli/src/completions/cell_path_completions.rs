@@ -97,7 +97,7 @@ fn documented(found: &mut [SemanticSuggestion], path_members: &[PathMember]) {
         let path = [&before[..], std::slice::from_ref(&member.suggestion.value)]
             .concat()
             .join(".");
-        let Some((first, rest)) = super::config_docs::doc(&path) else {
+        let Some((first, rest)) = super::sources::config_doc(&path) else {
             continue;
         };
         let ty = member.suggestion.description.take().unwrap_or_default();

@@ -1,21 +1,16 @@
 use crate::completions::{
     ArgValueCompletion, Candidates, Context,
-    attribute_completions::{attributables, attributes},
     cell_path_completions::{cell_path, columns},
     command_completions::{CommandScope, commands},
     completion_common::paths,
     custom_completions::UserCompletion,
     data::operands,
     dotnu_completions::{module_files, modules},
-    env_var_completions::env_vars,
-    exportable_completions::exports,
-    flag_completions::flags,
     operator_completions::operators,
     rank::Score,
-    static_completions::list,
+    sources::{attributables, attributes, env_vars, exports, flags, list, variables},
     system::{self, System},
     trace::{Outcome, Role},
-    variable_completions::variables,
 };
 use nu_color_config::NuStyle;
 use nu_protocol::{

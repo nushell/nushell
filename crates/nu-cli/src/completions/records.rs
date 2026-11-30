@@ -3,7 +3,7 @@
 //! to already holds, and the rows that flow in. What a key already has beside it says what its
 //! value can be.
 
-use super::{Context, SemanticSuggestion, Source, ask, config_docs, evaluate_text};
+use super::{Context, SemanticSuggestion, Source, ask, evaluate_text, sources};
 use crate::signature_help::find_active_call;
 use nu_parser::{TokenContents, lex};
 use nu_protocol::{
@@ -342,7 +342,7 @@ pub(crate) fn help(
             if let Some((path, Value::Record { val, .. })) = assigned_to(block, record_start, ctx) {
                 for (name, held) in val.iter() {
                     let setting = path.trim_start_matches("$env.");
-                    let docs = config_docs::doc(&format!("{setting}.{name}"));
+                    let docs = sources::config_doc(&format!("{setting}.{name}"));
                     offer(
                         name,
                         Some(docs.map_or_else(|| held.get_type().to_string(), |(first, _)| first)),
