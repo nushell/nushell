@@ -1,5 +1,6 @@
 use crate::formats::{preserve_toml_document, read_toml_source_from_metadata};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{PipelineMetadata, ast::PathMember};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for ToToml {
 
     fn signature(&self) -> Signature {
         Signature::build("to toml")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::record(), Type::String)])
             .switch(
                 "serialize",

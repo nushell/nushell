@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{ByteStream, PipelineMetadata, format_duration, shell_error::io::IoError};
 use nu_utils::{ObviousFloat, consts::LINE_SEPARATOR_STR};
 use std::io::Write;
@@ -15,6 +16,7 @@ impl Command for ToTextLike {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "no-newline",

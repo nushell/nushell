@@ -1,3 +1,4 @@
+use nu_protocol::Purity;
 use std::io::Cursor;
 
 use calamine::*;
@@ -8,6 +9,7 @@ use nu_engine::command_prelude::*;
 
 pub(super) fn common_sheets_signature(name: &str) -> Signature {
     Signature::build(name)
+        .purity(Purity::Const)
         .input_output_types(vec![(Type::Binary, Type::record())])
         .allow_variants_without_examples(true)
         .named(

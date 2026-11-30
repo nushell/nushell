@@ -1,6 +1,7 @@
 use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME};
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{
     DEFAULT_ERROR_CONTEXT, Signals, shell_error::generic::GenericError, truncated_source_window,
 };
@@ -18,6 +19,7 @@ impl Command for FromXml {
 
     fn signature(&self) -> Signature {
         Signature::build("from xml")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::record())])
             .switch("keep-comments", "Add comment nodes to result.", None)
             .switch(

@@ -1,6 +1,7 @@
 use crate::formats::nu_xml_format::{COLUMN_ATTRS_NAME, COLUMN_CONTENT_NAME, COLUMN_TAG_NAME};
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 use quick_xml::{
     escape,
@@ -19,6 +20,7 @@ impl Command for ToXml {
 
     fn signature(&self) -> Signature {
         Signature::build("to xml")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::record(), Type::String)])
             .named(
                 "indent",
