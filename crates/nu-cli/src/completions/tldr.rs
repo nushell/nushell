@@ -2,7 +2,6 @@
 //! that has no `extern` of its own to say what it does. Only files are read: no client is run
 //! and nothing is fetched. (`tldr --update`, or `tlrc --update`, fills the cache.)
 
-use super::placeholder;
 use nu_protocol::CustomExample;
 use std::{
     fs,
@@ -140,13 +139,51 @@ fn examples(markdown: &str) -> Vec<CustomExample> {
             continue;
         };
         found.push(CustomExample {
-            example: placeholder::from_tldr(code),
+            example: from_tldr(code),
             description: description.trim().to_owned(),
             result: None,
             about: None,
         });
     }
     found
+}
+
+/// `code` with the `{{placeholders}}` of a tldr page written as `<placeholders>` are (see
+/// [`nu_parser::cursor::placeholders`]).
+///
+/// A name that is a path or has spaces (`{{path/to/file}}`) becomes the words of it joined
+/// with `_`. tldr's choice between the short and the long form of an option
+/// (`{{[-f|--force]}}`) is not a word to replace: the first form is written in its place.
+fn from_tldr(code: &str) -> String {
+    let is_name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(open) = rest.find("{{") {
+        let Some(close) = rest[open + 2..].find("}}") else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        let inner = rest[open + 2..open + 2 + close].trim();
+        match inner.strip_prefix('[').and_then(|o| o.strip_suffix(']')) {
+            Some(options) => out.push_str(options.split('|').next().unwrap_or(options).trim()),
+            None => {
+                let words: Vec<&str> = inner
+                    .split(|c: char| !is_name_char(c))
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                out.push('<');
+                out.push_str(&if words.is_empty() {
+                    "value".to_owned()
+                } else {
+                    words.join("_")
+                });
+                out.push('>');
+            }
+        }
+        rest = &rest[open + 2 + close + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The directories the pages are in, the best first: the custom pages of tealdeer, then those
@@ -265,6 +302,24 @@ fn platform() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tldr_placeholders_are_written_the_same_way() {
+        assert_eq!(
+            from_tldr("git checkout -b {{branch_name}}"),
+            "git checkout -b <branch_name>"
+        );
+        assert_eq!(
+            from_tldr("cp {{path/to/source file}} {{path/to/target}}"),
+            "cp <path_to_source_file> <path_to_target>"
+        );
+        assert_eq!(
+            from_tldr("tar {{[-x|--extract]}} {{[-f|--file]}} <a>"),
+            "tar -x -f <a>"
+        );
+        assert_eq!(from_tldr("echo {{open"), "echo {{open");
+        assert_eq!(from_tldr("echo {{...}}"), "echo <value>");
+    }
 
     const GIT_CHECKOUT: &str = "# git checkout\n\n> Checkout a branch or paths to the working tree.\n> More information: <https://git-scm.com/docs/git-checkout>.\n\n- Create and switch to a new branch:\n\n`git checkout -b {{branch_name}}`\n\n- Switch to the previous branch:\n\n`git checkout -`\n";
 
