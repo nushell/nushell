@@ -416,6 +416,22 @@ pub fn category_from_string(category: &str) -> Category {
     }
 }
 
+/// Purity lattice for commands, used by speculative completion evaluation.
+///
+/// Ordered from purest to least constrained (`Const < Reads < Env < Unknown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub enum Purity {
+    /// Pure computation over its arguments and pipeline input.
+    Const,
+    /// Reads filesystem, environment, or system state without mutating anything.
+    Reads,
+    /// Reads or mutates shell/environment state.
+    Env,
+    /// Unclassified or side-effecting (default for unannotated commands and externals).
+    #[default]
+    Unknown,
+}
+
 /// Signature information of a [`Command`]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signature {
@@ -439,6 +455,9 @@ pub struct Signature {
     pub complete: Option<CommandWideCompleter>,
     // Signature category used to classify commands stored in the list of declarations
     pub category: Category,
+    /// Purity classification for speculative completion evaluation.
+    #[serde(default)]
+    pub purity: Purity,
 }
 
 impl PartialEq for Signature {
@@ -509,7 +528,14 @@ impl Signature {
             allows_unknown_args: false,
             rejects_unknown_flags: false,
             complete: None,
+            purity: Purity::Unknown,
         }
+    }
+
+    /// Declare the command's purity level (for speculative completion evaluation).
+    pub fn purity(mut self, purity: Purity) -> Signature {
+        self.purity = purity;
+        self
     }
 
     /// Gets the input type from the signature
