@@ -35,6 +35,8 @@ pub const UNALIASABLE_PARSER_KEYWORDS: &[&[u8]] = &[
     b"export extern",
     b"export module",
     b"export type",
+    b"export complete",
+    b"export syntax",
     b"export use",
     b"for",
     b"loop",

@@ -10,6 +10,7 @@ mod parse_alias;
 mod parse_bindings;
 mod parse_calls;
 mod parse_captures_compile;
+mod parse_completion_export;
 mod parse_def;
 mod parse_expressions;
 mod parse_helpers;
