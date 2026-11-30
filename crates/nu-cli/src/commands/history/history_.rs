@@ -1,7 +1,7 @@
 use super::fields;
 use nu_engine::command_prelude::*;
 use nu_protocol::{
-    HistoryFileFormat,
+    HistoryFileFormat, Purity,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 #[cfg(feature = "sqlite")]
@@ -22,6 +22,7 @@ impl Command for History {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("history")
+            .purity(Purity::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .switch("clear", "Clears out the history entries.", Some('c'))

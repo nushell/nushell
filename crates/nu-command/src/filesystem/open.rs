@@ -1,5 +1,6 @@
 use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::is_windows_device_path;
+use nu_protocol::Purity;
 use nu_protocol::{
     DataSource, NuGlob, PipelineMetadata, Reader, ir,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -45,6 +46,8 @@ impl Command for Open {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
+            .purity(Purity::Reads)
+            .flag_output("raw", Type::String)
             .input_output_types(vec![
                 (Type::Nothing, Type::Any),
                 (Type::String, Type::Any),
