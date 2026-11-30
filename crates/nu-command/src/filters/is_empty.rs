@@ -1,5 +1,6 @@
 use crate::filters::empty::empty;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct IsEmpty;
@@ -11,6 +12,7 @@ impl Command for IsEmpty {
 
     fn signature(&self) -> Signature {
         Signature::build("is-empty")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Any, Type::Bool)])
             .rest(
                 "rest",
