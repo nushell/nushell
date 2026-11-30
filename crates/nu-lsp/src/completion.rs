@@ -7,7 +7,7 @@ use lsp_types::{
 use nu_cli::{CompletionEngine, SemanticSuggestion, SuggestionKind, preview_path};
 use nu_protocol::{
     DeclId, PositionalArg, Span, SyntaxShape, Type,
-    engine::{CommandType, EngineState, Stack},
+    engine::{CommandType, EngineState, Stack, StateWorkingSet},
 };
 use nu_utils::strip_ansi_unlikely;
 use serde::{Deserialize, Serialize};
@@ -41,28 +41,70 @@ enum ResolveData {
 ///
 /// Completing within the file resolves the token under the cursor in the complete parse tree.
 /// That is right when the cursor touches the end of a token, and better than the prefix because
-/// it sees commands defined further down the file. It is wrong in exactly two cases:
+/// it sees commands defined further down the file. It is wrong in two cases:
 ///
 /// * The cursor is at the start of the file or just after whitespace. No token ends at the cursor,
 ///   so the reading takes the following token (if any) for the one to complete: it replaces
 ///   that token, loses the context of the unfinished statement (an attribute waiting for its
 ///   command, the flag a value belongs to) and, when arguments follow the cursor, nu-cli's
 ///   `trailing_slot` panics.
-/// * The cursor is in a `$` word. The scopes of closed blocks are gone from the parse tree, so
-///   the parameters of the surrounding `def` or closure are no longer variables there.
+/// * The cursor is in a cell path of a variable (`$row.na`). The scopes of closed blocks are gone
+///   from the parse tree, so the value of a parameter of the surrounding closure is unknown there.
 ///
 /// Both go through a parse of the text up to the cursor, where those blocks are still open
-/// and the cursor does end a token. Punctuation before the cursor (`(`, `|`, `,` ...) needs
-/// no such care: the whole-file reading agrees with the prefix reading there.
+/// and the cursor does end a token. A variable name alone needs no such care: its candidates
+/// are read off the blocks around it ([`local_variables`]). Neither does punctuation before the
+/// cursor (`(`, `|`, `,` ...): the whole-file reading agrees with the prefix reading there.
 fn completes_as_prefix(before_cursor: &str) -> bool {
     before_cursor
         .chars()
         .next_back()
         .is_none_or(char::is_whitespace)
-        || before_cursor
-            .rsplit(|c: char| c.is_whitespace() || WORD_BREAKS.contains(c))
-            .next()
-            .is_some_and(|word| word.starts_with('$'))
+        || (last_word(before_cursor).starts_with('$') && last_word(before_cursor).contains('.'))
+}
+
+/// The word `before_cursor` ends with: what follows its last blank or punctuation.
+fn last_word(before_cursor: &str) -> &str {
+    (before_cursor.rsplit(|c: char| c.is_whitespace() || WORD_BREAKS.contains(c)))
+        .next()
+        .unwrap_or_default()
+}
+
+/// The variable name `before_cursor` ends with (`$ba` of `echo ($ba`), and where it starts.
+fn variable_word(before_cursor: &str) -> Option<(usize, &str)> {
+    let word = last_word(before_cursor);
+    (word.starts_with('$') && !word.contains('.')).then(|| (before_cursor.len() - word.len(), word))
+}
+
+/// The variables in scope at byte `location` of `text` whose names start with `typed`, as
+/// suggestions that replace `start..location`: the parameters of the definitions and closures
+/// the cursor is in, and the `let`s before it, which a parse of the whole file has closed the
+/// scopes of.
+fn local_variables(
+    engine_state: &EngineState,
+    text: &str,
+    location: usize,
+    start: usize,
+    typed: &str,
+) -> Vec<SemanticSuggestion> {
+    let mut working_set = StateWorkingSet::new(engine_state);
+    let offset = working_set.next_span_start();
+    let block = nu_parser::parse(&mut working_set, None, text.as_bytes(), false);
+    nu_parser::cursor::visible_variables(&working_set, &block, offset + location)
+        .into_iter()
+        .map(|(name, _)| format!("${name}"))
+        .filter(|name| name.starts_with(typed))
+        .map(|name| {
+            let mut item = SemanticSuggestion {
+                kind: Some(SuggestionKind::Variable),
+                ..SemanticSuggestion::default()
+            };
+            item.suggestion.value = name;
+            item.suggestion.span.start = start;
+            item.suggestion.span.end = location;
+            item
+        })
+        .collect()
 }
 
 /// Whether nu-cli stopped collecting `PATH` executables early for `results`.
@@ -139,7 +181,20 @@ impl LanguageServer {
             })
             .flatten();
         let results = match within_file {
-            Some(results) => results,
+            // The scopes of closed blocks are gone from the parse tree, but the blocks are not:
+            // the parameters and `let`s around the cursor are read off them.
+            Some(mut results) => {
+                if let Some((start, typed)) = variable_word(before_cursor) {
+                    let locals = local_variables(&engine_state, &file_text, location, start, typed);
+                    let new = |local: &SemanticSuggestion| {
+                        !(results.iter()).any(|r| r.suggestion.value == local.suggestion.value)
+                    };
+                    let mut merged: Vec<_> = locals.into_iter().filter(new).collect();
+                    merged.append(&mut results);
+                    results = merged;
+                }
+                results
+            }
             None => {
                 if !as_prefix {
                     self.need_parse = true;
@@ -432,7 +487,7 @@ impl LanguageServer {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolveData, completes_as_prefix, externals_capped, sort_text};
+    use super::{ResolveData, completes_as_prefix, externals_capped, sort_text, variable_word};
     use crate::tests::{initialize_language_server, open, open_unchecked, result_from_message};
     use crate::{LanguageServer, path_to_uri};
     use assert_json_diff::assert_json_include;
@@ -974,17 +1029,30 @@ mod tests {
     #[case::pipe("ls |", false)]
     #[case::open_paren("(", false)]
     #[case::comma("[a,", false)]
-    #[case::dollar("$", true)]
-    #[case::variable("let x = 1; $x", true)]
-    #[case::variable_in_parens("echo ($x", true)]
-    #[case::variable_in_closure("each {$x", true)]
+    #[case::dollar("$", false)]
+    #[case::variable("let x = 1; $x", false)]
+    #[case::variable_in_parens("echo ($x", false)]
+    #[case::variable_in_closure("each {$x", false)]
     #[case::cell_path_of_variable("$env.PA", true)]
+    #[case::cell_path_in_closure("each {|row| $row.na", true)]
     #[case::variable_before_word("echo $x | st", false)]
-    fn prefix_reading_is_only_for_whitespace_and_variables(
+    fn prefix_reading_is_only_for_whitespace_and_cell_paths_of_variables(
         #[case] before_cursor: &str,
         #[case] as_prefix: bool,
     ) {
         assert_eq!(completes_as_prefix(before_cursor), as_prefix);
+    }
+
+    #[rstest]
+    #[case::alone("$", Some((0, "$")))]
+    #[case::in_parens("echo ($ba", Some((6, "$ba")))]
+    #[case::cell_path("$env.PA", None)]
+    #[case::word("echo x", None)]
+    fn the_variable_being_typed_is_the_last_word(
+        #[case] before_cursor: &str,
+        #[case] expected: Option<(usize, &str)>,
+    ) {
+        assert_eq!(variable_word(before_cursor), expected);
     }
 
     #[rstest]
