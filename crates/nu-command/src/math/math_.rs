@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct MathCommand;
@@ -10,6 +11,7 @@ impl Command for MathCommand {
 
     fn signature(&self) -> Signature {
         Signature::build("math")
+            .purity(Purity::Const)
             .category(Category::Math)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }

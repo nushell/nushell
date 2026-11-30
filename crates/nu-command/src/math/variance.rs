@@ -3,6 +3,7 @@ use crate::math::utils::{
     to_unit_f64, variance_denominator,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct MathVariance;
@@ -14,6 +15,7 @@ impl Command for MathVariance {
 
     fn signature(&self) -> Signature {
         Signature::build("math variance")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Number)), Type::Number),
                 (Type::List(Box::new(Type::Duration)), Type::Number),
