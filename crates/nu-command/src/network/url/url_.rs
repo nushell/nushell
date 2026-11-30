@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Url;
@@ -10,6 +11,7 @@ impl Command for Url {
 
     fn signature(&self) -> Signature {
         Signature::build("url")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::String)])
             .category(Category::Network)
     }
