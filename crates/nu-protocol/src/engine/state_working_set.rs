@@ -1,7 +1,8 @@
 use crate::{
-    BlockId, Category, CompileError, Config, DeclId, Effect, FileId, GetSpan, Module, ModuleId,
-    OverlayId, ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span,
-    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    BlockId, Category, CompileError, CompletionExport, CompletionExportId, Config, DeclId, Effect,
+    FileId, GetSpan, Module, ModuleId, OverlayId, ParseError, ParseWarning, ResolvedImportPattern,
+    ResolvedSpan, Signature, Span, SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet,
+    Value, VarId, VirtualPathId,
     ast::{Block, Expr},
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
@@ -198,6 +199,10 @@ impl<'a> StateWorkingSet<'a> {
         self.delta.num_type_aliases() + self.permanent_state.num_type_aliases()
     }
 
+    pub fn num_completion_exports(&self) -> usize {
+        self.delta.num_completion_exports() + self.permanent_state.num_completion_exports()
+    }
+
     /// Compute the upper-bound side-effect classification of `block`.
     ///
     /// Returns [`Effect::Const`] for pure expressions, [`Effect::Reads`] for pipelines
@@ -305,6 +310,13 @@ impl<'a> StateWorkingSet<'a> {
         for (name, type_alias_id) in type_aliases {
             overlay_frame.type_aliases.insert(name, type_alias_id);
             overlay_frame.visibility.use_type_alias_id(&type_alias_id);
+        }
+    }
+
+    pub fn use_completion_exports(&mut self, exports: Vec<(Vec<u8>, CompletionExportId)>) {
+        let overlay_frame = self.last_overlay_mut();
+        for (name, id) in exports {
+            overlay_frame.completion_exports.insert(name, id);
         }
     }
 
@@ -547,6 +559,15 @@ impl<'a> StateWorkingSet<'a> {
             .insert(name, type_alias_id);
 
         type_alias_id
+    }
+
+    /// Define a completion export (`export complete` or `export syntax`) in the current scope.
+    pub fn add_completion_export(&mut self, export: CompletionExport) -> CompletionExportId {
+        let name = export.name.as_bytes().to_vec();
+        self.delta.completion_exports.push(export);
+        let id = CompletionExportId::new(self.num_completion_exports() - 1);
+        self.last_overlay_mut().completion_exports.insert(name, id);
+        id
     }
 
     /// Record that the block being parsed has a `type` statement for `name` at `span`.
@@ -866,6 +887,57 @@ impl<'a> StateWorkingSet<'a> {
             .find_type_alias(name, &removed_overlays)
     }
 
+    /// Find the [`CompletionExportId`] of `name` visible in the current scope.
+    pub fn find_completion_export(&self, name: &[u8]) -> Option<CompletionExportId> {
+        let mut removed_overlays = vec![];
+        for scope_frame in self.delta.scope.iter().rev() {
+            for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
+                if let Some(id) = overlay_frame.completion_exports.get(name) {
+                    return Some(*id);
+                }
+            }
+        }
+        self.permanent_state
+            .find_completion_export(name, &removed_overlays)
+    }
+
+    /// List all visible completion exports (delta + permanent, innermost winning).
+    pub fn all_completion_exports(&self) -> Vec<(Vec<u8>, CompletionExportId)> {
+        let mut removed_overlays = vec![];
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for scope_frame in self.delta.scope.iter().rev() {
+            for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
+                for (name, id) in &overlay_frame.completion_exports {
+                    if seen.insert(name.clone()) {
+                        out.push((name.clone(), *id));
+                    }
+                }
+            }
+        }
+        for (name, id) in self
+            .permanent_state
+            .all_completion_exports(&removed_overlays)
+        {
+            if seen.insert(name.clone()) {
+                out.push((name, id));
+            }
+        }
+        out
+    }
+
+    pub fn get_completion_export(&self, id: CompletionExportId) -> &CompletionExport {
+        let num_permanent = self.permanent_state.num_completion_exports();
+        if id.get() < num_permanent {
+            self.permanent_state.get_completion_export(id)
+        } else {
+            self.delta
+                .completion_exports
+                .get(id.get() - num_permanent)
+                .expect("internal error: missing completion export")
+        }
+    }
+
     /// Whether `name` is a custom value type that a built-in or plugin command uses in its
     /// signature, e.g. `semver` from the built-in `semver` commands or `polars_dataframe` from a
     /// plugin. The name counts anywhere in the signature: as an input or output type, as a
@@ -1179,6 +1251,13 @@ impl<'a> StateWorkingSet<'a> {
                     .filter(|(name, id)| previous.type_aliases.get(*name) != Some(id))
                     .map(|(name, id)| (name.clone(), *id)),
             );
+            names.completion_exports.extend(
+                overlay
+                    .completion_exports
+                    .iter()
+                    .filter(|(name, id)| previous.completion_exports.get(*name) != Some(id))
+                    .map(|(name, id)| (name.clone(), *id)),
+            );
         }
         Some(names)
     }
@@ -1206,10 +1285,15 @@ impl<'a> StateWorkingSet<'a> {
             .filter(|(name, id)| self.find_type_alias(name) != Some(*id))
             .cloned()
             .collect();
+        let completion_exports = (names.completion_exports.iter())
+            .filter(|(name, id)| self.find_completion_export(name) != Some(*id))
+            .cloned()
+            .collect();
         self.use_decls(decls);
         self.use_modules(modules);
         self.use_variables(vars);
         self.use_type_aliases(type_aliases);
+        self.use_completion_exports(completion_exports);
     }
 
     pub fn get_constant(&self, var_id: VarId) -> Result<&Value, ParseError> {
@@ -1523,6 +1607,17 @@ impl<'a> StateWorkingSet<'a> {
             .collect()
     }
 
+    /// Collect all completion exports that belong to an overlay
+    pub fn completion_exports_of_overlay(
+        &self,
+        name: &[u8],
+    ) -> HashMap<Vec<u8>, CompletionExportId> {
+        self.frames_of_overlay(name)
+            .flat_map(|overlay_frame| &overlay_frame.completion_exports)
+            .map(|(export_name, id)| (export_name.to_owned(), *id))
+            .collect()
+    }
+
     pub fn add_overlay(
         &mut self,
         name: Vec<u8>,
@@ -1555,6 +1650,7 @@ impl<'a> StateWorkingSet<'a> {
         self.use_decls(definitions.decls);
         self.use_modules(definitions.modules);
         self.use_type_aliases(definitions.type_aliases);
+        self.use_completion_exports(definitions.completion_exports);
 
         let mut constants = vec![];
 
@@ -1602,9 +1698,15 @@ impl<'a> StateWorkingSet<'a> {
                     .into_iter()
                     .filter(|(n, _)| !origin_module.type_aliases.contains_key(n))
                     .collect();
+                let completion_exports = self
+                    .completion_exports_of_overlay(name)
+                    .into_iter()
+                    .filter(|(n, _)| !origin_module.completion_exports.contains_key(n))
+                    .collect();
 
                 self.use_decls(decls);
                 self.use_type_aliases(type_aliases);
+                self.use_completion_exports(completion_exports);
             }
         }
     }

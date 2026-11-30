@@ -13,6 +13,7 @@ pub mod ast;
 pub mod casing;
 mod collection_columns;
 mod completion;
+mod completion_export;
 pub mod config;
 mod datetime;
 pub mod debugger;
@@ -47,6 +48,7 @@ pub use alias::*;
 pub use ast::unit::*;
 pub use collection_columns::*;
 pub use completion::*;
+pub use completion_export::*;
 pub use config::*;
 pub use datetime::{
     DateFormatError, DateParseError, DateTime, HumanTime, ParsedDate, SecondsFormat,

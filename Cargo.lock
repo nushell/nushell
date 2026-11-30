@@ -5258,6 +5258,7 @@ dependencies = [
  "lru",
  "miette 7.6.0",
  "nix 0.32.0",
+ "nu-completion",
  "nu-config",
  "nu-derive-value",
  "nu-experimental",

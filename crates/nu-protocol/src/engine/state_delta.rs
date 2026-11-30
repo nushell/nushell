@@ -1,5 +1,5 @@
 use crate::{
-    Module, Span, TypeAlias,
+    CompletionExport, Module, Span, TypeAlias,
     ast::Block,
     engine::{
         CachedFile, Command, EngineState, OverlayFrame, ScopeFrame, Variable, VirtualPath,
@@ -23,6 +23,7 @@ pub struct StateDelta {
     pub blocks: Vec<Arc<Block>>,             // indexed by BlockId
     pub(super) modules: Vec<Arc<Module>>,    // indexed by ModuleId
     pub(super) type_aliases: Vec<TypeAlias>, // indexed by TypeAliasId
+    pub(super) completion_exports: Vec<CompletionExport>, // indexed by CompletionExportId
     pub spans: Vec<Span>,                    // indexed by SpanId
     pub(super) doccomments: Doccomments,
     pub scope: Vec<ScopeFrame>,
@@ -49,6 +50,7 @@ impl StateDelta {
             blocks: vec![],
             modules: vec![],
             type_aliases: vec![],
+            completion_exports: vec![],
             spans: vec![],
             scope: vec![scope_frame],
             doccomments: Doccomments::new(),
@@ -85,6 +87,10 @@ impl StateDelta {
 
     pub fn num_type_aliases(&self) -> usize {
         self.type_aliases.len()
+    }
+
+    pub fn num_completion_exports(&self) -> usize {
+        self.completion_exports.len()
     }
 
     pub fn last_scope_frame_mut(&mut self) -> &mut ScopeFrame {

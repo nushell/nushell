@@ -1,7 +1,7 @@
 use crate::{
-    BlockId, Config, DeclId, DefaultPrompts, FileId, GetSpan, Handlers, HistoryConfig, JobId,
-    Module, ModuleId, OverlayId, ShellError, SignalAction, Signals, Signature, Span, SpanId, Type,
-    TypeAlias, TypeAliasId, Value, VarId, VirtualPathId,
+    BlockId, CompletionExport, CompletionExportId, Config, DeclId, DefaultPrompts, FileId, GetSpan,
+    Handlers, HistoryConfig, JobId, Module, ModuleId, OverlayId, ShellError, SignalAction, Signals,
+    Signature, Span, SpanId, Type, TypeAlias, TypeAliasId, Value, VarId, VirtualPathId,
     ast::{Block, Expr, Traverse},
     debugger::{Debugger, NoopDebugger},
     engine::{
@@ -157,6 +157,8 @@ pub struct EngineState {
     pub(super) modules: Arc<Vec<Arc<Module>>>,
     #[debug("{:?}", type_aliases.iter().map(|alias| &alias.name))]
     pub(super) type_aliases: Arc<Vec<TypeAlias>>,
+    #[debug("{:?}", completion_exports.iter().map(|c| &c.name))]
+    pub(super) completion_exports: Arc<Vec<CompletionExport>>,
     pub spans: Arc<Vec<Span>>,
     doccomments: Doccomments,
     /// Use [`Arc::make_mut`] to change it.
@@ -309,6 +311,7 @@ impl EngineState {
                 DEFAULT_OVERLAY_NAME.as_bytes().to_vec(),
             ))]),
             type_aliases: Arc::new(vec![]),
+            completion_exports: Arc::new(vec![]),
             spans: Arc::new(vec![Span::unknown()]),
             doccomments: Doccomments::new(),
             // make sure we have some default overlay:
@@ -455,6 +458,9 @@ impl EngineState {
         if !delta.type_aliases.is_empty() {
             Arc::make_mut(&mut self.type_aliases).extend(delta.type_aliases);
         }
+        if !delta.completion_exports.is_empty() {
+            Arc::make_mut(&mut self.completion_exports).extend(delta.completion_exports);
+        }
 
         let first = delta.scope.remove(0);
         let scope = Arc::make_mut(&mut self.scope);
@@ -484,6 +490,9 @@ impl EngineState {
                 existing_overlay
                     .type_aliases
                     .extend(delta_overlay.type_aliases);
+                existing_overlay
+                    .completion_exports
+                    .extend(delta_overlay.completion_exports);
 
                 existing_overlay
                     .visibility
@@ -1029,6 +1038,37 @@ impl EngineState {
         None
     }
 
+    /// Find the [`CompletionExportId`] corresponding to `name` in active overlays.
+    pub fn find_completion_export(
+        &self,
+        name: &[u8],
+        removed_overlays: &[Vec<u8>],
+    ) -> Option<CompletionExportId> {
+        for overlay_frame in self.active_overlays(removed_overlays).rev() {
+            if let Some(id) = overlay_frame.completion_exports.get(name) {
+                return Some(*id);
+            }
+        }
+        None
+    }
+
+    /// Collect all visible completion exports from active overlays, innermost winning on name clash.
+    pub fn all_completion_exports(
+        &self,
+        removed_overlays: &[Vec<u8>],
+    ) -> Vec<(Vec<u8>, CompletionExportId)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for overlay_frame in self.active_overlays(removed_overlays).rev() {
+            for (name, id) in &overlay_frame.completion_exports {
+                if seen.insert(name.clone()) {
+                    out.push((name.clone(), *id));
+                }
+            }
+        }
+        out
+    }
+
     pub fn get_module_comments(&self, module_id: ModuleId) -> Option<&[Span]> {
         self.doccomments.get_module_comments(module_id)
     }
@@ -1363,6 +1403,16 @@ impl EngineState {
 
     pub fn num_type_aliases(&self) -> usize {
         self.type_aliases.len()
+    }
+
+    pub fn get_completion_export(&self, id: CompletionExportId) -> &CompletionExport {
+        self.completion_exports
+            .get(id.get())
+            .expect("internal error: missing completion export")
+    }
+
+    pub fn num_completion_exports(&self) -> usize {
+        self.completion_exports.len()
     }
 
     pub fn get_virtual_path(&self, virtual_path_id: VirtualPathId) -> &(String, VirtualPath) {

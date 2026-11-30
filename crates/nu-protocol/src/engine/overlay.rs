@@ -1,4 +1,4 @@
-use crate::{DeclId, ModuleId, OverlayId, Span, TypeAliasId, VarId};
+use crate::{CompletionExportId, DeclId, ModuleId, OverlayId, Span, TypeAliasId, VarId};
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashMap,
@@ -144,6 +144,7 @@ pub struct BoundNames {
     pub modules: Vec<(Vec<u8>, ModuleId)>,
     pub vars: Vec<(Vec<u8>, VarId)>,
     pub type_aliases: Vec<(Vec<u8>, TypeAliasId)>,
+    pub completion_exports: Vec<(Vec<u8>, CompletionExportId)>,
 }
 
 /// Name bindings introduced while parsing a single block/closure scope.
@@ -491,6 +492,7 @@ pub struct OverlayFrame {
     pub decls: DeclNameMap,
     pub modules: HashMap<Vec<u8>, ModuleId>,
     pub type_aliases: HashMap<Vec<u8>, TypeAliasId>,
+    pub completion_exports: HashMap<Vec<u8>, CompletionExportId>,
     pub shadowed_vars: Vec<VarId>,
     pub visibility: Visibility,
     pub origin: ModuleId, // The original module the overlay was created from
@@ -505,6 +507,7 @@ impl OverlayFrame {
             decls: DeclNameMap::new(),
             modules: HashMap::new(),
             type_aliases: HashMap::new(),
+            completion_exports: HashMap::new(),
             shadowed_vars: Vec::new(),
             visibility: Visibility::new(),
             origin,
