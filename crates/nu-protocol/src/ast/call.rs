@@ -54,9 +54,25 @@ impl<'a> FlagRef<'a> {
         let (FlagRef::Long(name) | FlagRef::Short(name)) = self;
         name
     }
+
+    /// The flag spelled with its leading dashes (`--long` or `-s`).
+    pub fn spelled(self) -> String {
+        match self {
+            FlagRef::Long(name) => format!("--{name}"),
+            FlagRef::Short(name) => format!("-{name}"),
+        }
+    }
 }
 
 impl Argument {
+    /// If this argument is a named flag, return its [`FlagRef`].
+    pub fn flag(&self) -> Option<FlagRef<'_>> {
+        match self {
+            Argument::Named((long, short, _)) => Some(FlagRef::from_named(long, short.as_ref())),
+            _ => None,
+        }
+    }
+
     /// The span for an argument
     pub fn span(&self) -> Span {
         match self {
@@ -121,6 +137,9 @@ pub struct Call {
     pub decl_id: DeclId,
     pub head: Span,
     pub arguments: Vec<Argument>,
+    /// Span of a `--` end-of-options marker if one was parsed in this call.
+    #[serde(default)]
+    pub end_of_options: Option<Span>,
     /// this field is used by the parser to pass additional command-specific information
     pub parser_info: HashMap<String, Expression>,
 }
@@ -131,8 +150,18 @@ impl Call {
             decl_id: DeclId::new(0),
             head,
             arguments: vec![],
+            end_of_options: None,
             parser_info: HashMap::new(),
         }
+    }
+
+    /// Number of positional (or unknown) arguments occurring before `arguments[arg_idx]`.
+    pub fn positionals_before(&self, arg_idx: usize) -> usize {
+        self.arguments
+            .iter()
+            .take(arg_idx)
+            .filter(|a| matches!(a, Argument::Positional(_) | Argument::Unknown(_)))
+            .count()
     }
 
     /// The span encompassing the arguments
