@@ -28,8 +28,7 @@
 use super::{
     Candidates, Context, Origin, SemanticSuggestion, Trace,
     cache::{CacheView, Read},
-    has_marker,
-    piped::is_binding,
+    host::run_with_timeout,
     quote::{Quote, Spelling, quote},
     to_reedline_span,
     trace::{Lookup, Outcome, Role},
@@ -38,22 +37,19 @@ use nu_engine::eval_block;
 use nu_path::AbsolutePathBuf;
 use nu_protocol::{
     Config, DateTime, PipelineData, Signals, Span, SuggestionKind, Type, Value,
-    ast::{Block, Call, Comparison, Expr, Expression, Operator, PathMember, Pipeline, Traverse},
+    ast::{Block, Call, Comparison, Expr, PathMember},
     debugger::WithoutDebug,
-    engine::{Command, CommandType, EngineState, Stack, StateDelta, StateWorkingSet},
+    engine::{CommandType, EngineState, Stack, StateDelta, StateWorkingSet},
 };
 use nu_utils::time::Instant;
 use reedline::Suggestion;
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    ops::ControlFlow,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, RecvTimeoutError},
     },
-    thread,
     time::Duration,
 };
 
@@ -61,7 +57,7 @@ use std::{
 const BUDGET: Duration = Duration::from_millis(300);
 /// How many evaluations may be in flight before a request gives up without starting another. A
 /// command that ignores the interrupt keeps its thread; typing must not stack them.
-const RUNNING_LIMIT: usize = 4;
+const RUNNING_LIMIT: usize = 32;
 /// The evaluations in flight, held by their threads until they end.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
@@ -93,279 +89,49 @@ const KINDS: usize = 8;
 /// How many of a column's values its preview shows when they neither repeat nor order.
 const SAMPLES: usize = 6;
 
-/// Keywords that only choose which of the blocks given them runs, or bind a variable to a value;
-/// the blocks and values are looked at too.
-const CONTROL: [&str; 4] = ["if", "match", "let", "const"];
-/// Builtin commands that make data from the machine and never change it. The families `sys`,
-/// `help` and `scope` are on the list whole.
-const SOURCES: [&str; 6] = ["ls", "ps", "open", "history", "which", "du"];
-/// The families of commands on the list whole, by their first word: those that read the machine,
-/// and those that compute or reshape text and numbers.
-const FAMILIES: [&str; 6] = ["sys", "help", "scope", "math", "str", "split"];
-/// Builtin filters that only reshape what they are given. One that takes a closure is refused for
-/// the closure, not for its name.
-const FILTERS: [&str; 30] = [
-    "append",
-    "columns",
-    "compact",
-    "default",
-    "describe",
-    "drop",
-    "enumerate",
-    "first",
-    "flatten",
-    "get",
-    "group-by",
-    "headers",
-    "insert",
-    "last",
-    "length",
-    "lines",
-    "prepend",
-    "reject",
-    "rename",
-    "reverse",
-    "select",
-    "skip",
-    "sort",
-    "sort-by",
-    "take",
-    "transpose",
-    "uniq",
-    "upsert",
-    "values",
-    "wrap",
-];
-
-/// Whether the builtin `name` is on the lists.
-fn only_reads(name: &str) -> bool {
-    let family = name.split(' ').next().unwrap_or_default();
-    SOURCES.contains(&name)
-        || FILTERS.contains(&name)
-        || name == "uniq-by"
-        || name == "where"
-        || FAMILIES.contains(&family)
-        || CONTROL.contains(&name)
-        || matches!(name, "is-empty" | "is-not-empty")
-}
-
-/// Which pipelines may be run, read off their parse.
-struct Policy<'a> {
-    working_set: &'a StateWorkingSet<'a>,
-    /// Where a relative path is relative to.
-    cwd: Option<AbsolutePathBuf>,
-    /// How many aliases and custom commands deep the call being looked at was found.
-    depth: usize,
-}
-
-/// How many aliases and custom commands deep a call is looked for.
-const ALIASES: usize = 3;
-
-impl<'a> Policy<'a> {
-    /// Why `block` may not be run, if it may not.
-    fn refuse(&self, block: &Block) -> Option<String> {
-        // One pipeline, after the variables it reads are declared.
-        let declares = |pipeline: &Pipeline| match pipeline.elements.as_slice() {
-            [only] => {
-                matches!(&only.expr.expr, Expr::Call(call) if is_binding(self.working_set, call))
-            }
-            _ => false,
+/// Why `open` may not read what it is given: it reads one local file of a literal name, of a
+/// size that is read at once, which a builtin converter reads or no converter does.
+fn vet_open(
+    working_set: &StateWorkingSet,
+    cwd: Option<&AbsolutePathBuf>,
+    call: &Call,
+) -> Option<String> {
+    if call.arguments.iter().any(|arg| {
+        matches!(
+            arg,
+            nu_protocol::ast::Argument::Spread(_) | nu_protocol::ast::Argument::Unknown(_)
+        )
+    }) {
+        return Some("`open` is given a spread or dynamic argument".into());
+    }
+    for argument in call.positional_iter() {
+        let (Expr::String(path)
+        | Expr::RawString(path)
+        | Expr::Filepath(path, _)
+        | Expr::GlobPattern(path, _)) = &argument.expr
+        else {
+            return Some("`open` is not given a literal path".into());
         };
-        let Some((_, declared)) = block.pipelines.split_last() else {
-            return Some("it is empty".into());
+        if path.contains("://") || nu_glob::is_glob(path) {
+            return Some("`open` is not given one local file".into());
+        }
+        let Some(cwd) = cwd else {
+            return Some("there is no working directory".into());
         };
-        if !declared.iter().all(declares) {
-            return Some("it is not one pipeline".into());
+        let path = nu_path::expand_path_with(path, cwd, true);
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= FILE => {}
+            Ok(_) => return Some("`open` is not given a small file".into()),
+            Err(error) => return Some(format!("`open` cannot read the file: {error}")),
         }
-        if self.redirects(block) {
-            return Some("it has a redirection".into());
-        }
-        block.find_map(self.working_set, &|expression| {
-            self.expression(expression)
-                .map_or(ControlFlow::Continue(()), |reason| {
-                    ControlFlow::Break(Some(reason))
-                })
-        })
-    }
-
-    /// Why the body of a custom command may not be run: what [`refuse`](Self::refuse) asks of a
-    /// pipeline, asked of each of its pipelines.
-    fn refuse_body(&self, block: &Block) -> Option<String> {
-        if self.redirects(block) {
-            return Some("it has a redirection".into());
-        }
-        block.find_map(self.working_set, &|expression| {
-            self.expression(expression)
-                .map_or(ControlFlow::Continue(()), |reason| {
-                    ControlFlow::Break(Some(reason))
-                })
-        })
-    }
-
-    /// The same rule, one alias or custom command deeper.
-    fn deeper(&self) -> Self {
-        Policy {
-            working_set: self.working_set,
-            cwd: self.cwd.clone(),
-            depth: self.depth + 1,
+        let converter = (path.extension().and_then(OsStr::to_str))
+            .and_then(|extension| working_set.find_decl(format!("from {extension}").as_bytes()))
+            .map(|id| working_set.get_decl(id));
+        if converter.is_some_and(|converter| converter.command_type() != CommandType::Builtin) {
+            return Some("`open` would run a converter that is not builtin".into());
         }
     }
-
-    /// Whether an element of `block` is redirected, which may write a file.
-    fn redirects(&self, block: &Block) -> bool {
-        (block.pipelines.iter())
-            .flat_map(|pipeline| &pipeline.elements)
-            .any(|element| element.redirection.is_some())
-    }
-
-    /// Why `expression` itself may not be run. What it holds is looked at on its own.
-    fn expression(&self, expression: &Expression) -> Option<String> {
-        match &expression.expr {
-            Expr::Bool(_)
-            | Expr::Int(_)
-            | Expr::Float(_)
-            | Expr::Binary(_)
-            | Expr::Nothing
-            | Expr::String(_)
-            | Expr::RawString(_)
-            | Expr::DateTime(_)
-            | Expr::Filepath(..)
-            | Expr::Directory(..)
-            | Expr::GlobPattern(..)
-            | Expr::CellPath(_)
-            | Expr::FullCellPath(_)
-            | Expr::Var(_)
-            | Expr::Range(_)
-            | Expr::List(_)
-            | Expr::Table(_)
-            | Expr::Record(_)
-            | Expr::ValueWithUnit(_)
-            | Expr::StringInterpolation(_)
-            | Expr::GlobInterpolation(..)
-            | Expr::UnaryNot(_)
-            | Expr::UnaryMinus(_)
-            | Expr::Collect(..)
-            | Expr::Keyword(_)
-            | Expr::MatchBlock(_)
-            | Expr::VarDecl(_)
-            | Expr::Operator(_) => None,
-            Expr::BinaryOp(_, operator, _) => {
-                matches!(operator.expr, Expr::Operator(Operator::Assignment(_)))
-                    .then(|| "it assigns".into())
-            }
-            // A block runs in place, as the keyword given it chooses (`if`, `match`); what it holds is
-            // looked at on its own.
-            Expr::Subexpression(id) | Expr::RowCondition(id) | Expr::Block(id) => self
-                .redirects(self.working_set.get_block(*id))
-                .then(|| "it has a redirection".into()),
-            Expr::Call(call) => self.call(call),
-            Expr::Closure(_) => Some("it runs a closure".into()),
-            Expr::ExternalCall(..) => Some("it runs an external command".into()),
-            other => Some(format!("it has {}", other.description())),
-        }
-    }
-
-    /// Why the call may not be run.
-    fn call(&self, call: &Call) -> Option<String> {
-        let command = self.working_set.get_decl(call.decl_id);
-        if let Some(alias) = command.as_alias() {
-            // The alias runs the call it wraps, with the arguments given here added to it.
-            let deeper = self.deeper();
-            return (self.depth >= ALIASES)
-                .then(|| "it has aliases of aliases".into())
-                .or_else(|| {
-                    alias.wrapped_call.find_map(self.working_set, &|wrapped| {
-                        deeper
-                            .expression(wrapped)
-                            .map_or(ControlFlow::Continue(()), |reason| {
-                                ControlFlow::Break(Some(reason))
-                            })
-                    })
-                });
-        }
-        let name = command.name();
-        match command.command_type() {
-            // `where` is a keyword of the parser, which makes it no less a builtin.
-            CommandType::Builtin | CommandType::Keyword => {}
-            CommandType::Custom => return self.custom(command),
-            other => return Some(format!("`{name}` is not a builtin command ({other:?})")),
-        }
-        if !only_reads(name) {
-            return Some(format!("`{name}` is not known to only read"));
-        }
-        if !call.parser_info.is_empty() {
-            return Some(format!("`{name}` is called with parser information"));
-        }
-        match name {
-            "history" if call.get_named_arg("clear").is_some() => {
-                Some("`history --clear` writes".into())
-            }
-            "open" => self.open(call),
-            _ => None,
-        }
-    }
-
-    /// Why a custom command may not be run: its body may not be, it changes the caller's
-    /// environment, or it is too many commands deep to look through.
-    fn custom(&self, command: &dyn Command) -> Option<String> {
-        let name = command.name();
-        let Some(block_id) = command.block_id() else {
-            return Some(format!("`{name}` is a custom command without a body"));
-        };
-        if self.depth >= ALIASES {
-            return Some(format!("`{name}` is too many commands deep"));
-        }
-        let body = self.working_set.get_block(block_id);
-        if body.redirect_env {
-            return Some(format!("`{name}` changes the environment"));
-        }
-        if has_marker(command, "interactive") {
-            return Some(format!("`{name}` is interactive"));
-        }
-        // The author's promise, `@non-destructive`, stands for the look at the body.
-        if has_marker(command, "non-destructive") {
-            return None;
-        }
-        self.deeper()
-            .refuse_body(body)
-            .map(|reason| format!("`{name}` is a custom command, and {reason}"))
-    }
-
-    /// Why `open` may not read what it is given: it reads one local file of a literal name, of a
-    /// size that is read at once, which a builtin converter reads or no converter does.
-    fn open(&self, call: &Call) -> Option<String> {
-        for argument in call.positional_iter() {
-            let (Expr::String(path)
-            | Expr::RawString(path)
-            | Expr::Filepath(path, _)
-            | Expr::GlobPattern(path, _)) = &argument.expr
-            else {
-                return Some("`open` is not given a literal path".into());
-            };
-            if path.contains("://") || nu_glob::is_glob(path) {
-                return Some("`open` is not given one local file".into());
-            }
-            let Some(cwd) = &self.cwd else {
-                return Some("there is no working directory".into());
-            };
-            let path = nu_path::expand_path_with(path, cwd, true);
-            match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() && metadata.len() <= FILE => {}
-                Ok(_) => return Some("`open` is not given a small file".into()),
-                Err(error) => return Some(format!("`open` cannot read the file: {error}")),
-            }
-            let converter = (path.extension().and_then(OsStr::to_str))
-                .and_then(|extension| {
-                    self.working_set
-                        .find_decl(format!("from {extension}").as_bytes())
-                })
-                .map(|id| self.working_set.get_decl(id));
-            if converter.is_some_and(|converter| converter.command_type() != CommandType::Builtin) {
-                return Some("`open` would run a converter that is not builtin".into());
-            }
-        }
-        None
-    }
+    None
 }
 
 /// How reading a pipeline went, which the trace tells, and the data it gave.
@@ -489,12 +255,12 @@ fn read_text(
     if !working_set.parse_errors.is_empty() || !working_set.compile_errors.is_empty() {
         return refused("it does not parse on its own".into());
     }
-    let policy = Policy {
-        working_set: &working_set,
-        cwd: engine_state.cwd(Some(stack)).ok(),
-        depth: 0,
-    };
-    if let Some(reason) = policy.refuse(&block) {
+    let cwd = engine_state.cwd(Some(stack)).ok();
+    if let Err(reason) = nu_parser::flow::effect_ok_with(&working_set, &block, &|name, call| {
+        (name == "open")
+            .then(|| vet_open(&working_set, cwd.as_ref(), call))
+            .flatten()
+    }) {
         return refused(reason);
     }
 
@@ -553,27 +319,17 @@ fn run(engine_state: &EngineState, delta: StateDelta, stack: Stack, block: Arc<B
     let interrupt = Arc::new(AtomicBool::new(false));
     state.set_signals(Signals::new(Arc::clone(&interrupt)));
 
-    let (sender, receiver) = mpsc::channel();
-    let spawned = thread::Builder::new()
-        .name("completion-evaluation".into())
-        .stack_size(super::EVALUATION_STACK_SIZE)
-        .spawn(move || {
-            // The count is held until this thread ends, not until the reader gives up.
-            let _running = running;
-            // The reader may have given up by now.
-            let _ = sender.send(give(&state, stack, &block));
-        });
-    if let Err(error) = spawned {
-        return Read::Failed(error.to_string());
-    }
-    match receiver.recv_timeout(BUDGET) {
-        Ok(Ok(value)) => Read::Data(Arc::new(clip(value, &mut { CELLS }))),
-        Ok(Err(error)) => Read::Failed(error),
-        Err(RecvTimeoutError::Timeout) => {
+    match run_with_timeout("completion-evaluation", BUDGET, move || {
+        // The count is held until this thread ends, not until the reader gives up.
+        let _running = running;
+        give(&state, stack, &block)
+    }) {
+        Some(Ok(value)) => Read::Data(Arc::new(clip(value, &mut { CELLS }))),
+        Some(Err(error)) => Read::Failed(error),
+        None => {
             interrupt.store(true, Ordering::Relaxed);
             Read::TimedOut
         }
-        Err(RecvTimeoutError::Disconnected) => Read::Failed("the evaluation panicked".into()),
     }
 }
 
@@ -1045,14 +801,15 @@ mod tests {
             "{source}: {:?}",
             working_set.parse_errors
         );
-        let policy = Policy {
-            working_set: &working_set,
-            cwd: std::env::current_dir()
-                .ok()
-                .and_then(|cwd| AbsolutePathBuf::try_from(cwd).ok()),
-            depth: 0,
-        };
-        policy.refuse(&block)
+        let cwd = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| AbsolutePathBuf::try_from(cwd).ok());
+        nu_parser::flow::effect_ok_with(&working_set, &block, &|name, call| {
+            (name == "open")
+                .then(|| vet_open(&working_set, cwd.as_ref(), call))
+                .flatten()
+        })
+        .err()
     }
 
     #[test]
