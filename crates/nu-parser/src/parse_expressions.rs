@@ -1968,6 +1968,7 @@ pub fn parse_expression(
                 head: Span::unknown(),
                 decl_id,
                 arguments,
+                end_of_options: None,
                 parser_info: HashMap::new(),
             }));
 
