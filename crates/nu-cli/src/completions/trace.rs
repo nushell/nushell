@@ -16,9 +16,9 @@ use super::{
     Context, DeclaredInputs,
     completer::{CompletionSite, SiteKind, find_flag},
     custom_completions::completer_input,
-    piped::input_record,
     to_reedline_span,
 };
+use nu_parser::flow::input_record;
 use nu_protocol::{
     CommandWideCompleter, Completion, Record, ShellError, Span, Value, ast::Expr,
     engine::StateWorkingSet, record,

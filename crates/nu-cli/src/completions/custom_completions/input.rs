@@ -325,10 +325,7 @@ fn place_value(context: &Context, cursor: Value, target: Value) -> Value {
     // One syntactic token per argument (no flatten), so `token`'s filtered walk
     // is never paid for when only `place` is asked for.
     place.insert("command", command_tokens(context));
-    place.insert(
-        "input",
-        crate::completions::piped::input_record(context.piped, span),
-    );
+    place.insert("input", nu_parser::flow::input_record(context.piped, span));
 
     Value::record(place, span)
 }
