@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::{borrow::Cow, sync::OnceLock};
 
 use itertools::Itertools;
@@ -72,6 +73,7 @@ impl Command for Version {
 
     fn signature(&self) -> Signature {
         Signature::build("version")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::record())])
             .allow_variants_without_examples(true)
             .category(Category::Core)
