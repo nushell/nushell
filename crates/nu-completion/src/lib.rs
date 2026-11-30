@@ -6,10 +6,12 @@
 //! `nu-parser`, and `nu-cli` share one source of truth.
 
 pub mod grammar;
+pub mod pack;
 pub mod scan;
 pub mod spec;
 
 pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};
+pub use pack::{Change, Generated, Route};
 pub use scan::{Event, Kind, Profile, Scan};
 pub use spec::{
     Arity, Code, Diagnostic, Domain, Grammars, Lookup, Mount, Provider, Rule, RuleKind, Slot,
