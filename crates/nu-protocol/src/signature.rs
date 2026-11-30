@@ -1,6 +1,6 @@
 use crate::{
     BlockId, CompareTypes, DeclId, DeprecationEntry, Example, FromValue, IntoValue, PipelineData,
-    ShellError, Span, SyntaxShape, Type, TypeSet, Value, VarId,
+    ShellError, Span, Spanned, SyntaxShape, Type, TypeSet, Value, VarId,
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
@@ -517,6 +517,9 @@ pub struct Signature {
     /// Flag-dependent output type overrides (flag long name -> output type when set).
     #[serde(default)]
     pub flag_outputs: Vec<(String, Type)>,
+    /// Declarative `@complete` body attached to this command definition.
+    #[serde(default)]
+    pub completion: Option<Spanned<String>>,
 }
 
 impl PartialEq for Signature {
@@ -591,6 +594,7 @@ impl Signature {
             follows: Follows::Declared,
             handed: Handed::None,
             flag_outputs: vec![],
+            completion: None,
         }
     }
 

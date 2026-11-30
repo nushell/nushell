@@ -10,7 +10,7 @@ mod structured;
 
 pub use attr_::Attr;
 pub use category::AttrCategory;
-pub use complete::{AttrComplete, AttrCompleteExternal};
+pub use complete::{AttrComplete, AttrCompleteExternal, AttrCompleteSpec};
 pub use deprecated::AttrDeprecated;
 pub use example::AttrExample;
 pub use interactive::AttrInteractive;

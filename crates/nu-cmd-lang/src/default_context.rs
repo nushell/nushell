@@ -23,6 +23,7 @@ pub fn add_default_context(mut engine_state: EngineState) -> EngineState {
             AttrCategory,
             AttrComplete,
             AttrCompleteExternal,
+            AttrCompleteSpec,
             AttrDeprecated,
             AttrExample,
             AttrInteractive,

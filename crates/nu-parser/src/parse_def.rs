@@ -1043,6 +1043,33 @@ fn handle_special_attributes(
                     working_set.error(e.wrap(working_set, val_span));
                 }
             },
+            "complete spec" => match <Spanned<String>>::from_value(value) {
+                Ok(spanned) => {
+                    let grammars = crate::parse_completion_export::visible_grammars(working_set);
+                    let lookup = |name: &str| grammars.get(name).cloned();
+                    let base = crate::native::spec_of(signature, &lookup);
+                    if let Err(diag) = base.attach(&spanned.item, &lookup) {
+                        working_set.error(ParseError::LabeledError(
+                            "Invalid `@complete spec` declaration".into(),
+                            diag.message,
+                            spanned.span,
+                        ));
+                    } else {
+                        signature.completion = Some(spanned);
+                    }
+                }
+                Err(_) => {
+                    let e = nu_protocol::ShellError::Generic(
+                        GenericError::new(
+                            "nu::shell::invalid_completer",
+                            "Value couldn't be converted to a completion spec",
+                            val_span,
+                        )
+                        .with_help("Is `attr complete spec` shadowed?"),
+                    );
+                    working_set.error(e.wrap(working_set, val_span));
+                }
+            },
             _ => {
                 attribute_vals.push((name, value));
             }

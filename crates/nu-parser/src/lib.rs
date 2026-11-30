@@ -6,6 +6,7 @@ mod known_external;
 mod lex;
 mod lex_once;
 mod lite_parser;
+pub mod native;
 mod parse_alias;
 mod parse_bindings;
 mod parse_calls;

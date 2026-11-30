@@ -182,3 +182,55 @@ impl Command for AttrCompleteExternal {
         ]
     }
 }
+
+/// Attribute for attaching declarative completion rules (`where { ... }`, slot domains) to a command.
+#[derive(Clone)]
+pub struct AttrCompleteSpec;
+
+impl Command for AttrCompleteSpec {
+    fn name(&self) -> &str {
+        "attr complete spec"
+    }
+
+    fn signature(&self) -> Signature {
+        Signature::build("attr complete spec")
+            .input_output_type(Type::Nothing, Type::String)
+            .allow_variants_without_examples(true)
+            .required(
+                "spec",
+                SyntaxShape::String,
+                "Declarative completion rules and slot overrides.",
+            )
+            .category(Category::Core)
+    }
+
+    fn description(&self) -> &str {
+        "Attach declarative completion rules and domain refinements to a command definition."
+    }
+
+    fn run(
+        &self,
+        engine_state: &EngineState,
+        stack: &mut Stack,
+        call: &Call,
+        _input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let arg: Spanned<String> = call.req(engine_state, stack, 0)?;
+        run_impl(arg)
+    }
+
+    fn run_const(
+        &self,
+        working_set: &StateWorkingSet,
+        stack: &mut Stack,
+        call: &Call,
+        _input: PipelineData,
+    ) -> Result<PipelineData, ShellError> {
+        let arg: Spanned<String> = call.req_const(working_set, stack, 0)?;
+        run_impl(arg)
+    }
+
+    fn is_const(&self) -> bool {
+        true
+    }
+}
