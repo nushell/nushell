@@ -42,7 +42,7 @@ Returns one row per example. The status is `pass` when the output equals the `--
     }
 
     fn search_terms(&self) -> Vec<&str> {
-        vec!["test", "doctest", "example", "attribute"]
+        vec!["test", "doctest", "attribute"]
     }
 
     fn run(
