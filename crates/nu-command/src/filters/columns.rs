@@ -1,4 +1,5 @@
 use nu_engine::{column::get_columns, command_prelude::*};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Columns;
@@ -10,6 +11,7 @@ impl Command for Columns {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::table(), Type::List(Box::new(Type::String))),
                 (Type::record(), Type::List(Box::new(Type::String))),

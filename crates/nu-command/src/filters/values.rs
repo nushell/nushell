@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Values;
@@ -11,6 +12,7 @@ impl Command for Values {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::record(), Type::List(Box::new(Type::Any))),
                 (Type::table(), Type::List(Box::new(Type::Any))),

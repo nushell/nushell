@@ -1,6 +1,7 @@
 use super::utils::{list_or_error, take_error};
 use nu_engine::command_prelude::*;
 use nu_protocol::ListStream;
+use nu_protocol::Purity;
 use std::num::NonZeroUsize;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for Window {
 
     fn signature(&self) -> Signature {
         Signature::build("window")
+            .purity(Purity::Const)
             .input_output_types(vec![(
                 Type::list(Type::Any),
                 Type::list(Type::list(Type::Any)),
