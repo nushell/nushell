@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use sysinfo::Disks;
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for SysDisks {
 
     fn signature(&self) -> Signature {
         Signature::build("sys disks")
+            .effect(Effect::Reads)
             .filter()
             .category(Category::System)
             .input_output_types(vec![(
