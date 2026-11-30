@@ -1,6 +1,7 @@
 use crate::filters::utils::skip_keeping_errors;
 use nu_engine::command_prelude::*;
 use nu_protocol::IntRange;
+use nu_protocol::{Follows, Purity};
 use std::ops::Bound;
 
 #[derive(Clone)]
@@ -13,6 +14,8 @@ impl Command for Slice {
 
     fn signature(&self) -> Signature {
         Signature::build("slice")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::Any)),

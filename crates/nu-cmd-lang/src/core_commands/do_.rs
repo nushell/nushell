@@ -1,10 +1,10 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
-use nu_protocol::Purity;
 use nu_protocol::{
     ByteStream, ByteStreamSource,
     engine::Closure,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
+use nu_protocol::{Follows, Purity};
 #[cfg(feature = "os")]
 use nu_protocol::{
     OutDest,
@@ -57,6 +57,8 @@ impl Command for Do {
 
     fn signature(&self) -> Signature {
         Signature::build("do")
+            .purity(Purity::Const)
+            .follows(Follows::Closure)
             .required("closure", SyntaxShape::Closure(None), "The closure to run.")
             .input_output_types(vec![(Type::Any, Type::Any)])
             .switch(

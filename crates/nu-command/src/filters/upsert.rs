@@ -1,3 +1,4 @@
+use nu_protocol::{Follows, Handed, Purity};
 use std::borrow::Cow;
 
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
@@ -13,6 +14,9 @@ impl Command for Upsert {
 
     fn signature(&self) -> Signature {
         Signature::build("upsert")
+            .purity(Purity::Const)
+            .follows(Follows::Upsert)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

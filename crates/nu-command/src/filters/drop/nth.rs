@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 use nu_protocol::{PipelineIterator, Range};
 use std::collections::VecDeque;
 use std::ops::Bound;
@@ -13,6 +14,8 @@ impl Command for DropNth {
 
     fn signature(&self) -> Signature {
         Signature::build("drop nth")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::Range, Type::list(Type::Number)),
                 (Type::list(Type::Any), Type::list(Type::Any)),

@@ -1,6 +1,7 @@
 use indexmap::IndexMap;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::Closure;
+use nu_protocol::{Follows, Purity};
 use std::collections::HashSet;
 
 #[derive(Clone)]
@@ -13,6 +14,8 @@ impl Command for Rename {
 
     fn signature(&self) -> Signature {
         Signature::build("rename")
+            .purity(Purity::Const)
+            .follows(Follows::Rename)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

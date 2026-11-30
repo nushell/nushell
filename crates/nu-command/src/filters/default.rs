@@ -1,4 +1,5 @@
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{Follows, Purity};
 use nu_protocol::{ListStream, Signals};
 
 #[derive(Clone)]
@@ -11,6 +12,8 @@ impl Command for Default {
 
     fn signature(&self) -> Signature {
         Signature::build("default")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             // TODO: Give more specific type signature?
             .input_output_types(vec![(Type::Any, Type::Any)])
             .required(

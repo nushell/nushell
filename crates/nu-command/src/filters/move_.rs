@@ -1,3 +1,4 @@
+use nu_protocol::{Follows, Purity};
 use std::ops::Not;
 
 use nu_engine::command_prelude::*;
@@ -25,6 +26,8 @@ impl Command for Move {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("move")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

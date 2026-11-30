@@ -1,6 +1,7 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::Closure;
+use nu_protocol::{Follows, Handed, Purity};
 
 #[derive(Clone)]
 pub struct Items;
@@ -12,6 +13,9 @@ impl Command for Items {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
+            .follows(Follows::Each)
+            .handed(Handed::Item)
             .input_output_types(vec![(Type::record(), Type::Any)])
             .required(
                 "closure",
