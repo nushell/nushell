@@ -4,6 +4,7 @@ use nu_protocol::{
     engine::Closure,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
+use nu_protocol::Effect;
 #[cfg(feature = "os")]
 use nu_protocol::{
     OutDest,
