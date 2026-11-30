@@ -90,3 +90,29 @@ fn test_requiring_nu_cmd_lang_commands() -> Result<(), ShellError> {
 
     Ok(())
 }
+
+#[test]
+fn test_example_dates_must_match_offset_and_zone() -> Result<(), ShellError> {
+    let date = |text: &str| {
+        Some(Value::test_date(
+            nu_protocol::DateTime::parse_rfc9557(text).expect("test date"),
+        ))
+    };
+    let example = |result| Example {
+        example: "2025-03-30T02:00:00+01:00",
+        description: "A date at +01:00",
+        result,
+    };
+    let mut test = PluginTest::new("hello", HelloPlugin.into())?;
+    test.test_examples(&[example(date("2025-03-30T02:00:00+01:00"))])?;
+    // The same instant at another offset, or in a time zone, is a different result.
+    assert!(
+        test.test_examples(&[example(date("2025-03-30T01:00:00Z"))])
+            .is_err()
+    );
+    assert!(
+        test.test_examples(&[example(date("2025-03-30T02:00:00+01:00[Europe/London]"))])
+            .is_err()
+    );
+    Ok(())
+}

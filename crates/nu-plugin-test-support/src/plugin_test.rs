@@ -392,6 +392,12 @@ impl PluginTest {
                 // All equal, and same length
                 Ok(true)
             }
+            // `==` compares dates by instant alone. An example's date must also be shown the same
+            // way, at the same offset and in the same time zone.
+            (Value::Date { val: a_date, .. }, Value::Date { val: b_date, .. }) => Ok(a_date
+                == b_date
+                && a_date.offset() == b_date.offset()
+                && a_date.time_zone_name() == b_date.time_zone_name()),
             // Fall back to regular eq.
             _ => Ok(a == b),
         }

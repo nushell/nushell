@@ -89,6 +89,11 @@ pub enum Feature {
     /// stdio.
     LocalSocket,
 
+    /// Dates may carry an IANA time zone, written as an RFC 9557 annotation after the offset
+    /// (`2025-03-29T12:33:00-04:00[America/New_York]`). Each side writes the annotation only when
+    /// the other side announced this feature, since older readers reject it.
+    DateTimeZones,
+
     /// A feature that was not recognized on deserialization. Attempting to serialize this feature
     /// is an error. Matching against it may only be used if necessary to determine whether
     /// unsupported features are present.
@@ -99,7 +104,11 @@ pub enum Feature {
 impl Feature {
     /// True if the feature is considered to be compatible with another feature.
     pub fn is_compatible_with(&self, other: &Feature) -> bool {
-        matches!((self, other), (Feature::LocalSocket, Feature::LocalSocket))
+        matches!(
+            (self, other),
+            (Feature::LocalSocket, Feature::LocalSocket)
+                | (Feature::DateTimeZones, Feature::DateTimeZones)
+        )
     }
 }
 
@@ -109,5 +118,6 @@ pub fn default_features() -> Vec<Feature> {
         // Only available if compiled with the `local-socket` feature flag (enabled by default).
         #[cfg(feature = "local-socket")]
         Feature::LocalSocket,
+        Feature::DateTimeZones,
     ]
 }

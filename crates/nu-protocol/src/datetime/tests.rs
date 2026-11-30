@@ -1270,6 +1270,22 @@ fn parse_rfc9557_forms() {
     );
 }
 
+/// Why serde writes zones only to readers that ask for them: the readers from before zones, chrono's
+/// (Nushell 0.117 and earlier) and this crate's `parse_rfc3339`, reject the brackets.
+#[test]
+fn older_readers_reject_zones() {
+    let text = "2025-03-29T12:33:00-04:00[America/New_York]";
+    assert!(
+        text.parse::<chrono::DateTime<chrono::FixedOffset>>()
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<chrono::DateTime<chrono::FixedOffset>>(&format!("\"{text}\""))
+            .is_err()
+    );
+    assert_eq!(DateTime::parse_rfc3339(text), Err(DateParseError::Invalid));
+}
+
 #[test]
 fn parse_rfc3339_still_rejects_zones() {
     for text in [

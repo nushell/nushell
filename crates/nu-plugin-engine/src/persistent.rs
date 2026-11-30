@@ -201,6 +201,11 @@ impl PersistentPlugin {
             Some(gc.clone()),
         )?;
 
+        // Wait for the plugin's `Hello` on every start, not only the first, so the features it
+        // supports, such as dates with time zones, are known before the first call. The plugin
+        // writes `Hello` before it reads anything, and this returns an error if it exits first.
+        interface.protocol_info()?;
+
         // If our current preferred mode is None, check to see if the plugin might support another
         // mode. If so, retry spawn() with that mode
         #[cfg(feature = "local-socket")]

@@ -6,7 +6,7 @@ use nu_plugin_core::{
     util::{Waitable, WaitableMut},
 };
 use nu_plugin_protocol::{
-    CallInfo, CustomValueOp, EngineCall, EngineCallId, EngineCallResponse, EvaluatedCall,
+    CallInfo, CustomValueOp, EngineCall, EngineCallId, EngineCallResponse, EvaluatedCall, Feature,
     GetCompletionInfo, Ordering, PluginCall, PluginCallId, PluginCallResponse, PluginCustomValue,
     PluginInput, PluginOption, PluginOutput, ProtocolInfo,
 };
@@ -66,6 +66,9 @@ mod tests;
 struct EngineInterfaceState {
     /// Protocol version info, set after `Hello` received
     protocol_info: Waitable<Arc<ProtocolInfo>>,
+    /// Whether the engine's `Hello` announced [`Feature::DateTimeZones`], so dates written to it
+    /// may carry their time zone. Set before `protocol_info`.
+    date_time_zones: AtomicBool,
     /// Sequence for generating engine call ids
     engine_call_id_sequence: Sequence,
     /// Sequence for generating stream ids
@@ -134,6 +137,7 @@ impl EngineInterfaceManager {
         EngineInterfaceManager {
             state: Arc::new(EngineInterfaceState {
                 protocol_info: protocol_info_mut.reader(),
+                date_time_zones: AtomicBool::new(false),
                 engine_call_id_sequence: Sequence::default(),
                 stream_id_sequence: Sequence::default(),
                 engine_call_subscription_sender: subscription_tx,
@@ -266,6 +270,10 @@ impl InterfaceManager for EngineInterfaceManager {
         match input {
             PluginInput::Hello(info) => {
                 let info = Arc::new(info);
+                self.state.date_time_zones.store(
+                    info.supports_feature(&Feature::DateTimeZones),
+                    AtomicOrdering::Release,
+                );
                 self.protocol_info_mut.set(info.clone())?;
 
                 let local_info = ProtocolInfo::default();
@@ -1115,7 +1123,10 @@ impl Interface for EngineInterface {
 
     fn write(&self, output: PluginOutput) -> Result<(), ShellError> {
         log::trace!("to engine: {output:?}");
-        self.state.writer.write(&output)
+        // Encoding happens inside this call, on this thread, so the setting covers every value in
+        // the message, including stream data written from other threads.
+        let date_time_zones = self.state.date_time_zones.load(AtomicOrdering::Acquire);
+        nu_protocol::with_zone_annotations(date_time_zones, || self.state.writer.write(&output))
     }
 
     fn flush(&self) -> Result<(), ShellError> {

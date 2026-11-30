@@ -74,6 +74,51 @@ fn serialize_deserialize() -> Result<(), ShellError> {
     Ok(())
 }
 
+/// A custom value holding a date, to check that the date keeps its time zone.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct DateCustomValue(nu_protocol::DateTime);
+
+#[typetag::serde]
+impl CustomValue for DateCustomValue {
+    fn clone_value(&self, span: Span) -> Value {
+        Value::custom(Box::new(self.clone()), span)
+    }
+
+    fn type_name(&self) -> String {
+        "DateCustomValue".into()
+    }
+
+    fn to_base_value(&self, span: Span) -> Result<Value, ShellError> {
+        Ok(Value::date(self.0, span))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_mut_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn serialize_deserialize_keeps_date_zones() -> Result<(), ShellError> {
+    let date = nu_protocol::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+        .expect("date");
+    let span = Span::test_data();
+    let serialized = PluginCustomValue::serialize_from_custom_value(&DateCustomValue(date), span)?;
+    let deserialized = serialized.deserialize_to_custom_value(span)?;
+    let downcasted = deserialized
+        .as_any()
+        .downcast_ref::<DateCustomValue>()
+        .expect("failed to downcast: not DateCustomValue");
+    assert_eq!(
+        downcasted.0.to_rfc9557(),
+        "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    Ok(())
+}
+
 #[test]
 fn expected_serialize_output() -> Result<(), ShellError> {
     let original_value = expected_test_custom_value();
