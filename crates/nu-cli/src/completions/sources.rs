@@ -6,7 +6,8 @@ use std::{collections::HashMap, sync::OnceLock};
 use nu_config::ConfigFileKind;
 use nu_protocol::{
     DeclId, ENV_VARIABLE_ID, IN_VARIABLE_ID, LAST_RESULT_VAR_NAME, LAST_VARIABLE_ID, ModuleId,
-    NU_VARIABLE_ID, Record, Span, SuggestionKind, Value, engine::StateWorkingSet,
+    NU_VARIABLE_ID, Record, Span, SuggestionKind, Value,
+    engine::{DEFAULT_OVERLAY_NAME, StateWorkingSet},
 };
 use nu_utils::NuCow;
 use reedline::Suggestion;
@@ -95,6 +96,98 @@ pub(crate) fn env_vars(ctx: &Context) -> Candidates {
         });
     }
     candidates
+}
+
+/// The overlays `overlay hide` can hide: those active both at runtime and in the parser's
+/// permanent state, which the completion parse may already have hidden its target from, but the
+/// default one. A name is matched decoded, while a quoted one is still being typed, and inserted
+/// quoted where it needs to be.
+pub(crate) fn overlays(ctx: &Context) -> Candidates {
+    let mut prefix = ctx.prefix.to_vec();
+    truncate_incomplete_escape(&mut prefix);
+    // The parser's unquoting expects a closing quote, even while the user is still typing. An
+    // escaped double quote is part of the name.
+    if let Some(&quote @ (b'\'' | b'"' | b'`')) = prefix.first() {
+        let escaped = quote == b'"'
+            && prefix[..prefix.len() - 1]
+                .iter()
+                .rev()
+                .take_while(|&&byte| byte == b'\\')
+                .count()
+                % 2
+                == 1;
+        if prefix.len() == 1 || prefix.last() != Some(&quote) || escaped {
+            prefix.push(quote);
+        }
+    }
+    let (needle, error) = nu_parser::unescape_unquote_string(&prefix, ctx.span);
+    let mut candidates = Candidates {
+        needle: Some(needle),
+        literal: true,
+        ..Candidates::default()
+    };
+    if error.is_some() {
+        return candidates;
+    }
+    let span = to_reedline_span(ctx.span, ctx.offset);
+    let engine_state = ctx.working_set.permanent_state;
+    for name in &ctx.stack.active_overlays {
+        if name == DEFAULT_OVERLAY_NAME
+            || !engine_state
+                .active_overlay_names(&[])
+                .any(|parsed| parsed == name.as_bytes())
+        {
+            continue;
+        }
+        let (value, display_override) = if name.starts_with('-') || nu_utils::needs_quoting(name) {
+            (nu_utils::escape_quote_string(name), Some(name.clone()))
+        } else {
+            (name.clone(), None)
+        };
+        candidates.push_as(
+            name.clone(),
+            SemanticSuggestion {
+                suggestion: Suggestion {
+                    value,
+                    display_override,
+                    span,
+                    append_whitespace: true,
+                    ..Suggestion::default()
+                },
+                kind: Some(SuggestionKind::Value(nu_protocol::Type::String)),
+                ..Default::default()
+            },
+        );
+    }
+    candidates
+}
+
+/// Match the complete part of a double-quoted prefix while an escape is still being typed.
+fn truncate_incomplete_escape(prefix: &mut Vec<u8>) {
+    if prefix.first() != Some(&b'"') {
+        return;
+    }
+    let mut index = 1;
+    while index < prefix.len() {
+        if prefix[index] != b'\\' {
+            index += 1;
+            continue;
+        }
+        let incomplete = match &prefix[index + 1..] {
+            [] | [b'u'] | [b'x'] => true,
+            [b'x', digit] => digit.is_ascii_hexdigit(),
+            [b'u', b'{', digits @ ..] => {
+                digits.len() <= 6 && digits.iter().all(u8::is_ascii_hexdigit)
+            }
+            _ => false,
+        };
+        if incomplete {
+            prefix.truncate(index);
+            return;
+        }
+        // Skip an escaped character so a literal backslash cannot start another escape.
+        index += 2;
+    }
 }
 
 /// Static value list declared on a command parameter.

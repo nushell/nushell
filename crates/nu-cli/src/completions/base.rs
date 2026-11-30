@@ -8,7 +8,7 @@ use crate::completions::{
     dotnu_completions::{module_files, modules},
     operator_completions::operators,
     rank::Score,
-    sources::{attributables, attributes, env_vars, exports, flags, list, variables},
+    sources::{attributables, attributes, env_vars, exports, flags, list, overlays, variables},
     system::{self, System},
     trace::{Outcome, Role},
 };
@@ -51,6 +51,8 @@ pub(crate) enum Source<'a> {
     Variables,
     /// The environment variables.
     EnvVars,
+    /// The active overlays `overlay hide` can hide.
+    Overlays,
     /// Values the system holds: processes, users, groups.
     System(System),
     /// The `attr` commands, after an `@`.
@@ -109,6 +111,7 @@ impl Source<'_> {
             Self::Modules { .. } | Self::ModuleFiles { .. } => "module",
             Self::Variables => "variable",
             Self::EnvVars => ENV_VAR_SOURCE,
+            Self::Overlays => "overlay",
             Self::System(kind) => kind.label(),
             Self::Attributes | Self::Attributables => "attribute",
             Self::Flags(_) => "flag",
@@ -157,6 +160,7 @@ fn candidates(source: &Source, ctx: &Context) -> Option<Candidates> {
         Source::ModuleFiles { std_virtual_path } => module_files(*std_virtual_path, ctx),
         Source::Variables => variables(ctx),
         Source::EnvVars => env_vars(ctx),
+        Source::Overlays => overlays(ctx),
         Source::System(kind) => system::candidates(*kind, ctx),
         Source::Attributes => attributes(ctx),
         Source::Attributables => attributables(ctx),

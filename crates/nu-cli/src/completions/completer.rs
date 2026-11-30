@@ -3169,7 +3169,7 @@ impl<'engine> CompletionEngine<'engine> {
                 sources.push(slot.module_exports(context));
             }
             BuiltinCompletion::EnvVar => sources.push(Source::EnvVars),
-            BuiltinCompletion::Overlay => {}
+            BuiltinCompletion::Overlay => sources.push(Source::Overlays),
             BuiltinCompletion::Column => sources.push(Source::Columns),
             BuiltinCompletion::Process => sources.push(Source::System(System::Processes)),
             BuiltinCompletion::Command { internal_only } => sources.push(Source::Commands {

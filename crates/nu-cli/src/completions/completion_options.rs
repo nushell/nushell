@@ -35,6 +35,8 @@ type BoostFn<'a> = Box<dyn Fn(&str) -> Boost + 'a>;
 pub struct NuMatcher<'a, T> {
     options: &'a CompletionOptions,
     should_sort: bool,
+    /// Trim quotes around each haystack, as `new` does to the needle. `literal` keeps them.
+    strip_quotes: bool,
     mode: Mode,
     /// What the caller knows about a candidate besides its text: see [`NuMatcher::with_boost`].
     boost: Option<BoostFn<'a>>,
@@ -107,7 +109,18 @@ impl<'a, T> NuMatcher<'a, T> {
     ) -> NuMatcher<'_, T> {
         // NOTE: Should match `'bar baz'` when completing `foo "b<tab>`
         // https://github.com/nushell/nushell/issues/16860#issuecomment-3402016955
-        let needle = needle.as_ref().trim_matches(QUOTES);
+        let mut matcher = Self::literal(needle.as_ref().trim_matches(QUOTES), options, should_sort);
+        matcher.strip_quotes = true;
+        matcher
+    }
+
+    /// Match already-decoded text, keeping literal quotes in the needle and the candidates.
+    pub fn literal(
+        needle: impl AsRef<str>,
+        options: &CompletionOptions,
+        should_sort: bool,
+    ) -> NuMatcher<'_, T> {
+        let needle = needle.as_ref();
         let mode = match options.match_algorithm {
             MatchAlgorithm::Prefix if options.case_sensitive => Mode::Prefix(needle.to_owned()),
             MatchAlgorithm::Prefix => Mode::Prefix(needle.to_folded_case()),
@@ -118,6 +131,7 @@ impl<'a, T> NuMatcher<'a, T> {
         NuMatcher {
             options,
             should_sort,
+            strip_quotes: false,
             mode,
             boost: None,
             fits: None,
@@ -174,7 +188,10 @@ impl<'a, T> NuMatcher<'a, T> {
     /// The graphemes of `quoted` that match the needle, if it matches; `item`, if given, is then
     /// kept as a result. Quotes around the candidate are not part of what is matched.
     fn matches_aux(&mut self, quoted: &str, item: Option<T>) -> Option<Vec<usize>> {
-        let haystack = quoted.trim_start_matches(QUOTES);
+        let haystack = match self.strip_quotes {
+            true => quoted.trim_start_matches(QUOTES),
+            false => quoted,
+        };
         let offset = quoted.len() - haystack.len();
         // A combining mark can share a displayed grapheme with a stripped quote.
         let offset = if offset == 0 || quoted.is_ascii() {
@@ -185,7 +202,10 @@ impl<'a, T> NuMatcher<'a, T> {
                 .count()
                 .saturating_sub(1)
         };
-        let haystack = haystack.trim_end_matches(QUOTES);
+        let haystack = match self.strip_quotes {
+            true => haystack.trim_end_matches(QUOTES),
+            false => haystack,
+        };
         let (score, indices, typo, whole) = match &mut self.mode {
             Mode::Prefix(needle) => {
                 let indices = prefix_indices(haystack, needle, self.options.case_sensitive)?;
@@ -464,6 +484,9 @@ pub(crate) struct Candidates<T = SemanticSuggestion> {
     /// The texts of the candidates that take what is piped into them, which rank ahead of the
     /// rest: see [`NuMatcher::with_fits`].
     pub(crate) fits: HashSet<String>,
+    /// Whether the needle is decoded text, whose quotes are part of it: see
+    /// [`NuMatcher::literal`].
+    pub(crate) literal: bool,
 }
 
 impl<T> Default for Candidates<T> {
@@ -480,6 +503,7 @@ impl<T> Default for Candidates<T> {
             ordered: false,
             typos: true,
             fits: HashSet::new(),
+            literal: false,
         }
     }
 }
@@ -510,6 +534,7 @@ impl<T> Candidates<T> {
             fits,
             ordered,
             typos,
+            literal,
             ..
         } = self;
         // Whether the completer chose how its candidates are matched.
@@ -530,9 +555,11 @@ impl<T> Candidates<T> {
                     .ok()
             })
             .flatten();
-        let mut matcher = NuMatcher::new(&needle, options, sort)
-            .keeping_order(ordered)
-            .with_typos(typos);
+        let matcher = match literal {
+            true => NuMatcher::literal(&needle, options, sort),
+            false => NuMatcher::new(&needle, options, sort),
+        };
+        let mut matcher = matcher.keeping_order(ordered).with_typos(typos);
         if let Some(kind) = used {
             let asking = Asking {
                 head: head.as_deref(),

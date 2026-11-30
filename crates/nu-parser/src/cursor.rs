@@ -750,6 +750,29 @@ fn analyze_call<'a>(
                     );
                 }
             }
+            // The lexer can split a trailing escape out of its unclosed quoted argument, as in
+            // `"say\`: the escape belongs to the argument before it.
+            Argument::Positional(expr)
+                if matches!(expr.expr, Expr::Garbage)
+                    && working_set.get_span_contents(expr.span) == b"\\"
+                    && let Some(previous) =
+                        i.checked_sub(1).and_then(|p| call.arguments.get(p))
+                    && matches!(previous, Argument::Positional(_))
+                    && previous.span().end == expr.span.start
+                    && working_set.parse_errors.iter().any(|error| {
+                        matches!(error, nu_protocol::ParseError::Unclosed(delimiter, opener, _, _)
+                            if delimiter == "\"" && opener.start == previous.span().start)
+                    }) =>
+            {
+                let span = Span::new(previous.span().start, expr.span.end);
+                let wants = Wants::Arg {
+                    call,
+                    positional_index: call.positionals_before(i - 1),
+                    arg_index: Some(i - 1),
+                    after_end_of_options: after_eoo,
+                };
+                return site(at, span, slice_before(working_set, span, at), wants);
+            }
             Argument::Positional(expr) | Argument::Unknown(expr) | Argument::Spread(expr) => {
                 let raw = slice_before(working_set, expr.span, at);
                 // An unfinished or unknown flag parses as a positional (`ls --lo`, `ls -`); a
