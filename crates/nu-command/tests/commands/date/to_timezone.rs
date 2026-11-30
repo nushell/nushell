@@ -97,3 +97,62 @@ fn to_timezone_name_ignores_case_and_whitespace(
         )
         .expect_value_eq(offset)
 }
+
+#[rstest]
+#[case::date("2025-03-29T16:33:00Z", "2025-03-29T12:33:00-04:00 America/New_York")]
+#[case::string(
+    "'2025-03-29 16:33:00 +00:00'",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::string_with_a_zone(
+    "'2025-03-30T01:33:00+09:00[Asia/Tokyo]'",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+fn to_timezone_name_keeps_the_zone(#[case] input: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!(
+            "{input} | date to-timezone America/New_York | format date '%+ %:Q'"
+        ))
+        .expect_value_eq(expected)
+}
+
+/// An offset, `utc` and `local` give a date at an offset, exactly as before.
+#[rstest]
+#[case::offset("'+05:30'", "2025-03-29T22:03:00+05:30")]
+#[case::utc("utc", "2025-03-29T16:33:00+00:00")]
+#[case::utc_upper("UTC", "2025-03-29T16:33:00+00:00")]
+fn to_timezone_without_a_zone(#[case] zone: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!(
+            "2025-03-29T16:33:00Z | date to-timezone {zone} | to nuon"
+        ))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn to_timezone_local_has_no_zone() -> Result {
+    test()
+        .run("2025-03-29T16:33:00Z | date to-timezone local | format date '%:Q' | $in =~ '^[+-]'")
+        .expect_value_eq(true)
+}
+
+#[test]
+fn to_timezone_name_follows_daylight_saving_time() -> Result {
+    let code = "
+        2025-03-08T17:00:00Z
+        | date to-timezone America/New_York
+        | [$in ($in + 1day)]
+        | each { format date '%+ %Z' }
+    ";
+    test().run(code).expect_value_eq([
+        "2025-03-08T12:00:00-05:00 EST",
+        "2025-03-09T13:00:00-04:00 EDT",
+    ])
+}
+
+#[test]
+fn to_timezone_zone_survives_nuon() -> Result {
+    test()
+        .run("2025-03-29T16:33:00Z | date to-timezone America/New_York | to nuon | from nuon | format date '%:Q'")
+        .expect_value_eq("America/New_York")
+}

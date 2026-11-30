@@ -32,8 +32,17 @@ pub(crate) fn time_zone_from_text(s: &str) -> Result<TimeZone, DateParseError> {
     }
 }
 
-/// `date` shown in the time zone `s` names, as [`time_zone_from_text`] reads it, at that zone's
-/// offset in effect at `date`.
+/// `date` shown in the time zone `s` names, as [`time_zone_from_text`] reads it. An IANA name
+/// stays with the date; an offset, `local` and `utc` give the date at the zone's offset in effect
+/// at `date`.
 pub fn datetime_in_timezone(date: DateTime, s: &str) -> Result<DateTime, DateParseError> {
-    Ok(date.to_time_zone(&time_zone_from_text(s)?))
+    let time_zone = time_zone_from_text(s)?;
+    let keyword = ["local", "utc"]
+        .iter()
+        .any(|keyword| s.trim().eq_ignore_ascii_case(keyword));
+    Ok(if keyword {
+        date.to_time_zone(&time_zone)
+    } else {
+        date.with_time_zone(&time_zone)
+    })
 }

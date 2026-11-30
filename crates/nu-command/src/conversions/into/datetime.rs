@@ -44,6 +44,9 @@ const ALLOWED_COLUMNS: [&str; 10] = [
 struct Arguments {
     /// The zone `--offset` or `--timezone` names.
     zone: Option<Spanned<TimeZone>>,
+    /// Whether the dates made keep `zone`: they do when `--timezone` is an IANA name, and are at
+    /// the zone's offset for `utc`, `local` and `--offset`.
+    keep_zone: bool,
     /// The `--format` strings and ints are read with.
     format: Option<Spanned<String>>,
     cell_paths: Option<Vec<CellPath>>,
@@ -55,34 +58,32 @@ impl CmdArgument for Arguments {
     }
 }
 
-/// The zone `--offset` or `--timezone` names, or an error at the flag when it names none, before
-/// any input is read. `--offset` is whole hours east of UTC, up to 12 either way, and takes
-/// precedence. `--timezone` is `utc` (`u`), `local` (`l`) or an IANA name, in any case.
+/// The zone `--offset` or `--timezone` names, and whether the dates made keep it (only an IANA
+/// name's do), or an error at the flag when it names none, before any input is read. `--offset`
+/// is whole hours east of UTC, up to 12 either way, and takes precedence. `--timezone` is `utc`
+/// (`u`), `local` (`l`) or an IANA name, in any case.
 fn zone_flag(
     offset: Option<Spanned<i64>>,
     timezone: Option<Spanned<String>>,
-) -> Result<Option<Spanned<TimeZone>>, ShellError> {
-    let (zone, span) = match (offset, timezone) {
+) -> Result<Option<(Spanned<TimeZone>, bool)>, ShellError> {
+    let (zone, keep, span) = match (offset, timezone) {
         (Some(Spanned { item: hours, span }), _) => {
             let zone = i8::try_from(hours)
                 .ok()
                 .filter(|hours| (-12..=12).contains(hours))
                 .and_then(|hours| Offset::from_hours(hours).ok())
                 .map(TimeZone::fixed);
-            (zone, span)
+            (zone, false, span)
         }
-        (None, Some(Spanned { item: name, span })) => {
-            let zone = match name.to_ascii_lowercase().as_str() {
-                "utc" | "u" => Some(TimeZone::UTC),
-                "local" | "l" => Some(TimeZone::system()),
-                name => time_zone_named(name),
-            };
-            (zone, span)
-        }
+        (None, Some(Spanned { item: name, span })) => match name.to_ascii_lowercase().as_str() {
+            "utc" | "u" => (Some(TimeZone::UTC), false, span),
+            "local" | "l" => (Some(TimeZone::system()), false, span),
+            name => (time_zone_named(name), true, span),
+        },
         (None, None) => return Ok(None),
     };
     match zone {
-        Some(zone) => Ok(Some(zone.into_spanned(span))),
+        Some(zone) => Ok(Some((zone.into_spanned(span), keep))),
         None => Err(ShellError::TypeMismatch {
             err_message: "Invalid timezone or offset".to_string(),
             span,
@@ -145,7 +146,7 @@ impl Command for IntoDatetime {
                     .short('z')
                     .arg(SyntaxShape::String)
                     .desc(
-                        "Specify the timezone of the result: a date or time without an offset is read in it, and timestamps and strings with an offset are converted to it. A datetime input is returned unchanged. Valid options: 'UTC' ('u'), 'LOCAL' ('l') or any of `date list-timezone`.",
+                        "Specify the timezone of the result: a date or time without an offset is read in it, and timestamps and strings with an offset are converted to it. A datetime input is returned unchanged. Valid options: 'UTC' ('u'), 'LOCAL' ('l') or any of `date list-timezone`; with one of those names, the result keeps the time zone.",
                     )
                     .completion(Completion::new_list(ZONE_OPTIONS.deref())),
             )
@@ -194,11 +195,13 @@ impl Command for IntoDatetime {
             let cell_paths = call.rest(engine_state, stack, 0)?;
             let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
 
+            let zone = zone_flag(
+                call.get_flag(engine_state, stack, "offset")?,
+                call.get_flag(engine_state, stack, "timezone")?,
+            )?;
             let args = Arguments {
-                zone: zone_flag(
-                    call.get_flag(engine_state, stack, "offset")?,
-                    call.get_flag(engine_state, stack, "timezone")?,
-                )?,
+                keep_zone: zone.as_ref().is_some_and(|(_, keep)| *keep),
+                zone: zone.map(|(zone, _)| zone),
                 format: call.get_flag(engine_state, stack, "format")?,
                 cell_paths,
             };
@@ -413,7 +416,13 @@ fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> 
         (other, _) => return Err(unsupported_type(other, head)),
     };
     match reading.place(zone) {
-        Some(date) => Ok(Value::date(date, span)),
+        Some(date) => Ok(Value::date(
+            match zone {
+                Some(zone) if args.keep_zone => date.with_time_zone(zone),
+                _ => date,
+            },
+            span,
+        )),
         None => Err(datetime_parse_error_value(
             &input.to_abbreviated_string(&nu_protocol::Config::default()),
             head,
@@ -778,6 +787,7 @@ mod tests {
     fn into_datetime(input: Value, zone: Option<Spanned<TimeZone>>, format: Option<&str>) -> Value {
         let args = Arguments {
             zone,
+            keep_zone: false,
             format: format.map(|format| format.to_string().into_spanned(Span::test_data())),
             cell_paths: None,
         };
@@ -787,11 +797,13 @@ mod tests {
     /// The zone `--offset hours` names, or its error.
     fn try_offset(hours: i64) -> Result<Option<Spanned<TimeZone>>, ShellError> {
         zone_flag(Some(hours.into_spanned(Span::test_data())), None)
+            .map(|zone| zone.map(|(zone, _)| zone))
     }
 
     /// The zone `--timezone name` names, or its error.
     fn try_timezone(name: &str) -> Result<Option<Spanned<TimeZone>>, ShellError> {
         zone_flag(None, Some(name.to_string().into_spanned(Span::test_data())))
+            .map(|zone| zone.map(|(zone, _)| zone))
     }
 
     /// The zone `--offset hours` names.
@@ -1032,6 +1044,31 @@ mod tests {
         }
     }
 
+    /// Only an IANA name keeps its zone on the dates made; `utc`, `local` and `--offset` give
+    /// dates at an offset, as before.
+    #[test]
+    fn only_zone_names_are_kept() {
+        let keeps = |offset: Option<i64>, name: Option<&str>| {
+            zone_flag(
+                offset.map(|hours| hours.into_spanned(Span::test_data())),
+                name.map(|name| name.to_string().into_spanned(Span::test_data())),
+            )
+            .map(|zone| zone.map(|(_, keep)| keep))
+        };
+        for name in ["America/New_York", "europe/paris", "Etc/GMT+5"] {
+            assert!(matches!(keeps(None, Some(name)), Ok(Some(true))), "{name}");
+        }
+        for name in ["utc", "U", "local", "L"] {
+            assert!(matches!(keeps(None, Some(name)), Ok(Some(false))), "{name}");
+        }
+        assert!(matches!(keeps(Some(5), None), Ok(Some(false))));
+        assert!(matches!(
+            keeps(Some(5), Some("Europe/Paris")),
+            Ok(Some(false))
+        ));
+        assert!(matches!(keeps(None, None), Ok(None)));
+    }
+
     /// `--offset` wins over `--timezone`, which is then not looked up.
     #[test]
     fn offset_takes_precedence_over_timezone() {
@@ -1095,6 +1132,7 @@ mod tests {
             ] {
                 let args = Arguments {
                     zone,
+                    keep_zone: false,
                     format: format.clone(),
                     cell_paths: None,
                 };

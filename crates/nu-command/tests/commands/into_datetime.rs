@@ -229,13 +229,13 @@ fn into_datetime_from_record_keeps_offset_seconds() -> Result {
         .expect_value_eq(0)
 }
 
-// Text with a zone in brackets reads in that zone, and an offset that contradicts it is an
-// error; an offset past a day is out of range.
+// Text with a zone in brackets reads in that zone, which the date keeps, and an offset that
+// contradicts it is an error; an offset past a day is out of range.
 #[test]
 fn into_datetime_reads_bracketed_zones() -> Result {
     test()
         .run("'2025-04-18T04:04:32Z[America/Chicago]' | into datetime | to nuon")
-        .expect_value_eq("2025-04-17T23:04:32-05:00")?;
+        .expect_value_eq("2025-04-17T23:04:32-05:00[America/Chicago]")?;
     test()
         .run("'2025-04-18T04:04:32-07:00[America/Chicago]' | into datetime")
         .expect_shell_error()?;
@@ -606,8 +606,8 @@ fn named_timezone_interprets_formatted_time_only() -> Result {
 // A time the clock skips moves forward by the jump; a repeated one reads as the earlier, as
 // `into datetime` reads them without `--format`.
 #[rstest]
-#[case::skipped("2024-03-31 02:30", "2024-03-31T03:30:00+02:00")]
-#[case::repeated("2024-10-27 02:30", "2024-10-27T02:30:00+02:00")]
+#[case::skipped("2024-03-31 02:30", "2024-03-31T03:30:00+02:00[Europe/Berlin]")]
+#[case::repeated("2024-10-27 02:30", "2024-10-27T02:30:00+02:00[Europe/Berlin]")]
 fn named_timezone_reads_dst_change_times(#[case] input: &str, #[case] expected: &str) -> Result {
     let code = "$in | into datetime --format '%Y-%m-%d %H:%M' --timezone Europe/Berlin | to nuon";
     test().run_with_data(code, input).expect_value_eq(expected)
@@ -887,4 +887,70 @@ fn unformatted_input_rejects_invalid_zone_flag(#[case] flag: &str) -> Result {
         }
         err => Err(err.into()),
     }
+}
+
+/// A bracketed zone and `--timezone` with an IANA name give dates that keep the zone.
+#[rstest]
+#[case::bracketed(
+    "'2025-03-29T12:33:00-04:00[America/New_York]' | into datetime",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::bracketed_wall_clock(
+    "'2025-03-29T12:33[America/New_York]' | into datetime",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::bracketed_then_converted(
+    "'2025-03-29T12:33:00-04:00[America/New_York]' | into datetime --timezone Asia/Tokyo",
+    "2025-03-30T01:33:00+09:00 Asia/Tokyo"
+)]
+#[case::timezone_flag(
+    "'2025-03-29 12:33' | into datetime --timezone America/Chicago",
+    "2025-03-29T12:33:00-05:00 America/Chicago"
+)]
+#[case::timezone_flag_any_case(
+    "'2025-03-29 12:33' | into datetime --timezone america/chicago",
+    "2025-03-29T12:33:00-05:00 America/Chicago"
+)]
+#[case::timezone_flag_with_format(
+    "'2025-03-29 12:33' | into datetime --format '%Y-%m-%d %H:%M' --timezone Europe/Berlin",
+    "2025-03-29T12:33:00+01:00 Europe/Berlin"
+)]
+#[case::timezone_flag_on_a_timestamp(
+    "1743266000000000000 | into datetime --timezone Europe/Paris",
+    "2025-03-29T17:33:20+01:00 Europe/Paris"
+)]
+fn into_datetime_keeps_the_zone(#[case] code: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("{code} | format date '%+ %:Q'"))
+        .expect_value_eq(expected)
+}
+
+/// `utc`, `local` and `--offset` give dates at an offset, as before.
+#[rstest]
+#[case::utc("--timezone utc", "2025-03-29T12:33:00+00:00 +00:00")]
+#[case::utc_short("--timezone u", "2025-03-29T12:33:00+00:00 +00:00")]
+#[case::offset("--offset 5", "2025-03-29T12:33:00+05:00 +05:00")]
+fn into_datetime_without_a_zone(#[case] flag: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!(
+            "'2025-03-29 12:33' | into datetime {flag} | format date '%+ %:Q'"
+        ))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn into_datetime_local_has_no_zone() -> Result {
+    test()
+        .run("'2025-03-29 12:33' | into datetime --timezone local | format date '%:Q' | $in =~ '^[+-]'")
+        .expect_value_eq(true)
+}
+
+#[test]
+fn into_datetime_zone_survives_nuon() -> Result {
+    test()
+        .run("'2025-03-29T12:33[America/New_York]' | into datetime | to nuon")
+        .expect_value_eq("2025-03-29T12:33:00-04:00[America/New_York]")?;
+    test()
+        .run("'2025-03-29T12:33:00-04:00' | into datetime | to nuon")
+        .expect_value_eq("2025-03-29T12:33:00-04:00")
 }
