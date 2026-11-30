@@ -1330,6 +1330,7 @@ pub fn parse_internal_call(
                 LongFlagParseResult::EndOfOptions => {
                     // Switch to positional-only mode so subsequent flags aren't parsed.
                     end_of_options = true;
+                    call.end_of_options = Some(arg_span);
 
                     if signature.allows_unknown_args {
                         // For commands that pass through unknown args (extern, def --wrapped,
