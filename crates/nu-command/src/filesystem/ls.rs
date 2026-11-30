@@ -3,6 +3,7 @@ use nu_engine::{command_prelude::*, glob_from};
 use nu_glob::MatchOptions;
 use nu_path::{expand_path_with, expand_to_real_path};
 use nu_protocol::DateTime;
+use nu_protocol::Effect;
 use nu_protocol::{
     NuGlob, PipelineMetadata, Signals,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -157,6 +158,25 @@ impl Command for Ls {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("ls")
+            .effect(Effect::Reads)
+            .flag_output("long", Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("type", Type::String),
+                        ("target", Type::String),
+                        ("readonly", Type::Bool),
+                        ("mode", Type::String),
+                        ("num_links", Type::Int),
+                        ("inode", Type::Int),
+                        ("user", Type::String),
+                        ("group", Type::String),
+                        ("size", Type::Filesize),
+                        ("created", Type::Date),
+                        ("accessed", Type::Date),
+                        ("modified", Type::Date),
+                    ]
+                    .into(),
+                ))
             // `--long` adds columns that depend on the platform.
             .input_output_types(vec![(
                 Type::Nothing,
