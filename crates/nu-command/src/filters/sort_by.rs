@@ -1,4 +1,5 @@
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{Effect, Follows, Handed};
 
 use crate::Comparator;
 
@@ -12,6 +13,9 @@ impl Command for SortBy {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort-by")
+            .effect(Effect::Const)
+            .follows(Follows::Input)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

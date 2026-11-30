@@ -1,5 +1,6 @@
 use super::utils;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Handed};
 
 #[derive(Clone)]
 pub struct Any;
@@ -11,6 +12,8 @@ impl Command for Any {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
+            .handed(Handed::Row)
             .input_output_types(vec![(Type::List(Box::new(Type::Any)), Type::Bool)])
             .required(
                 "predicate",

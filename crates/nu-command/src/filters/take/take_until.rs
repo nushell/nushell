@@ -1,5 +1,6 @@
 use crate::filters::utils::take_by_closure;
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{Effect, Follows, Handed};
 use nu_protocol::{engine::Closure, test_table, test_value};
 
 #[derive(Clone)]
@@ -12,6 +13,9 @@ impl Command for TakeUntil {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
+            .follows(Follows::Input)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (

@@ -1,5 +1,6 @@
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
 use nu_protocol::ast::PathMember;
+use nu_protocol::{Effect, Follows, Handed};
 
 #[derive(Clone)]
 pub struct Update;
@@ -11,6 +12,9 @@ impl Command for Update {
 
     fn signature(&self) -> Signature {
         Signature::build("update")
+            .effect(Effect::Const)
+            .follows(Follows::Update)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
