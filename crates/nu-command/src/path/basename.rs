@@ -1,5 +1,6 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::engine::StateWorkingSet;
 use std::path::Path;
 
@@ -19,6 +20,7 @@ impl Command for PathBasename {
 
     fn signature(&self) -> Signature {
         Signature::build("path basename")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (

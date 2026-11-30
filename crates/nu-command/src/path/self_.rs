@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_path::expand_path_with;
+use nu_protocol::Purity;
 use nu_protocol::{
     engine::StateWorkingSet,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -15,6 +16,7 @@ impl Command for PathSelf {
 
     fn signature(&self) -> Signature {
         Signature::build("path self")
+            .purity(Purity::Reads)
             .input_output_type(Type::Nothing, Type::String)
             .allow_variants_without_examples(true)
             .optional(

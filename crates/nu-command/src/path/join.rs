@@ -1,5 +1,6 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::engine::StateWorkingSet;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ impl Command for PathJoin {
 
     fn signature(&self) -> Signature {
         Signature::build("path join")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::List(Box::new(Type::String)), Type::String),
