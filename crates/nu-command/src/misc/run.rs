@@ -2,7 +2,9 @@ use super::deferred_arguments::{
     ArgumentTarget, DeferredArgument, bind_deferred_arguments, call_arguments, deferred_arguments,
     split_off_callee_arguments,
 };
-use nu_engine::{CallEval, command_prelude::*, get_eval_block_with_early_return, get_full_help};
+use nu_engine::{
+    CallEval, SavedFileVars, command_prelude::*, get_eval_block_with_early_return, get_full_help,
+};
 use nu_parser::{find_main_block_id_in_script, parse};
 use nu_path::{absolute_with, is_windows_device_path};
 use nu_protocol::{
@@ -132,10 +134,8 @@ impl Command for Run {
         };
         let eval_engine_state = script_engine_state.as_ref().unwrap_or(engine_state);
 
-        // Stash caller values so we can restore them after execution. `run` should expose file
-        // context to the script, but must not leak modified values back to the caller.
-        let old_file_pwd = stack.get_env_var(engine_state, "FILE_PWD").cloned();
-        let old_current_file = stack.get_env_var(engine_state, "CURRENT_FILE").cloned();
+        // `run` exposes the file context to the script, but must not leak it back to the caller.
+        let file_vars = SavedFileVars::save(engine_state, stack);
 
         // Mirror `source`-style file context for script execution.
         stack.add_env_var(
@@ -205,19 +205,8 @@ impl Command for Run {
             }
         })();
 
-        // Always restore caller file-context env after script evaluation (success or error).
-        // If values did not exist before `run`, remove them instead of leaving command-introduced
-        // entries behind.
-        if let Some(old_file_pwd) = old_file_pwd {
-            stack.add_env_var("FILE_PWD".to_string(), old_file_pwd);
-        } else {
-            stack.remove_env_var(engine_state, "FILE_PWD");
-        }
-        if let Some(old_current_file) = old_current_file {
-            stack.add_env_var("CURRENT_FILE".to_string(), old_current_file);
-        } else {
-            stack.remove_env_var(engine_state, "CURRENT_FILE");
-        }
+        // Restore on success and on error alike.
+        file_vars.restore(engine_state, stack);
 
         return_result
     }

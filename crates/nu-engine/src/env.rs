@@ -39,6 +39,44 @@ pub fn is_automatic_env_var(var: &str) -> bool {
     var::AUTOMATIC_VARS.iter().any(|name| env_var_eq(name, var))
 }
 
+/// The automatic environment variables that name the file being evaluated.
+const FILE_VARS: [&str; 2] = ["FILE_PWD", "CURRENT_FILE"];
+
+/// The caller's `$env.FILE_PWD` and `$env.CURRENT_FILE`, saved before a command evaluates a file.
+///
+/// `source`, `source-env`, `run`, and the `export-env` block of `use`, `export use` and
+/// `overlay use` set both variables to the file they evaluate. Restoring the saved values
+/// afterwards keeps them from naming that file in the caller's environment.
+#[derive(Debug, Clone)]
+#[must_use = "the saved values only take effect once restored"]
+pub struct SavedFileVars {
+    /// The topmost overlay when the values were saved.
+    overlay: String,
+    values: [Option<Value>; 2],
+}
+
+impl SavedFileVars {
+    /// Saves the values of `FILE_PWD` and `CURRENT_FILE` that `stack` sees.
+    pub fn save(engine_state: &EngineState, stack: &Stack) -> Self {
+        Self {
+            // A stack always has an active overlay. If it had none, an empty name makes
+            // `restore` fall back to the topmost overlay.
+            overlay: stack.active_overlays.last().cloned().unwrap_or_default(),
+            values: FILE_VARS.map(|name| stack.get_env_var(engine_state, name).cloned()),
+        }
+    }
+
+    /// Puts the saved values back on `stack`, and removes a variable that had no value when saved.
+    ///
+    /// The values go back into the overlay that was topmost when they were saved, and copies in
+    /// overlays activated since then are removed. See [`Stack::restore_env_var`].
+    pub fn restore(self, engine_state: &EngineState, stack: &mut Stack) {
+        for (name, value) in FILE_VARS.into_iter().zip(self.values) {
+            stack.restore_env_var(engine_state, &self.overlay, name, value);
+        }
+    }
+}
+
 enum ConversionError {
     ShellError(ShellError),
     CellPathError,

@@ -1,5 +1,6 @@
 use nu_engine::{
-    command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block, redirect_env,
+    SavedFileVars, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
+    redirect_env,
 };
 use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::generic::GenericError};
 
@@ -134,8 +135,11 @@ impl Command for ExportUse {
                 // Run the block (discard the result)
                 let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
 
-                // Merge the block's environment to the current stack
+                // Merge the block's environment to the current stack, apart from the file
+                // variables set above for the module
+                let file_vars = SavedFileVars::save(engine_state, caller_stack);
                 redirect_env(engine_state, caller_stack, &callee_stack);
+                file_vars.restore(engine_state, caller_stack);
             }
         } else {
             return Err(ShellError::Generic(GenericError::new(

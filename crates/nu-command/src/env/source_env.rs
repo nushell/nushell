@@ -1,5 +1,7 @@
 use crate::misc::sourced_file_path;
-use nu_engine::{command_prelude::*, get_eval_block_with_early_return, redirect_env};
+use nu_engine::{
+    SavedFileVars, command_prelude::*, get_eval_block_with_early_return, redirect_env,
+};
 use nu_protocol::{engine::CommandType, ir::ParserInfo};
 use std::path::PathBuf;
 
@@ -62,6 +64,8 @@ impl Command for SourceEnv {
         let filename: Spanned<String> = call.req(engine_state, caller_stack, 0)?;
         let file_path = sourced_file_path(engine_state, caller_stack, &path, filename.span)?;
 
+        let file_vars = SavedFileVars::save(engine_state, caller_stack);
+
         // Set the currently evaluated directory (file-relative PWD)
         if let Some(parent) = file_path.parent() {
             let file_pwd = Value::string(parent.to_string_lossy(), call.head);
@@ -87,10 +91,7 @@ impl Command for SourceEnv {
 
         // Merge the block's environment to the current stack
         redirect_env(engine_state, caller_stack, &callee_stack);
-
-        // Remove the file-relative PWD
-        caller_stack.remove_env_var(engine_state, "FILE_PWD");
-        caller_stack.remove_env_var(engine_state, "CURRENT_FILE");
+        file_vars.restore(engine_state, caller_stack);
 
         result
     }

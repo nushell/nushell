@@ -1,4 +1,4 @@
-use nu_engine::{command_prelude::*, get_eval_block_with_early_return};
+use nu_engine::{SavedFileVars, command_prelude::*, get_eval_block_with_early_return};
 use nu_path::{absolute_with, is_windows_device_path};
 use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::io::IoError};
 use std::path::{Path, PathBuf};
@@ -80,9 +80,7 @@ impl Command for Source {
         // to work like argv[0] in C, which is the name of the program being executed.
         // Since we're not executing a program, we don't need to set it.
 
-        // Save the old env vars so we can restore them after the script has ran
-        let old_file_pwd = stack.get_env_var(engine_state, "FILE_PWD").cloned();
-        let old_current_file = stack.get_env_var(engine_state, "CURRENT_FILE").cloned();
+        let file_vars = SavedFileVars::save(engine_state, stack);
 
         // Add env vars so they are available to the script
         stack.add_env_var(
@@ -98,18 +96,7 @@ impl Command for Source {
         let return_result =
             eval_block_with_early_return(engine_state, stack, &block, input).map(|p| p.body);
 
-        // After the script has ran, restore the old values unless they didn't exist.
-        // If they didn't exist prior, remove the env vars
-        if let Some(old_file_pwd) = old_file_pwd {
-            stack.add_env_var("FILE_PWD".to_string(), old_file_pwd.clone());
-        } else {
-            stack.remove_env_var(engine_state, "FILE_PWD");
-        }
-        if let Some(old_current_file) = old_current_file {
-            stack.add_env_var("CURRENT_FILE".to_string(), old_current_file.clone());
-        } else {
-            stack.remove_env_var(engine_state, "CURRENT_FILE");
-        }
+        file_vars.restore(engine_state, stack);
 
         return_result
     }
