@@ -10,3 +10,7 @@ A complementary (currently stale) resource has been the [Nushell contributor boo
 - [How to/SOPs](HOWTOS.md)
 - [Platform support policy](PLATFORM_SUPPORT.md)
 - [Our Rust style](rust_style.md)
+- [Completion languages (design proposal)](completion-languages.md)
+  - [Authoring quickstart](completion-authoring.md)
+  - [Structural model and research](completion-structure.md)
+  - [Programmable CLIs and constraint solving](completion-script-languages.md)
