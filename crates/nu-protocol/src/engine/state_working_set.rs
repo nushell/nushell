@@ -203,6 +203,27 @@ impl<'a> StateWorkingSet<'a> {
         self.delta.num_completion_exports() + self.permanent_state.num_completion_exports()
     }
 
+    /// Run `f` against a checkpoint of this working set. If `f` returns `(value, false)`,
+    /// all delta mutations and diagnostics produced during `f` are rolled back.
+    pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Self) -> (R, bool)) -> R {
+        let delta = self.delta.clone();
+        let errors_len = self.parse_errors.len();
+        let warnings_len = self.parse_warnings.len();
+        let compile_len = self.compile_errors.len();
+        let skipped = self.skipped_module_load;
+        let brackets_len = self.bracket_tables.len();
+        let (result, commit) = f(self);
+        if !commit {
+            self.delta = delta;
+            self.parse_errors.truncate(errors_len);
+            self.parse_warnings.truncate(warnings_len);
+            self.compile_errors.truncate(compile_len);
+            self.skipped_module_load = skipped;
+            self.bracket_tables.truncate(brackets_len);
+        }
+        result
+    }
+
     /// Compute the upper-bound side-effect classification of `block`.
     ///
     /// Returns [`Effect::Const`] for pure expressions, [`Effect::Reads`] for pipelines
