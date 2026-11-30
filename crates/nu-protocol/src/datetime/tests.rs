@@ -1281,3 +1281,22 @@ fn parse_rfc3339_still_rejects_zones() {
         assert_eq!(text.parse::<DateTime>(), Err(DateParseError::Invalid));
     }
 }
+
+#[test]
+fn format_uses_the_zone() {
+    let f = |d: DateTime, spec: &str| d.format_localized(spec, Locale::en_US).expect("formats");
+    // Without a zone, %Z and %:Q are the offset, and %Q is nushell's %H%M%S.
+    let plain = date("2025-03-29T12:33:00+05:30");
+    assert_eq!(f(plain, "%Z|%:Q|%Q|%z"), "+05:30|+05:30|123300|+0530");
+    // With one, %Z is the abbreviation and %:Q the IANA name.
+    let summer = zoned("2025-03-29T12:33:00-04:00", "America/New_York");
+    assert_eq!(
+        f(summer, "%Z|%:Q|%Q|%z|%+"),
+        "EDT|America/New_York|123300|-0400|2025-03-29T12:33:00-04:00"
+    );
+    let winter = zoned("2025-01-15T12:33:00-05:00", "America/New_York");
+    assert_eq!(f(winter, "%Z %:z"), "EST -05:00");
+    // After arithmetic across a DST change, the abbreviation follows the zone.
+    let later = winter.checked_add_seconds(90 * 86_400).expect("in range");
+    assert_eq!(f(later, "%F %T %Z"), "2025-04-15 13:33:00 EDT");
+}

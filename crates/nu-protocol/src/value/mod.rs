@@ -1099,15 +1099,16 @@ impl Value {
             Value::Date { val, .. } => match &config.datetime_format.normal {
                 Some(format) => self.format_datetime(val, format),
                 None => {
-                    format!(
-                        "{} ({})",
-                        if (0..=9999).contains(&val.year()) {
-                            val.to_rfc2822()
-                        } else {
-                            val.to_rfc3339()
-                        },
-                        human_time_from_now(val),
-                    )
+                    let text = if (0..=9999).contains(&val.year()) {
+                        val.to_rfc2822()
+                    } else {
+                        val.to_rfc3339()
+                    };
+                    let ago = human_time_from_now(val);
+                    match val.time_zone_name() {
+                        Some(zone) => format!("{text} [{zone}] ({ago})"),
+                        None => format!("{text} ({ago})"),
+                    }
                 }
             },
             Value::Range { val, .. } => val.to_string(),

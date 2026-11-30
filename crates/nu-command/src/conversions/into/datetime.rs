@@ -327,6 +327,14 @@ impl Command for IntoDatetime {
                 result: example_result_1(1743329759_000000000),
             },
             Example {
+                description: "Using a record with a time zone name, which the date keeps.",
+                example: "{year: 2025, month: 3, day: 29, hour: 12, minute: 33, \
+                          timezone: 'America/New_York'} | into datetime",
+                result: DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+                    .ok()
+                    .map(|date| Value::date(date, Span::test_data())),
+            },
+            Example {
                 description: "Convert list of timestamps to datetimes.",
                 example: r#"["2023-03-30 10:10:07 -05:00", "2023-05-05 13:43:49 -05:00", "2023-06-05 01:37:42 -05:00"] | into datetime"#,
                 result: Some(Value::list(
@@ -519,7 +527,8 @@ fn read_record(record: &Record, args: &Arguments, head: Span, span: Span) -> Res
 
 /// The date a record of units names. A unit the record leaves out is taken from now while no
 /// bigger unit is given, and is its smallest value (month and day 1, the rest 0) after one is,
-/// so `{year: 2025}` is midnight on January 1st. A record without `timezone` is local time.
+/// so `{year: 2025}` is midnight on January 1st. `timezone` is an offset such as `+02:00`, or an
+/// IANA name such as `America/New_York`, which the date keeps. A record without it is local time.
 fn merge_record(record: &Record, head: Span, span: Span) -> Result<Value, ShellError> {
     if let Some(invalid_col) = record
         .columns()
@@ -578,7 +587,7 @@ fn merge_record(record: &Record, head: Span, span: Span) -> Result<Value, ShellE
     let microsecond = unit("microsecond", now_nanos / 1_000 % 1_000, 0)?;
     let nanosecond = unit("nanosecond", now_nanos % 1_000, 0)?;
 
-    let offset = match record.get("timezone") {
+    let zone = match record.get("timezone") {
         Some(timezone) => Some(parse_timezone_from_record(
             timezone,
             &head,
@@ -624,9 +633,17 @@ fn merge_record(record: &Record, head: Span, span: Span) -> Result<Value, ShellE
         (second, nanos)
     };
 
-    let reading = match offset {
-        Some(offset) => DateTime::from_parts(year, month, day, hour, minute, second, nanos, offset)
-            .map(Reading::Instant),
+    let reading = match zone {
+        Some(RecordZone::Offset(offset)) => {
+            DateTime::from_parts(year, month, day, hour, minute, second, nanos, offset)
+                .map(Reading::Instant)
+        }
+        // A time the zone repeats reads as the earlier, as a wall clock does below.
+        Some(RecordZone::Named(zone)) => {
+            DateTime::from_parts(year, month, day, hour, minute, second, nanos, Offset::UTC)
+                .and_then(|wall| wall.wall_clock_in(&zone))
+                .map(|date| Reading::Instant(date.with_time_zone(&zone)))
+        }
         None => DateTime::from_parts(year, month, day, hour, minute, second, nanos, Offset::UTC)
             .map(Reading::WallClock),
     };
@@ -669,25 +686,28 @@ fn parse_value_from_record_as_u32(
     Ok(value)
 }
 
+/// A record's `timezone`: an offset, as `into record` writes for a date without a time zone, or
+/// the IANA name it writes for a date with one.
+enum RecordZone {
+    Offset(Offset),
+    Named(TimeZone),
+}
+
 fn parse_timezone_from_record(
     timezone: &Value,
     head: &Span,
     span: &Span,
-) -> Result<Offset, ShellError> {
+) -> Result<RecordZone, ShellError> {
     match timezone {
-        Value::String { val, .. } => {
-            let offset = match nu_protocol::parse_utc_offset(val) {
-                Ok(offset) => offset,
-                Err(_) => {
-                    return Err(ShellError::IncorrectValue {
-                        msg: "invalid timezone".to_string(),
-                        val_span: *span,
-                        call_span: *head,
-                    });
-                }
-            };
-            Ok(offset)
-        }
+        Value::String { val, .. } => nu_protocol::parse_utc_offset(val)
+            .map(RecordZone::Offset)
+            .ok()
+            .or_else(|| time_zone_named(val.trim()).map(RecordZone::Named))
+            .ok_or_else(|| ShellError::IncorrectValue {
+                msg: "invalid timezone".to_string(),
+                val_span: *span,
+                call_span: *head,
+            }),
         other => Err(ShellError::OnlySupportsThisInputType {
             exp_input_type: "string".to_string(),
             wrong_type: other.get_type().to_string(),

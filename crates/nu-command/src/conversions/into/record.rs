@@ -201,8 +201,12 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
 fn parse_date_into_record(date: nu_protocol::DateTime, span: Span) -> Value {
     let parts = date.parts();
     let nanosecond = i64::from(parts.nanosecond);
-    // `%Z` is the offset as `+05:30`, which `into datetime` reads back.
-    let timezone = date.format("%Z").unwrap_or_default();
+    // The zone's IANA name, or the offset as `+05:30` (`%Z` for a date without a zone), both of
+    // which `into datetime` reads back.
+    let timezone = match date.time_zone_name() {
+        Some(name) => name.to_string(),
+        None => date.format("%Z").unwrap_or_default(),
+    };
     Value::record(
         record! {
             "year" => Value::int(parts.year.into(), span),
