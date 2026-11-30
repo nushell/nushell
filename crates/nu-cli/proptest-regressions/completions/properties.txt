@@ -10,3 +10,4 @@ cc b89fc8217ced1b49bf257b5dff97c78d7973f0db5d1352f049272a1629c67eb1 # shrinks to
 cc 16850a0ba469fee426d83495fb9152075f5f4b74db40649ffabb9363976e1326 # shrinks to "..inf"
 cc 3f5563a599f4510ea0eb798d19456b47c19072c12bb60d2fb7a22d8f2c5909a4 # shrinks to ((true, "ls "), "bet")
 cc c423b348b378fbaba3e47eae9d6b3e81a57d89cd219869bf004bf37952f6dd53 # shrinks to ((false, ""), "mvo")
+cc 0b0be6749f8ebf4b2cfada49e03a2278695639e53de7472f08a9bb2ce3b7336a # shrinks to ((false, "ls --"), "g")

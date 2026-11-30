@@ -1108,7 +1108,6 @@ fn the_history_boost_orders_but_never_selects() {
 /// engine falls back to the files of the directory, so typing more ADDS candidates. The narrowing
 /// property keeps `help` out of its sites for this reason.
 #[test]
-#[ignore = "known bug: `help al` -> `help alp` swaps the matching commands for a file-completion fallback"]
 fn known_bug_narrowing_falls_back_to_files() {
     let mut world = World::new(&["alpha", "alphabet.txt"]).expect("ordinary names");
     let narrow = values(&world.complete_at_end("help al")).len();
@@ -1132,7 +1131,6 @@ fn known_bug_narrowing_falls_back_to_files() {
 /// After `--` every word is a positional, so a custom completer's values that start with `-`
 /// must be completable and no flag may be offered.
 #[test]
-#[ignore = "known bug: after `--`, `t -- -` offers the command's flags and `t -- --am` offers no value"]
 fn known_bug_values_after_end_of_options() {
     let mut world = World::new(&[]).expect("an empty directory");
     world
@@ -1147,7 +1145,6 @@ fn known_bug_values_after_end_of_options() {
 /// With the `fuzzy` algorithm a command with a custom completer also offers every command whose
 /// name fuzzily contains `t ` (`to csv`, ...), replacing the command word.
 #[test]
-#[ignore = "known bug: under fuzzy, `t ` also offers the commands `to csv`, ... over the command word"]
 fn known_bug_fuzzy_argument_site_offers_command_heads() {
     let mut world = World::new(&[]).expect("an empty directory");
     world
