@@ -1,5 +1,6 @@
 use crate::formats::to::delimited::to_delimited_data;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 use super::delimited::{ToDelimitedDataArgs, parse_single_char_flag};
 
@@ -13,6 +14,7 @@ impl Command for ToCsv {
 
     fn signature(&self) -> Signature {
         Signature::build("to csv")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::record(), Type::String),
                 (Type::table(), Type::String),

@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::sync::Arc;
 
 use crate::formats::to::delimited::to_delimited_data;
@@ -16,6 +17,7 @@ impl Command for ToTsv {
 
     fn signature(&self) -> Signature {
         Signature::build("to tsv")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::record(), Type::String),
                 (Type::table(), Type::String),

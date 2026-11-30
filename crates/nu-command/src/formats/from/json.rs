@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::io::{BufRead, Cursor};
 
 use serde::de::DeserializeSeed;
@@ -23,6 +24,7 @@ impl Command for FromJson {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("from json")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .switch("objects", "Treat each line as a separate value.", Some('o'))
             .switch(

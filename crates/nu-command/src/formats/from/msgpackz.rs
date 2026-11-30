@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::io::Cursor;
 
 use nu_engine::command_prelude::*;
@@ -16,6 +17,7 @@ impl Command for FromMsgpackz {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_type(Type::Binary, Type::Any)
             .switch("objects", "Read multiple objects from input.", None)
             .category(Category::Formats)
