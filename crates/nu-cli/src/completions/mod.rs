@@ -40,7 +40,7 @@ pub(crate) use base::{Source, ask, ask_fallback};
 pub(crate) use cache::CompletionCache;
 pub use command_completions::CommandScope;
 pub use completer::{CompletionEngine, NuCompleter};
-pub(crate) use completer::{Context, find_flag, has_marker, pending_flag_value};
+pub(crate) use completer::{Context, pending_flag_value};
 pub(crate) use completion_options::Candidates;
 pub use completion_options::{CompletionOptions, MatchAlgorithm};
 pub use custom_completions::DeclaredInputs;

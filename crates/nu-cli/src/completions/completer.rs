@@ -1,28 +1,31 @@
 use crate::completions::{
-    ArgValueCompletion, CommandScope, CompletionOptions, Details, EVALUATION_STACK_SIZE, HelpAt,
-    HelpFor, SemanticSuggestion, Slot, Source, System, ask, ask_fallback,
+    ArgValueCompletion, CommandScope, CompletionOptions, Details, HelpAt, HelpFor,
+    SemanticSuggestion, Slot, Source, System, ask, ask_fallback,
     base::to_reedline_span,
     cache::{CacheEnv, CacheView, CompletionCache},
     command_completions::{self, executable_files},
-    condition,
-    delegation::{self, Delegation, Sources, Wrapper},
-    piped::{self, Flow, Nest},
-    placeholder,
+    condition, declared,
+    delegation::{self, Delegation},
+    host::WorkerLane,
     trace::Trace,
     usage::{HistoryReader, UsageIndex},
 };
 use crate::signature_help::SignatureLabel;
 use crate::syntax_highlight::{LineParseCache, NuHighlighter};
-use nu_parser::{FlatShape, parse, parse_shorter_head_reading};
+use nu_parser::{
+    FlatShape,
+    cursor::{self as syntax, CursorSite, Frame, Wants},
+    flow::{self as piped, Flow, Nest},
+    parse, parse_shorter_head_reading,
+};
 use nu_protocol::{
     BlockId, BuiltinCompletion, CommandWideCompleter, Completion, Config, DeclId, Flag, Record,
-    Signature, Span, SuggestionKind, SyntaxShape, Type, Value, VarId,
+    Signature, Span, SuggestionKind, Type, Value, VarId,
     ast::{
-        Argument, AttributeBlock, Block, Call, Comparison, Expr, Expression, ExternalArgument,
-        FlagRef, FullCellPath, Operator, PathMember, PipelineRedirection, RedirectionTarget,
-        Traverse,
+        Argument, Block, Call, Comparison, Expr, Expression, ExternalArgument, FlagRef,
+        FullCellPath, Operator, PathMember, Pipeline, Traverse,
     },
-    engine::{ArgType, Closure, Command, CommandType, EngineState, Stack, StateWorkingSet},
+    engine::{ArgType, Closure, CommandType, EngineState, Stack, StateWorkingSet},
 };
 
 use reedline::{
@@ -33,8 +36,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
-use std::thread;
+use std::sync::Arc;
 
 /// A shared list of suggestions, as the cache keeps it.
 pub(crate) type Suggestions = Arc<[Suggestion]>;
@@ -44,76 +46,6 @@ use strum::IntoEnumIterator;
 use super::custom_completions::{DeclaredInputs, UserCompletion, completer_input};
 use super::taking;
 
-fn find_pipeline_element_by_position<'a>(
-    expr: &'a Expression,
-    working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> ControlFlow<Option<&'a Expression>> {
-    if !expr.span.contains(pos) && expr.span.end != pos {
-        return ControlFlow::Break(None);
-    }
-
-    let recurse = |e: &'a Expression| find_pipeline_element_by_position(e, working_set, pos);
-    let found = |x| ControlFlow::Break(Some(x));
-    let or_self = |opt: Option<&'a Expression>| opt.map_or(found(expr), found);
-
-    match &expr.expr {
-        Expr::RowCondition(block_id)
-        | Expr::Subexpression(block_id)
-        | Expr::Block(block_id)
-        | Expr::Closure(block_id) => {
-            let block = working_set.get_block(*block_id);
-            check_redirection_in_block(block, pos).map_or(ControlFlow::Continue(()), found)
-        }
-        Expr::Call(call) => or_self(
-            call.arguments
-                .iter()
-                .find_map(|arg| arg.expr().and_then(|e| e.find_map(working_set, &recurse))),
-        ),
-        Expr::ExternalCall(head, arguments) => or_self(
-            arguments
-                .iter()
-                .find_map(|arg| arg.expr().find_map(working_set, &recurse))
-                .or_else(|| {
-                    // `touches` includes the head's trailing edge (#7648).
-                    touches(head.span, pos)
-                        .then(|| head.as_ref().find_map(working_set, &recurse))
-                        .flatten()
-                }),
-        ),
-        Expr::BinaryOp(lhs, _, rhs) => or_self(
-            lhs.find_map(working_set, &recurse)
-                .or_else(|| rhs.find_map(working_set, &recurse)),
-        ),
-        Expr::FullCellPath(fcp) => {
-            // `use std/util [E, T⌶`: the import list is the enclosing call's slot.
-            if touches(fcp.head.span, pos) && matches!(fcp.head.expr, Expr::List(_)) {
-                return ControlFlow::Continue(());
-            }
-            // A column named bare in a row condition (`size` in `where size`) is `$it.size`: the
-            // variable is written nowhere, so it has the span of the member.
-            if fcp
-                .tail
-                .first()
-                .is_some_and(|member| member.span() == fcp.head.span)
-            {
-                return found(expr);
-            }
-            or_self(fcp.head.find_map(working_set, &recurse))
-        }
-        Expr::Var(_) => found(expr),
-        Expr::AttributeBlock(ab) => or_self(
-            ab.attributes
-                .iter()
-                .map(|attr| &attr.expr)
-                .chain(std::iter::once(ab.item.as_ref()))
-                .find_map(|e| e.find_map(working_set, &recurse)),
-        ),
-        _ => ControlFlow::Continue(()),
-    }
-}
-
-/// True if expr owns trailing gap after its span.
 /// Whether the text from `start` to the cursor `position` ends with an operator and a space, so
 /// that what comes next is the value it works on: `1 > ⌶`, `$in.size + ⌶`.
 fn awaits_operand(working_set: &StateWorkingSet, start: usize, position: usize) -> bool {
@@ -302,32 +234,6 @@ fn condition_start(block: &Block, working_set: &StateWorkingSet, cursor: usize) 
         .max()
 }
 
-/// Whether `expression` is a string whose closing quote has not been typed yet.
-fn is_unclosed_string(working_set: &StateWorkingSet, expression: &Expression) -> bool {
-    if !matches!(
-        expression.expr,
-        Expr::String(_) | Expr::StringInterpolation(_) | Expr::GlobInterpolation(..)
-    ) {
-        return false;
-    }
-    let text = working_set.get_span_contents(expression.span);
-    let text = text.strip_prefix(b"$").unwrap_or(text);
-    let Some((&quote, rest)) = text.split_first() else {
-        return false;
-    };
-    if !matches!(quote, b'"' | b'\'' | b'`') {
-        return false;
-    }
-    // A quote the text ends with closes it unless a backslash escapes it.
-    let escapes = rest
-        .iter()
-        .rev()
-        .skip(1)
-        .take_while(|&&b| b == b'\\')
-        .count();
-    !(rest.last() == Some(&quote) && (quote != b'"' || escapes % 2 == 0))
-}
-
 /// The variable, the members after it and the comparison of the last comparison in `text`, which
 /// ends in the value being typed (`if $row.size > 1`, `while $x.a == `), as written.
 fn typed_comparison(text: &str) -> Option<(String, Vec<PathMember>, Comparison)> {
@@ -370,33 +276,6 @@ fn is_redirection(token: &[u8]) -> bool {
     })
 }
 
-/// Whether `expr` is an assignment (`$x = 1`, `$x += 1`).
-fn is_assignment(expr: &Expr) -> bool {
-    matches!(expr, Expr::BinaryOp(_, operator, _)
-        if matches!(operator.expr, Expr::Operator(Operator::Assignment(_))))
-}
-
-/// Whether `expr` is a finished operation, such as `2 + 3` or `not $x`, which another operator may
-/// follow: the result of an operation is an operand like any other.
-fn finishes_operand(expr: &Expr) -> bool {
-    match expr {
-        Expr::BinaryOp(_, _, rhs) => !is_assignment(expr) && !matches!(rhs.expr, Expr::Garbage),
-        Expr::UnaryNot(inner) => !matches!(inner.expr, Expr::Garbage),
-        _ => false,
-    }
-}
-
-fn owns_trailing_gap(expr: &Expr) -> bool {
-    match expr {
-        // An element collected for the `$in` it uses is the call inside.
-        Expr::Collect(_, inner) => owns_trailing_gap(&inner.expr),
-        expr => matches!(
-            expr,
-            Expr::Call(_) | Expr::ExternalCall(_, _) | Expr::AttributeBlock(_)
-        ),
-    }
-}
-
 /// Whether `pos` is inside `span` or at its trailing edge.
 pub(crate) fn touches(span: Span, position: usize) -> bool {
     span.contains(position) || span.end == position
@@ -431,69 +310,6 @@ fn descent_expression<'a>(
     })
 }
 
-/// The block the cursor descends into from `element`, and its span.
-fn descent_from<'a>(
-    element: &'a Expression,
-    working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> Option<(BlockId, Span)> {
-    let expression = descent_expression(element, working_set, pos)?;
-    Some((nested_block(expression)?, expression.span))
-}
-
-/// The element the cursor is on; a trailing gap belongs to the last.
-fn element_at<'a>(
-    block: &'a Block,
-    working_set: &StateWorkingSet,
-    pos: usize,
-) -> Option<&'a Expression> {
-    block
-        .pipelines
-        .iter()
-        .flat_map(|pipeline| &pipeline.elements)
-        .map(|element| &element.expr)
-        .find(|expr| touches(expr.span, pos))
-        .or_else(|| trailing_gap_element(block, working_set, pos))
-}
-
-/// An element enclosing the cursor, the span of the nesting expression the cursor descends into
-/// from it, and the block that holds it.
-type Enclosing<'a> = (&'a Expression, Option<Span>, &'a Block);
-
-/// The block the cursor is in at the start of a statement of it: right after the opening of a
-/// closure, a block or a subexpression (and its parameters), or after a pipe or a semicolon in
-/// it, where there is no element for the cursor to be in. A command goes there.
-fn fresh_command_in<'a>(
-    chain: &[Enclosing<'a>],
-    working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> Option<&'a Block> {
-    let &(element, Some(_), _) = chain.last()? else {
-        return None;
-    };
-    let nested = descent_expression(element, working_set, pos)?;
-    let (Expr::Closure(id) | Expr::Block(id) | Expr::Subexpression(id)) = nested.expr else {
-        return None;
-    };
-    if pos <= nested.span.start {
-        return None;
-    }
-    // After the opening bracket, and the parameters of a closure (which are still being typed
-    // if they are not closed).
-    let text = working_set.get_span_contents(Span::new(nested.span.start + 1, pos));
-    let text = String::from_utf8_lossy(text);
-    let text = text.as_ref();
-    let body = match text.trim_start().strip_prefix('|') {
-        Some(rest) => rest.split_once('|')?.1,
-        None => text,
-    };
-    // A brace may open a record, a command is not meant right against it: a gap, or a pipe or a
-    // semicolon after a statement, makes a statement of its own.
-    let starts = body.trim().is_empty()
-        && (matches!(nested.expr, Expr::Subexpression(_)) || body.ends_with(char::is_whitespace));
-    (starts || body.trim_end().ends_with(['|', ';'])).then(|| working_set.get_block(id).as_ref())
-}
-
 /// What flows into a command begun right after a pipe (`ls | ⌶`): what the last pipeline of
 /// `block` leaves flowing, when only that pipe lies between its end and the cursor.
 fn after_pipe(
@@ -508,86 +324,6 @@ fn after_pipe(
     (gap.trim_ascii() == b"|")
         .then(|| flow.flowing_into(&pipeline.elements, pipeline.elements.len()))
         .flatten()
-}
-
-/// The nests of `chain`: each element with what flows into it.
-fn nests_of<'a>(chain: &[Enclosing<'a>], flow: &Flow) -> Vec<Nest<'a>> {
-    let mut nests = Vec::with_capacity(chain.len());
-    for &(element, _, block) in chain {
-        let nest = flow.nest(element, block, &nests);
-        nests.push(nest);
-    }
-    nests
-}
-
-/// The elements enclosing the cursor, outermost first.
-fn enclosing_elements<'a>(
-    block: &'a Block,
-    working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> Vec<Enclosing<'a>> {
-    let mut chain = Vec::new();
-    let mut block = block;
-
-    while let Some(element) = element_at(block, working_set, pos) {
-        let descent = descent_from(element, working_set, pos);
-        chain.push((element, descent.map(|(_, span)| span), block));
-
-        let Some((block_id, _)) = descent else { break };
-        block = working_set.get_block(block_id);
-    }
-
-    chain
-}
-
-/// The expression the cursor completes; a strictly inner chain element beats the search.
-fn innermost_expression<'a>(
-    found: Option<&'a Expression>,
-    chain: &[Enclosing<'a>],
-) -> Option<&'a Expression> {
-    let innermost = chain.last().map(|&(element, ..)| element);
-    let (Some(outer), Some(inner)) = (found, innermost) else {
-        return found.or(innermost);
-    };
-
-    let strictly_inside = outer.span.start <= inner.span.start
-        && inner.span.end <= outer.span.end
-        && inner.span != outer.span;
-
-    Some(if strictly_inside { inner } else { outer })
-}
-
-/// The last element when the cursor trails it over whitespace.
-fn trailing_gap_element<'a>(
-    block: &'a Block,
-    working_set: &StateWorkingSet,
-    absolute_position: usize,
-) -> Option<&'a Expression> {
-    let expression = &block.pipelines.last()?.elements.last()?.expr;
-
-    // The element can end past the cursor (whole files, later statements); a backwards
-    // span would panic.
-    if expression.span.end > absolute_position {
-        return None;
-    }
-
-    let gap = working_set.get_span_contents(Span::new(expression.span.end, absolute_position));
-    gap.iter()
-        .all(u8::is_ascii_whitespace)
-        .then_some(expression)
-}
-
-/// The span a command-name completion replaces. A parsed file may have arguments after the
-/// cursor; those are not part of the command name. Keep the wider interactive span for an
-/// unfinished multiword command, where the parser may read its last word as an argument.
-fn command_name_span(head: Span, element: Span, cursor: usize) -> Span {
-    if cursor < head.start {
-        Span::point(cursor)
-    } else if element.end > cursor {
-        head
-    } else {
-        Span::new(head.start, head.end.max(element.end))
-    }
 }
 
 /// Where the keyword `expression` starts with ends, when it starts with one (`if`, `alias`).
@@ -652,60 +388,6 @@ pub(crate) fn is_flag_text(token: impl AsRef<[u8]>) -> bool {
     token.as_ref().starts_with(b"-")
 }
 
-/// [`is_flag_text`] for the token occupying `span`.
-fn is_flag_token(working_set: &StateWorkingSet, span: Span) -> bool {
-    is_flag_text(working_set.get_span_contents(span))
-}
-
-/// Whether `expr` can be an operator's left-hand side.
-fn is_operator_lhs(expr: &Expr) -> bool {
-    match expr {
-        Expr::Int(_)
-        | Expr::Float(_)
-        | Expr::Binary(_)
-        | Expr::Bool(_)
-        | Expr::String(_)
-        | Expr::RawString(_)
-        | Expr::StringInterpolation(_)
-        | Expr::GlobInterpolation(_, _)
-        | Expr::DateTime(_)
-        | Expr::ValueWithUnit(_)
-        | Expr::Range(_)
-        | Expr::FullCellPath(_)
-        | Expr::CellPath(_)
-        | Expr::Var(_)
-        | Expr::List(_)
-        | Expr::Record(_)
-        | Expr::Table(_)
-        | Expr::Nothing
-        | Expr::Subexpression(_)
-        | Expr::Block(_)
-        | Expr::Closure(_)
-        // `-$x` is one operand that binds tighter than every operator, like `-5`.
-        | Expr::UnaryMinus(_) => true,
-        Expr::AttributeBlock(_)
-        | Expr::VarDecl(_)
-        | Expr::Pattern(_)
-        | Expr::AssignmentPattern(_)
-        | Expr::Call(_)
-        | Expr::ExternalCall(_, _)
-        | Expr::Operator(_)
-        | Expr::RowCondition(_)
-        | Expr::UnaryNot(_)
-        | Expr::BinaryOp(_, _, _)
-        | Expr::Collect(_, _)
-        | Expr::MatchBlock(_)
-        | Expr::Keyword(_)
-        | Expr::Filepath(_, _)
-        | Expr::Directory(_, _)
-        | Expr::GlobPattern(_, _)
-        | Expr::ImportPattern(_)
-        | Expr::Overlay(_)
-        | Expr::Signature(_)
-        | Expr::Garbage => false,
-    }
-}
-
 /// The flag a [`FlagRef`] refers to, preserving the long/short distinction.
 pub(crate) fn find_flag(signature: &Signature, flag: FlagRef<'_>) -> Option<Flag> {
     match flag {
@@ -714,32 +396,12 @@ pub(crate) fn find_flag(signature: &Signature, flag: FlagRef<'_>) -> Option<Flag
     }
 }
 
-/// The [`FlagRef`] of a last-argument flag still awaiting its value.
+/// The flag of `call`'s last argument that still awaits its value.
 pub(crate) fn pending_flag_value<'a>(
     call: &'a Call,
     working_set: &StateWorkingSet,
 ) -> Option<FlagRef<'a>> {
-    flag_awaiting_value(call, &call.arguments, working_set)
-}
-
-/// The [`FlagRef`] of a flag ending `arguments`, a prefix of `call`'s, that
-/// still awaits its value.
-fn flag_awaiting_value<'a>(
-    call: &Call,
-    arguments: &'a [Argument],
-    working_set: &StateWorkingSet,
-) -> Option<FlagRef<'a>> {
-    let Argument::Named((name, short, None)) = arguments.last()? else {
-        return None;
-    };
-
-    let flag_ref = FlagRef::from_named(name, short.as_ref());
-    let signature = working_set.get_decl(call.decl_id).signature();
-
-    find_flag(&signature, flag_ref)?
-        .arg
-        .is_some()
-        .then_some(flag_ref)
+    syntax::pending_flag_value(call, working_set, usize::MAX)
 }
 
 /// Positional arguments before `before_index`.
@@ -760,198 +422,220 @@ pub(crate) struct CallSite<'a> {
     pub element: &'a Expression,
 }
 
-/// A call's `Expr::RowCondition` argument. Values of this type prove the
-/// condition exists, so operator/value-gap reads share one lookup and one
-/// signature-slot rule instead of re-searching the arguments each time.
-#[derive(Debug, Clone, Copy)]
-struct RowCondition<'a> {
-    site: CallSite<'a>,
-    arg_slot: usize,
-    block_id: BlockId,
-    arg_span: Span,
+/// The expression an element collected for the `$in` it uses stands for.
+fn unwrap_collect(expression: &Expression) -> &Expression {
+    match &expression.expr {
+        Expr::Collect(_, inner) => unwrap_collect(inner),
+        _ => expression,
+    }
 }
 
-impl<'a> RowCondition<'a> {
-    fn find(site: CallSite<'a>, want: Option<Span>) -> Option<Self> {
-        site.call
-            .arguments
+/// `call` with the element of `frames` it is, innermost first: the element the cursor is in
+/// when the call is no element of its own (the item of an attribute block).
+fn call_site<'a>(frames: &[Frame<'a>], call: &'a Call) -> Option<CallSite<'a>> {
+    let elements = || {
+        frames
             .iter()
-            .enumerate()
             .rev()
-            .find_map(|(arg_slot, arg)| match arg {
-                Argument::Positional(Expression {
-                    expr: Expr::RowCondition(block_id),
-                    span,
-                    ..
-                }) if want.is_none_or(|wanted| wanted == *span) => Some(Self {
-                    site,
-                    arg_slot,
-                    block_id: *block_id,
-                    arg_span: *span,
-                }),
-                _ => None,
-            })
-    }
+            .map(|frame| unwrap_collect(frame.element))
+    };
+    let element = elements()
+        .find(|element| matches!(&element.expr, Expr::Call(found) if std::ptr::eq(found.as_ref(), call)))
+        .or_else(|| elements().next())?;
+    Some(CallSite { call, element })
+}
 
-    /// The trailing condition of `site`, if any.
-    fn trailing(site: CallSite<'a>) -> Option<Self> {
-        Self::find(site, None)
-    }
-
-    /// The condition whose span is `descent_span` (a File leaf promoting outward), if any.
-    fn matching(site: CallSite<'a>, descent_span: Span) -> Option<Self> {
-        Self::find(site, Some(descent_span))
-    }
-
-    /// Declared slot of the condition (e.g. 0 for `where`), not raw arg position, so a
-    /// leading path arg cannot steal the condition's index.
-    fn index(&self, working_set: &StateWorkingSet) -> usize {
-        fn is_cond(shape: &SyntaxShape) -> bool {
-            matches!(shape, SyntaxShape::RowCondition)
-                || matches!(shape, SyntaxShape::OneOf(shapes) if shapes.iter().any(is_cond))
+/// The external call of `frames` whose head is `head`, and its arguments.
+fn external_of<'a>(
+    frames: &[Frame<'a>],
+    head: &Expression,
+) -> Option<(&'a Expression, &'a [ExternalArgument])> {
+    frames.iter().rev().find_map(|frame| {
+        let element = unwrap_collect(frame.element);
+        match &element.expr {
+            Expr::ExternalCall(found, args) if std::ptr::eq(found.as_ref(), head) => {
+                Some((element, &args[..]))
+            }
+            _ => None,
         }
-        let signature = working_set.get_decl(self.site.call.decl_id).signature();
-        signature
-            .required_positional
-            .iter()
-            .chain(signature.optional_positional.iter())
-            .enumerate()
-            .find(|(_, p)| is_cond(&p.shape))
-            .map(|(i, _)| i)
-            .unwrap_or_else(|| count_positionals(self.site.call, self.arg_slot))
-    }
+    })
+}
 
-    /// Positional site for this condition.
-    fn site_at(
-        &self,
-        working_set: &StateWorkingSet,
-        cursor: usize,
-        span: Span,
-    ) -> CompletionSite<'a> {
-        CompletionSite::at(
-            cursor,
-            SiteKind::Positional {
-                site: self.site,
-                sig_positional: self.index(working_set),
-                arg_slot: self.arg_slot,
+/// The argument of `call` the cursor at `at` is on, or the index the next one would take.
+fn argument_slot(call: &Call, at: usize) -> usize {
+    (call.arguments.iter())
+        .position(|argument| touches(argument.span(), at))
+        .unwrap_or_else(|| {
+            (call.arguments.iter())
+                .take_while(|argument| argument.span().end <= at)
+                .count()
+        })
+}
+
+/// The command a command head at `at` is the head of, when the cursor is on the head of the
+/// innermost element of `frames`.
+fn command_node<'a>(frames: &[Frame<'a>], at: usize) -> Option<&'a Expression> {
+    let element = unwrap_collect(frames.last()?.element);
+    let on_head = match &element.expr {
+        Expr::Call(call) => at <= call.head.end,
+        Expr::ExternalCall(head, _) => at <= head.span.end,
+        _ => true,
+    };
+    (on_head && touches(element.span, at)).then_some(element)
+}
+
+/// The argument of the innermost call of `frames` that the cursor is in, as the kind of site a
+/// value written there is, and the argument's span.
+fn argument_at<'a>(frames: &[Frame<'a>], at: usize) -> Option<(SiteKind<'a>, Span)> {
+    let element = unwrap_collect(frames.last()?.element);
+    let Expr::Call(call) = &element.expr else {
+        return None;
+    };
+    let (arg_slot, argument) =
+        (call.arguments.iter().enumerate()).find(|(_, argument)| touches(argument.span(), at))?;
+    let site = CallSite { call, element };
+    Some(match argument {
+        Argument::Named((name, short, Some(value))) if touches(value.span, at) => (
+            SiteKind::FlagValue {
+                site,
+                flag: FlagRef::from_named(name, short.as_ref()),
+                arg_slot,
             },
-            span,
-        )
-    }
-
-    /// Last term of the condition body, looking through the collect that `$in` in it wraps the
-    /// body in: `where $in.size > 1` is a comparison like `where size > 1`.
-    fn last_term(&self, working_set: &'a StateWorkingSet) -> Option<&'a Expression> {
-        Some(Self::unwrapped(working_set, self.block_id)?.0)
-    }
-
-    /// The last term of the block `block_id`, and the variables that `$in` of the collects around
-    /// it stand for.
-    fn unwrapped(
-        working_set: &'a StateWorkingSet,
-        block_id: BlockId,
-    ) -> Option<(&'a Expression, Vec<VarId>)> {
-        let last = |id| {
-            Some(
-                &working_set
-                    .get_block(id)
-                    .pipelines
-                    .last()?
-                    .elements
-                    .last()?
-                    .expr,
-            )
-        };
-        let mut term = last(block_id)?;
-        let mut collected = Vec::new();
-        while let Expr::Collect(var, inner) = &term.expr
-            && let Expr::Subexpression(inner_id) = inner.expr
-        {
-            collected.push(*var);
-            term = last(inner_id)?;
-        }
-        Some((term, collected))
-    }
-}
-
-/// A File leaf inside a row condition is really the enclosing condition positional.
-fn promote_row_condition_file<'a>(
-    site: CompletionSite<'a>,
-    chain: &[Enclosing<'a>],
-    working_set: &StateWorkingSet,
-    cursor: usize,
-) -> CompletionSite<'a> {
-    if !matches!(
-        site.kind,
-        SiteKind::File | SiteKind::Literal | SiteKind::Operand { .. }
-    ) {
-        return site;
-    }
-    for &(element, descent, _) in chain {
-        let Some(descent_span) = descent else {
-            continue;
-        };
-        let Expr::Call(call) = &element.expr else {
-            continue;
-        };
-        if let Some(cond) = RowCondition::matching(CallSite { call, element }, descent_span) {
-            return cond.site_at(working_set, cursor, site.span);
-        }
-    }
-    site
-}
-
-/// A redirection target the cursor touches, as a file path.
-fn check_redirection_target(target: &RedirectionTarget, pos: usize) -> Option<&Expression> {
-    let expr = target.expr();
-    expr.and_then(|expression| {
-        if let Expr::String(_) = expression.expr
-            && touches(expression.span, pos)
-        {
-            expr
-        } else {
-            None
-        }
+            value.span,
+        ),
+        Argument::Named(_) | Argument::Spread(_) => return None,
+        Argument::Positional(_) | Argument::Unknown(_) => (
+            SiteKind::Positional {
+                site,
+                sig_positional: count_positionals(call, arg_slot),
+                arg_slot,
+            },
+            argument.span(),
+        ),
     })
 }
 
-/// A redirection target the cursor touches, in any block.
-fn check_redirection_in_block(block: &Block, pos: usize) -> Option<&Expression> {
-    block
-        .pipelines
+/// Whether the argument of `call` before `at` is the operator of a redirection that still
+/// awaits its target, as the parser reads it: a word (`out> `, `e>>`).
+fn awaits_redirection_target(call: &Call, working_set: &StateWorkingSet, at: usize) -> bool {
+    (call.arguments.iter())
+        .rfind(|argument| argument.span().end <= at)
+        .filter(|argument| !matches!(argument.expr().map(|e| &e.expr), Some(Expr::Garbage)))
+        .is_some_and(|argument| {
+            is_redirection(working_set.get_span_contents(argument.span()))
+                && (working_set.get_span_contents(Span::new(argument.span().end, at)))
+                    .iter()
+                    .all(u8::is_ascii_whitespace)
+        })
+}
+
+/// The value of the comparison `op` of the cell path `lhs` of a variable, as a site.
+fn operand_kind<'a>(lhs: &Expression, op: Operator) -> Option<SiteKind<'a>> {
+    let Operator::Comparison(comparison) = op else {
+        return None;
+    };
+    let Expr::FullCellPath(path) = &lhs.expr else {
+        return None;
+    };
+    let Expr::Var(id) = path.head.expr else {
+        return None;
+    };
+    Some(SiteKind::Operand {
+        head: OperandHead::Var(id),
+        members: path.tail.clone(),
+        comparison,
+    })
+}
+
+/// What the cursor at `at` is in `element`, an element around the one it completes: the
+/// argument of a call, or of an external call, it is in.
+fn level_cursor(element: &Expression, at: usize) -> ResolvedCursor<'_> {
+    match &element.expr {
+        Expr::Call(call) => {
+            let touched = (call.arguments.iter().enumerate())
+                .find(|(_, argument)| touches(argument.span(), at));
+            match touched {
+                Some((_, Argument::Named((long, short, _)))) => ResolvedCursor::FlagValue {
+                    flag: FlagRef::from_named(long, short.as_ref()).name(),
+                },
+                Some((slot, _)) => ResolvedCursor::Positional {
+                    index: count_positionals(call, slot),
+                },
+                None => ResolvedCursor::File,
+            }
+        }
+        Expr::ExternalCall(_, args) => ResolvedCursor::ExternalArg {
+            index: (args.iter())
+                .position(|arg| touches(arg.expr().span, at))
+                .unwrap_or(args.len()),
+        },
+        _ => ResolvedCursor::File,
+    }
+}
+
+/// The `let` and `const` statements before each of `frames` in its block, outermost first: the
+/// variables the pipelines the cursor is nested in may read.
+fn prelude_of(frames: &[Frame], working_set: &StateWorkingSet) -> Vec<Span> {
+    /// How many statements are kept, the nearest ones.
+    const KEPT: usize = 16;
+    let mut statements: Vec<Span> = (frames.iter())
+        .flat_map(|frame| frame.block.pipelines.iter().take(frame.pipeline))
+        .filter_map(|pipeline| match pipeline.elements.as_slice() {
+            [only]
+                if only.redirection.is_none()
+                    && matches!(&only.expr.expr, Expr::Call(call) if piped::is_binding(working_set, call)) =>
+            {
+                Some(only.expr.span)
+            }
+            _ => None,
+        })
+        .collect();
+    statements.split_off(statements.len().saturating_sub(KEPT))
+}
+
+/// The row condition `call` ends with: its block and its span.
+fn trailing_condition(call: &Call) -> Option<(BlockId, Span)> {
+    call.arguments
         .iter()
-        .flat_map(|p| &p.elements)
-        .filter_map(|e| e.redirection.as_ref())
-        .find_map(|redir| match redir {
-            PipelineRedirection::Single { target, .. } => check_redirection_target(target, pos),
-            PipelineRedirection::Separate { out, err } => {
-                check_redirection_target(out, pos).or_else(|| check_redirection_target(err, pos))
-            }
+        .rev()
+        .find_map(|argument| match argument {
+            Argument::Positional(Expression {
+                expr: Expr::RowCondition(block_id),
+                span,
+                ..
+            }) => Some((*block_id, *span)),
+            _ => None,
         })
 }
 
-/// The redirection target the cursor touches in `block`, or in the blocks nested in it.
-fn redirection_target_at<'a>(
-    block: &'a Block,
+/// The last term of the block `block_id`, and the variables that `$in` of the collects around it
+/// stand for: `where $in.size > 1` is a comparison like `where size > 1`.
+fn last_term<'a>(
     working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> Option<&'a Expression> {
-    check_redirection_in_block(block, pos).or_else(|| {
-        block.find_map(working_set, &|expression: &'a Expression| {
-            if !touches(expression.span, pos) {
-                return ControlFlow::Break(None);
-            }
-            match nested_block(expression) {
-                Some(id) => check_redirection_in_block(working_set.get_block(id), pos)
-                    .map_or(ControlFlow::Continue(()), |target| {
-                        ControlFlow::Break(Some(target))
-                    }),
-                None => ControlFlow::Continue(()),
-            }
-        })
-    })
+    block_id: BlockId,
+) -> Option<(&'a Expression, Vec<VarId>)> {
+    let last = |id| {
+        Some(
+            &working_set
+                .get_block(id)
+                .pipelines
+                .last()?
+                .elements
+                .last()?
+                .expr,
+        )
+    };
+    let mut term = last(block_id)?;
+    let mut collected = Vec::new();
+    while let Expr::Collect(var, inner) = &term.expr {
+        collected.push(*var);
+        match inner.expr {
+            Expr::Subexpression(inner_id) => term = last(inner_id)?,
+            _ => term = inner,
+        }
+    }
+    Some((term, collected))
 }
-
 /// The parameter of the call around `site` whose condition or closure the cursor is in.
 fn enclosing_argument(site: &CompletionSite) -> Option<Arc<HelpAt>> {
     site.contexts.iter().rev().find_map(|level| {
@@ -1088,6 +772,16 @@ pub(crate) struct CompletionQuery {
     asked: bool,
 }
 
+/// The placeholder (`<branch>`) the cursor at `cursor` is in or at the end of, when the line is
+/// not inside a quote at its start: `echo "a <b> c"` holds text, not a placeholder.
+fn placeholder_at(line: &str, cursor: usize) -> Option<Range<usize>> {
+    let found = syntax::placeholders(line)
+        .into_iter()
+        .find(|found| (found.start..=found.end).contains(&cursor))?;
+    let unquoted = |quote| line[..found.start].matches(quote).count().is_multiple_of(2);
+    ['"', '\'', '`'].into_iter().all(unquoted).then_some(found)
+}
+
 /// A placeholder that is completed whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Placeholder {
@@ -1100,8 +794,8 @@ struct Placeholder {
 impl CompletionQuery {
     fn new(line: &str, cursor: usize) -> Self {
         let floored = line.floor_char_boundary(cursor.min(line.len()));
-        if let Some(found) = placeholder::at(line, floored) {
-            let next_end = placeholder::find(&line[found.end..])
+        if let Some(found) = placeholder_at(line, floored) {
+            let next_end = syntax::placeholders(&line[found.end..])
                 .first()
                 .map(|next| next.end);
             return Self {
@@ -1290,18 +984,7 @@ enum SiteCompleter {
     External,
 }
 
-/// Whether `command` carries the marker attribute `@marker`, seeing through aliases as execution
-/// does.
-pub(crate) fn has_marker(command: &dyn Command, marker: &str) -> bool {
-    command
-        .attributes()
-        .iter()
-        .any(|(name, value)| name == marker && value.as_bool().unwrap_or(false))
-        || command
-            .as_alias()
-            .and_then(|alias| alias.command.as_deref())
-            .is_some_and(|wrapped| has_marker(wrapped, marker))
-}
+pub(crate) use nu_parser::flow::has_marker;
 
 /// The program an external call's head runs, seeing through aliases: an alias keeps its own name
 /// as the call's head, while its arguments come from the command it wraps, and a wrapper is
@@ -1407,11 +1090,6 @@ pub(crate) enum SiteKind<'a> {
 }
 
 impl<'a> SiteKind<'a> {
-    /// A command head backed by its whole call (for sigil detection).
-    fn command(node: &'a Expression) -> Self {
-        Self::Command { node: Some(node) }
-    }
-
     /// The [`ResolvedCursor`] a user completer sees.
     pub(crate) fn resolved(&self) -> ResolvedCursor<'a> {
         match *self {
@@ -2237,9 +1915,11 @@ impl<'engine> CompletionEngine<'engine> {
         let mut shorter_ws = StateWorkingSet::new(self.engine_state);
         let _ = shorter_ws.add_file("completer", contents.as_bytes());
         let shorter = parse_shorter_head_reading(&mut shorter_ws, site.span, None)?;
-
+        let text = Span::new(shorter.span.start, shorter.span.end.max(site.cursor));
+        let block = Block::from(std::iter::once(Pipeline::from_vec(vec![shorter])));
+        let cursor = syntax::analyze(&shorter_ws, &block, text, site.cursor);
         let mut shorter_site = Self::finalize_site(
-            Self::resolve_expression_site(&shorter, site.cursor, &shorter_ws),
+            Self::read_site(&cursor, &shorter_ws, site.cursor),
             context,
             contents,
         );
@@ -2403,7 +2083,7 @@ impl<'engine> CompletionEngine<'engine> {
         let known = context.delegation.is_some()
             || program.contains(std::path::is_separator)
             || program.is_empty()
-            || Wrapper::named(program).is_some()
+            || declared::has_shipped_spec(program)
             || context.working_set.find_decl(program.as_bytes()).is_some()
             || (executable_files(context).iter()).any(|(name, _)| name == program);
         if known || head.span.start >= head.span.end {
@@ -2461,52 +2141,93 @@ impl<'engine> CompletionEngine<'engine> {
         };
         let working_set = context.working_set;
 
-        // A wrapper's command line completes as one of its own. An alias keeps its own name as
-        // the head, so what it wraps is what says whether the line is a wrapper's.
-        let mut on_option_value = false;
-        if let Some(wrapper) = Wrapper::named(&external_program(working_set, head)) {
-            let before = || {
-                arguments
-                    .iter()
-                    .take(*index)
-                    .map(|argument| argument.expr().span)
-            };
-            if let Some(wrapped) = Self::complete_wrapped(wrapper, before(), site, context) {
-                return wrapped;
+        // Route through declared `export complete` specs and shipped wrapper specs.
+        // User-exported specs always win; shipped wrappers delegate their command tail first,
+        // and otherwise yield to a user's external completer when one is configured.
+        let (mut atoms, hole, typed_in_hole) = nu_parser::cursor::external_atoms(
+            working_set,
+            head,
+            arguments,
+            site.cursor,
+            context.offset,
+        );
+        let program_raw = external_program(working_set, head);
+        if let Some(first) = atoms.first_mut()
+            && first.text != Some(program_raw.as_str())
+        {
+            first.text = Some(program_raw.as_str());
+        }
+        let world = if context.delegation.is_some_and(Delegation::is_remote) {
+            nu_completion::World::Named("remote".into())
+        } else {
+            nu_completion::World::Local
+        };
+        let fits = |typed: &str, cand: &str| {
+            typed.is_empty()
+                || cand
+                    .to_ascii_lowercase()
+                    .starts_with(&typed.to_ascii_lowercase())
+        };
+        let mut shipped_answer = None;
+        if let Some((answer, is_user)) = declared::answer_atoms_in_world(
+            self.engine_state,
+            working_set,
+            context.stack,
+            &world,
+            &atoms,
+            hole,
+            typed_in_hole,
+            &fits,
+        ) {
+            if is_user || declared::has_delegation(&answer) {
+                if let Some(declared_found) =
+                    declared::suggestions_from_answer(&answer, context, &program_raw, hole)
+                {
+                    return declared_found;
+                }
+            } else {
+                shipped_answer = Some(answer);
             }
-            let (_, words) = Self::wrapper_words(before(), site, context);
-            on_option_value = wrapper.pending_value(&words).is_some();
         }
 
         // Subcommands extending this call suppress the file fallback.
         let subcommands =
             self.subcommand_suggestions(context, external_call.span.start, site.cursor, None);
+        let program = String::from_utf8_lossy(working_set.get_span_contents(head.span));
 
-        let mut sources = Vec::new();
-        // The user's configured external completer, which answers for this machine.
-        if let Some(completer) = self
-            .stack
-            .get_config(self.engine_state)
+        let config = self.stack.get_config(self.engine_state);
+        let external_completer = config
             .completions
             .external
             .completer
             .as_ref()
-            .filter(|_| !context.delegation.is_some_and(Delegation::is_remote))
+            .filter(|_| !context.delegation.is_some_and(Delegation::is_remote));
+
+        // When no external completer is configured, let a shipped wrapper answer its own
+        // options, option values (`sudo -u`, `env -u`, `sudo -D`), and opaque text slots.
+        if external_completer.is_none()
+            && let Some(answer) = shipped_answer
+            && let Some(declared_found) =
+                declared::suggestions_from_answer(&answer, context, &program_raw, hole)
         {
+            return declared_found;
+        }
+
+        let mut sources = Vec::new();
+        // The user's configured external completer, which answers for this machine.
+        if let Some(completer) = external_completer {
             sources.push(Source::Custom(UserCompletion::closure(
                 working_set,
                 completer,
             )));
         }
-        // Files, when the source leaves the slot open. The value of a wrapper's option is not
-        // one unless the wrapper says so.
-        if subcommands.is_empty() && !on_option_value {
+        // Files, when the source leaves the slot open.
+        if subcommands.is_empty() {
             sources.push(Source::Paths { directories: false });
         }
 
         let mut found = ask(sources, context);
         // What a completer lists after the program's name may name its subcommands.
-        let program = String::from_utf8_lossy(working_set.get_span_contents(head.span));
         match index {
             0 => link_subcommands(
                 &mut found,
@@ -2526,65 +2247,6 @@ impl<'engine> CompletionEngine<'engine> {
             }
         }
         found
-    }
-
-    /// The words of a wrapper's arguments up to the cursor, `before` the one under it and that
-    /// one last, and where each starts on the line.
-    fn wrapper_words<'a>(
-        before: impl Iterator<Item = Span>,
-        site: &'a CompletionSite,
-        context: &Context<'a>,
-    ) -> (Vec<usize>, Vec<&'a str>) {
-        let text = context.buffer;
-        let on_line = |absolute: usize| absolute.saturating_sub(context.offset);
-
-        let mut starts = Vec::new();
-        let mut words = Vec::new();
-        for span in before {
-            starts.push(on_line(span.start));
-            // An alias expands to the call it wraps, and its arguments keep the spans of the
-            // alias definition. They are not on this line, but they are words of the wrapper
-            // all the same, and say where its command starts.
-            let on_this_line =
-                span.start >= context.offset && span.end <= context.offset + text.len();
-            let word = if on_this_line {
-                text.get(on_line(span.start)..on_line(span.end))
-                    .unwrap_or_default()
-            } else {
-                std::str::from_utf8(context.working_set.get_span_contents(span)).unwrap_or_default()
-            };
-            words.push(word);
-        }
-        starts.push(on_line(site.span.start));
-        words.push(&site.typed_prefix);
-        (starts, words)
-    }
-
-    /// The command line a wrapper runs, completed as a line of its own when the cursor is in it.
-    /// `before` are the spans of the wrapper's arguments ahead of the one under the cursor.
-    /// `None` when the cursor is on the wrapper's own options.
-    fn complete_wrapped(
-        wrapper: &Wrapper,
-        before: impl Iterator<Item = Span>,
-        site: &CompletionSite,
-        context: &Context,
-    ) -> Option<Vec<SemanticSuggestion>> {
-        let (starts, words) = Self::wrapper_words(before, site, context);
-
-        // The value of an option is not part of the command line: what is listed for it, if
-        // anything is.
-        let Some(start) = wrapper.command_start(&words) else {
-            let value = wrapper.pending_value(&words)??;
-            return Some(ask([value.source()], context));
-        };
-        let wrapped = *starts.get(start)?;
-        // `env` takes `NAME=value` where the command may start.
-        let mut found = match wrapper.lists_assignments() && start + 1 == words.len() {
-            true => ask([Source::System(System::EnvAssignments)], context),
-            false => Vec::new(),
-        };
-        found.extend(delegation::complete(context, wrapped, Sources::default())?);
-        Some(found)
     }
 
     /// Dispatch completions for call-bound sites.
@@ -2617,23 +2279,75 @@ impl<'engine> CompletionEngine<'engine> {
             ..*context
         };
 
-        // Nushell's own `exec` runs the command it is given, so that is a line of its own too.
+        // Nushell's own `exec` runs the command it is given, routed through its shipped wrapper spec.
         if matches!(site.kind, SiteKind::Positional { .. })
             && declaration.command_type() == CommandType::Builtin
-            && let Some(wrapper) = Wrapper::named(declaration.name())
-            && wrapper.shadowed_by_builtin()
+            && declaration.name() == "exec"
         {
-            let before = call
-                .arguments
-                .iter()
-                .map(|argument| argument.span())
-                .filter(|span| span.start < site.span.start);
-            if let Some(wrapped) = Self::complete_wrapped(wrapper, before, site, context) {
+            let (atoms, hole, typed_in_hole) = nu_parser::cursor::native_atoms(
+                context.working_set,
+                call,
+                site.cursor,
+                context.offset,
+            );
+            let world = if context.delegation.is_some_and(Delegation::is_remote) {
+                nu_completion::World::Named("remote".into())
+            } else {
+                nu_completion::World::Local
+            };
+            if let Some((answer, _)) = declared::answer_atoms_in_world(
+                self.engine_state,
+                context.working_set,
+                context.stack,
+                &world,
+                &atoms,
+                hole,
+                typed_in_hole,
+                &|typed, cand| {
+                    typed.is_empty()
+                        || cand
+                            .to_ascii_lowercase()
+                            .starts_with(&typed.to_ascii_lowercase())
+                },
+            ) && declared::has_delegation(&answer)
+                && let Some(wrapped) =
+                    declared::suggestions_from_answer(&answer, context, declaration.name(), hole)
+            {
                 return wrapped;
             }
         }
 
         let signature = declaration.signature();
+
+        // If this native/custom command carries `@complete spec "..."`, let the declarative
+        // router answer (enforcing `where { ... }` flag rules and attached slot domains).
+        if signature.completion.is_some() {
+            let (atoms, hole, typed_in_hole) = nu_parser::cursor::native_atoms(
+                context.working_set,
+                call,
+                site.cursor,
+                context.offset,
+            );
+            if let Some(answer) = declared::answer_native_spec(
+                self.engine_state,
+                context.working_set,
+                context.stack,
+                &signature,
+                &atoms,
+                hole,
+                typed_in_hole,
+                &|typed, cand| {
+                    typed.is_empty()
+                        || cand
+                            .to_ascii_lowercase()
+                            .starts_with(&typed.to_ascii_lowercase())
+                },
+            ) && let Some(declared_found) =
+                declared::suggestions_from_answer(&answer, context, declaration.name(), hole)
+            {
+                return declared_found;
+            }
+        }
 
         // Subcommands are always offered and suppress the file-path fallback.
         let subcommands = self.subcommand_suggestions(
@@ -2772,60 +2486,41 @@ impl<'engine> CompletionEngine<'engine> {
         found
     }
 
-    /// Resolve the contextual state and constraints at the cursor's location.
+    /// The site the cursor is at: what [`syntax::analyze`] reads of the parse, as the kind the
+    /// dispatch completes, with what flows into it and the levels a completer sees.
     pub(crate) fn resolve_completion_site<'a>(
         block: &'a Block,
         context: &Context<'a>,
         contents: &'a str,
     ) -> CompletionSite<'a> {
         let working_set = context.working_set;
-        let absolute_position = context.absolute_cursor();
+        let at = context.absolute_cursor();
+        let text = Span::new(
+            context.offset,
+            context.offset + contents.len().max(context.buffer.len()),
+        );
+        let cursor = syntax::analyze(working_set, block, text, at);
+        let mut site = Self::read_site(&cursor, working_set, at);
 
-        // The closures and subexpressions the cursor is nested in, outermost first.
-        let chain = enclosing_elements(block, working_set, absolute_position);
-
-        // The token whose span the cursor is inside of, or at the trailing edge of.
-        let touched_expression = block
-            .find_map(working_set, &|expression: &Expression| {
-                find_pipeline_element_by_position(expression, working_set, absolute_position)
-            })
-            .or_else(|| check_redirection_in_block(block, absolute_position));
-
-        // The target of a redirection is where a path belongs.
-        let target = redirection_target_at(block, working_set, absolute_position);
-        let mut site = match innermost_expression(touched_expression, &chain) {
-            Some(expression) if target.is_some_and(|target| std::ptr::eq(target, expression)) => {
-                CompletionSite::at(absolute_position, SiteKind::File, expression.span)
-            }
-            Some(expression) => {
-                Self::resolve_expression_site(expression, absolute_position, working_set)
-            }
-            None => Self::resolve_fallback_site(block, working_set, absolute_position),
+        let eval_var = |head: &Expression, tail: &[PathMember]| {
+            super::cell_path_completions::eval_cell_path(
+                working_set,
+                context.stack,
+                head,
+                tail,
+                head.span,
+            )
+            .ok()
+            .map(|value| piped::sampled_type(&value))
         };
-
-        site = promote_row_condition_file(site, &chain, working_set, absolute_position);
-        // The start of a closure, a block or a subexpression, or the place after a pipe in one,
-        // is where a command goes.
-        let fresh = target
-            .is_none()
-            .then(|| fresh_command_in(&chain, working_set, absolute_position))
-            .flatten();
-        if fresh.is_some() {
-            site = CompletionSite::at(
-                absolute_position,
-                SiteKind::Command { node: None },
-                Span::point(absolute_position),
-            );
-        }
-
-        site.contexts = Self::contexts_of(&chain, working_set, absolute_position, &site);
-        let flow = Flow::new(working_set, context.stack);
-        site.nests = nests_of(&chain, &flow);
+        let flow = Flow::new(working_set).with_vars(&eval_var);
+        site.nests = flow.nests(&cursor.frames);
+        site.contexts = Self::levels(&cursor.frames, working_set, at, &site);
+        // An element that uses `$in` is collected, and its nest is the collect around it.
         let own = site.kind.element().and_then(|element| {
-            // An element that uses `$in` is collected, and its nest is the collect around it.
             (site.nests.iter()).position(|nest| {
                 std::ptr::eq(nest.element, element)
-                    || matches!(&nest.element.expr, Expr::Collect(_, inner) if std::ptr::eq(inner.as_ref(), element))
+                    || std::ptr::eq(unwrap_collect(nest.element), element)
             })
         });
         // What flows into the first element of a block is what flows into the call that runs it.
@@ -2837,7 +2532,7 @@ impl<'engine> CompletionEngine<'engine> {
         // one: the nest whose element holds the cursor says what flows into it.
         if site.piped.is_none() {
             site.piped = (site.nests.iter().rev())
-                .find(|nest| touches(nest.element.span, absolute_position))
+                .find(|nest| touches(nest.element.span, at))
                 .and_then(|nest| nest.input.clone())
                 .or_else(|| piped::block_input(working_set, &site.nests));
         }
@@ -2852,16 +2547,15 @@ impl<'engine> CompletionEngine<'engine> {
             site.prior = Some(source.span);
             site.feed = source.feed;
         }
-        site.prelude = Self::prelude_of(&chain, working_set);
+        site.prelude = prelude_of(&cursor.frames, working_set);
+        // A command begun in a block, or after a pipe, is given what flows there.
         if matches!(site.kind, SiteKind::Command { node: None }) {
+            let fresh = (cursor.frames.last())
+                .and_then(|frame| descent_expression(frame.element, working_set, at))
+                .and_then(nested_block)
+                .map(|id| working_set.get_block(id).as_ref());
             let flow = flow.within_nests(&site.nests);
-            site.piped = after_pipe(
-                fresh.unwrap_or(block),
-                working_set,
-                absolute_position,
-                &flow,
-            );
-            // Nothing before the cursor in a block: what flows into the block flows into it.
+            site.piped = after_pipe(fresh.unwrap_or(block), working_set, at, &flow);
             if fresh.is_some() && site.piped.is_none() {
                 site.piped = piped::block_input(working_set, &site.nests);
             }
@@ -2869,46 +2563,259 @@ impl<'engine> CompletionEngine<'engine> {
         Self::finalize_site(site, context, contents)
     }
 
-    /// The chain of contexts the cursor lives in, outermost first. `site` supplies the
-    /// innermost one, so it stays the resolution the dispatcher itself acts on rather than
-    /// a second, possibly disagreeing, reading of the same position.
-    fn contexts_of<'a>(
-        chain: &[Enclosing<'a>],
+    /// The kind the dispatch completes at `cursor`, and the span the answer replaces.
+    fn read_site<'a>(
+        cursor: &CursorSite<'a>,
         working_set: &'a StateWorkingSet,
-        absolute_position: usize,
+        at: usize,
+    ) -> CompletionSite<'a> {
+        let frames = cursor.frames.as_slice();
+        let mut span = cursor.replace;
+        // What is written in a call's row condition, short of a column or an operator, is the
+        // condition: the call's argument.
+        let written = matches!(
+            cursor.wants,
+            Wants::Operand { .. }
+                | Wants::Connector { .. }
+                | Wants::Unit { .. }
+                | Wants::Path
+                | Wants::Literal
+                | Wants::RowCondition { .. }
+        );
+        if written
+            && let Some((call, index)) = cursor.condition
+            && let Some(site) = call_site(frames, call)
+        {
+            let kind = SiteKind::Positional {
+                site,
+                sig_positional: index,
+                arg_slot: argument_slot(call, at),
+            };
+            return CompletionSite::at(at, kind, span);
+        }
+        if cursor.condition.is_none()
+            && let Some(site) = frames
+                .last()
+                .and_then(|frame| Self::unparsed_site(frame.element, working_set, at))
+        {
+            return site;
+        }
+        let kind = match &cursor.wants {
+            Wants::Command { .. } => SiteKind::Command {
+                node: command_node(frames, at),
+            },
+            Wants::Flag { call, wrapped, .. } => match call_site(frames, call) {
+                Some(site) => {
+                    let arg_slot = argument_slot(call, at);
+                    SiteKind::FlagName {
+                        site,
+                        sig_positional: wrapped
+                            .unwrap_or_else(|| count_positionals(call, arg_slot)),
+                        arg_slot,
+                    }
+                }
+                None => SiteKind::File,
+            },
+            Wants::FlagValue { call, flag, .. } => match call_site(frames, call) {
+                Some(site) => SiteKind::FlagValue {
+                    site,
+                    flag: *flag,
+                    arg_slot: argument_slot(call, at),
+                },
+                None => SiteKind::File,
+            },
+            Wants::Arg {
+                call,
+                positional_index,
+                arg_index,
+                ..
+            } => {
+                let spread = arg_index
+                    .is_some_and(|i| matches!(call.arguments.get(i), Some(Argument::Spread(_))));
+                // The target of a redirection the parser reads as a word until it is there
+                // (`ls o> ⌶`) is a path, whatever the command takes.
+                let redirected =
+                    arg_index.is_none() && awaits_redirection_target(call, working_set, at);
+                match call_site(frames, call) {
+                    Some(site) if !spread && !redirected => SiteKind::Positional {
+                        site,
+                        sig_positional: *positional_index,
+                        arg_slot: arg_index.unwrap_or_else(|| argument_slot(call, at)),
+                    },
+                    _ => SiteKind::File,
+                }
+            }
+            Wants::External { head, .. } => match external_of(frames, head) {
+                Some((call, args)) => SiteKind::ExternalArg {
+                    call,
+                    index: (args.iter())
+                        .position(|arg| touches(arg.expr().span, at))
+                        .unwrap_or(args.len()),
+                },
+                None => SiteKind::File,
+            },
+            Wants::CellPath { path, .. } => match &path.expr {
+                Expr::FullCellPath(full) => {
+                    span = path.span;
+                    SiteKind::CellPath { path: full }
+                }
+                _ => SiteKind::File,
+            },
+            Wants::Variable => SiteKind::Variable,
+            Wants::Operator { lhs } | Wants::Connector { lhs } | Wants::Unit { lhs, .. } => {
+                SiteKind::Operator { lhs }
+            }
+            Wants::Operand { lhs, op } => operand_kind(lhs, *op).unwrap_or(SiteKind::Literal),
+            Wants::Attribute => SiteKind::AttributeName,
+            Wants::AttributableItem => SiteKind::AttributableItem,
+            // A value written in an argument of a call is that argument, whatever its shape.
+            Wants::Redirection
+            | Wants::Path
+            | Wants::RecordKey { .. }
+            | Wants::RecordValue { .. }
+            | Wants::TypeName
+            | Wants::Literal
+            | Wants::RowCondition { .. } => match argument_at(frames, at) {
+                Some((kind, argument)) => {
+                    span = argument;
+                    kind
+                }
+                None if matches!(cursor.wants, Wants::Redirection | Wants::Path) => SiteKind::File,
+                None => SiteKind::Literal,
+            },
+        };
+        CompletionSite::at(at, kind, span)
+    }
+
+    /// What the parse leaves unread at the element `element` the cursor is in: a keyword waiting
+    /// for what follows it (`export d`, `if $row.size > ⌶`), the value of a comparison of a
+    /// column (`$row.name == ⌶`), a `match` arm on one, an operand after an operator. `None` where
+    /// the parse says what the site is.
+    fn unparsed_site<'a>(
+        element: &'a Expression,
+        working_set: &'a StateWorkingSet,
+        at: usize,
+    ) -> Option<CompletionSite<'a>> {
+        if matches!(element.expr, Expr::Garbage) {
+            // The parser gives up on `export` and `export d`, leaving garbage; they are still the
+            // start of a command (`export def`) whatever follows the cursor.
+            if heads_command_group(working_set, element) {
+                let span = Span::new(element.span.start, element.span.end.max(at));
+                let kind = SiteKind::Command {
+                    node: Some(element),
+                };
+                return Some(CompletionSite::at(at, kind, span));
+            }
+            // Past any other keyword the parser could not read yet (`if `, `alias `, `match `)
+            // comes a name being declared or an expression: no file, and a variable once `$` is
+            // typed.
+            if keyword_end(working_set, element).is_some_and(|end| at > end) {
+                let written = Span::new(element.span.start, at.min(element.span.end));
+                let typed = working_set.get_span_contents(written);
+                let start = match typed.iter().rposition(u8::is_ascii_whitespace) {
+                    _ if at > element.span.end => at,
+                    Some(gap) => element.span.start + gap + 1,
+                    None => at,
+                };
+                let span = Span::new(start, at);
+                // A condition the parser could not read yet (`if $row.type == ⌶`) still compares
+                // a column of a row.
+                let kind = match typed_comparison(&String::from_utf8_lossy(typed)) {
+                    Some((name, members, comparison)) => SiteKind::Operand {
+                        head: OperandHead::Named(name),
+                        members,
+                        comparison,
+                    },
+                    None => SiteKind::Variable,
+                };
+                return Some(CompletionSite::at(at, kind, span));
+            }
+        }
+        let expression = match &element.expr {
+            Expr::Collect(_, inner) if matches!(inner.expr, Expr::Call(_)) => inner.as_ref(),
+            _ => element,
+        };
+        let call = match &expression.expr {
+            Expr::Call(call) => Some(call),
+            _ => None,
+        };
+        // The value of a comparison of a column of the rows a closure is run on is read from them.
+        if call.is_none()
+            && !matches!(expression.expr, Expr::ExternalCall(..))
+            && let Some(site) = Self::operand_site(expression, at, working_set)
+        {
+            return Some(site);
+        }
+        // What an operator is still waiting for is a value of the user's to write: a file is no
+        // more likely than anything else. (`not` and `!` before nothing parse as a program.)
+        let negation = matches!(&expression.expr, Expr::ExternalCall(head, arguments)
+            if arguments.is_empty()
+                && matches!(working_set.get_span_contents(head.span), b"not" | b"!"));
+        if (negation || (call.is_none() && !matches!(expression.expr, Expr::ExternalCall(..))))
+            && awaits_operand(working_set, expression.span.start, at)
+        {
+            return Some(CompletionSite::at(at, SiteKind::Variable, Span::point(at)));
+        }
+        let call = call.filter(|call| at > call.head.end)?;
+        let site = CallSite {
+            call,
+            element: expression,
+        };
+        // A condition that is an expression (`if $row.size > ⌶`) is no argument to read as a path,
+        // nor are the guards and results of the arms of a `match`.
+        (call.positional_iter())
+            .filter(|argument| touches(argument.span, at))
+            .find_map(|argument| {
+                let arms = match &argument.expr {
+                    Expr::MatchBlock(arms) => arms.as_slice(),
+                    _ => &[],
+                };
+                (arms.iter())
+                    .flat_map(|arm| [arm.guard.as_deref(), Some(&arm.body)])
+                    .flatten()
+                    .chain(std::iter::once(argument))
+                    .find_map(|term| Self::operand_site(term, at, working_set))
+            })
+            .or_else(|| Self::condition_operand_site(site, at, working_set))
+            .or_else(|| Self::match_pattern_site(site, at, working_set))
+    }
+
+    /// The levels the cursor lives in, outermost first: each element of `frames` around the one
+    /// `site` is in, with what the cursor is in it, then `site`'s own.
+    fn levels<'a>(
+        frames: &[Frame<'a>],
+        working_set: &'a StateWorkingSet,
+        at: usize,
         site: &CompletionSite<'a>,
     ) -> Vec<Level<'a>> {
-        let target_element = site.kind.element();
-
-        // Locate the target element's index or default to the final index safely.
-        let innermost_index = target_element
-            .and_then(|target| {
-                chain
-                    .iter()
-                    .position(|(candidate, ..)| std::ptr::eq(*candidate, target))
+        let own = site.kind.element();
+        let innermost = own
+            .and_then(|own| {
+                frames.iter().position(|frame| {
+                    std::ptr::eq(frame.element, own)
+                        || std::ptr::eq(unwrap_collect(frame.element), own)
+                })
             })
-            .unwrap_or_else(|| chain.len().saturating_sub(1));
-
-        chain[..innermost_index]
-            .iter()
-            .map(|&(expression, descent, _)| Level {
-                cursor: Self::resolve_expression_site(expression, absolute_position, working_set)
-                    .kind
-                    .resolved(),
-                element: Some(expression),
-                descent,
+            .unwrap_or_else(|| frames.len().saturating_sub(1));
+        (frames.iter().take(innermost))
+            .map(|frame| {
+                let element = unwrap_collect(frame.element);
+                Level {
+                    cursor: level_cursor(element, at),
+                    element: Some(element),
+                    descent: descent_expression(element, working_set, at).map(|nested| nested.span),
+                }
             })
             .chain(std::iter::once(Level {
-                element: target_element.or_else(|| {
-                    chain
-                        .get(innermost_index)
-                        .map(|&(expression, ..)| expression)
+                element: own.or_else(|| {
+                    frames
+                        .get(innermost)
+                        .map(|frame| unwrap_collect(frame.element))
                 }),
                 ..site.own_context()
             }))
             .collect()
     }
-
     /// The variable heading the cell path of `site`.
     fn head_var(site: &CompletionSite, working_set: &StateWorkingSet) -> Option<VarId> {
         let path = match &site.kind {
@@ -2969,31 +2876,6 @@ impl<'engine> CompletionEngine<'engine> {
         piped::rows_source(&site.nests, Self::head_var(site, working_set)?)
     }
 
-    /// The `let` and `const` statements that come before the elements of `chain`, each in its own
-    /// block, outermost first: the variables the pipelines the cursor is nested in may read.
-    fn prelude_of(chain: &[Enclosing], working_set: &StateWorkingSet) -> Vec<Span> {
-        /// How many statements are kept, the nearest ones.
-        const KEPT: usize = 16;
-        let mut statements = Vec::new();
-        for &(element, _, block) in chain {
-            for pipeline in &block.pipelines {
-                if (pipeline.elements.iter())
-                    .any(|candidate| std::ptr::eq(&candidate.expr, element))
-                {
-                    break;
-                }
-                if let [only] = pipeline.elements.as_slice()
-                    && only.redirection.is_none()
-                    && let Expr::Call(call) = &only.expr.expr
-                    && piped::is_binding(working_set, call)
-                {
-                    statements.push(only.expr.span);
-                }
-            }
-        }
-        statements.split_off(statements.len().saturating_sub(KEPT))
-    }
-
     /// Fill `typed_prefix`/`cursor` from the final span so they never disagree.
     fn finalize_site<'a>(
         mut site: CompletionSite<'a>,
@@ -3007,181 +2889,6 @@ impl<'engine> CompletionEngine<'engine> {
             .unwrap_or(Cow::Borrowed(""));
         site.cursor = context.absolute_cursor();
         site
-    }
-
-    fn resolve_expression_site<'a>(
-        expression: &'a Expression,
-        absolute_position: usize,
-        working_set: &'a StateWorkingSet,
-    ) -> CompletionSite<'a> {
-        // The parser gives up on `export` and `export d`, leaving garbage; they are still the
-        // start of a command (`export def`) whatever follows the cursor.
-        if matches!(expression.expr, Expr::Garbage) && heads_command_group(working_set, expression)
-        {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::command(expression),
-                Span::new(
-                    expression.span.start,
-                    expression.span.end.max(absolute_position),
-                ),
-            );
-        }
-        // Past any other keyword the parser could not read yet (`if `, `alias `, `match `) comes a
-        // name being declared or an expression: no file, and a variable once `$` is typed.
-        if matches!(expression.expr, Expr::Garbage)
-            && keyword_end(working_set, expression).is_some_and(|end| absolute_position > end)
-        {
-            let typed = working_set.get_span_contents(Span::new(
-                expression.span.start,
-                absolute_position.min(expression.span.end),
-            ));
-            let start = typed
-                .iter()
-                .rposition(u8::is_ascii_whitespace)
-                .map_or(absolute_position, |gap| expression.span.start + gap + 1);
-            let start = if absolute_position > expression.span.end {
-                absolute_position
-            } else {
-                start
-            };
-            // A condition the parser could not read yet (`if $row.type == ⌶`) still compares a
-            // column of a row.
-            let text = String::from_utf8_lossy(working_set.get_span_contents(Span::new(
-                expression.span.start,
-                absolute_position.min(expression.span.end),
-            )));
-            if let Some((name, members, comparison)) = typed_comparison(&text) {
-                return CompletionSite::at(
-                    absolute_position,
-                    SiteKind::Operand {
-                        head: OperandHead::Named(name),
-                        members,
-                        comparison,
-                    },
-                    Span::new(start, absolute_position),
-                );
-            }
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::Variable,
-                Span::new(start, absolute_position),
-            );
-        }
-
-        // An element collected for the `$in` it uses is the call inside, which the lines below
-        // leave to the call's own sites.
-        let expression = match &expression.expr {
-            Expr::Collect(_, inner) if matches!(inner.expr, Expr::Call(_)) => inner.as_ref(),
-            _ => expression,
-        };
-        // The value of a comparison of a column of the rows a closure is run on is read from them.
-        if !matches!(expression.expr, Expr::Call(_) | Expr::ExternalCall(..))
-            && let Some(site) = Self::operand_site(expression, absolute_position, working_set)
-        {
-            return site;
-        }
-
-        // What an operator is still waiting for is a value of the user's to write: a file is no
-        // more likely than anything else. (`not` and `!` before nothing parse as a program.)
-        let negation = matches!(&expression.expr, Expr::ExternalCall(head, arguments)
-            if arguments.is_empty()
-                && matches!(working_set.get_span_contents(head.span), b"not" | b"!"));
-        if (negation || !matches!(expression.expr, Expr::Call(_) | Expr::ExternalCall(..)))
-            && awaits_operand(working_set, expression.span.start, absolute_position)
-        {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::Variable,
-                Span::point(absolute_position),
-            );
-        }
-
-        // Cursor past expression: only calls/attribute blocks own trailing gap.
-        if absolute_position > expression.span.end && !owns_trailing_gap(&expression.expr) {
-            let kind = if is_unclosed_string(working_set, expression) {
-                // The cursor is in the text of the string, which no operator follows.
-                SiteKind::Literal
-            } else if is_operator_lhs(&expression.expr) || finishes_operand(&expression.expr) {
-                SiteKind::Operator { lhs: expression }
-            } else if is_assignment(&expression.expr) {
-                // A statement is done: whatever comes next is a new one, after a separator.
-                SiteKind::Variable
-            } else if matches!(expression.expr, Expr::BinaryOp(..) | Expr::UnaryNot(_)) {
-                // An operation the parser could not read (`1 2`) is no path either.
-                SiteKind::Literal
-            } else {
-                SiteKind::File
-            };
-            return CompletionSite::at(absolute_position, kind, Span::point(absolute_position));
-        }
-
-        // Default to file completion; overridden below where the expression warrants it.
-        match &expression.expr {
-            Expr::Call(call) => Self::resolve_call_site(
-                CallSite {
-                    call,
-                    element: expression,
-                },
-                absolute_position,
-                working_set,
-            ),
-            Expr::ExternalCall(head, arguments) => {
-                Self::resolve_external_call_site(expression, head, arguments, absolute_position)
-            }
-            Expr::AttributeBlock(attribute_block) => {
-                Self::resolve_attribute_site(attribute_block, absolute_position)
-            }
-            Expr::Var(_) => {
-                CompletionSite::at(absolute_position, SiteKind::Variable, expression.span)
-            }
-            // `$foo` alone is the variable; `$foo.bar` or `$foo.` is a cell path.
-            Expr::FullCellPath(full_cell_path) => {
-                let has_dot = working_set
-                    .get_span_contents(expression.span)
-                    .ends_with(b".");
-
-                let kind = if full_cell_path.tail.is_empty() && !has_dot {
-                    SiteKind::Variable
-                } else {
-                    SiteKind::CellPath {
-                        path: full_cell_path,
-                    }
-                };
-
-                CompletionSite::at(absolute_position, kind, expression.span)
-            }
-            // Operator site only on its token; otherwise resolve value side.
-            Expr::BinaryOp(left_hand_side, operator, right_hand_side) => {
-                let value_side = match absolute_position {
-                    before if before < operator.span.start => Some(left_hand_side),
-                    after if after > operator.span.end => Some(right_hand_side),
-                    _ => None,
-                };
-
-                match value_side {
-                    Some(side) => {
-                        Self::resolve_expression_site(side, absolute_position, working_set)
-                    }
-                    None => CompletionSite::at(
-                        absolute_position,
-                        SiteKind::Operator {
-                            lhs: left_hand_side.as_ref(),
-                        },
-                        operator.span,
-                    ),
-                }
-            }
-            // `$in` in an element has it collected: the element is what is inside.
-            Expr::Collect(_, inner) => {
-                Self::resolve_expression_site(inner, absolute_position, working_set)
-            }
-            // A literal or a block is a value being written, which is no path.
-            expr if is_operator_lhs(expr) => {
-                CompletionSite::at(absolute_position, SiteKind::Literal, expression.span)
-            }
-            _ => CompletionSite::at(absolute_position, SiteKind::File, expression.span),
-        }
     }
 
     /// The site of the value being written after the last comparison of `expression`, when that
@@ -3297,405 +3004,6 @@ impl<'engine> CompletionEngine<'engine> {
         ))
     }
 
-    /// Resolve a bare external call; the head completes as a command, else
-    /// [`SiteKind::ExternalArg`].
-    fn resolve_external_call_site<'a>(
-        expression: &'a Expression,
-        head: &'a Expression,
-        arguments: &'a [ExternalArgument],
-        absolute_position: usize,
-    ) -> CompletionSite<'a> {
-        if absolute_position <= head.span.end {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::command(expression),
-                command_name_span(head.span, expression.span, absolute_position),
-            );
-        }
-
-        // An existing argument the cursor touches, or else the trailing empty slot.
-        let (index, span) = arguments
-            .iter()
-            .enumerate()
-            .find_map(|(index, argument)| {
-                touches(argument.expr().span, absolute_position)
-                    .then_some((index, argument.expr().span))
-            })
-            .unwrap_or((arguments.len(), Span::point(absolute_position)));
-
-        CompletionSite::at(
-            absolute_position,
-            SiteKind::ExternalArg {
-                call: expression,
-                index,
-            },
-            span,
-        )
-    }
-
-    /// Classify the cursor in a call, most specific first: head, existing argument,
-    /// row-condition operator/value gaps, then the trailing slot.
-    fn resolve_call_site<'a>(
-        site: CallSite<'a>,
-        absolute_position: usize,
-        working_set: &'a StateWorkingSet,
-    ) -> CompletionSite<'a> {
-        if absolute_position <= site.call.head.end {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::command(site.element),
-                command_name_span(site.call.head, site.element.span, absolute_position),
-            );
-        }
-        // A condition that is an expression (`if $row.size > ⌶`) is no argument to read as a path.
-        site.call
-            .positional_iter()
-            .filter(|argument| touches(argument.span, absolute_position))
-            .find_map(|argument| {
-                // The guards and results of the arms of a `match` are expressions too.
-                let arms = match &argument.expr {
-                    Expr::MatchBlock(arms) => arms.as_slice(),
-                    _ => &[],
-                };
-                (arms.iter())
-                    .flat_map(|arm| [arm.guard.as_deref(), Some(&arm.body)])
-                    .flatten()
-                    .chain(std::iter::once(argument))
-                    .find_map(|term| Self::operand_site(term, absolute_position, working_set))
-            })
-            .or_else(|| Self::condition_operand_site(site, absolute_position, working_set))
-            .or_else(|| Self::match_pattern_site(site, absolute_position, working_set))
-            .or_else(|| Self::argument_touching(site, absolute_position, working_set))
-            .or_else(|| Self::expression_gap_operator(site, working_set, absolute_position))
-            .or_else(|| Self::row_condition_operator(site, working_set, absolute_position))
-            .or_else(|| Self::row_condition_value_gap(site, working_set, absolute_position))
-            .unwrap_or_else(|| Self::trailing_slot(site, working_set, absolute_position))
-    }
-
-    /// The existing argument the cursor touches, if any.
-    fn argument_touching<'a>(
-        site: CallSite<'a>,
-        absolute_position: usize,
-        working_set: &StateWorkingSet,
-    ) -> Option<CompletionSite<'a>> {
-        let (argument_index, argument) = site
-            .call
-            .arguments
-            .iter()
-            .enumerate()
-            .find(|(_, argument)| touches(argument.span(), absolute_position))?;
-        Some(Self::resolve_argument_site(
-            site,
-            argument,
-            argument_index,
-            absolute_position,
-            working_set,
-        ))
-    }
-
-    /// Classify the trailing slot (flag value, flag name, or positional) by the
-    /// trailing non-whitespace token.
-    fn trailing_slot<'a>(
-        site: CallSite<'a>,
-        working_set: &StateWorkingSet,
-        absolute_position: usize,
-    ) -> CompletionSite<'a> {
-        let CallSite { call, .. } = site;
-        // Only the arguments before the cursor: in a parsed file, or with the
-        // cursor moved back, more can follow it.
-        let before = call
-            .arguments
-            .iter()
-            .take_while(|argument| argument.span().end <= absolute_position)
-            .count();
-        let gap_start = call.arguments[..before]
-            .last()
-            .map_or(call.head.end, |argument| argument.span().end)
-            .min(absolute_position);
-
-        let gap = working_set.get_span_contents(Span::new(gap_start, absolute_position));
-
-        // A redirection with no target yet is read as an argument of the command: its target is
-        // a path, whatever the command takes. (A `>` that is garbage to the parser compares:
-        // `if 1 > ⌶`.)
-        if call.arguments[..before]
-            .last()
-            .filter(|argument| !matches!(argument.expr().map(|e| &e.expr), Some(Expr::Garbage)))
-            .is_some_and(|argument| is_redirection(working_set.get_span_contents(argument.span())))
-            && gap.iter().all(u8::is_ascii_whitespace)
-        {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::File,
-                Span::point(absolute_position),
-            );
-        }
-
-        // Start just past the last whitespace in the gap.
-        let token_start = gap
-            .iter()
-            .rposition(u8::is_ascii_whitespace)
-            .map_or(gap_start, |index| gap_start + index + 1);
-
-        let trailing_token = Span::new(token_start, absolute_position);
-        let token_is_flag = is_flag_token(working_set, trailing_token);
-
-        let point = Span::point(absolute_position);
-
-        if let Some(flag_ref) = flag_awaiting_value(call, &call.arguments[..before], working_set) {
-            // `arg_slot` past the arguments before the cursor: no node exists yet;
-            // `ArgValueCompletion` reads `None`.
-            CompletionSite::at(
-                absolute_position,
-                SiteKind::FlagValue {
-                    site,
-                    flag: flag_ref,
-                    arg_slot: before,
-                },
-                point,
-            )
-        } else {
-            let sig_positional = count_positionals(call, before);
-            let arg_slot = before;
-            if token_is_flag {
-                CompletionSite::at(
-                    absolute_position,
-                    SiteKind::FlagName {
-                        site,
-                        sig_positional,
-                        arg_slot,
-                    },
-                    trailing_token,
-                )
-            } else {
-                CompletionSite::at(
-                    absolute_position,
-                    SiteKind::Positional {
-                        site,
-                        sig_positional,
-                        arg_slot,
-                    },
-                    point,
-                )
-            }
-        }
-    }
-
-    /// Trailing `where $in.name ⌶` is an operator position too: a condition written as an
-    /// expression is an argument the call takes whole, and what follows its last operand in the
-    /// gap goes on with it, not a new argument.
-    fn expression_gap_operator<'a>(
-        site: CallSite<'a>,
-        working_set: &StateWorkingSet,
-        absolute_position: usize,
-    ) -> Option<CompletionSite<'a>> {
-        let signature = working_set.get_decl(site.call.decl_id).signature();
-        let index = site.call.positional_iter().count().checked_sub(1)?;
-        let takes_expression = |shape: &SyntaxShape| {
-            matches!(
-                shape,
-                SyntaxShape::MathExpression | SyntaxShape::RowCondition
-            )
-        };
-        let shape = &signature.get_positional(index)?.shape;
-        if !(takes_expression(shape)
-            || matches!(shape, SyntaxShape::OneOf(shapes) if shapes.iter().any(takes_expression)))
-        {
-            return None;
-        }
-        let argument = site.call.positional_iter().last()?;
-        // Past the `and`, `or` and `xor` it goes on with: the last operand.
-        let mut term = argument;
-        while let Expr::BinaryOp(_, operator, rhs) = &term.expr
-            && matches!(operator.expr, Expr::Operator(Operator::Boolean(_)))
-        {
-            term = rhs;
-        }
-        (absolute_position > term.span.end
-            && is_operator_lhs(&term.expr)
-            && working_set
-                .get_span_contents(Span::new(term.span.end, absolute_position))
-                .iter()
-                .all(u8::is_ascii_whitespace))
-        .then(|| {
-            CompletionSite::at(
-                absolute_position,
-                SiteKind::Operator { lhs: term },
-                Span::point(absolute_position),
-            )
-        })
-    }
-
-    /// Trailing `where name ⌶` is an operator position.
-    fn row_condition_operator<'a>(
-        site: CallSite<'a>,
-        working_set: &'a StateWorkingSet,
-        absolute_position: usize,
-    ) -> Option<CompletionSite<'a>> {
-        let mut last_term = RowCondition::trailing(site)?.last_term(working_set)?;
-        // Of a chain, what the last `and`, `or` or `xor` goes on with.
-        while let Expr::BinaryOp(_, operator, rhs) = &last_term.expr
-            && matches!(operator.expr, Expr::Operator(Operator::Boolean(_)))
-        {
-            last_term = rhs;
-        }
-        (absolute_position > last_term.span.end
-            && is_operator_lhs(&last_term.expr)
-            && working_set
-                .get_span_contents(Span::new(last_term.span.end, absolute_position))
-                .iter()
-                .all(u8::is_ascii_whitespace))
-        .then(|| {
-            CompletionSite::at(
-                absolute_position,
-                SiteKind::Operator { lhs: last_term },
-                Span::point(absolute_position),
-            )
-        })
-    }
-
-    /// `where size > ⌶` / `where size > 1 ⌶` is still the condition, not a new positional.
-    fn row_condition_value_gap<'a>(
-        site: CallSite<'a>,
-        working_set: &'a StateWorkingSet,
-        absolute_position: usize,
-    ) -> Option<CompletionSite<'a>> {
-        let cond = RowCondition::trailing(site)?;
-        let last_term = cond.last_term(working_set)?;
-        // The end of what the condition has so far: the operator of a comparison, or a lone `not`,
-        // which the parser takes for garbage.
-        let begun_at = match &last_term.expr {
-            Expr::BinaryOp(_, operator, _) => operator.span.end,
-            Expr::Garbage if working_set.get_span_contents(last_term.span) == b"not" => {
-                last_term.span.end
-            }
-            _ => return None,
-        };
-        (absolute_position >= cond.arg_span.end
-            && absolute_position > begun_at
-            && working_set
-                .get_span_contents(Span::new(cond.arg_span.end, absolute_position))
-                .iter()
-                .all(u8::is_ascii_whitespace))
-        .then(|| {
-            cond.site_at(
-                working_set,
-                absolute_position,
-                Span::point(absolute_position),
-            )
-        })
-    }
-
-    fn resolve_argument_site<'a>(
-        site: CallSite<'a>,
-        argument: &'a Argument,
-        argument_index: usize,
-        absolute_position: usize,
-        working_set: &StateWorkingSet,
-    ) -> CompletionSite<'a> {
-        let sig_positional = count_positionals(site.call, argument_index);
-        let flag_name = SiteKind::FlagName {
-            site,
-            sig_positional,
-            arg_slot: argument_index,
-        };
-
-        let (kind, span) = match argument {
-            Argument::Named((name, short, optional_value)) => {
-                if let Some(value_expression) = optional_value
-                    .as_ref()
-                    .filter(|value| touches(value.span, absolute_position))
-                {
-                    (
-                        SiteKind::FlagValue {
-                            site,
-                            flag: FlagRef::from_named(name, short.as_ref()),
-                            arg_slot: argument_index,
-                        },
-                        value_expression.span,
-                    )
-                } else {
-                    // Only the name is completed; `Argument::span` would cover the value after it.
-                    (flag_name, name.span)
-                }
-            }
-            // A positional/unknown token starting with `-` is a flag name being typed.
-            Argument::Positional(_) | Argument::Unknown(_) => {
-                let kind = if is_flag_token(working_set, argument.span()) {
-                    flag_name
-                } else {
-                    SiteKind::Positional {
-                        site,
-                        sig_positional,
-                        arg_slot: argument_index,
-                    }
-                };
-                (kind, argument.span())
-            }
-            Argument::Spread(_) => (SiteKind::File, argument.span()),
-        };
-
-        CompletionSite::at(absolute_position, kind, span)
-    }
-
-    fn resolve_attribute_site<'a>(
-        attribute_block: &'a AttributeBlock,
-        absolute_position: usize,
-    ) -> CompletionSite<'a> {
-        if let Some(attribute) = attribute_block
-            .attributes
-            .iter()
-            .find(|attribute| touches(attribute.expr.span, absolute_position))
-        {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::AttributeName,
-                attribute.expr.span,
-            );
-        }
-
-        if touches(attribute_block.item.span, absolute_position) {
-            return CompletionSite::at(
-                absolute_position,
-                SiteKind::AttributableItem,
-                attribute_block.item.span,
-            );
-        }
-
-        // Past the last attribute is the item's slot; earlier gaps type another attribute.
-        let kind = match attribute_block.attributes.last() {
-            Some(last) if absolute_position >= last.expr.span.end => SiteKind::AttributableItem,
-            _ => SiteKind::AttributeName,
-        };
-
-        CompletionSite::at(absolute_position, kind, Span::point(absolute_position))
-    }
-
-    fn resolve_fallback_site<'a>(
-        block: &'a Block,
-        working_set: &'a StateWorkingSet,
-        absolute_position: usize,
-    ) -> CompletionSite<'a> {
-        let last_element = block
-            .pipelines
-            .last()
-            .and_then(|pipeline| pipeline.elements.last())
-            .map(|element| &element.expr);
-
-        // A bare `@` opens an attribute name; trailing an attribute block completes its item.
-        let kind = if last_element
-            .map(|element| working_set.get_span_contents(element.span))
-            .is_some_and(|bytes| bytes.ends_with(b"@"))
-        {
-            SiteKind::AttributeName
-        } else if matches!(last_element.map(|e| &e.expr), Some(Expr::AttributeBlock(_))) {
-            SiteKind::AttributableItem
-        } else {
-            SiteKind::Command { node: None }
-        };
-
-        CompletionSite::at(absolute_position, kind, Span::point(absolute_position))
-    }
     /// The column and comparison a value is awaited for, where the cursor is after the operator of
     /// the last comparison of a row condition (`where size > ⌶`, `where type == fi⌶`,
     /// `where a == 1 and b != ⌶`), and the column is one of the row.
@@ -3703,29 +3011,57 @@ impl<'engine> CompletionEngine<'engine> {
         site: &CompletionSite,
         context: &Context,
     ) -> Option<(Vec<PathMember>, Comparison)> {
-        let condition = RowCondition::trailing(site.kind.call_site()?)?;
-        let block = context.working_set.get_block(condition.block_id);
-        let signature = &block.signature;
-        let row = (signature.required_positional.first())
-            .or(signature.optional_positional.first())?
-            .var_id?;
-        let (term, collected) = RowCondition::unwrapped(context.working_set, condition.block_id)?;
-        let (path, comparison, _) = awaited_comparison(context.working_set, term, site.cursor)?;
-        matches!(path.head.expr, Expr::Var(id) if id == row || collected.contains(&id))
-            .then(|| (path.tail.clone(), comparison))
+        let call = site.kind.call_site()?.call;
+        let is_outer_in = |id: VarId| {
+            id == nu_protocol::IN_VARIABLE_ID
+                || site
+                    .nests
+                    .iter()
+                    .any(|nest| matches!(nest.element.expr, Expr::Collect(c, _) if c == id))
+        };
+        if let Some((block_id, _)) = trailing_condition(call) {
+            let signature = &context.working_set.get_block(block_id).signature;
+            if let Some(row) = (signature.required_positional.first())
+                .or(signature.optional_positional.first())
+                .and_then(|p| p.var_id)
+                && let Some((term, collected)) = last_term(context.working_set, block_id)
+                && let Some((path, comparison, _)) =
+                    awaited_comparison(context.working_set, term, site.cursor)
+            {
+                return matches!(
+                    path.head.expr,
+                    Expr::Var(id) if id == row || collected.contains(&id) || is_outer_in(id)
+                )
+                .then(|| (path.tail.clone(), comparison));
+            }
+        }
+        // `where $in.name == ⌶`: `$in` parses as a direct expression argument or leaves `Garbage`
+        // inside a `RowCondition`.
+        if let Some(expr) = call.positional_iter().last()
+            && let Some((path, comparison, _)) =
+                awaited_comparison(context.working_set, unwrap_collect(expr), site.cursor)
+            && matches!(path.head.expr, Expr::Var(_))
+        {
+            return Some((path.tail.clone(), comparison));
+        }
+        let span = Span::new(call.head.end, site.cursor.max(call.head.end));
+        let text = String::from_utf8_lossy(context.working_set.get_span_contents(span));
+        let (name, members, comparison) = typed_comparison(&text)?;
+        (name == "in").then_some((members, comparison))
     }
 
     /// Whether a column may come next in the row condition `site` is in, if it is in one: not
     /// before the operator or the value after it, only at its start or after `and`, `or`, `xor`
     /// and `not`.
     fn awaits_column(site: &CompletionSite, context: &Context) -> bool {
-        let Some(condition) = site.kind.call_site().and_then(RowCondition::trailing) else {
+        let Some((_, condition)) = site
+            .kind
+            .call_site()
+            .and_then(|site| trailing_condition(site.call))
+        else {
             return true;
         };
-        let typed = Span::new(
-            condition.arg_span.start,
-            site.cursor.max(condition.arg_span.start),
-        );
+        let typed = Span::new(condition.start, site.cursor.max(condition.start));
         let typed = context.working_set.get_span_contents(typed).trim_ascii();
         let last = typed
             .rsplit(u8::is_ascii_whitespace)
@@ -3747,6 +3083,17 @@ impl<'engine> CompletionEngine<'engine> {
     ) -> Vec<Source<'a>> {
         let working_set = context.working_set;
         let mut sources = Vec::new();
+        let closed_custom = matches!(
+            &custom,
+            Some(Completion::List(_))
+                | Some(Completion::Builtin(
+                    BuiltinCompletion::Command { .. }
+                        | BuiltinCompletion::EnvVar
+                        | BuiltinCompletion::Column
+                        | BuiltinCompletion::Process
+                        | BuiltinCompletion::ModuleExports
+                ))
+        );
 
         match custom {
             Some(Completion::Builtin(kind)) => {
@@ -3785,11 +3132,15 @@ impl<'engine> CompletionEngine<'engine> {
             working_set.get_decl(slot.call.decl_id).command_type(),
             CommandType::Custom | CommandType::External | CommandType::Alias
         );
-        let files = slot.path_source(
-            need_fallback
-                && declared_by_user
-                && (slot.declared_shape.is_some() || signature.allows_unknown_args),
-        );
+        let files = if closed_custom {
+            None
+        } else {
+            slot.path_source(
+                need_fallback
+                    && declared_by_user
+                    && (slot.declared_shape.is_some() || signature.allows_unknown_args),
+            )
+        };
         sources.push(Source::Dynamic(slot));
         if columns {
             sources.push(Source::Columns);
@@ -3988,7 +3339,10 @@ pub struct NuCompleter {
     /// [`Self::share_parse_of`].
     parse_cache: Option<LineParseCache>,
     /// The background worker's queue, started on the first request it needs.
-    worker: Option<mpsc::Sender<Job>>,
+    worker: Option<WorkerLane<Job>>,
+    /// Latest-wins background lane for hover and suggestion previews (avoids spawning a
+    /// 32 MiB thread on every menu arrow key or mouse move).
+    preview_lane: Option<WorkerLane<PreviewJob>>,
     /// The line and the cursor of the last request, which a click on an example in a preview
     /// takes the example over.
     last_request: Option<(String, usize)>,
@@ -4002,6 +3356,23 @@ struct Job {
     reply: Reply<Completions>,
     /// What the history said when the request was made.
     usage: Option<Arc<UsageIndex>>,
+}
+
+/// A hover or menu-selection preview request run on [`NuCompleter::preview_lane`].
+enum PreviewJob {
+    Hover {
+        line: String,
+        pos: usize,
+        width: u16,
+        reply: Reply<Preview>,
+    },
+    Selection {
+        completions: Completions,
+        index: usize,
+        width: u16,
+        place: Option<(String, usize)>,
+        reply: Reply<Preview>,
+    },
 }
 
 impl NuCompleter {
@@ -4027,6 +3398,7 @@ impl NuCompleter {
             learned: false,
             parse_cache: None,
             worker: None,
+            preview_lane: None,
             last_request: None,
             preview_width: 0,
         }
@@ -4085,28 +3457,81 @@ impl NuCompleter {
         stack: Arc<Stack>,
         view: CacheView,
         parse_cache: Option<LineParseCache>,
-    ) -> mpsc::Sender<Job> {
-        let (jobs, queue) = mpsc::channel::<Job>();
-        let _ = thread::Builder::new()
-            .name("completion worker".into())
-            .stack_size(EVALUATION_STACK_SIZE)
-            .spawn(move || {
-                // The thread owns the state; nothing is cloned per query.
-                let mut engine = CompletionEngine::isolated(&engine_state, stack, true)
-                    .with_cache(view)
-                    .with_parse_cache(parse_cache);
-                while let Ok(mut job) = queue.recv() {
-                    while let Ok(newer) = queue.try_recv() {
-                        job = newer;
+    ) -> Option<WorkerLane<Job>> {
+        let mut engine_slot = Some((engine_state, stack, view, parse_cache));
+        let mut cached_usage: Option<Arc<UsageIndex>> = None;
+        WorkerLane::spawn("completion worker", move |mut job: Job, cancel| {
+            if cancel.is_cancelled() || !job.reply.is_current() {
+                return;
+            }
+            if let Some(usage) = job.usage.take() {
+                cached_usage = Some(usage);
+            }
+            let Some((engine_state, stack, view, parse_cache)) = engine_slot.as_ref() else {
+                return;
+            };
+            let mut engine = CompletionEngine::isolated(engine_state, Arc::clone(stack), true)
+                .with_cache(view.clone())
+                .with_parse_cache(parse_cache.clone());
+            engine.usage = cached_usage.clone();
+            job.reply.send(engine.answer(&job.query));
+            let _ = &mut engine_slot;
+        })
+    }
+
+    fn preview_lane(&mut self) -> Option<&WorkerLane<PreviewJob>> {
+        if self.preview_lane.is_none() {
+            let engine_state = Arc::clone(&self.engine_state);
+            let stack = Arc::clone(&self.stack);
+            self.preview_lane = WorkerLane::spawn("completion preview", move |job, cancel| {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                match job {
+                    PreviewJob::Hover {
+                        line,
+                        pos,
+                        width,
+                        reply,
+                    } => {
+                        if !reply.is_current() {
+                            return;
+                        }
+                        let hovered = hovered(&engine_state, &line, pos);
+                        let preview = super::preview::hover(
+                            &engine_state,
+                            &stack,
+                            hovered.as_ref(),
+                            width,
+                            &line,
+                            pos,
+                        );
+                        reply.send(preview);
                     }
-                    if !job.reply.is_current() {
-                        continue;
+                    PreviewJob::Selection {
+                        completions,
+                        index,
+                        width,
+                        place,
+                        reply,
+                    } => {
+                        if reply.is_current() {
+                            reply.send(super::preview::preview(
+                                &engine_state,
+                                &stack,
+                                &completions,
+                                index,
+                                width,
+                                place
+                                    .as_ref()
+                                    .map(|(line, cursor)| (line.as_str(), *cursor)),
+                            ));
+                        }
                     }
-                    engine.usage = job.usage.take();
-                    job.reply.send(engine.answer(&job.query));
                 }
             });
-        jobs
+        }
+        self.preview_lane.as_ref()
     }
 
     /// Whether the completer that would run at `pos` is `@interactive`, so
@@ -4139,28 +3564,14 @@ impl NuCompleter {
 
 impl ReedlineCompleter for NuCompleter {
     fn hover(&mut self, line: &str, pos: usize, width: u16, reply: Reply<Preview>) {
-        let engine_state = Arc::clone(&self.engine_state);
-        let stack = Arc::clone(&self.stack);
-        let line = line.to_owned();
-        // A slow disk, or a pipeline run for a preview, must not hold up the key that moved.
-        let _ = thread::Builder::new()
-            .name("completion hover".into())
-            .stack_size(EVALUATION_STACK_SIZE)
-            .spawn(move || {
-                if !reply.is_current() {
-                    return;
-                }
-                let hovered = hovered(&engine_state, &line, pos);
-                let preview = super::preview::hover(
-                    &engine_state,
-                    &stack,
-                    hovered.as_ref(),
-                    width,
-                    &line,
-                    pos,
-                );
-                reply.send(preview);
+        if let Some(lane) = self.preview_lane() {
+            lane.submit(PreviewJob::Hover {
+                line: line.to_owned(),
+                pos,
+                width,
+                reply,
             });
+        }
     }
 
     fn preview(
@@ -4171,28 +3582,16 @@ impl ReedlineCompleter for NuCompleter {
         reply: Reply<Preview>,
     ) {
         self.preview_width = width;
-        let engine_state = Arc::clone(&self.engine_state);
-        let stack = Arc::clone(&self.stack);
-        let completions = completions.clone();
         let place = self.last_request.clone();
-        // A slow disk, or a closure, must not hold up the keystroke that asked.
-        let _ = thread::Builder::new()
-            .name("completion preview".into())
-            .stack_size(EVALUATION_STACK_SIZE)
-            .spawn(move || {
-                if reply.is_current() {
-                    reply.send(super::preview::preview(
-                        &engine_state,
-                        &stack,
-                        &completions,
-                        index,
-                        width,
-                        place
-                            .as_ref()
-                            .map(|(line, cursor)| (line.as_str(), *cursor)),
-                    ));
-                }
+        if let Some(lane) = self.preview_lane() {
+            lane.submit(PreviewJob::Selection {
+                completions: completions.clone(),
+                index,
+                width,
+                place,
+                reply,
             });
+        }
     }
 
     fn preview_clicked(
@@ -4254,24 +3653,26 @@ impl ReedlineCompleter for NuCompleter {
             return;
         }
 
-        let worker = self.worker.get_or_insert_with(|| {
-            Self::spawn_worker(
+        if self.worker.is_none() {
+            self.worker = Self::spawn_worker(
                 Arc::clone(&self.engine_state),
                 Arc::clone(&self.stack),
                 self.view.clone(),
                 self.parse_cache.clone(),
-            )
-        });
-        let job = Job {
-            query,
-            reply,
-            usage: self.cache.usage(),
-        };
-        if let Err(mpsc::SendError(job)) = worker.send(job) {
-            // The worker died (a completer closure panicked past its guard):
-            // answer here, and start another next time.
+            );
+        }
+        if let Some(worker) = &self.worker {
+            let job = Job {
+                query,
+                reply,
+                usage: self.cache.usage(),
+            };
+            if worker.submit(job) {
+                return;
+            }
             self.worker = None;
-            job.reply.send(self.engine(false).answer(&job.query));
+        } else {
+            reply.send(self.engine(false).answer(&query));
         }
     }
 }
@@ -4279,6 +3680,35 @@ impl ReedlineCompleter for NuCompleter {
 #[cfg(test)]
 mod completer_tests {
     use super::*;
+
+    #[test]
+    fn a_placeholder_is_a_word_in_angle_brackets_and_nothing_else() {
+        let found = |text: &str| -> Vec<String> {
+            (syntax::placeholders(text).iter())
+                .map(|r| text[r.clone()].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            found("git checkout -b <branch> <from-ref>"),
+            ["<branch>", "<from-ref>"]
+        );
+        assert_eq!(found("--name=<value>"), ["<value>"]);
+        assert!(found("def f [x: list<int>] {}").is_empty());
+        assert!(found("a <b c> <> < d>").is_empty());
+    }
+
+    #[test]
+    fn the_cursor_in_or_at_the_end_of_a_placeholder_is_at_it() {
+        let line = "git checkout -b <branch> now";
+        let found = |cursor| placeholder_at(line, cursor).map(|r| line[r].to_owned());
+        assert_eq!(found(16).as_deref(), Some("<branch>"));
+        assert_eq!(found(20).as_deref(), Some("<branch>"));
+        assert_eq!(found(24).as_deref(), Some("<branch>"));
+        assert_eq!(found(15), None);
+        assert_eq!(found(25), None);
+        // In a string it is text.
+        assert_eq!(placeholder_at("echo \"a <b> c\"", 9), None);
+    }
 
     fn test_engine() -> Arc<EngineState> {
         let mut engine =
