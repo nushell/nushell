@@ -89,7 +89,7 @@ impl fmt::Display for DateParseError {
             Self::Impossible => "no possible date and time matching input",
             Self::Jiff(reason) => reason,
             Self::UnknownTimeZone(name) => return write!(f, "unknown time zone `{name}`"),
-            Self::ZoneOffsetMismatch => "the offset is not the time zone's offset at that time",
+            Self::ZoneOffsetMismatch => "offset doesn't match the time zone",
         })
     }
 }

@@ -13,8 +13,8 @@ use crate::{
 use itertools::Itertools;
 use log::trace;
 use nu_protocol::{
-    DidYouMean, FilesizeUnit, IntoSpanned, ParseError, Span, Spanned, SyntaxShape, Type, TypeSet,
-    Unit, VarId, ast::*, casing::Casing, engine::StateWorkingSet,
+    DateParseError, DidYouMean, FilesizeUnit, IntoSpanned, ParseError, Span, Spanned, SyntaxShape,
+    Type, TypeSet, Unit, VarId, ast::*, casing::Casing, engine::StateWorkingSet,
 };
 use std::{borrow::Cow, num::IntErrorKind, sync::Arc};
 
@@ -1437,11 +1437,11 @@ pub fn parse_filepath(working_set: &mut StateWorkingSet, span: Span) -> Expressi
     parse_path_like(working_set, span, PathLikeKind::Filepath)
 }
 
-/// Whether `bytes` is written like a date literal: `YYYY-MM-DD`, alone or followed by `T` or `t`
-/// and a time that starts `HH:MM`. Any other text after the date (`2023-02-29.log`,
-/// `2024-01-15T10-30-00.log`) makes the word a bare string. jiff also reads times without the
-/// colon or the minutes (`2024-01-15T1030`, `2024-01-15T10`), which name files more often than
-/// dates, so those stay strings too.
+/// Whether `bytes` is written like a date literal: `YYYY-MM-DD`, alone, followed by `T` or `t`
+/// and a time that starts `HH:MM`, or followed by a time zone in brackets (`[America/New_York]`).
+/// Any other text after the date (`2023-02-29.log`, `2024-01-15T10-30-00.log`) makes the word a
+/// bare string. jiff also reads times without the colon or the minutes (`2024-01-15T1030`,
+/// `2024-01-15T10`), which name files more often than dates, so those stay strings too.
 fn has_date_literal_shape(bytes: &[u8]) -> bool {
     let digits = |range: std::ops::Range<usize>| {
         bytes
@@ -1456,6 +1456,7 @@ fn has_date_literal_shape(bytes: &[u8]) -> bool {
     let time_follows = match bytes.get(10) {
         None => true,
         Some(b'T' | b't') => digits(11..13) && bytes.get(13) == Some(&b':') && digits(14..16),
+        Some(b'[') => bytes.ends_with(b"]"),
         Some(_) => false,
     };
     date_shape && time_follows
@@ -1483,6 +1484,29 @@ pub fn parse_datetime(working_set: &mut StateWorkingSet, span: Span) -> Expressi
     }
 
     let token = String::from_utf8_lossy(bytes).to_string();
+
+    // A time zone in brackets: `2025-03-29[America/New_York]` is midnight in the zone,
+    // `...T12:33[America/New_York]` a wall-clock time there, and with an offset
+    // (`...T12:33-04:00[America/New_York]`) the offset must be the zone's.
+    if token.ends_with(']') {
+        match nu_protocol::DateTime::parse_rfc9557(&token) {
+            Ok(datetime) => {
+                return Expression::new(working_set, Expr::DateTime(datetime), span, Type::Date);
+            }
+            Err(
+                error @ (DateParseError::UnknownTimeZone(_) | DateParseError::ZoneOffsetMismatch),
+            ) => {
+                working_set.error(ParseError::InvalidLiteral(
+                    error.to_string(),
+                    "datetime".into(),
+                    span,
+                ));
+                return garbage(working_set, span);
+            }
+            // Not a date with a zone after all; the checks below decide what it is.
+            Err(_) => {}
+        }
+    }
 
     if let Ok(datetime) = nu_protocol::DateTime::parse_rfc3339(&token) {
         return Expression::new(working_set, Expr::DateTime(datetime), span, Type::Date);
