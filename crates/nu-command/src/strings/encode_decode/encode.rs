@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Encode;
@@ -22,6 +23,7 @@ impl Command for Encode {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("encode")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .required("encoding", SyntaxShape::String, "The text encoding to use.")
             .switch(
