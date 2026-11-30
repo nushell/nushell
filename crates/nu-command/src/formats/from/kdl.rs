@@ -3,6 +3,7 @@ use crate::formats::kdl::{
     parse_kdl_document,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use std::str::FromStr;
 
 #[derive(Clone)]
@@ -23,6 +24,7 @@ impl Command for FromKdl {
 
     fn signature(&self) -> Signature {
         Signature::build("from kdl")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .param(
                 Flag::new("spec")

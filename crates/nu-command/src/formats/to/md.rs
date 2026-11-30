@@ -1,5 +1,6 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{Config, ast::PathMember};
 use std::collections::HashSet;
 use unicode_width::UnicodeWidthStr;
@@ -59,6 +60,7 @@ impl Command for ToMd {
 
     fn signature(&self) -> Signature {
         Signature::build("to md")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "pretty",

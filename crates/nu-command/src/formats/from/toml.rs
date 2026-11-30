@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use toml::value::{Datetime, Offset};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for FromToml {
 
     fn signature(&self) -> Signature {
         Signature::build("from toml")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::record())])
             .category(Category::Formats)
     }
