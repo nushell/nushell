@@ -9,6 +9,7 @@ pub mod grammar;
 pub mod pack;
 pub mod rules;
 pub mod scan;
+pub mod script;
 pub mod spec;
 
 pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};
