@@ -407,7 +407,7 @@ fn generate_typed_suggestions(
             [Source::Commands {
                 scope: CommandScope::All,
                 quoted: false,
-                parent: None,
+                parents: &[],
             }],
             &context,
         ),

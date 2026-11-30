@@ -24,6 +24,23 @@ pub(crate) struct ArgValueCompletion<'a> {
 }
 
 impl<'a> ArgValueCompletion<'a> {
+    /// The positional words of the call before this argument, as one text, and where the first
+    /// starts: `str` in `help str jo`. `None` when there are none.
+    pub(crate) fn earlier_words(
+        &self,
+        working_set: &'a StateWorkingSet,
+    ) -> Option<(&'a str, usize)> {
+        let mut earlier =
+            (self.call.arguments.iter().take(self.arg_idx)).filter_map(|argument| match argument {
+                Argument::Positional(expr) | Argument::Unknown(expr) => Some(expr.span),
+                _ => None,
+            });
+        let first = earlier.next()?;
+        let last = earlier.next_back().unwrap_or(first);
+        let text = working_set.get_span_contents(Span::new(first.start, last.end));
+        Some((std::str::from_utf8(text).ok()?, first.start))
+    }
+
     /// What a plugin offers for the argument, or `None` where the command has no completion
     /// of its own (or it failed) and the type's fallback applies.
     pub(crate) fn dynamic(&self, context: &Context) -> Option<Candidates> {

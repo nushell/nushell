@@ -34,12 +34,15 @@ pub(crate) enum Source<'a> {
     /// What a plugin offers for an argument.
     Dynamic(ArgValueCompletion<'a>),
     /// The commands of a scope. `quoted` quotes the internal ones whose name holds a space, and
-    /// `parent` limits them to the subcommands of a command.
+    /// `parents`, unless empty, limits them to the subcommands of one of those commands.
     Commands {
         scope: CommandScope,
         quoted: bool,
-        parent: Option<&'a str>,
+        parents: &'a [&'a str],
     },
+    /// The subcommands of `parent`, which the words of the rest argument before the token name,
+    /// as `help str jo` names `str`: matched and replaced from `start`, the first of those words.
+    Subcommands { parent: &'a str, start: usize },
     /// The files, or the directories alone.
     Paths { directories: bool },
     /// The modules in scope, and with `std_virtual_path` the virtual paths of the standard
@@ -105,7 +108,7 @@ impl Source<'_> {
             Self::Nothing => "",
             Self::Custom(user) | Self::CommandWide(user) => return user.source.clone(),
             Self::Dynamic(_) => "dynamic",
-            Self::Commands { .. } => "command",
+            Self::Commands { .. } | Self::Subcommands { .. } => "command",
             Self::Paths { directories: true } => "directory",
             Self::Paths { directories: false } => "file",
             Self::Modules { .. } | Self::ModuleFiles { .. } => "module",
@@ -153,8 +156,14 @@ fn candidates(source: &Source, ctx: &Context) -> Option<Candidates> {
         Source::Commands {
             scope,
             quoted,
-            parent,
-        } => commands(*scope, *quoted, *parent, ctx),
+            parents,
+        } => commands(*scope, *quoted, parents, ctx),
+        Source::Subcommands { parent, start } => {
+            let path = ctx.token(Span::new(*start, ctx.span.end));
+            let mut found = commands(CommandScope::InternalsOnly, false, &[*parent], &path);
+            found.needle = Some(path.prefix_str().into_owned());
+            found
+        }
         Source::Paths { directories } => paths(ctx, *directories),
         Source::Modules { std_virtual_path } => modules(*std_virtual_path, ctx),
         Source::ModuleFiles { std_virtual_path } => module_files(*std_virtual_path, ctx),

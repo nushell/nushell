@@ -25,7 +25,7 @@ use nu_protocol::{
         Argument, Block, Call, Comparison, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, Operator, PathMember, Pipeline, Traverse,
     },
-    engine::{ArgType, Closure, CommandType, EngineState, Stack, StateWorkingSet},
+    engine::{ArgType, Closure, CommandType, EngineState, OverlayFrame, Stack, StateWorkingSet},
 };
 
 use reedline::{
@@ -1435,6 +1435,56 @@ impl<'a> Context<'a> {
     }
 }
 
+/// The name `decl_id` is visible by in this scope, including when an alias reaches it. `hide`
+/// only flips a declaration's visibility, so its name stays in the overlay; a module's private
+/// command was never added there, and has none.
+fn visible_name(working_set: &StateWorkingSet, decl_id: DeclId) -> Option<String> {
+    fn registered(overlay: &OverlayFrame, decl_id: DeclId) -> Option<&[u8]> {
+        (overlay.decls.iter())
+            .find(|(_, id)| **id == decl_id)
+            .map(|(name, _)| name.as_slice())
+    }
+    let name = working_set.find_decl_name(decl_id).or_else(|| {
+        let mut removed = vec![];
+        for frame in working_set.delta.scope.iter().rev() {
+            let found = (frame.active_overlays(&mut removed).rev())
+                .find_map(|overlay| registered(overlay, decl_id));
+            if found.is_some() {
+                return found;
+            }
+        }
+        (working_set.permanent_state.active_overlays(&removed).rev())
+            .find_map(|overlay| registered(overlay, decl_id))
+    })?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
+/// Add to `found` the suggestions of `more` it doesn't hold yet. carapace ends a flag with the
+/// space that follows it, which makes no other flag.
+fn merge_new(
+    found: &mut Vec<SemanticSuggestion>,
+    more: Vec<SemanticSuggestion>,
+    context: &Context,
+) {
+    let new: Vec<_> = more
+        .into_iter()
+        .filter(|new| {
+            let known = found
+                .iter()
+                .any(|known| known.suggestion.value.trim_end() == new.suggestion.value.trim_end());
+            if let (true, Some(trace)) = (known, context.trace) {
+                trace.dropped(
+                    new.source.as_deref(),
+                    new.suggestion.value.clone(),
+                    "duplicate",
+                );
+            }
+            !known
+        })
+        .collect();
+    found.extend(new);
+}
+
 impl<'engine> CompletionEngine<'engine> {
     /// A completer for one synchronous query; only the stack is copied.
     pub fn new(engine_state: &'engine EngineState, stack: &Stack) -> Self {
@@ -1967,7 +2017,7 @@ impl<'engine> CompletionEngine<'engine> {
                     [Source::Commands {
                         scope: self.command_scope_for_head(*node, site.span, context.working_set),
                         quoted: false,
-                        parent: None,
+                        parents: &[],
                     }],
                     &context.token(site.span),
                 );
@@ -2056,8 +2106,22 @@ impl<'engine> CompletionEngine<'engine> {
                 // A program that is no command at all is most likely a slip: the command meant is
                 // the answer, in its place, wherever the cursor is on its line. What its
                 // arguments would complete to is for a line that runs.
+                // A head that names a command but for its case is no slip when the command has
+                // subcommands extending the line, as `STR up` has `str upcase`.
                 let meant = match &call.expr {
-                    Expr::ExternalCall(head, _) => self.command_meant(head, &context),
+                    Expr::ExternalCall(head, _)
+                        if self
+                            .subcommand_suggestions(
+                                &context,
+                                call.span.start,
+                                site.cursor,
+                                head.span,
+                                None,
+                            )
+                            .is_empty() =>
+                    {
+                        self.command_meant(head, &context)
+                    }
                     _ => None,
                 };
                 match meant {
@@ -2093,7 +2157,7 @@ impl<'engine> CompletionEngine<'engine> {
             [Source::Commands {
                 scope: CommandScope::All,
                 quoted: false,
-                parent: None,
+                parents: &[],
             }],
             &context.token(head.span),
         );
@@ -2191,8 +2255,24 @@ impl<'engine> CompletionEngine<'engine> {
         }
 
         // Subcommands extending this call suppress the file fallback.
-        let subcommands =
-            self.subcommand_suggestions(context, external_call.span.start, site.cursor, None);
+        // The head resolves when an alias names it, or it names a command or a program.
+        let resolved_head = match &head.expr {
+            Expr::String(name) | Expr::GlobPattern(name, _)
+                if working_set.get_span_contents(head.span) != name.as_bytes()
+                    || working_set.find_decl(name.as_bytes()).is_some()
+                    || crate::repl::editor_is_resolved(self.engine_state, &self.stack, name) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        };
+        let subcommands = self.subcommand_suggestions(
+            context,
+            external_call.span.start,
+            site.cursor,
+            head.span,
+            resolved_head,
+        );
         let program = String::from_utf8_lossy(working_set.get_span_contents(head.span));
 
         let config = self.stack.get_config(self.engine_state);
@@ -2349,12 +2429,15 @@ impl<'engine> CompletionEngine<'engine> {
             }
         }
 
-        // Subcommands are always offered and suppress the file-path fallback.
+        // Subcommands are always offered and suppress the file-path fallback. A module's command
+        // keeps its unqualified name in its signature, so they extend the name visible here.
+        let resolved_head = visible_name(context.working_set, call.decl_id);
         let subcommands = self.subcommand_suggestions(
             context,
             call.head.start,
             site.cursor,
-            Some(declaration.name()),
+            call.head,
+            Some(resolved_head.as_deref().unwrap_or_default()),
         );
 
         // Value kinds share one shape; only the `ArgType`, completer lookup, and the
@@ -3170,6 +3253,13 @@ impl<'engine> CompletionEngine<'engine> {
             }
             BuiltinCompletion::EnvVar => sources.push(Source::EnvVars),
             BuiltinCompletion::Overlay => sources.push(Source::Overlays),
+            // `help str jo`: the words of the rest argument before the token name the command
+            // whose subcommands it completes.
+            BuiltinCompletion::Command {
+                internal_only: true,
+            } if let Some((parent, start)) = slot.earlier_words(context.working_set) => {
+                sources.push(Source::Subcommands { parent, start })
+            }
             BuiltinCompletion::Column => sources.push(Source::Columns),
             BuiltinCompletion::Process => sources.push(Source::System(System::Processes)),
             BuiltinCompletion::Command { internal_only } => sources.push(Source::Commands {
@@ -3179,7 +3269,7 @@ impl<'engine> CompletionEngine<'engine> {
                     CommandScope::All
                 },
                 quoted: true,
-                parent: None,
+                parents: &[],
             }),
             BuiltinCompletion::Path { dirs, .. } => {
                 sources.push(Source::Paths { directories: dirs })
@@ -3241,25 +3331,36 @@ impl<'engine> CompletionEngine<'engine> {
         }
     }
 
-    /// Internal commands whose name extends the line so far (`foo test⌶` also offers
-    /// `foo test bar`); externals are excluded, since a multi-word line names only
-    /// internal subcommands. When the line already names the command `parent`, only its
-    /// subcommands are offered.
+    /// Internal subcommands of the call's head extending the line so far (`foo test⌶` also offers
+    /// `foo test bar`); externals are excluded, since a multi-word line names only internal
+    /// subcommands. They extend the head as typed (`head`) or the command it resolves to, so a
+    /// name that fuzzily matches the line but is another command's subcommand isn't offered.
     fn subcommand_suggestions(
         &self,
         context: &Context,
         command_start: usize,
         cursor: usize,
-        parent: Option<&str>,
+        head: Span,
+        resolved: Option<&str>,
     ) -> Vec<SemanticSuggestion> {
         if cursor <= command_start {
             return Vec::new();
         }
+        // A head that resolves names its subcommands as typed or as resolved. One that doesn't
+        // is matched as the rest of the line is: its words start the command's.
+        let typed = String::from_utf8_lossy(context.working_set.get_span_contents(head));
+        let parents: Vec<&str> = match resolved {
+            Some(resolved) => [typed.as_ref(), resolved]
+                .into_iter()
+                .filter(|parent| !parent.trim_ascii().is_empty())
+                .collect(),
+            None => Vec::new(),
+        };
         ask(
             [Source::Commands {
                 scope: CommandScope::InternalsOnly,
                 quoted: false,
-                parent,
+                parents: &parents,
             }],
             &context.token(Span::new(command_start, cursor)),
         )

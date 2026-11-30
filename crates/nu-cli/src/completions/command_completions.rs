@@ -6,6 +6,7 @@ use nu_protocol::{
     ast::Expr,
     engine::{Command, CommandType, StateWorkingSet},
 };
+use nu_utils::IgnoreCaseExt;
 use reedline::Suggestion;
 
 use super::{
@@ -125,6 +126,18 @@ fn builtins(probe: &mut NuMatcher<()>, context: &Context) -> Vec<SemanticSuggest
         .collect()
 }
 
+/// Whether the command `name` is a subcommand of `parent`: its first words are those of `parent`,
+/// compared ignoring case unless `case_sensitive`, and more follow.
+fn extends(name: &str, parent: &str, case_sensitive: bool) -> bool {
+    let mut words = name.split_ascii_whitespace();
+    parent.split_ascii_whitespace().all(|word| {
+        words.next().is_some_and(|candidate| match case_sensitive {
+            true => candidate == word,
+            false => candidate.eq_ignore_case(word),
+        })
+    }) && words.next().is_some()
+}
+
 /// The visible internal commands that match, using the engine's traversal, each with the text it
 /// is matched by. With a `parent`, only its subcommands.
 ///
@@ -135,7 +148,7 @@ fn visible_internals(
     probe: &mut NuMatcher<()>,
     context: &Context,
     quoted: bool,
-    parent: Option<&str>,
+    parents: &[&str],
 ) -> Vec<(String, SemanticSuggestion)> {
     let working_set = context.working_set;
     let span = to_reedline_span(context.span, context.offset);
@@ -154,10 +167,9 @@ fn visible_internals(
         }
 
         let raw_name = String::from_utf8_lossy(name_bytes);
-        if let Some(parent) = parent
-            && !raw_name
-                .strip_prefix(parent)
-                .is_some_and(|rest| rest.starts_with(' '))
+        if !parents.is_empty()
+            && !(parents.iter())
+                .any(|parent| extends(&raw_name, parent, context.options.case_sensitive))
         {
             return;
         }
@@ -425,7 +437,7 @@ fn taking(
 pub(crate) fn commands(
     scope: CommandScope,
     quoted: bool,
-    parent: Option<&str>,
+    parents: &[&str],
     context: &Context,
 ) -> Candidates {
     let scope = scope.enabled_in(context);
@@ -439,7 +451,7 @@ pub(crate) fn commands(
             .map(|builtin| (builtin.suggestion.value.clone(), builtin))
             .collect(),
         CommandScope::All | CommandScope::InternalsOnly => {
-            visible_internals(&mut probe, context, quoted, parent)
+            visible_internals(&mut probe, context, quoted, parents)
         }
     };
 
