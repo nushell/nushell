@@ -64,7 +64,7 @@ impl Command for DateNow {
                 result: None,
             },
             Example {
-                description: "Get current time and format it in the debug format (RFC 9557, with the time zone).",
+                description: "Get current time and format it in the debug format (RFC 2822, with the time zone's name when the system names it).",
                 example: "date now | debug",
                 result: None,
             },

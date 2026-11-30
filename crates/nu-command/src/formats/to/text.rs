@@ -183,17 +183,7 @@ fn local_into_string(
         Value::Filesize { val, .. } => val.to_string(),
         Value::Duration { val, .. } => format_duration(val, engine_state.config.duration_max_unit),
         Value::Date { val, .. } => {
-            format!(
-                "{} ({})",
-                {
-                    if val.year() >= 0 && val.year() <= 9999 {
-                        val.to_rfc2822()
-                    } else {
-                        val.to_rfc3339()
-                    }
-                },
-                nu_protocol::HumanTime::since_now(val)
-            )
+            nu_protocol::format_date_with_age(&val, nu_protocol::HumanTime::since_now(val))
         }
         Value::Range { val, .. } => val.to_string(),
         Value::String { val, .. } => val,

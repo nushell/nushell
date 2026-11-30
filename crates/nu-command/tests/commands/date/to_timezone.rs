@@ -1,3 +1,4 @@
+use super::WITH_TZ;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -116,7 +117,7 @@ fn to_timezone_name_keeps_the_zone(#[case] input: &str, #[case] expected: &str) 
         .expect_value_eq(expected)
 }
 
-/// An offset, `utc` and `local` give a date at an offset, exactly as before.
+/// An offset and `utc` give a date at an offset, exactly as before.
 #[rstest]
 #[case::offset("'+05:30'", "2025-03-29T22:03:00+05:30")]
 #[case::utc("utc", "2025-03-29T16:33:00+00:00")]
@@ -129,11 +130,27 @@ fn to_timezone_without_a_zone(#[case] zone: &str, #[case] expected: &str) -> Res
         .expect_value_eq(expected)
 }
 
-#[test]
-fn to_timezone_local_has_no_zone() -> Result {
-    test()
-        .run("2025-03-29T16:33:00Z | date to-timezone local | format date '%:Q' | $in =~ '^[+-]'")
-        .expect_value_eq(true)
+/// `local` keeps the system zone when the system names it, as `date now` does, and gives a date
+/// at an offset when it doesn't. Spaces around it are ignored.
+#[rstest]
+#[case::named(
+    "America/New_York",
+    "local",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::spaces(
+    "America/New_York",
+    " local ",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::posix_rule("EST5EDT,M3.2.0,M11.1.0", "local", "2025-03-29T12:33:00-04:00 -04:00")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn to_timezone_local(#[case] tz: &str, #[case] zone: &str, #[case] expected: &str) -> Result {
+    let code = format!("2025-03-29T16:33:00Z | date to-timezone '{zone}' | format date '%+ %:Q'");
+    let shown: String = test().run_with_data(WITH_TZ, test_record! {"tz" => tz, "code" => code})?;
+    assert_eq!(shown, expected);
+    Ok(())
 }
 
 #[test]

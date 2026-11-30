@@ -19,15 +19,16 @@ use crate::{
 };
 use jiff::{
     Timestamp, civil,
-    tz::{Offset, TimeZone},
+    tz::{Offset, OffsetConflict, TimeZone},
 };
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::{DateParseError, DateTime, ParsedDate, time_zone_named};
 use std::{ops::Deref, sync::LazyLock};
 
-/// The columns a record can have: the units of a date and time, biggest first, then its offset.
-const ALLOWED_COLUMNS: [&str; 10] = [
+/// The columns a record can have: the units of a date and time, biggest first, then its time
+/// zone and offset.
+const ALLOWED_COLUMNS: [&str; 11] = [
     "year",
     "month",
     "day",
@@ -38,14 +39,15 @@ const ALLOWED_COLUMNS: [&str; 10] = [
     "microsecond",
     "nanosecond",
     "timezone",
+    "offset",
 ];
 
 #[derive(Clone, Debug)]
 struct Arguments {
     /// The zone `--offset` or `--timezone` names.
     zone: Option<Spanned<TimeZone>>,
-    /// Whether the dates made keep `zone`: they do when `--timezone` is an IANA name, and are at
-    /// the zone's offset for `utc`, `local` and `--offset`.
+    /// Whether the dates made keep `zone`: they do when `--timezone` is an IANA name or `local`
+    /// (when the system names its zone), and are at the zone's offset for `utc` and `--offset`.
     keep_zone: bool,
     /// The `--format` strings and ints are read with.
     format: Option<Spanned<String>>,
@@ -58,10 +60,11 @@ impl CmdArgument for Arguments {
     }
 }
 
-/// The zone `--offset` or `--timezone` names, and whether the dates made keep it (only an IANA
-/// name's do), or an error at the flag when it names none, before any input is read. `--offset`
-/// is whole hours east of UTC, up to 12 either way, and takes precedence. `--timezone` is `utc`
-/// (`u`), `local` (`l`) or an IANA name, in any case.
+/// The zone `--offset` or `--timezone` names, and whether the dates made keep it (an IANA name's
+/// and `local`'s do), or an error at the flag when it names none, before any input is read.
+/// `--offset` is whole hours east of UTC, up to 12 either way, and takes precedence. `--timezone`
+/// is `utc` (`u`), `local` (`l`) or an IANA name, in any case. `local` keeps the system zone only
+/// when the system names it; a POSIX TZ string or a fixed offset gives dates at an offset.
 fn zone_flag(
     offset: Option<Spanned<i64>>,
     timezone: Option<Spanned<String>>,
@@ -77,7 +80,7 @@ fn zone_flag(
         }
         (None, Some(Spanned { item: name, span })) => match name.to_ascii_lowercase().as_str() {
             "utc" | "u" => (Some(TimeZone::UTC), false, span),
-            "local" | "l" => (Some(TimeZone::system()), false, span),
+            "local" | "l" => (Some(TimeZone::system()), true, span),
             name => (time_zone_named(name), true, span),
         },
         (None, None) => return Ok(None),
@@ -146,7 +149,7 @@ impl Command for IntoDatetime {
                     .short('z')
                     .arg(SyntaxShape::String)
                     .desc(
-                        "Specify the timezone of the result: a date or time without an offset is read in it, and timestamps and strings with an offset are converted to it. A datetime input is returned unchanged. Valid options: 'UTC' ('u'), 'LOCAL' ('l') or any of `date list-timezone`; with one of those names, the result keeps the time zone.",
+                        "Specify the timezone of the result: a date or time without an offset is read in it, and timestamps and strings with an offset are converted to it. A datetime input is returned unchanged. Valid options: 'UTC' ('u'), 'LOCAL' ('l') or any of `date list-timezone`. With one of those names, or with 'LOCAL' when the system names its time zone, the result keeps the time zone.",
                     )
                     .completion(Completion::new_list(ZONE_OPTIONS.deref())),
             )
@@ -537,7 +540,11 @@ fn read_record(record: &Record, args: &Arguments, head: Span, span: Span) -> Res
 /// The date a record of units names. A unit the record leaves out is taken from now while no
 /// bigger unit is given, and is its smallest value (month and day 1, the rest 0) after one is,
 /// so `{year: 2025}` is midnight on January 1st. `timezone` is an offset such as `+02:00`, or an
-/// IANA name such as `America/New_York`, which the date keeps. A record without it is local time.
+/// IANA name such as `America/New_York`, which the date keeps. `offset`, which `into record`
+/// writes beside a name, picks one of the two times a clock change repeats; an offset the zone
+/// doesn't have at that time, as after a field was changed, is ignored, as Temporal's
+/// `ZonedDateTime.with` ignores it. Alone, `offset` places the time at that offset. A record
+/// with neither is local time.
 fn merge_record(record: &Record, head: Span, span: Span) -> Result<Value, ShellError> {
     if let Some(invalid_col) = record
         .columns()
@@ -604,6 +611,10 @@ fn merge_record(record: &Record, head: Span, span: Span) -> Result<Value, ShellE
         )?),
         None => None,
     };
+    let offset = match record.get("offset") {
+        Some(offset) => Some(parse_offset_from_record(offset, &head)?),
+        None => None,
+    };
 
     let invalid = |what: &str| ShellError::IncorrectValue {
         msg: format!("one of more values are incorrect and do not represent valid {what}"),
@@ -642,19 +653,26 @@ fn merge_record(record: &Record, head: Span, span: Span) -> Result<Value, ShellE
         (second, nanos)
     };
 
-    let reading = match zone {
-        Some(RecordZone::Offset(offset)) => {
-            DateTime::from_parts(year, month, day, hour, minute, second, nanos, offset)
-                .map(Reading::Instant)
+    let at_offset =
+        |offset| DateTime::from_parts(year, month, day, hour, minute, second, nanos, offset);
+    let reading = match (zone, offset) {
+        (Some(RecordZone::Offset(offset)), _) | (None, Some(offset)) => {
+            at_offset(offset).map(Reading::Instant)
         }
-        // A time the zone repeats reads as the earlier, as a wall clock does below.
-        Some(RecordZone::Named(zone)) => {
-            DateTime::from_parts(year, month, day, hour, minute, second, nanos, Offset::UTC)
-                .and_then(|wall| wall.wall_clock_in(&zone))
-                .map(|date| Reading::Instant(date.with_time_zone(&zone)))
-        }
-        None => DateTime::from_parts(year, month, day, hour, minute, second, nanos, Offset::UTC)
-            .map(Reading::WallClock),
+        // The record's offset picks one of the two times the zone repeats.
+        (Some(RecordZone::Named(zone)), Some(offset)) => at_offset(Offset::UTC)
+            .and_then(|wall| {
+                OffsetConflict::PreferOffset
+                    .resolve(wall.to_civil(), offset, zone)
+                    .and_then(|ambiguous| ambiguous.compatible())
+                    .ok()
+            })
+            .map(|zoned| Reading::Instant(DateTime::from_zoned_keep_zone(&zoned))),
+        // Without one, a time the zone repeats reads as the earlier, as a wall clock does below.
+        (Some(RecordZone::Named(zone)), None) => at_offset(Offset::UTC)
+            .and_then(|wall| wall.wall_clock_in(&zone))
+            .map(|date| Reading::Instant(date.with_time_zone(&zone))),
+        (None, None) => at_offset(Offset::UTC).map(Reading::WallClock),
     };
     match reading.and_then(|reading| reading.place(None)) {
         Some(date_time) => Ok(Value::date(date_time, span)),
@@ -717,6 +735,25 @@ fn parse_timezone_from_record(
                 val_span: *span,
                 call_span: *head,
             }),
+        other => Err(ShellError::OnlySupportsThisInputType {
+            exp_input_type: "string".to_string(),
+            wrong_type: other.get_type().to_string(),
+            dst_span: *head,
+            src_span: other.span(),
+        }),
+    }
+}
+
+/// A record's `offset`, such as `-05:00`, as `into record` writes it beside a zone's name.
+fn parse_offset_from_record(offset: &Value, head: &Span) -> Result<Offset, ShellError> {
+    match offset {
+        Value::String { val, .. } => {
+            nu_protocol::parse_utc_offset(val).map_err(|_| ShellError::IncorrectValue {
+                msg: "invalid offset".to_string(),
+                val_span: offset.span(),
+                call_span: *head,
+            })
+        }
         other => Err(ShellError::OnlySupportsThisInputType {
             exp_input_type: "string".to_string(),
             wrong_type: other.get_type().to_string(),
@@ -1044,8 +1081,8 @@ mod tests {
         }
     }
 
-    /// Only an IANA name keeps its zone on the dates made; `utc`, `local` and `--offset` give
-    /// dates at an offset, as before.
+    /// An IANA name and `local` keep their zone on the dates made (`local` only when the system
+    /// names its zone); `utc` and `--offset` give dates at an offset, as before.
     #[test]
     fn only_zone_names_are_kept() {
         let keeps = |offset: Option<i64>, name: Option<&str>| {
@@ -1055,10 +1092,16 @@ mod tests {
             )
             .map(|zone| zone.map(|(_, keep)| keep))
         };
-        for name in ["America/New_York", "europe/paris", "Etc/GMT+5"] {
+        for name in [
+            "America/New_York",
+            "europe/paris",
+            "Etc/GMT+5",
+            "local",
+            "L",
+        ] {
             assert!(matches!(keeps(None, Some(name)), Ok(Some(true))), "{name}");
         }
-        for name in ["utc", "U", "local", "L"] {
+        for name in ["utc", "U"] {
             assert!(matches!(keeps(None, Some(name)), Ok(Some(false))), "{name}");
         }
         assert!(matches!(keeps(Some(5), None), Ok(Some(false))));

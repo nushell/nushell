@@ -78,7 +78,7 @@ impl Command for DateDiff {
     fn extra_description(&self) -> &str {
         "The result is a record with an int for each unit from --largest down to --smallest. \
          `week` appears only when --largest or --smallest is week. Adding the result to `other` \
-         gives the input. Days, months and years are counted in one time zone, so a day is a \
+         gives the input, less any time smaller than --smallest, which is dropped. Days, months and years are counted in one time zone, so a day is a \
          calendar day even when daylight saving time makes it 23 or 25 hours long. Use \
          `$input - $other` for the exact duration."
     }

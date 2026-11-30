@@ -44,7 +44,8 @@
 //!
 //! A zone the time zone database doesn't have is an error. [`parse_rfc9557_lenient`], which
 //! serde uses, reads the same forms but never fails for the zone: it takes the instant from the
-//! offset and drops a zone it doesn't know.
+//! offset and drops a zone it doesn't know. An offset in the brackets (`[+05:30]`) is a fixed
+//! zone in both, and the lenient reader uses it only when the text has no offset of its own.
 //!
 //! The offset readers follow chrono's, as `into datetime` (a record's `timezone`) and
 //! `date to-timezone` read offsets with chrono.
@@ -146,22 +147,22 @@ pub(super) fn parse_rfc9557(text: &str) -> ParseResult<DateTime> {
 /// Reads what [`parse_rfc9557`] reads, but never fails for the time zone: the instant comes
 /// from the offset, and the date takes the zone at the zone's offset for that instant, even when
 /// the text's offset is a different one, as when the sender's time zone database differs. A
-/// zone this host doesn't know, or an offset in the brackets, is dropped. Text with a zone and no
-/// offset is the wall-clock time in the zone.
+/// zone this host doesn't know is dropped. Text with a zone and no offset is the wall-clock time
+/// in the zone. An offset in the brackets (`[+05:30]`) counts only when the text has none of its
+/// own, and gives a date at that offset, without a zone.
 pub(super) fn parse_rfc9557_lenient(text: &str) -> ParseResult<DateTime> {
     with_pieces(text, |pieces| {
         let zone = pieces
             .time_zone_annotation()
-            .and_then(|annotation| match annotation.kind() {
-                TimeZoneAnnotationKind::Named(name) => time_zone_named(name.as_str()),
-                _ => None,
-            });
+            .and_then(|annotation| annotation_zone(annotation).ok());
         match (zone, pieces.offset()) {
             (Some(zone), None) => DateTime::from_civil_in(civil(&pieces), &zone)
                 .map(|date| date.with_time_zone(&zone))
                 .ok_or(DateParseError::OutOfRange),
-            (Some(zone), Some(_)) => Ok(at_offset(&pieces)?.with_time_zone(&zone)),
-            (None, _) => at_offset(&pieces),
+            (Some(zone), Some(_)) if zone.iana_name().is_some() => {
+                Ok(at_offset(&pieces)?.with_time_zone(&zone))
+            }
+            _ => at_offset(&pieces),
         }
     })
 }

@@ -43,8 +43,9 @@ impl Command for DateToTimezone {
     fn extra_description(&self) -> &str {
         "Use 'date list-timezone' to list all supported time zones. With an IANA name, the date \
          keeps the time zone: arithmetic follows its daylight saving time changes, and \
-         `format date '%Z'` prints its abbreviation. 'UTC', 'local' and offsets give a date at \
-         an offset."
+         `format date '%Z'` prints its abbreviation. 'local' keeps the system time zone in the \
+         same way when the system names it, through the TZ environment variable or \
+         /etc/localtime. 'UTC', offsets, and 'local' without a name give a date at an offset."
     }
 
     fn search_terms(&self) -> Vec<&str> {

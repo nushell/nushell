@@ -2,10 +2,13 @@ use nu_test_support::prelude::*;
 
 const ZONED: &str = "{year: 2025, month: 3, day: 29, hour: 12, minute: 33, timezone: 'America/New_York'} | into datetime";
 
-// A date on its own is shown, in the REPL and in string interpolation, by `to_expanded_string`.
-#[test]
-fn date_with_a_zone_shows_its_name_on_its_own() -> Result {
-    let shown: String = test().run(format!("let d = {ZONED}; $'($d)'"))?;
+// A date on its own is shown, in the REPL and in string interpolation, by `to_expanded_string`,
+// and `to text` writes it the same way.
+#[rstest::rstest]
+#[case::interpolation("$'($in)'")]
+#[case::to_text("to text")]
+fn date_with_a_zone_shows_its_name_on_its_own(#[case] code: &str) -> Result {
+    let shown: String = test().run(format!("{ZONED} | {code}"))?;
     assert!(
         shown.starts_with("Sat, 29 Mar 2025 12:33:00 -0400 [America/New_York] ("),
         "{shown}"
@@ -13,9 +16,11 @@ fn date_with_a_zone_shows_its_name_on_its_own() -> Result {
     Ok(())
 }
 
-#[test]
-fn date_without_a_zone_shows_as_before() -> Result {
-    let shown: String = test().run("let d = 2025-03-29T12:33:00-04:00; $'($d)'")?;
+#[rstest::rstest]
+#[case::interpolation("$'($in)'")]
+#[case::to_text("to text")]
+fn date_without_a_zone_shows_as_before(#[case] code: &str) -> Result {
+    let shown: String = test().run(format!("2025-03-29T12:33:00-04:00 | {code}"))?;
     assert!(
         shown.starts_with("Sat, 29 Mar 2025 12:33:00 -0400 ("),
         "{shown}"
@@ -36,15 +41,14 @@ fn table_cells_and_into_string_dont_show_the_zone() -> Result {
     Ok(())
 }
 
-/// The forms other than a date's own display (and `to nuon` and `debug`) write a date with a time
-/// zone exactly as they write the same date without one.
+/// The forms other than a date's own display and `to text` (and `to nuon` and `debug`) write a
+/// date with a time zone exactly as they write the same date without one.
 #[rstest::rstest]
 #[case::json("to json --raw")]
 #[case::yaml("to yaml")]
 #[case::toml("{d: $in} | to toml")]
 #[case::msgpack("to msgpack")]
 #[case::kdl("{d: $in} | to kdl")]
-#[case::text("to text")]
 #[case::html("[$in] | to html")]
 #[case::into_string("into string")]
 #[case::str_join("[$in] | str join")]

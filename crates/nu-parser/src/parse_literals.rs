@@ -1438,10 +1438,11 @@ pub fn parse_filepath(working_set: &mut StateWorkingSet, span: Span) -> Expressi
 }
 
 /// Whether `bytes` is written like a date literal: `YYYY-MM-DD`, alone, followed by `T` or `t`
-/// and a time that starts `HH:MM`, or followed by a time zone in brackets (`[America/New_York]`).
-/// Any other text after the date (`2023-02-29.log`, `2024-01-15T10-30-00.log`) makes the word a
-/// bare string. jiff also reads times without the colon or the minutes (`2024-01-15T1030`,
-/// `2024-01-15T10`), which name files more often than dates, so those stay strings too.
+/// and a time that starts `HH:MM`, or followed by a time zone in brackets (`[America/New_York]`,
+/// as [`has_zone_annotation`] tells). Any other text after the date (`2023-02-29.log`,
+/// `2024-01-15T10-30-00.log`, the glob `2025-03-29[a-z]`) makes the word a bare string. jiff
+/// also reads times without the colon or the minutes (`2024-01-15T1030`, `2024-01-15T10`), which
+/// name files more often than dates, so those stay strings too.
 fn has_date_literal_shape(bytes: &[u8]) -> bool {
     let digits = |range: std::ops::Range<usize>| {
         bytes
@@ -1456,10 +1457,36 @@ fn has_date_literal_shape(bytes: &[u8]) -> bool {
     let time_follows = match bytes.get(10) {
         None => true,
         Some(b'T' | b't') => digits(11..13) && bytes.get(13) == Some(&b':') && digits(14..16),
-        Some(b'[') => bytes.ends_with(b"]"),
+        Some(b'[') => bytes.ends_with(b"]") && has_zone_annotation(bytes),
         Some(_) => false,
     };
     date_shape && time_follows
+}
+
+/// Whether the first `[...]` in `bytes` holds text written like a time zone: a name with a `/`
+/// (`America/New_York`, or a misspelling of one), a name the time zone database has (`UTC`), or
+/// an offset (`+05:30`), with or without RFC 9557's critical flag `!`. Other text in brackets
+/// (`2025-03-29[ab]`, `2025-03-29[a-z]`) is a glob, so the word stays a string.
+fn has_zone_annotation(bytes: &[u8]) -> bool {
+    let Some(start) = bytes.iter().position(|&b| b == b'[') else {
+        return false;
+    };
+    let inside = &bytes[start + 1..];
+    let Some(end) = inside.iter().position(|&b| b == b']') else {
+        return false;
+    };
+    let name = &inside[..end];
+    let name = name.strip_prefix(b"!").unwrap_or(name);
+    match name {
+        [b'+' | b'-', hours @ ..] => hours.len() >= 2 && hours[..2].iter().all(u8::is_ascii_digit),
+        _ => {
+            name.contains(&b'/')
+                || str::from_utf8(name)
+                    .ok()
+                    .and_then(nu_protocol::time_zone_named)
+                    .is_some()
+        }
+    }
 }
 
 /// Whether `bytes` is written like a date literal (see [`has_date_literal_shape`]) but names a
@@ -1487,8 +1514,9 @@ pub fn parse_datetime(working_set: &mut StateWorkingSet, span: Span) -> Expressi
 
     // A time zone in brackets: `2025-03-29[America/New_York]` is midnight in the zone,
     // `...T12:33[America/New_York]` a wall-clock time there, and with an offset
-    // (`...T12:33-04:00[America/New_York]`) the offset must be the zone's.
-    if token.ends_with(']') {
+    // (`...T12:33-04:00[America/New_York]`) the offset must be the zone's. Brackets that don't
+    // hold a zone (`...T12:33[ab]`) fall through to the checks below, which make a string.
+    if token.ends_with(']') && has_zone_annotation(token.as_bytes()) {
         match nu_protocol::DateTime::parse_rfc9557(&token) {
             Ok(datetime) => {
                 return Expression::new(working_set, Expr::DateTime(datetime), span, Type::Date);

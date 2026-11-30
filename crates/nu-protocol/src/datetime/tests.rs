@@ -387,8 +387,10 @@ fn zone_names() {
         instant("2025-04-18 16:04 +05:30", "%F %H:%M %Z").as_deref(),
         Ok("2025-04-18T16:04:00+05:30")
     );
+    // An abbreviation no zone uses. Which real ones read depends on the system time zone, so
+    // nu-command's `date now` tests check those with `TZ` set.
     for text in [
-        "2025-04-18 16:04 PST",
+        "2025-04-18 16:04 XQT",
         "2025-04-18 16:04 UTCx",
         "2025-04-18 16:04 日本",
     ] {
@@ -1162,6 +1164,17 @@ fn serde_reads_zones_leniently() {
     assert_eq!(
         shown(read("2025-03-29T12:33:00[America/New_York]")),
         "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    // An offset in the brackets places a wall clock without an offset at that offset, without a
+    // zone.
+    assert_eq!(
+        shown(read("2025-03-29T12:33[+05:30]")),
+        "2025-03-29T12:33:00+05:30"
+    );
+    // One past a day is dropped too.
+    assert_eq!(
+        shown(read("2025-03-29T12:33:00-04:00[+25:00]")),
+        "2025-03-29T12:33:00-04:00"
     );
     // An offset in the brackets is dropped.
     assert_eq!(

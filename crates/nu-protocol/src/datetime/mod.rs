@@ -80,7 +80,8 @@ pub struct DateTime {
     zone: Option<ZoneId>,
 }
 
-const _: () = assert!(std::mem::size_of::<DateTime>() == 24);
+// 24 bytes where `i64` is 8-byte aligned; 20 where it is 4-byte aligned, as on i686.
+const _: () = assert!(std::mem::size_of::<DateTime>() <= 24);
 
 /// The wall-clock fields of a [`DateTime`] at its offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

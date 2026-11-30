@@ -21,26 +21,24 @@ pub(crate) static TIME_ZONE_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|
 });
 
 /// The time zone `s` names: an offset such as `+05:30` (a fixed zone), `local` (the system time
-/// zone), or an IANA name in any case.
+/// zone), or an IANA name in any case. Spaces around it, and the newline that ends
+/// `/etc/timezone`, are ignored.
 pub(crate) fn time_zone_from_text(s: &str) -> Result<TimeZone, DateParseError> {
+    let s = s.trim();
     match parse_zone_offset(s) {
         Ok(offset) => Ok(TimeZone::fixed(offset)),
         Err(DateParseError::Invalid) if s.eq_ignore_ascii_case("local") => Ok(TimeZone::system()),
-        // The name is trimmed for the newline that ends `/etc/timezone`.
-        Err(DateParseError::Invalid) => time_zone_named(s.trim()).ok_or(DateParseError::Invalid),
+        Err(DateParseError::Invalid) => time_zone_named(s).ok_or(DateParseError::Invalid),
         Err(e) => Err(e),
     }
 }
 
 /// `date` shown in the time zone `s` names, as [`time_zone_from_text`] reads it. An IANA name
-/// stays with the date; an offset, `local` and `utc` give the date at the zone's offset in effect
-/// at `date`.
+/// stays with the date, and so does `local` when the system names its zone. `utc`, an offset,
+/// and `local` without a name give the date at the zone's offset in effect at `date`.
 pub fn datetime_in_timezone(date: DateTime, s: &str) -> Result<DateTime, DateParseError> {
     let time_zone = time_zone_from_text(s)?;
-    let keyword = ["local", "utc"]
-        .iter()
-        .any(|keyword| s.trim().eq_ignore_ascii_case(keyword));
-    Ok(if keyword {
+    Ok(if s.trim().eq_ignore_ascii_case("utc") {
         date.to_time_zone(&time_zone)
     } else {
         date.with_time_zone(&time_zone)

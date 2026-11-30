@@ -336,7 +336,7 @@ fn into_datetime_from_record_fails_with_unknown_key() -> Result {
         ShellError::UnsupportedInput { msg, .. } => {
             assert_eq!(
                 msg,
-                "Column 'unknown' is not valid for a structured datetime. Allowed columns are: year, month, day, hour, minute, second, millisecond, microsecond, nanosecond, timezone"
+                "Column 'unknown' is not valid for a structured datetime. Allowed columns are: year, month, day, hour, minute, second, millisecond, microsecond, nanosecond, timezone, offset"
             );
             Ok(())
         }
@@ -711,10 +711,9 @@ fn format_reads_an_hour_without_am_or_pm_as_am() -> Result {
         .expect_value_eq("2025-04-03T04:04:00+00:00")
 }
 
-// `%Z` reads UTC and GMT; an abbreviation such as PST names no single offset. UTC beside
-// another offset contradicts it, and offsets stop at a day.
+// UTC beside another offset contradicts it, and offsets stop at a day. Which abbreviations `%Z`
+// reads depends on the system time zone, so `date::now` tests those with `TZ` set.
 #[rstest]
-#[case::abbreviation("'2021-03-04 10:00 PST' | into datetime --format '%F %H:%M %Z'")]
 #[case::utc_beside_offset("'2021-03-04 10:00:00 -0800 GMT' | into datetime --format '%F %T %z %Z'")]
 #[case::offset_past_a_day("'2024-01-15 10:00 +2500' | into datetime --format '%F %H:%M %z'")]
 fn format_rejects_zones_it_cannot_place(#[case] code: &str) -> Result {
@@ -925,7 +924,7 @@ fn into_datetime_keeps_the_zone(#[case] code: &str, #[case] expected: &str) -> R
         .expect_value_eq(expected)
 }
 
-/// `utc`, `local` and `--offset` give dates at an offset, as before.
+/// `utc` and `--offset` give dates at an offset, as before.
 #[rstest]
 #[case::utc("--timezone utc", "2025-03-29T12:33:00+00:00 +00:00")]
 #[case::utc_short("--timezone u", "2025-03-29T12:33:00+00:00 +00:00")]
@@ -938,11 +937,21 @@ fn into_datetime_without_a_zone(#[case] flag: &str, #[case] expected: &str) -> R
         .expect_value_eq(expected)
 }
 
-#[test]
-fn into_datetime_local_has_no_zone() -> Result {
-    test()
-        .run("'2025-03-29 12:33' | into datetime --timezone local | format date '%:Q' | $in =~ '^[+-]'")
-        .expect_value_eq(true)
+/// `--timezone local` keeps the system zone when the system names it, and gives a date at an
+/// offset when it doesn't.
+#[rstest]
+#[case::named("America/New_York", "2025-03-29T12:33:00-04:00 America/New_York")]
+#[case::posix_rule("EST5EDT,M3.2.0,M11.1.0", "2025-03-29T12:33:00-04:00 -04:00")]
+#[nu_test_support::test]
+#[deps(NU)]
+fn into_datetime_local(#[case] tz: &str, #[case] expected: &str) -> Result {
+    let code = "'2025-03-29 12:33' | into datetime --timezone local | format date '%+ %:Q'";
+    let shown: String = test().run_with_data(
+        super::date::WITH_TZ,
+        test_record! {"tz" => tz, "code" => code},
+    )?;
+    assert_eq!(shown, expected);
+    Ok(())
 }
 
 #[test]

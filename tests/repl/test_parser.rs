@@ -1630,10 +1630,24 @@ fn invalid_date_literal(#[case] code: &str) -> Result {
 #[case::text_after_zone("2024-01-15[UTC].log")]
 #[case::text_after_time_and_zone("2024-01-15T10:30[UTC].txt")]
 #[case::not_a_zone("2024-01-15[1]")]
+#[case::glob_characters("2025-03-29[ab]")]
+#[case::glob_range("2025-03-29[a-z]")]
+#[case::glob_on_a_day_that_does_not_exist("2023-02-29[ab]")]
+#[case::glob_after_a_time("2025-03-29T12:33[ab]")]
 fn date_like_file_name(#[case] word: &str) -> Result {
     test()
         .run(format!("[{word}] | first"))
         .expect_value_eq(word)
+}
+
+/// Brackets that don't hold a time zone leave the word a string as a command argument and as a
+/// record value, too.
+#[rstest]
+#[case::argument("echo 2025-03-29[ab]", "2025-03-29[ab]")]
+#[case::record_value("{a: 2025-03-29[a-z]} | get a", "2025-03-29[a-z]")]
+#[case::custom_command_argument("def f [x] { $x }; f 2025-03-29[abc]", "2025-03-29[abc]")]
+fn date_like_glob(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
 }
 
 /// A time zone in brackets after a date makes a date in that zone.
@@ -1668,6 +1682,8 @@ fn date_like_file_name(#[case] word: &str) -> Result {
     "2025-03-29T12:33[europe/paris]",
     "2025-03-29T12:33:00+01:00 Europe/Paris"
 )]
+// An offset in brackets is a fixed zone, which the date doesn't keep.
+#[case::offset_in_brackets("2025-03-29T12:33[+05:30]", "2025-03-29T12:33:00+05:30 +05:30")]
 fn zoned_date_literal(#[case] literal: &str, #[case] expected: &str) -> Result {
     test()
         .run(format!("{literal} | format date '%+ %:Q'"))
