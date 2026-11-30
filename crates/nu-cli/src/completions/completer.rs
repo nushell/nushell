@@ -2496,14 +2496,43 @@ impl<'engine> CompletionEngine<'engine> {
                 // `def --wrapped` binds an unknown `--x` to a positional, so its declared
                 // completer answers next to the flags (#19097); it already falls back to
                 // the command-wide one. An undeclared one would only list files.
+                //
+                // The command-wide completer, such as an external one, knows the flags the
+                // signature doesn't declare, so its flags join even when the positional
+                // completer answers. When either completer is `@interactive`, it only runs as
+                // that fallback: an `@interactive` command-wide one isn't the site's first
+                // completer, and an `@interactive` positional one's answer, a pick or a cancel,
+                // isn't mixed with the command-wide flags.
                 Some(positional) => {
+                    let command_wide = self.command_wide(&signature, context.working_set);
+                    let positional_interactive = match &positional.completion {
+                        Some(Completion::Command(decl_id)) => {
+                            UserCompletion::parameter(context.working_set, *decl_id)
+                                .is_some_and(|completer| completer.is_interactive())
+                        }
+                        _ => false,
+                    };
+                    let alongside = command_wide
+                        .filter(|wide| !wide.is_interactive() && !positional_interactive);
                     let mut flags = ask([Source::Flags(call.decl_id)], context);
-                    flags.extend(argument_value(
+                    let values = argument_value(
                         ArgType::Positional(*sig_positional),
                         positional.completion.clone(),
                         *arg_slot,
                         Some(positional.shape.clone()),
-                    ));
+                    );
+                    // The command-wide completer ran already when it was the fallback.
+                    let ran = alongside.as_ref().is_some_and(|wide| {
+                        (values.iter()).any(|value| value.source.as_deref() == Some(&*wide.source))
+                    });
+                    merge_new(&mut flags, values, context);
+                    if let Some(wide) = alongside.filter(|_| !ran) {
+                        merge_new(
+                            &mut flags,
+                            ask([Source::CommandWide(wide)], context),
+                            context,
+                        );
+                    }
                     flags
                 }
                 None => self.complete_flag_names(call.decl_id, context, &signature),
@@ -3291,23 +3320,7 @@ impl<'engine> CompletionEngine<'engine> {
                 .map(Source::CommandWide),
             context,
         );
-        let new: Vec<_> = more
-            .into_iter()
-            .filter(|new| {
-                let known = found
-                    .iter()
-                    .any(|known| known.suggestion.value == new.suggestion.value);
-                if let (true, Some(trace)) = (known, context.trace) {
-                    trace.dropped(
-                        new.source.as_deref(),
-                        new.suggestion.value.clone(),
-                        "duplicate",
-                    );
-                }
-                !known
-            })
-            .collect();
-        found.extend(new);
+        merge_new(&mut found, more, context);
         found
     }
 
