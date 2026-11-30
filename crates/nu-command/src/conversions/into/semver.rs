@@ -1,6 +1,7 @@
 use crate::semver::value::SemverValue;
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for IntoSemver {
 
     fn signature(&self) -> Signature {
         Signature::build("into semver")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::custom("semver")),
                 (Type::custom("semver"), Type::custom("semver")),
