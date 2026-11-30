@@ -2,6 +2,7 @@ use crate::{conversions::into::compound_to_duration, parse_date_from_string};
 use fancy_regex::Regex;
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Effect;
 use nu_protocol::PipelineMetadata;
 use std::sync::LazyLock;
 
@@ -15,6 +16,7 @@ impl Command for DetectType {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Any), (Type::Any, Type::Any)])
             .switch(
                 "prefer-filesize",

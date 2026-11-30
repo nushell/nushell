@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{DeprecationEntry, DeprecationType, ReportMode};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for StrDowncase {
 
     fn signature(&self) -> Signature {
         Signature::build("str downcase")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
@@ -115,6 +117,7 @@ impl Command for StrLowercase {
 
     fn signature(&self) -> Signature {
         Signature::build("str lowercase")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (

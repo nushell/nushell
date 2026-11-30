@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{Parameter, Signals};
 use nu_utils::consts::{ENV_PATH_SEPARATOR_CHAR, LINE_SEPARATOR_STR};
 use std::path::MAIN_SEPARATOR;
@@ -342,6 +343,7 @@ impl Command for Char {
 
     fn signature(&self) -> Signature {
         Signature::build("char")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .param(Parameter::Optional(
                 PositionalArg::new("character", SyntaxShape::Any)

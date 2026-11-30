@@ -1,5 +1,6 @@
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -13,6 +14,7 @@ impl Command for SplitChars {
 
     fn signature(&self) -> Signature {
         Signature::build("split chars")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::List(Box::new(Type::String))),
                 (
