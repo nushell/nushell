@@ -1054,10 +1054,20 @@ fn check_condition<'a>(
     path: &[(Role, &'a Expression)],
     at: usize,
 ) -> Option<CursorSite<'a>> {
-    path.iter().rev().find_map(|(_, expr)| {
+    path.iter().enumerate().rev().find_map(|(index, (_, expr))| {
         let Expr::BinaryOp(lhs, op_expr, rhs) = &expr.expr else {
             return None;
         };
+        // A subexpression, block or closure in the operand, as in `a == (^ext ⌶`, is completed
+        // for what is in it.
+        if path[index + 1..].iter().any(|(_, inner)| {
+            matches!(
+                inner.expr,
+                Expr::Subexpression(_) | Expr::Block(_) | Expr::Closure(_)
+            )
+        }) {
+            return None;
+        }
         if op_expr.span.touches(at) {
             let prefix = slice_before(working_set, op_expr.span, at);
             return Some(site(at, op_expr.span, prefix, Wants::Operator { lhs }));
