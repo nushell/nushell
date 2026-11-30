@@ -7608,7 +7608,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.53.0"
-source = "git+https://github.com/nushell/reedline?branch=main#5004447cbc728b4de325e89aca298a5e528ec54d"
+source = "git+https://github.com/kronberger-droid/reedline?branch=feat%2Fframe-painter#dde6ca2b531b0553f9d3bb836147eaae17b251be"
 dependencies = [
  "arboard",
  "crossterm",
