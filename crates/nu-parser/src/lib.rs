@@ -1,7 +1,9 @@
 #![doc = include_str!("../README.md")]
+pub mod cursor;
 mod deparse;
 mod exportable;
 mod flatten;
+pub mod flow;
 mod known_external;
 mod lex;
 mod lex_once;
