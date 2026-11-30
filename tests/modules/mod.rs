@@ -1418,6 +1418,8 @@ fn hide_after_a_reload_hides_every_command(playground: Playground) -> Result {
 
 // A module's `@example` calls its commands by their public names (`mymod sub`). They resolve to
 // the module's own commands, not to the commands the caller of `use` has under those names.
+// `use` only warns about an error in an example, but `nu-check` fails on it, so `true` from
+// `nu-check` means the example resolved.
 #[rstest]
 #[case::extra_positional("def mymod [] {}", "mymod sub", "export def sub [] { 'sub' }")]
 #[case::unknown_flag(
@@ -1454,34 +1456,112 @@ fn use_resolves_example_to_module_commands(
     #[case] caller: &str,
     #[case] example: &str,
     #[case] module_defs: &str,
+    #[ignore] playground: Playground,
 ) -> Result {
-    let mut tester = test();
+    playground.file(
+        "mymod/mod.nu",
+        format!("@example 'call sub' {{ {example} }}\n{module_defs}\n"),
+    )?;
+
+    let mut tester = test().cwd(playground.path());
     let () = tester.run(caller)?;
-    let () = tester.run(format!(
-        "module mymod {{\n@example 'call sub' {{ {example} }}\n{module_defs}\n}}"
-    ))?;
+    tester
+        .run("nu-check --as-module mymod")
+        .expect_value_eq(true)?;
     let () = tester.run("use mymod")?;
     tester.run("mymod sub").expect_value_eq("sub")
+}
+
+// A command that `export use` brings in has its public name in the examples below that line.
+#[rstest]
+#[case::main_of_other_file("export use other.nu [ main ]", "mymod other", "other")]
+#[case::other_file_as_submodule("export use other.nu", "mymod other sub", "sub")]
+#[case::all_of_other_file("export use other.nu *", "mymod sub", "sub")]
+fn use_resolves_example_to_reexported_commands(
+    #[case] reexport: &str,
+    #[case] example: &str,
+    #[case] expected: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        format!(
+            "{reexport}\n@example 'call it' {{ {example} }}\nexport def main [] {{ 'main' }}\n"
+        ),
+    )?;
+    playground.file(
+        "mymod/other.nu",
+        "export def main [] { 'other' }\nexport def sub [] { 'sub' }\n",
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run("nu-check --as-module mymod")
+        .expect_value_eq(true)?;
+    let () = tester.run("use mymod")?;
+    tester.run(example).expect_value_eq(expected)
+}
+
+// An example above the `export use` line can't see the command it brings in yet, so `nu-check`
+// fails on it. `use` still loads the module.
+#[test]
+fn example_above_reexport_fails_only_nu_check(playground: Playground) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        "@example 'call other' { mymod other }\nexport def main [] { 'main' }\nexport use other.nu [ main ]\n",
+    )?;
+    playground.file("mymod/other.nu", "export def main [] { 'other' }\n")?;
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run("nu-check --as-module mymod")
+        .expect_value_eq(false)?;
+    let () = tester.run("use mymod")?;
+    tester.run("mymod other").expect_value_eq("other")
+}
+
+// A submodule's example calls its command by the name its parent gives it, which the submodule
+// doesn't know. With an older `mymod` in scope, that name resolves to the older command, but
+// `use` only warns about it (#19692).
+#[test]
+fn use_new_version_with_example_in_submodule(playground: Playground) -> Result {
+    playground.file("v1/mymod/mod.nu", "export def main [] { 'v1' }\n")?;
+    playground.file(
+        "v2/mymod/mod.nu",
+        "export use rec.nu [ main ]\nexport def main [] { 'v2' }\n",
+    )?;
+    playground.file(
+        "v2/mymod/rec.nu",
+        "@example 'call rec' { mymod rec }\nexport def main [] { 'rec' }\n",
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("use v1/mymod")?;
+    let () = tester.run("use v2/mymod")?;
+    tester.run("mymod rec").expect_value_eq("rec")
 }
 
 // Each module's examples see that module's names: the outer module's names come back after a
 // nested module is parsed.
 #[test]
-fn use_resolves_examples_in_nested_module() -> Result {
-    let code = r#"
-        module spam {
+fn use_resolves_examples_in_nested_module(playground: Playground) -> Result {
+    playground.file(
+        "spam/mod.nu",
+        indoc::indoc! {r#"
             export module eggs {
                 @example "call foo" { eggs foo }
                 export def foo [] { "foo" }
             }
             @example "call bar" { spam bar }
             export def bar [] { "bar" }
-        }
-    "#;
+        "#},
+    )?;
 
-    let mut tester = test();
+    let mut tester = test().cwd(playground.path());
     let () = tester.run("def spam [] {}; def eggs [] {}")?;
-    let () = tester.run(code)?;
+    tester
+        .run("nu-check --as-module spam")
+        .expect_value_eq(true)?;
     let () = tester.run("use spam")?;
     tester.run("spam bar").expect_value_eq("bar")
 }
@@ -1503,24 +1583,16 @@ fn module_example_names_stay_in_the_example() -> Result {
     test().run(code).expect_value_eq("caller")
 }
 
-// Parse errors in a module's example still fail `use`, checked against the module's commands.
+// An error in a module's example, checked against the module's commands, fails `nu-check` but
+// not `use`.
 #[rstest]
-#[case::no_caller_command(None, "mymod sub --no-such-flag 1 2", "nu::parser::unknown_flag")]
-#[case::caller_command_has_the_flag(
-    Some("def 'mymod sub' [--loud] {}"),
-    "mymod sub --loud",
-    "nu::parser::unknown_flag"
-)]
-#[case::undefined_variable(
-    Some("def mymod [] {}"),
-    "$nope | mymod sub",
-    "nu::parser::variable_not_found"
-)]
-#[case::unexpected_end(Some("def mymod [] {}"), "mymod sub |", "nu::parser::unexpected_eof")]
-fn use_reports_errors_in_module_example(
+#[case::no_caller_command(None, "mymod sub --no-such-flag 1 2")]
+#[case::caller_command_has_the_flag(Some("def 'mymod sub' [--loud] {}"), "mymod sub --loud")]
+#[case::undefined_variable(Some("def mymod [] {}"), "$nope | mymod sub")]
+#[case::unexpected_end(Some("def mymod [] {}"), "mymod sub |")]
+fn use_loads_module_with_error_in_example(
     #[case] caller: Option<&str>,
     #[case] example: &str,
-    #[case] error_code: &str,
     #[ignore] playground: Playground,
 ) -> Result {
     playground.file(
@@ -1532,7 +1604,44 @@ fn use_reports_errors_in_module_example(
     if let Some(caller) = caller {
         let () = tester.run(caller)?;
     }
-    tester.run("use mymod").expect_error_code_eq(error_code)
+    tester
+        .run("nu-check --as-module mymod")
+        .expect_value_eq(false)?;
+    let () = tester.run("use mymod")?;
+    tester.run("mymod sub").expect_value_eq("sub")
+}
+
+// `use` reports an error in an example as a warning.
+#[test]
+#[deps(NU)]
+fn use_warns_about_error_in_example(playground: Playground) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        "@example 'call sub' { mymod sub --no-such-flag }\nexport def sub [] { 'sub' }\n",
+    )?;
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n -c 'use mymod; mymod sub' | complete")?;
+
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.stdout.trim(), "sub");
+    assert_contains("nu::parser::invalid_example", result.stderr);
+    Ok(())
+}
+
+// An error in the attribute itself, outside the example's code, still fails `use`.
+#[test]
+fn use_reports_example_without_description(playground: Playground) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        "@example { mymod sub }\nexport def sub [] { 'sub' }\n",
+    )?;
+
+    test()
+        .cwd(playground.path())
+        .run("use mymod")
+        .expect_error_code_eq("nu::parser::parse_mismatch_with_full_string_msg")
 }
 
 #[test]
@@ -1547,6 +1656,9 @@ fn use_reloaded_module_with_example_of_new_subcommand(playground: Playground) ->
             'export def sub [] { "sub" }'
         ] | str join "\n" | save -f mymod/mod.nu"#,
     )?;
+    tester
+        .run("nu-check --as-module mymod")
+        .expect_value_eq(true)?;
     let () = tester.run("use mymod")?;
     tester.run("mymod sub").expect_value_eq("sub")?;
     tester
@@ -1554,18 +1666,21 @@ fn use_reloaded_module_with_example_of_new_subcommand(playground: Playground) ->
         .expect_value_eq("mymod sub")
 }
 
+// std's examples resolve to std's commands, so `use` prints no warning.
 #[test]
+#[deps(NU)]
 fn use_std_module_with_command_of_same_name_in_scope() -> Result {
-    let mut tester = test();
-    let () = tester.run("def iter [] {}")?;
-    let () = tester.run("use std/iter")?;
-    tester
-        .run("[1 2 3] | iter find {|e| $e == 2 }")
-        .expect_value_eq(2)
+    let result: CompleteResult = test().run(
+        "nu -n -c 'def iter [] {}; use std/iter; [1 2 3] | iter find {|e| $e == 2 }' | complete",
+    )?;
+
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.stdout.trim(), "2");
+    Ok(())
 }
 
-// An unclosed example block fails `use`. The export comes first, so the open block can't swallow
-// it, and the example is parsed with the module's names in scope.
+// An unclosed example block fails `use`: the file's lexer rejects it. The export comes first, so
+// the open block can't swallow it, and the example is parsed with the module's names in scope.
 #[test]
 fn use_reports_unclosed_module_example(playground: Playground) -> Result {
     playground.file(
@@ -1577,4 +1692,24 @@ fn use_reports_unclosed_module_example(playground: Playground) -> Result {
         .cwd(playground.path())
         .run("use mymod")
         .expect_error_code_eq("nu::parser::unclosed_delimiter")
+}
+
+// An unbalanced delimiter in an example fails `use` the same way. The lexer's error is the only
+// report: the errors the example's own parse finds stay errors, not warnings.
+#[test]
+#[deps(NU)]
+fn use_reports_unbalanced_module_example(playground: Playground) -> Result {
+    playground.file(
+        "mymod/mod.nu",
+        "@example 'count' { [1 2 | length }\nexport def sub [] { 'sub' }\n",
+    )?;
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n -c 'use mymod' | complete")?;
+
+    assert_ne!(result.exit_code, 0);
+    assert_contains("nu::parser::unbalanced_delimiter", &result.stderr);
+    assert_contains_not("invalid_example", result.stderr);
+    Ok(())
 }

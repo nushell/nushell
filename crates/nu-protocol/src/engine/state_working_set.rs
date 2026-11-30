@@ -58,7 +58,8 @@ pub struct StateWorkingSet<'a> {
     pub def_body_span: Option<Span>,
     /// The exported commands of the module being parsed, under the names `use <module>` gives
     /// them (`mymod sub`, or `mymod` for `main`). The module's `@example` blocks are parsed with
-    /// these names in scope, because an example calls a command by its public name.
+    /// these names in scope, because an example calls a command by its public name. Commands
+    /// from `export use` and `export alias` join the list when their line is parsed.
     pub module_example_decls: Vec<(Vec<u8>, DeclId)>,
     /// The index in `delta.files` of the file the last span lookup found (see
     /// [`Self::get_span_contents`]).

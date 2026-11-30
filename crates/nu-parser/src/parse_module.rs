@@ -482,6 +482,15 @@ fn collect_first_comments(working_set: &StateWorkingSet, tokens: &[Token]) -> Ve
     comments
 }
 
+/// The name `use <module>` gives the module's command `name`: `mymod sub`, or `mymod` for `main`.
+fn public_decl_name(module_name: &[u8], name: &[u8]) -> Vec<u8> {
+    if name == b"main" {
+        module_name.to_vec()
+    } else {
+        [module_name, b" ", name].concat()
+    }
+}
+
 pub fn parse_module_block(
     working_set: &mut StateWorkingSet,
     span: Span,
@@ -513,12 +522,7 @@ pub fn parse_module_block(
                     .is_some_and(|part| working_set.get_span_contents(*part) == b"export")
             {
                 let name = working_set.get_decl(decl_id).name().as_bytes();
-                let public_name = if name == b"main" {
-                    module_name.to_vec()
-                } else {
-                    [module_name, b" ", name].concat()
-                };
-                example_decls.push((public_name, decl_id));
+                example_decls.push((public_decl_name(module_name, name), decl_id));
             }
         }
     }
@@ -550,6 +554,22 @@ pub fn parse_module_block(
                 b"export" => {
                     let (pipe, exportables) =
                         parse_export_in_module(working_set, command, module_name, &mut module);
+
+                    // `export def` and `export extern` were predeclared above. A command that
+                    // `export use` or `export alias` adds is known only from here on, so the
+                    // examples below this line see it under its public name.
+                    let predeclared = command.command_parts().get(1).is_some_and(|keyword| {
+                        matches!(working_set.get_span_contents(*keyword), b"def" | b"extern")
+                    });
+                    if !predeclared {
+                        for exportable in &exportables {
+                            if let Exportable::Decl { name, id } = exportable {
+                                working_set
+                                    .module_example_decls
+                                    .push((public_decl_name(module_name, name), *id));
+                            }
+                        }
+                    }
 
                     for exportable in exportables {
                         match exportable {

@@ -9,8 +9,8 @@ use crate::{
 use log::trace;
 use nu_engine::DIR_VAR_PARSER_INFO;
 use nu_protocol::{
-    DeclId, Flag, IntoSpanned, ParseError, PositionalArg, ShellError, Signature, Span, Spanned,
-    SyntaxShape, Type, TypeSet,
+    DeclId, Flag, IntoSpanned, ParseError, ParseWarning, PositionalArg, ShellError, Signature,
+    Span, Spanned, SyntaxShape, Type, TypeSet,
     ast::*,
     did_you_mean,
     engine::{CommandType, StateWorkingSet, longest_decl_name},
@@ -2377,6 +2377,7 @@ pub fn parse_attribute(
             index
         });
 
+    let error_count = working_set.parse_errors.len();
     trace!("parsing: internal call");
     let parsed_call = parse_internal_call(
         working_set,
@@ -2394,6 +2395,30 @@ pub fn parse_attribute(
         && index < working_set.delta.scope.len()
     {
         working_set.delta.scope.remove(index);
+    }
+
+    // An example is documentation, so an error in its code is a warning and the command still
+    // loads. The parser can't always tell a wrong example from one that uses a name the module
+    // only gets later (see `ParseWarning::InvalidExample`). Errors in the attribute itself, like
+    // a missing description, stay errors. So do the errors of code that the file's lexer already
+    // rejected (an unbalanced delimiter): loading fails on the lexer's error anyway.
+    // The parser only truncates errors to counts taken inside the call, but don't slice past
+    // the end if that ever changes.
+    let error_count = error_count.min(working_set.parse_errors.len());
+    if name == "example"
+        && let Some(code) = parsed_call.call.positional_iter().nth(1)
+        && !working_set.parse_errors[..error_count]
+            .iter()
+            .any(|error| code.span.contains_span(error.span()))
+    {
+        let (in_code, others): (Vec<_>, Vec<_>) = working_set
+            .parse_errors
+            .drain(error_count..)
+            .partition(|error| code.span.contains_span(error.span()));
+        working_set.parse_errors.extend(others);
+        for error in in_code {
+            working_set.warning(ParseWarning::invalid_example(error));
+        }
     }
 
     (
