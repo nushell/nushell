@@ -355,6 +355,12 @@ fn get_line_editor(engine_state: &mut EngineState, use_color: bool) -> Result<Re
     let mut start_time = Instant::now();
     let mut line_editor = Reedline::create();
 
+    // Only switch the frame painter on, never off: with the option disabled reedline keeps
+    // its own default, which `REEDLINE_FRAME_PAINTER` can still override.
+    if nu_experimental::FRAME_PAINTER.get() {
+        line_editor = line_editor.with_frame_painter(true);
+    }
+
     // The history session id is normally created (and stored in engine_state)
     // when the REPL started, before the startup config was evaluated;
     // setup_history creates a fresh one as a fallback when it wasn't.
