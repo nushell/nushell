@@ -7,8 +7,8 @@
 
 use crate::{
     completions::{
-        EVALUATION_STACK_SIZE, catch_completion_panic, condition, evaluate_text, failure_of,
-        find_flag, pending_flag_value, rank::damerau_levenshtein,
+        catch_completion_panic, condition, evaluate_text, failure_of, host::BgQueue,
+        rank::damerau_levenshtein,
     },
     signature_help::{SignatureLabel, find_active_call, in_closure_params},
     syntax_highlight::{LineParseCache, ParsedHighlight, external_is_resolved},
@@ -16,17 +16,20 @@ use crate::{
 };
 use nu_ansi_term::{Color, Style};
 use nu_color_config::StyleComputer;
-use nu_parser::{FlatShape, TokenContents, lex, math_result_type};
+use nu_parser::{
+    FlatShape, TokenContents,
+    cursor::{find_flag, pending_flag_value},
+    lex, math_result_type,
+};
 use nu_protocol::{
     Config, ParseError, PipelineData, Signals, Span, StatusLineConfig, SyntaxShape, Type, Value,
-    ast::{Argument, Block, Call, Expr, Expression, Operator, PipelineElement, Traverse},
+    ast::{Argument, Block, Call, Expr, Expression, Operator, PipelineElement, Traverse, path_at},
     engine::{EngineState, Stack, StateDelta, StateWorkingSet},
     eval_const::eval_const_subexpression,
 };
 use nu_utils::strip_ansi_unlikely;
 use reedline::{RepaintSignal, Sign};
 use std::{
-    ops::ControlFlow,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -90,11 +93,12 @@ pub(crate) struct NuStatusLine {
 
 /// What is worked out of pipelines by running them, kept by their text: the types of the rows
 /// one gives, which say what a condition's columns hold when the commands before it do not
-/// declare it (as `ls` does not), or why one fails. Each pipeline runs once, off the paint, as
-/// completion reads data (only one that only reads, within a budget). A paint before it is done
-/// shows nothing of it, and the paint asked for once it is shows it.
+/// declare it (as `ls` does not), or why one fails. Each pipeline runs once, off the paint, on a
+/// single persistent worker queue. A paint before it is done shows nothing of it, and the paint
+/// asked for once it is shows it.
 struct OffThePaint<T> {
-    known: Arc<std::sync::Mutex<std::collections::HashMap<String, Option<T>>>>,
+    known: Arc<Mutex<std::collections::HashMap<String, Option<T>>>>,
+    queue: BgQueue,
     /// Asks for the paint that shows what was worked out.
     repaint: Option<RepaintSignal>,
 }
@@ -103,6 +107,7 @@ impl<T> Default for OffThePaint<T> {
     fn default() -> Self {
         Self {
             known: Arc::default(),
+            queue: BgQueue::new("status line run"),
             repaint: None,
         }
     }
@@ -131,21 +136,18 @@ impl<T: Clone + Send + 'static> OffThePaint<T> {
             Arc::clone(&self.known),
             self.repaint.clone(),
         );
-        let _ = thread::Builder::new()
-            .name("status line run".into())
-            .stack_size(EVALUATION_STACK_SIZE)
-            .spawn(move || {
-                let made = catch_completion_panic(|| work(&engine_state, &stack, &text))
-                    .ok()
-                    .flatten();
-                let shows = made.is_some();
-                if let Ok(mut known) = known.lock() {
-                    known.insert(text, made);
-                }
-                if let Some(repaint) = repaint.filter(|_| shows) {
-                    repaint.request_repaint();
-                }
-            });
+        self.queue.push(move || {
+            let made = catch_completion_panic(|| work(&engine_state, &stack, &text))
+                .ok()
+                .flatten();
+            let shows = made.is_some();
+            if let Ok(mut known) = known.lock() {
+                known.insert(text, made);
+            }
+            if let Some(repaint) = repaint.filter(|_| shows) {
+                repaint.request_repaint();
+            }
+        });
         None
     }
 }
@@ -779,12 +781,7 @@ impl NuStatusLine {
 
 /// `ty`, when it says what columns the rows have.
 fn known_rows(ty: &Type) -> Option<Type> {
-    let known = match ty {
-        Type::Table(columns) | Type::Record(columns) => !columns.is_empty(),
-        Type::List(inner) => matches!(&**inner, Type::Table(c) | Type::Record(c) if !c.is_empty()),
-        _ => false,
-    };
-    known.then(|| ty.clone())
+    (!ty.own_columns().is_empty()).then(|| ty.clone())
 }
 
 /// A comparison of a row condition: what is on its left, its operator, what is on its right.
@@ -871,15 +868,10 @@ fn piped_into<'a>(
 
 /// The type of the column `name` of rows of type `rows`.
 fn column_type(rows: &Type, name: &str) -> Option<Type> {
-    let columns = match rows {
-        Type::Table(columns) | Type::Record(columns) => columns,
-        Type::List(inner) => return column_type(inner, name),
-        _ => return None,
-    };
-    columns
-        .iter()
+    rows.own_columns()
+        .into_iter()
         .find(|(column, _)| column == name)
-        .map(|(_, ty)| ty.clone())
+        .map(|(_, ty)| ty)
 }
 
 /// How a parameter of shape `shape` reads in a usage: the shape's name, the choices of a `oneof`
@@ -927,7 +919,9 @@ fn flag_at(
         _ => None,
     });
     let flag = at_cursor.or_else(|| {
-        pending_flag_value(call, working_set).and_then(|flag| find_flag(signature, flag))
+        pending_flag_value(call, working_set, cursor)
+            .and_then(|flag| find_flag(signature, flag))
+            .cloned()
     })?;
     // A switch takes nothing.
     let shape = flag.arg.as_ref().and_then(shape_label);
@@ -1321,11 +1315,29 @@ fn innermost_block<'a>(
     working_set: &'a StateWorkingSet,
     pos: usize,
 ) -> &'a Block {
-    element_before(block, pos)
-        .and_then(|element| {
-            (element.expr).find_map(working_set, &|expr| block_around(expr, working_set, pos))
+    path_at(block, working_set, pos)
+        .into_iter()
+        .rev()
+        .find_map(|(_, expr)| {
+            if !expr.span.contains(pos) {
+                return None;
+            }
+            let (Expr::Block(id) | Expr::Closure(id) | Expr::Subexpression(id)) = &expr.expr else {
+                return None;
+            };
+            let text = working_set.get_span_contents(expr.span);
+            let closing = match text.first() {
+                Some(b'{') => Some(b'}'),
+                Some(b'(') => Some(b')'),
+                _ => None,
+            };
+            let on_bracket = closing.is_some_and(|c| {
+                pos == expr.span.start
+                    || (text.len() > 1 && text.last() == Some(&c) && pos + 1 == expr.span.end)
+            });
+            (!on_bracket).then(|| working_set.get_block(*id).as_ref())
         })
-        .map_or(block, |inner| innermost_block(inner, working_set, pos))
+        .unwrap_or(block)
 }
 
 /// The pipeline element of `block` at `pos`: the last to start at or before it.
@@ -1364,40 +1376,6 @@ fn output_type<'a>(
         }
     }
     Some(&element.expr.ty).filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
-}
-
-/// For [`Traverse::find_map`]: the block `expr` is, a closure, block or
-/// subexpression, when `pos` is inside it. On its brackets `pos` is outside,
-/// as it is for [`find_active_call`], so a cursor after the `}` of
-/// `update name {|r| $r.name | str upcase }` shows the type of `update`.
-/// A row condition is not a block here: `where size > 1kb` shows the type
-/// of `where`, not `bool`.
-fn block_around<'a>(
-    expr: &'a Expression,
-    working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> ControlFlow<Option<&'a Block>> {
-    if !expr.span.contains(pos) {
-        return ControlFlow::Break(None);
-    }
-    let (Expr::Block(block_id) | Expr::Closure(block_id) | Expr::Subexpression(block_id)) =
-        &expr.expr
-    else {
-        return ControlFlow::Continue(());
-    };
-    // A block can have no brackets, as the value of `let x = [1 2] | math
-    // sum` does, and a block still being typed has no closing one yet.
-    let text = working_set.get_span_contents(expr.span);
-    let closing = match text.first() {
-        Some(b'{') => Some(b'}'),
-        Some(b'(') => Some(b')'),
-        _ => None,
-    };
-    let on_bracket = closing.is_some_and(|closing| {
-        pos == expr.span.start
-            || (text.len() > 1 && text.last() == Some(&closing) && pos + 1 == expr.span.end)
-    });
-    ControlFlow::Break((!on_bracket).then(|| working_set.get_block(*block_id).as_ref()))
 }
 
 /// Draws `segments`, cut to fit in `columns` with an ellipsis, so the status
