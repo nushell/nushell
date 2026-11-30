@@ -4,10 +4,10 @@
 //! first `<placeholder>` completed.
 
 use super::{
-    placeholder,
     preview::{ROWS, draw},
     tldr,
 };
+use nu_parser::cursor;
 use nu_protocol::{
     Value,
     engine::{CommandType, EngineState, Stack},
@@ -210,7 +210,7 @@ fn taking(code: &str, at: &Range<usize>) -> Suggestion {
         value: code.to_owned(),
         display_override: Some(display),
         span: reedline::Span::new(at.start, at.end),
-        cursor: placeholder::find(code)
+        cursor: cursor::placeholders(code)
             .first()
             .map(|first| at.start + first.end),
         ..Suggestion::default()
@@ -237,17 +237,20 @@ pub(crate) fn take_into(code: &str, head: Option<&str>, line: &str, cursor: usiz
 }
 
 /// The example `code` of the command `head` split where `head` is piped into on its first line:
-/// what it pipes in, and the rest from `head` on.
+/// what it pipes in, and the rest from `head` on. A `|` in a string is no pipe.
 pub(crate) fn split_input<'a>(code: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
     let first = code.lines().next()?;
-    let (at, _) = first.match_indices('|').find(|(at, _)| {
-        let after = first[at + 1..].trim_start();
-        after
-            .strip_prefix(head)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    })?;
-    let input = first[..at].trim();
-    (!input.is_empty()).then(|| (input, code[at + 1..].trim_start()))
+    let (pipe, _) = cursor::words(first.as_bytes())
+        .into_iter()
+        .find(|(pipe, word)| {
+            let after = first.get(pipe.end..).unwrap_or_default().trim_start();
+            *word == b"|"
+                && after
+                    .strip_prefix(head)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })?;
+    let input = first.get(..pipe.start)?.trim();
+    (!input.is_empty()).then(|| (input, code.get(pipe.end..).unwrap_or_default().trim_start()))
 }
 
 /// The rows of the result of the example `index` of `completions`, a search's answer.
@@ -267,47 +270,11 @@ pub(crate) fn preview(
         .unwrap_or_default()
 }
 
-/// The pipeline element the cursor is in, as a byte range of `line`: between the `|`, `;` and
-/// newlines outside quotes that are nearest it, within the brackets that hold it.
+/// The pipeline element the cursor is in, as a byte range of `line`, as the lexer reads it:
+/// between the `|`, `;` and newlines nearest it, within the brackets that hold it.
 pub(crate) fn command_at(line: &str, cursor: usize) -> Range<usize> {
     let cursor = line.floor_char_boundary(cursor.min(line.len()));
-    // Where the element starts at each level of brackets the cursor is in.
-    let mut starts = vec![0];
-    let mut quote = None;
-    for (at, c) in line[..cursor].char_indices() {
-        match (quote, c) {
-            (Some(open), c) if c == open => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'' | '`') => quote = Some(c),
-            (None, '(' | '{' | '[') => starts.push(at + 1),
-            (None, ')' | '}' | ']') if starts.len() > 1 => {
-                starts.pop();
-            }
-            (None, '|' | ';' | '\n') => {
-                if let Some(start) = starts.last_mut() {
-                    *start = at + 1;
-                }
-            }
-            (None, _) => {}
-        }
-    }
-    let mut depth = 0usize;
-    let mut end = line.len();
-    for (at, c) in line[cursor..].char_indices() {
-        match (quote, c) {
-            (Some(open), c) if c == open => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'' | '`') => quote = Some(c),
-            (None, '(' | '{' | '[') => depth += 1,
-            (None, ')' | '}' | ']') if depth > 0 => depth -= 1,
-            (None, ')' | '}' | ']' | '|' | ';' | '\n') if depth == 0 => {
-                end = cursor + at;
-                break;
-            }
-            (None, _) => {}
-        }
-    }
-    starts.last().copied().unwrap_or(0)..end
+    cursor::element_range(line.as_bytes(), cursor)
 }
 
 #[cfg(test)]

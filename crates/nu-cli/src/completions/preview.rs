@@ -352,7 +352,8 @@ pub(super) fn preview_with_examples(
         };
         // What the line already writes of the command whose help this is ranks its examples.
         let command = command_of(engine_state, detail);
-        let element = place.map(|(line, cursor)| &line[super::examples::command_at(line, cursor)]);
+        let element =
+            place.and_then(|(line, cursor)| line.get(super::examples::command_at(line, cursor)));
         let typed = command_help::Typed {
             input: detail.input.as_deref(),
             args: (element.zip(command.as_deref()))
@@ -690,6 +691,22 @@ fn builtin(engine_state: &EngineState, name: &str) -> Option<DeclId> {
     .then_some(decl_id)
 }
 
+/// `text` wrapped to `width` columns, each of its lines on rows of its own, the rows that hold
+/// anything painted in `style`: the one way the text of a preview is laid out.
+pub(super) fn wrap(text: &str, width: usize, style: Option<Style>) -> Vec<String> {
+    text.lines()
+        .flat_map(|line| {
+            string_wrap(line.trim_end(), width, true)
+                .lines()
+                .map(|row| match style {
+                    Some(style) if !row.is_empty() => style.paint(row).to_string(),
+                    _ => row.to_owned(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// `value` drawn as a table at most `width` columns wide and `rows` rows tall, with a count of
 /// what did not fit. Text is wrapped instead. A long cell is cut.
 pub(super) fn draw(
@@ -699,33 +716,14 @@ pub(super) fn draw(
     width: usize,
     rows: usize,
 ) -> Result<Vec<String>, ShellError> {
-    let cut = TrimStrategy::Truncate {
+    if let Value::String { val, .. } = &value {
+        let mut wrapped = wrap(val, width, None);
+        wrapped.truncate(rows);
+        return Ok(wrapped);
+    }
+    let trim = TrimStrategy::Truncate {
         suffix: Some("…".into()),
     };
-    draw_trimmed(engine_state, stack, value, width, rows, cut)
-}
-
-/// [`draw`], with a long cell trimmed as `trim` says.
-pub(super) fn draw_trimmed(
-    engine_state: &EngineState,
-    stack: &Stack,
-    value: Value,
-    width: usize,
-    rows: usize,
-    trim: TrimStrategy,
-) -> Result<Vec<String>, ShellError> {
-    if let Value::String { val, .. } = &value {
-        return Ok(val
-            .lines()
-            .flat_map(|line| {
-                string_wrap(line, width, true)
-                    .lines()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .take(rows)
-            .collect());
-    }
     let total = match &value {
         Value::List { vals, .. } => vals.len(),
         Value::Record { val, .. } => val.len(),

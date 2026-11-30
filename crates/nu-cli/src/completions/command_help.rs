@@ -11,19 +11,20 @@
 //! preview: the examples of the command that use it.
 
 use super::{
-    HelpAt, HelpFor, Slot, placeholder,
-    preview::{draw, quiet},
+    HelpAt, HelpFor, Slot,
+    preview::{draw, quiet, wrap},
     tldr,
 };
 use crate::syntax_highlight::highlight_syntax;
 use nu_ansi_term::Style;
+use nu_parser::cursor;
 use nu_protocol::{
     CustomExample, DeclId, Flag, ShellError, Signature, Type, Value,
+    ast::{Expr, Traverse},
     engine::{CommandType, EngineState, Stack, StateWorkingSet},
 };
-use nu_table::string_wrap;
 use reedline::{Preview, StyledText};
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 /// Rows the folded part of a preview takes.
 const FOLDED_ROWS: usize = 12;
@@ -222,8 +223,8 @@ pub(super) struct Composed {
 enum Subject {
     /// A flag, by the forms it is written in, the one to call it by first.
     Flag(Vec<String>),
-    /// The positional with this index and name.
-    Positional(usize, String),
+    /// The positional with this index and name of the command `DeclId`.
+    Positional(DeclId, usize, String),
     /// Nothing that tells the examples apart.
     Command,
 }
@@ -270,33 +271,33 @@ pub(super) fn at(
             Some(found) => Subject::Flag(flag_forms(found, name)),
             None => Subject::Command,
         },
-        Slot::Positional(index) => {
-            match signature.as_ref().and_then(|s| s.get_positional(*index)) {
-                Some(arg) => Subject::Positional(*index, arg.name.clone()),
+        Slot::Positional(index) => match (&at.command, signature.as_ref()) {
+            (HelpFor::Decl(decl_id), Some(signature)) => match signature.get_positional(*index) {
+                Some(arg) => Subject::Positional(*decl_id, *index, arg.name.clone()),
                 None => Subject::Command,
-            }
-        }
+            },
+            _ => Subject::Command,
+        },
         Slot::Flag | Slot::Argument => Subject::Command,
     };
 
     let name: Vec<&str> = command.split(' ').collect();
-    let takes_value = |arg: &str| flag(arg).is_some_and(|flag| flag.arg.is_some());
     let uses = |sample: &Sample| {
         // An example that says what it is about is about only that.
         if !sample.about.is_empty() {
             return match &subject {
                 Subject::Flag(forms) => (sample.about.iter())
                     .any(|about| forms.iter().any(|form| flag_named_by(about, form))),
-                Subject::Positional(_, name) => sample.about.iter().any(|about| about == name),
+                Subject::Positional(_, _, name) => sample.about.iter().any(|about| about == name),
                 Subject::Command => true,
             };
         }
-        let args = arguments(&sample.code, &name);
         match &subject {
-            Subject::Flag(forms) => args
-                .iter()
+            Subject::Flag(forms) => (arguments(&sample.code, &name).iter())
                 .any(|arg| forms.iter().any(|form| writes_flag(arg, form))),
-            Subject::Positional(index, _) => positionals(&args, takes_value) > *index,
+            Subject::Positional(decl_id, index, _) => {
+                positionals_given(engine_state, &sample.code, *decl_id) > *index
+            }
             Subject::Command => true,
         }
     };
@@ -306,7 +307,9 @@ pub(super) fn at(
     // in `where`'s condition is, the command's examples are the help there is.
     let (mut shown, label) = match &subject {
         Subject::Flag(forms) => (using, Some(forms[0].as_str())),
-        Subject::Positional(_, name) if using.len() < samples.len() => (using, Some(name.as_str())),
+        Subject::Positional(_, _, name) if using.len() < samples.len() => {
+            (using, Some(name.as_str()))
+        }
         _ if alone => (samples.iter().collect(), None),
         _ => (Vec::new(), None),
     };
@@ -395,27 +398,22 @@ fn writes_flag(arg: &str, form: &str) -> bool {
 }
 
 /// The words of the lines of `code` that follow the command `name`, each line's up to the end
-/// of its pipeline element.
+/// of its pipeline element, as the lexer reads them: a quoted or bracketed word whole.
 fn arguments<'a>(code: &'a str, name: &[&str]) -> Vec<&'a str> {
-    let mut found = Vec::new();
-    for line in code.lines() {
-        let words = words(line);
-        let at = words.windows(name.len()).position(|window| {
-            window
-                .iter()
-                .zip(name)
-                .all(|(word, name)| word.trim_start_matches('^') == *name)
-        });
-        if let Some(at) = at {
-            found.extend(
-                words[at + name.len()..]
-                    .iter()
-                    .copied()
-                    .take_while(|word| !matches!(*word, "|" | ";")),
-            );
-        }
-    }
-    found
+    code.lines()
+        .flat_map(|line| {
+            let words: Vec<&str> = (cursor::words(line.as_bytes()).into_iter())
+                .filter_map(|(range, _)| line.get(range))
+                .collect();
+            let at = words.windows(name.len()).position(|window| {
+                (window.iter().zip(name)).all(|(word, name)| word.trim_start_matches('^') == *name)
+            });
+            let after = at.map_or(&[][..], |at| &words[at + name.len()..]);
+            (after.iter().copied())
+                .take_while(|word| !matches!(*word, "|" | ";"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The words after the command `name` in `element`, a pipeline element of the line.
@@ -423,48 +421,23 @@ pub(super) fn args_of<'a>(element: &'a str, name: &str) -> Vec<&'a str> {
     arguments(element, &name.split(' ').collect::<Vec<_>>())
 }
 
-/// The words of `line`, a quoted one whole.
-fn words(line: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let (mut start, mut quote) = (None, None);
-    for (at, c) in line.char_indices() {
-        match (quote, c) {
-            (Some(open), c) if c == open => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'' | '`') => {
-                quote = Some(c);
-                start.get_or_insert(at);
+/// How many positionals the call of `decl_id` in `code` is given, as the parser reads it: a
+/// flag's value is none.
+fn positionals_given(engine_state: &EngineState, code: &str, decl_id: DeclId) -> usize {
+    let mut working_set = StateWorkingSet::new(engine_state);
+    let block = nu_parser::parse(&mut working_set, None, code.as_bytes(), false);
+    block
+        .find_map(&working_set, &|expression| match &expression.expr {
+            Expr::Call(call) if call.decl_id == decl_id => {
+                let count = call
+                    .positional_iter()
+                    .filter(|arg| !matches!(working_set.get_span_contents(arg.span), b"-" | b"--"))
+                    .count();
+                ControlFlow::Break(Some(count))
             }
-            (None, c) if c.is_whitespace() => {
-                if let Some(from) = start.take() {
-                    found.push(&line[from..at]);
-                }
-            }
-            (None, _) => {
-                start.get_or_insert(at);
-            }
-        }
-    }
-    if let Some(from) = start {
-        found.push(&line[from..]);
-    }
-    found
-}
-
-/// How many of `args` are positionals, the value of a flag that `takes_value` not counting.
-fn positionals(args: &[&str], takes_value: impl Fn(&str) -> bool) -> usize {
-    let (mut count, mut value_next) = (0, false);
-    for arg in args {
-        if std::mem::take(&mut value_next) {
-            continue;
-        }
-        if arg.starts_with('-') {
-            value_next = !arg.contains('=') && takes_value(arg);
-        } else {
-            count += 1;
-        }
-    }
-    count
+            _ => ControlFlow::Continue(()),
+        })
+        .unwrap_or(0)
 }
 
 /// An environment variable, as the shell has it, or else the process.
@@ -514,7 +487,7 @@ impl Help {
         let mut in_rows: Vec<(usize, usize, String)> = Vec::new();
         let mut in_more: Vec<(usize, usize, String)> = Vec::new();
         if !self.blurb.is_empty() {
-            rows.extend(canvas.wrapped(&self.blurb, Some(canvas.dim)));
+            rows.extend(wrap(&self.blurb, canvas.width, Some(canvas.dim)));
         }
 
         let mut hidden = 0;
@@ -608,25 +581,10 @@ fn summary(hidden: usize) -> String {
 }
 
 impl Canvas<'_> {
-    /// `text` wrapped to the width, one row for each line, in `style`.
-    fn wrapped(&self, text: &str, style: Option<Style>) -> Vec<String> {
-        text.lines()
-            .flat_map(|line| {
-                string_wrap(line.trim_end(), self.width, true)
-                    .lines()
-                    .map(|row| match style {
-                        Some(style) if !row.is_empty() => style.paint(row).to_string(),
-                        _ => row.to_owned(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
     /// An example: what it does, dim, then its code in the colors of the prompt, then what it
     /// gives as a table.
     fn example(&self, sample: &Sample) -> Result<Vec<String>, ShellError> {
-        let mut rows = self.wrapped(&sample.description, Some(self.dim));
+        let mut rows = wrap(&sample.description, self.width, Some(self.dim));
         for line in sample.code.lines() {
             rows.extend(self.code(line));
         }
@@ -648,19 +606,16 @@ impl Canvas<'_> {
     /// is a word to be replaced, so it is underlined, in the style of the argument it is in.
     fn code(&self, line: &str) -> Vec<String> {
         let mut text = highlight_syntax(self.engine_state, self.stack, line, 0).text;
-        for found in placeholder::find(line) {
+        for found in cursor::placeholders(line) {
             let style = style_at(&text, found.start).underline();
             text.style_range(found.start, found.end, style);
         }
-        string_wrap(&text.render_simple(), self.width, true)
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        wrap(&text.render_simple(), self.width, None)
     }
 
     /// The rest of the description, wrapped, cut at a dozen rows.
     fn prose(&self, prose: &str) -> Vec<String> {
-        let mut rows = self.wrapped(prose, None);
+        let mut rows = wrap(prose, self.width, None);
         if rows.len() > PROSE_ROWS {
             rows.truncate(PROSE_ROWS - 1);
             rows.push(self.dim.paint("…").to_string());
