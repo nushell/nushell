@@ -1,8 +1,8 @@
 use crate::{
-    BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
-    SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
-    ast::Block,
+    BlockId, Category, CompileError, Config, DeclId, Effect, FileId, GetSpan, Module, ModuleId,
+    OverlayId, ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span,
+    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ast::{Block, Expr},
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
         ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility, VisibilityStack,
@@ -196,6 +196,50 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn num_type_aliases(&self) -> usize {
         self.delta.num_type_aliases() + self.permanent_state.num_type_aliases()
+    }
+
+    /// Compute the upper-bound side-effect classification of `block`.
+    ///
+    /// Returns [`Effect::Const`] for pure expressions, [`Effect::Reads`] for pipelines
+    /// containing only read-only commands (or custom commands marked `@non-destructive`),
+    /// and [`Effect::Unknown`] as soon as an external command or unannotated command appears.
+    pub fn effect_of(&self, block: &Block) -> Effect {
+        use std::ops::ControlFlow;
+        fn walk(
+            ws: &StateWorkingSet,
+            expr: &crate::ast::Expression,
+            worst: &mut Effect,
+        ) -> ControlFlow<()> {
+            let eff = match &expr.expr {
+                Expr::ExternalCall(_, _) => Effect::Unknown,
+                Expr::Call(call) => {
+                    let decl = ws.get_decl(call.decl_id);
+                    let sig = ws.get_decl_signature_shared(call.decl_id);
+                    if sig.effect != Effect::Unknown {
+                        sig.effect
+                    } else if decl
+                        .attributes()
+                        .iter()
+                        .any(|(k, _)| k == "non-destructive")
+                    {
+                        Effect::Reads
+                    } else {
+                        Effect::Unknown
+                    }
+                }
+                _ => Effect::Const,
+            };
+            if eff > *worst {
+                *worst = eff;
+            }
+            if *worst == Effect::Unknown {
+                return ControlFlow::Break(());
+            }
+            expr.each_child(ws, &mut |_, child| walk(ws, child, worst))
+        }
+        let mut worst = Effect::Const;
+        let _ = crate::ast::each_element(block, &mut |_, expr| walk(self, expr, &mut worst));
+        worst
     }
 
     pub fn unique_overlay_names(&self) -> HashSet<&[u8]> {
