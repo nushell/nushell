@@ -159,6 +159,8 @@ pub struct EngineState {
     pub(super) type_aliases: Arc<Vec<TypeAlias>>,
     #[debug("{:?}", completion_exports.iter().map(|c| &c.name))]
     pub(super) completion_exports: Arc<Vec<CompletionExport>>,
+    /// Session-scoped completion world inventory (relations, worlds, admissions).
+    pub inventory: nu_completion::Inventory,
     pub spans: Arc<Vec<Span>>,
     doccomments: Doccomments,
     /// Use [`Arc::make_mut`] to change it.
@@ -312,6 +314,7 @@ impl EngineState {
             ))]),
             type_aliases: Arc::new(vec![]),
             completion_exports: Arc::new(vec![]),
+            inventory: nu_completion::Inventory::default(),
             spans: Arc::new(vec![Span::unknown()]),
             doccomments: Doccomments::new(),
             // make sure we have some default overlay:
