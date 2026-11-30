@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, scope::ScopeData};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct ScopeCommands;
@@ -10,6 +11,7 @@ impl Command for ScopeCommands {
 
     fn signature(&self) -> Signature {
         Signature::build("scope commands")
+            .purity(Purity::Reads)
             .input_output_types(vec![(
                 Type::Nothing,
                 Type::Table(

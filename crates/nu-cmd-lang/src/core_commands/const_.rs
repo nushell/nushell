@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::engine::CommandType;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for Const {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("const")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
             .allow_variants_without_examples(true)
             .required(

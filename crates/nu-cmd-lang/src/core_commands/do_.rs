@@ -1,4 +1,5 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
+use nu_protocol::Purity;
 use nu_protocol::{
     ByteStream, ByteStreamSource,
     engine::Closure,

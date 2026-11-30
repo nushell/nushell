@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, scope::ScopeData};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct ScopeExterns;
@@ -10,6 +11,7 @@ impl Command for ScopeExterns {
 
     fn signature(&self) -> Signature {
         Signature::build("scope externs")
+            .purity(Purity::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Core)
