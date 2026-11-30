@@ -911,15 +911,16 @@ impl<'a> StateWorkingSet<'a> {
     /// Find the [`CompletionExportId`] of `name` visible in the current scope.
     pub fn find_completion_export(&self, name: &[u8]) -> Option<CompletionExportId> {
         let mut removed_overlays = vec![];
-        for scope_frame in self.delta.scope.iter().rev() {
+        for (frame_idx, scope_frame) in self.delta.scope.iter().enumerate().rev() {
             for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
                 if let Some(id) = overlay_frame.completion_exports.get(name) {
-                    return Some(*id);
+                    return (!self.completion_export_hidden(*id, frame_idx)).then_some(*id);
                 }
             }
         }
         self.permanent_state
             .find_completion_export(name, &removed_overlays)
+            .filter(|id| !self.completion_export_hidden(*id, 0))
     }
 
     /// List all visible completion exports (delta + permanent, innermost winning).
@@ -927,10 +928,10 @@ impl<'a> StateWorkingSet<'a> {
         let mut removed_overlays = vec![];
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for scope_frame in self.delta.scope.iter().rev() {
+        for (frame_idx, scope_frame) in self.delta.scope.iter().enumerate().rev() {
             for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
                 for (name, id) in &overlay_frame.completion_exports {
-                    if seen.insert(name.clone()) {
+                    if seen.insert(name.clone()) && !self.completion_export_hidden(*id, frame_idx) {
                         out.push((name.clone(), *id));
                     }
                 }
@@ -940,11 +941,29 @@ impl<'a> StateWorkingSet<'a> {
             .permanent_state
             .all_completion_exports(&removed_overlays)
         {
-            if seen.insert(name.clone()) {
+            if seen.insert(name.clone()) && !self.completion_export_hidden(id, 0) {
                 out.push((name, id));
             }
         }
         out
+    }
+
+    /// Whether a reload hid `id` in the scope frame `binding_frame` binds it in, or a frame inside
+    /// that one. As for modules, see [`find_module`](Self::find_module).
+    fn completion_export_hidden(&self, id: CompletionExportId, binding_frame: usize) -> bool {
+        self.delta.scope[binding_frame..]
+            .iter()
+            .any(|scope_frame| scope_frame.hidden_completion_exports.contains(&id))
+    }
+
+    /// Hide the completion export `id` for the rest of the current scope frame, because a reload
+    /// found its name gone from the module's file, as [`hide_module`](Self::hide_module) does for
+    /// a module. At the top level, merging the delta removes it from the overlays.
+    pub fn hide_completion_export(&mut self, id: CompletionExportId) {
+        self.delta
+            .last_scope_frame_mut()
+            .hidden_completion_exports
+            .push(id);
     }
 
     pub fn get_completion_export(&self, id: CompletionExportId) -> &CompletionExport {
@@ -1233,6 +1252,7 @@ impl<'a> StateWorkingSet<'a> {
             || after.removed_overlays != before.removed_overlays
             || after.hidden_vars.len() != before.hidden_vars.len()
             || after.hidden_modules.len() != before.hidden_modules.len()
+            || after.hidden_completion_exports.len() != before.hidden_completion_exports.len()
         {
             return None;
         }

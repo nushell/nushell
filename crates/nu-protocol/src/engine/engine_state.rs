@@ -522,6 +522,15 @@ impl EngineState {
             }
         }
 
+        // And for a completion export that a reload dropped.
+        for export_id in &first.hidden_completion_exports {
+            for (_, overlay) in &mut scope.overlays {
+                overlay
+                    .completion_exports
+                    .retain(|_, bound| *bound != *export_id);
+            }
+        }
+
         // Overlays the delta added are in `scope` now, so their ids can be looked up
         let mut activated_ids = Self::translate_overlay_ids(scope, &first);
 

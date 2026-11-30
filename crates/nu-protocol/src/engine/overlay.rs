@@ -350,6 +350,11 @@ pub struct ScopeFrame {
     /// [`StateWorkingSet::hide_module`](crate::engine::StateWorkingSet::hide_module)). Used the
     /// same way as `hidden_vars`.
     pub hidden_modules: Vec<ModuleId>,
+
+    /// Completion exports that a reload dropped while this frame was parsed (see
+    /// [`StateWorkingSet::hide_completion_export`](crate::engine::StateWorkingSet::hide_completion_export)).
+    /// Used the same way as `hidden_vars`.
+    pub hidden_completion_exports: Vec<CompletionExportId>,
 }
 
 impl ScopeFrame {
@@ -362,6 +367,7 @@ impl ScopeFrame {
             type_predecls: HashMap::new(),
             hidden_vars: vec![],
             hidden_modules: vec![],
+            hidden_completion_exports: vec![],
         }
     }
 
@@ -374,6 +380,7 @@ impl ScopeFrame {
             type_predecls: HashMap::new(),
             hidden_vars: vec![],
             hidden_modules: vec![],
+            hidden_completion_exports: vec![],
         }
     }
 

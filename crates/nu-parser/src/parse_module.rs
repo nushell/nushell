@@ -935,6 +935,7 @@ fn refresh_imports(working_set: &mut StateWorkingSet, old: ModuleId, new: Module
             direct.decls.extend(exports.decls);
             direct.constants.extend(exports.constants);
             direct.type_aliases.extend(exports.type_aliases);
+            direct.completion_exports.extend(exports.completion_exports);
         }
     }
 
@@ -960,17 +961,27 @@ fn refresh_imports(working_set: &mut StateWorkingSet, old: ModuleId, new: Module
         compare_exports(&old_exports.modules, &new_exports.modules, &[], |name| {
             working_set.find_module(name)
         });
+    let (completion_exports, dropped_completion_exports) = compare_exports(
+        &old_exports.completion_exports,
+        &new_exports.completion_exports,
+        &direct.completion_exports,
+        |name| working_set.find_completion_export(name),
+    );
 
     working_set.use_decls(decls);
     working_set.use_type_aliases(type_aliases);
     working_set.use_variables(constants);
     working_set.use_modules(modules);
+    working_set.use_completion_exports(completion_exports);
 
     for id in dropped_constants {
         working_set.hide_variable(id);
     }
     for id in dropped_modules {
         working_set.hide_module(id);
+    }
+    for id in dropped_completion_exports {
+        working_set.hide_completion_export(id);
     }
     let visibility = &mut working_set.last_overlay_mut().visibility;
     for id in dropped_decls {

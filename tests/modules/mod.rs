@@ -902,6 +902,25 @@ fn deleted_type_alias_goes_away_on_reload(playground: Playground) -> Result {
 }
 
 #[test]
+fn deleted_completion_export_goes_away_on_reload(playground: Playground) -> Result {
+    playground.file(
+        "spam.nu",
+        "export complete [bat] [...files: path]\nexport complete [cat] [...files: path]",
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("use spam.nu *")?;
+    tester
+        .run("completion check | get name | sort | str join ','")
+        .expect_value_eq("bat,cat")?;
+    let () = tester.run(r#""export complete [bat] [...files: path]" | save -f spam.nu"#)?;
+    let () = tester.run("use spam.nu *")?;
+    tester
+        .run("completion check | get name | str join ','")
+        .expect_value_eq("bat")
+}
+
+#[test]
 fn reload_keeps_a_command_redefined_since_the_import(playground: Playground) -> Result {
     playground.file(
         "spam.nu",
