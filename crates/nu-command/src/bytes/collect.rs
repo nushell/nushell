@@ -1,5 +1,6 @@
 use itertools::Itertools;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone, Copy)]
 pub struct BytesCollect;
@@ -11,6 +12,7 @@ impl Command for BytesCollect {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes collect")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Binary)), Type::Binary),
                 (Type::table(), Type::Binary),

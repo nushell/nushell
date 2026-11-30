@@ -1,3 +1,4 @@
+use nu_protocol::Purity;
 use std::ops::Bound;
 
 use nu_cmd_base::input_handler::{CmdArgument, operate};
@@ -25,6 +26,7 @@ impl Command for BytesAt {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes at")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (
