@@ -4296,6 +4296,204 @@ mod completer_tests {
         assert_eq!(kept(&completer), 0);
     }
 
+    /// A completer can opt out of the cache, for what it reads that the cache is not keyed by,
+    /// and the next prompt asks it again (#19346). The command-wide and external completers are
+    /// handed the line, so they are never kept.
+    #[rstest::rstest]
+    #[case::parameter(
+        b"def items [] { {completions: ($env.ITEMS | lines), options: {cache: false}} }
+          def pick [item: string@items] { $item }",
+        "pick ap"
+    )]
+    #[case::fallback(
+        b"def items [] {
+            {completions: ($env.ITEMS | lines), fallback: true, options: {cache: false}}
+          }
+          def pick [item: string@items] { $item }",
+        "pick ap"
+    )]
+    #[case::command_wide(
+        b"def items [place] { {completions: ($env.ITEMS | lines), options: {cache: false}} }
+          @complete items
+          def --wrapped pick [...rest] {}",
+        "pick ap"
+    )]
+    #[case::external(
+        b"$env.config.completions.external.completer = {|buffer|
+            {completions: ($env.ITEMS | lines), options: {cache: false}}
+          }",
+        "^some-external-command ap"
+    )]
+    fn a_completer_can_refresh_between_prompts(#[case] source: &[u8], #[case] line: &str) {
+        use nu_protocol::Value;
+
+        let mut engine = (*test_engine()).clone();
+        let mut first_stack = Stack::new();
+        apply_source(&mut engine, &mut first_stack, source);
+        first_stack.add_env_var(
+            "ITEMS".into(),
+            Value::string("apple\napricot", Span::unknown()),
+        );
+        let engine = Arc::new(engine);
+        let first_stack = Arc::new(first_stack);
+        let cache = CompletionCache::default();
+
+        let mut first_prompt =
+            NuCompleter::with_cache(engine.clone(), first_stack.clone(), cache.clone());
+        let first = values(&mut first_prompt, line);
+        assert!(first.iter().any(|value| value == "apple"), "{first:?}");
+        assert!(first.iter().any(|value| value == "apricot"), "{first:?}");
+        assert_eq!(kept(&first_prompt), 0);
+        drop(first_prompt);
+
+        let mut second_stack = (*first_stack).clone();
+        second_stack.add_env_var("ITEMS".into(), Value::string("apple", Span::unknown()));
+        assert_eq!(
+            CacheEnv::of(&engine, &first_stack),
+            CacheEnv::of(&engine, &second_stack)
+        );
+        let mut second_prompt = NuCompleter::with_cache(engine, Arc::new(second_stack), cache);
+        let second = values(&mut second_prompt, line);
+        assert!(second.iter().any(|value| value == "apple"), "{second:?}");
+        assert!(!second.iter().any(|value| value == "apricot"), "{second:?}");
+    }
+
+    /// Without the opt-out, the answer is kept across prompts, though what it read changed.
+    #[test]
+    fn a_completer_is_kept_across_prompts_by_default() {
+        use nu_protocol::Value;
+
+        let mut engine = (*test_engine()).clone();
+        let mut stack = Stack::new();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"def items [] { $env.ITEMS | lines }
+              def pick [item: string@items] { $item }",
+        );
+        stack.add_env_var(
+            "ITEMS".into(),
+            Value::string("apple\napricot", Span::unknown()),
+        );
+        let engine = Arc::new(engine);
+        let stack = Arc::new(stack);
+        let cache = CompletionCache::default();
+
+        let mut first_prompt =
+            NuCompleter::with_cache(engine.clone(), stack.clone(), cache.clone());
+        assert_eq!(values(&mut first_prompt, "pick ap").len(), 2);
+        drop(first_prompt);
+
+        let mut changed_stack = (*stack).clone();
+        changed_stack.add_env_var("ITEMS".into(), Value::string("apple", Span::unknown()));
+        let mut next_prompt = NuCompleter::with_cache(engine, Arc::new(changed_stack), cache);
+        assert!(values(&mut next_prompt, "pick ap").contains(&"apricot".to_owned()));
+    }
+
+    /// A completer that declines answers once what it reads changes, so declining is not kept.
+    #[test]
+    fn a_declining_completer_is_not_kept() {
+        let mut stack = Stack::new();
+        let mut engine = (*test_engine()).clone();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"def comp [] { null }\ndef t [x: string@comp] {}",
+        );
+        let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+        values(&mut completer, "t ");
+        assert_eq!(kept(&completer), 0);
+    }
+
+    /// A plugin's dynamic completion reads state outside the shell, and is asked each prompt.
+    #[test]
+    fn dynamic_command_completion_reads_external_state_each_prompt() {
+        use nu_protocol::{
+            DynamicCompletionCallRef, DynamicSuggestion, PipelineData, ShellError, SyntaxShape,
+            Value,
+            engine::{ArgType, Command},
+        };
+
+        #[derive(Clone)]
+        struct DynamicItems;
+
+        impl Command for DynamicItems {
+            fn name(&self) -> &str {
+                "dynamic-items"
+            }
+
+            fn description(&self) -> &str {
+                "test dynamic completion"
+            }
+
+            fn signature(&self) -> Signature {
+                Signature::build(self.name()).required("item", SyntaxShape::String, "item")
+            }
+
+            #[expect(deprecated, reason = "dynamic completion API")]
+            fn get_dynamic_completion(
+                &self,
+                engine_state: &EngineState,
+                stack: &mut Stack,
+                _call: DynamicCompletionCallRef,
+                _arg_type: &ArgType,
+                _marker: nu_protocol::engine::ExperimentalMarker,
+            ) -> Result<Option<Vec<DynamicSuggestion>>, ShellError> {
+                let items = stack
+                    .get_env_var(engine_state, "ITEMS")
+                    .and_then(|value| value.as_str().ok())
+                    .unwrap_or_default();
+                Ok(Some(
+                    items
+                        .lines()
+                        .map(|value| DynamicSuggestion {
+                            value: value.into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ))
+            }
+
+            fn run(
+                &self,
+                _engine_state: &EngineState,
+                _stack: &mut Stack,
+                _call: &nu_protocol::engine::Call,
+                _input: PipelineData,
+            ) -> Result<PipelineData, ShellError> {
+                Ok(PipelineData::empty())
+            }
+        }
+
+        let mut engine = (*test_engine()).clone();
+        let mut working_set = StateWorkingSet::new(&engine);
+        working_set.add_decl(Box::new(DynamicItems));
+        engine
+            .merge_delta(working_set.render())
+            .expect("merge dynamic command");
+        let engine = Arc::new(engine);
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "ITEMS".into(),
+            Value::string("apple\napricot", Span::unknown()),
+        );
+        let stack = Arc::new(stack);
+        let cache = CompletionCache::default();
+        let line = "dynamic-items ap";
+
+        let mut first_prompt =
+            NuCompleter::with_cache(engine.clone(), stack.clone(), cache.clone());
+        assert!(values(&mut first_prompt, line).contains(&"apricot".to_owned()));
+        drop(first_prompt);
+
+        let mut changed_stack = (*stack).clone();
+        changed_stack.add_env_var("ITEMS".into(), Value::string("apple", Span::unknown()));
+        let mut next_prompt = NuCompleter::with_cache(engine, Arc::new(changed_stack), cache);
+        let second = values(&mut next_prompt, line);
+        assert!(second.contains(&"apple".to_owned()), "{second:?}");
+        assert!(!second.contains(&"apricot".to_owned()), "{second:?}");
+    }
+
     /// A cache handed to a new per-prompt completer must still answer the previous prompt's
     /// questions.
     #[test]

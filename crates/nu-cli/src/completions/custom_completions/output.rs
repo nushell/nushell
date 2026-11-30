@@ -164,6 +164,9 @@ returned_record! {
         /// Whether the engine narrows the list against the typed text. Defaults by completer
         /// kind; see [`Narrowing`].
         filter: Option<bool>,
+        /// Whether the answer may be kept for later prompts; false when it reads what the
+        /// cache is not keyed by. See `keeps`.
+        cache: Option<bool>,
         sort: Option<bool>,
         case_sensitive: Option<bool>,
         match_description: Option<bool>,
@@ -487,6 +490,9 @@ fn read_options(
     options: &mut CompletionOptions,
     candidates: &mut Candidates,
 ) {
+    // `cache` decides whether the answer is kept, which is read before the answer is: see
+    // `keeps` in the parent module.
+    let _ = returned.cache;
     if let Some(filter) = returned.filter {
         candidates.filter = filter;
     }

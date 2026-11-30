@@ -437,7 +437,9 @@ impl UserCompletion {
             return Ok((value, true));
         }
         let value = self.eval(ctx)?;
-        ctx.cache.remember(key, value.clone());
+        if keeps(&value) {
+            ctx.cache.remember(key, value.clone());
+        }
         Ok((value, false))
     }
 
@@ -515,6 +517,20 @@ pub(crate) fn panic_to_shell_error(payload: &(dyn std::any::Any + Send), span: S
                 "A custom completer panicked; the panic was caught so the prompt can recover.",
             ),
     )
+}
+
+/// Whether a completer's answer may be kept for later prompts. One that declines (`null`) may
+/// answer once what it reads changes, and one that returns `options: {cache: false}` says that
+/// it reads what the cache is not keyed by.
+fn keeps(value: &Value) -> bool {
+    match value {
+        Value::Nothing { .. } => false,
+        Value::Record { val, .. } => !(val.get("options"))
+            .and_then(|options| options.as_record().ok())
+            .and_then(|options| options.get("cache"))
+            .is_some_and(|cache| matches!(cache, Value::Bool { val: false, .. })),
+        _ => true,
+    }
 }
 
 impl UserCompletion {
