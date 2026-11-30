@@ -7,6 +7,7 @@
 
 pub mod grammar;
 pub mod pack;
+pub mod router;
 pub mod rules;
 pub mod scan;
 pub mod script;
@@ -14,6 +15,10 @@ pub mod spec;
 
 pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};
 pub use pack::{Change, Generated, Route};
+pub use router::{
+    Admission, Answer, Atom, Catalog, Deferred, Found, Inventory, Note, Offer, Owner, Part,
+    Published, Relation, RelationError, Router, Section, Unpublished, Verdict, Witness, World,
+};
 pub use rules::{Claim, Standing};
 pub use scan::{Event, Kind, Profile, Scan};
 pub use spec::{
