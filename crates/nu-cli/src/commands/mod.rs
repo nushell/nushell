@@ -1,6 +1,7 @@
 mod abbr;
 mod abbr_list;
 mod commandline;
+mod completion;
 mod debug_complete;
 mod default_context;
 mod history;
@@ -16,6 +17,10 @@ pub use abbr_list::AbbreviationsList;
 pub use commandline::{
     Commandline, CommandlineComplete, CommandlineEdit, CommandlineGetCursor,
     CommandlineGetSelection, CommandlineSetCursor, CommandlineSetPrompt,
+};
+pub use completion::{
+    CompletionAdmit, CompletionCheck, CompletionCmd, CompletionInspect, CompletionPreview,
+    CompletionRelationSet, CompletionWhy,
 };
 pub use debug_complete::DebugComplete;
 pub use history::*;
