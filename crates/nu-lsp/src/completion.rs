@@ -36,6 +36,17 @@ enum ResolveData {
     Path(String),
 }
 
+/// A stack to complete on, with the overlays the parser has active. Completion reads `$env.PWD`
+/// through the stack, and the server sets it through the parser's overlays, which an overlay
+/// command in a block of `config.nu` leaves different from a new stack's.
+fn completion_stack(engine_state: &EngineState) -> Stack {
+    let mut stack = Stack::new();
+    stack.active_overlays = (engine_state.active_overlay_names(&[]))
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    stack
+}
+
 /// Whether the text before the cursor has to be completed as a truncated prefix, rather than
 /// within the whole parsed file.
 ///
@@ -171,7 +182,8 @@ impl LanguageServer {
         let mut engine_state = self.new_engine_state(Some(path_uri));
         let within_file = (!as_prefix)
             .then(|| {
-                let completer = CompletionEngine::new(&engine_state, &Stack::new());
+                let completer =
+                    CompletionEngine::new(&engine_state, &completion_stack(&engine_state));
                 // Nushell's completer must not take the language server down with it: when the
                 // whole-file reading panics, fall back to the prefix reading.
                 catch_unwind(AssertUnwindSafe(|| {
@@ -200,7 +212,7 @@ impl LanguageServer {
                     self.need_parse = true;
                     engine_state = self.new_engine_state(Some(path_uri));
                 }
-                CompletionEngine::new(&engine_state, &Stack::new())
+                CompletionEngine::new(&engine_state, &completion_stack(&engine_state))
                     .fetch_completions_at(before_cursor, location)
             }
         };
