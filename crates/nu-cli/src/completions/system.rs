@@ -70,6 +70,105 @@ impl System {
     }
 }
 
+/// Raw `(value, description)` system items for `nu_completion::Catalog::system`.
+pub(crate) fn list(
+    kind: &str,
+    engine_state: &nu_protocol::engine::EngineState,
+    stack: &nu_protocol::engine::Stack,
+) -> Option<Vec<(String, Option<String>)>> {
+    match kind {
+        "users" => Some(
+            ACCOUNTS
+                .get(read_accounts)
+                .users
+                .iter()
+                .filter(|u| !u.system || u.name == "root")
+                .map(|u| (u.name.clone(), u.full_name.clone()))
+                .collect(),
+        ),
+        "groups" => Some(
+            ACCOUNTS
+                .get(read_accounts)
+                .groups
+                .iter()
+                .filter(|g| !is_system_name(g))
+                .map(|g| (g.clone(), None))
+                .collect(),
+        ),
+        "processes" | "pids" => Some(
+            PROCESSES
+                .get(read_processes)
+                .iter()
+                .map(|p| (p.pid.to_string(), Some(p.name.clone())))
+                .collect(),
+        ),
+        "env" => Some(
+            stack
+                .get_env_var_names(engine_state)
+                .into_iter()
+                .map(|n| {
+                    let desc = crate::completions::sources::config_doc(&n).map(|(f, _)| f);
+                    (n, desc)
+                })
+                .collect(),
+        ),
+        "env-assign" => Some(
+            stack
+                .get_env_var_names(engine_state)
+                .into_iter()
+                .map(|n| (format!("{n}="), None))
+                .collect(),
+        ),
+        "signals" => Some(
+            [
+                ("TERM", "Terminate cleanly (15)"),
+                ("KILL", "Kill immediately (9)"),
+                ("INT", "Interrupt (2)"),
+                ("HUP", "Hangup / reload (1)"),
+                ("QUIT", "Quit with core dump (3)"),
+                ("USR1", "User-defined signal 1"),
+                ("USR2", "User-defined signal 2"),
+                ("STOP", "Stop process"),
+                ("CONT", "Continue stopped process"),
+            ]
+            .into_iter()
+            .map(|(s, d)| (s.to_owned(), Some(d.to_owned())))
+            .collect(),
+        ),
+        "hosts" => Some(HOSTS.get(read_ssh_hosts).as_ref().clone()),
+        _ => None,
+    }
+}
+
+static HOSTS: Timed<Vec<(String, Option<String>)>> = Timed::new(Duration::from_secs(30));
+
+fn read_ssh_hosts() -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let Some(home) = nu_path::home_dir() else {
+        return out;
+    };
+    let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
+        return out;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("Host ")
+            .or_else(|| trimmed.strip_prefix("host "))
+        else {
+            continue;
+        };
+        for host in rest.split_whitespace() {
+            if !host.contains('*') && !host.contains('?') && !host.starts_with('!') {
+                out.push((host.to_owned(), Some("ssh config host".into())));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The candidates of `kind` for the token `ctx` describes.
 pub(crate) fn candidates(kind: System, ctx: &Context) -> Candidates {
     match kind {

@@ -10,6 +10,7 @@ mod completion_options;
 pub(crate) mod condition;
 mod custom_completions;
 mod data;
+pub(crate) mod declared;
 mod delegation;
 mod dotnu_completions;
 mod examples;

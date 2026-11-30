@@ -4682,6 +4682,7 @@ dependencies = [
  "nu-cmd-lang",
  "nu-color-config",
  "nu-command",
+ "nu-completion",
  "nu-config",
  "nu-engine",
  "nu-experimental",

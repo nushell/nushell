@@ -100,9 +100,13 @@ fn the_user_of_sudo_is_a_user_and_never_a_file() {
 /// An option whose value cannot be listed has no value to offer, and certainly no files.
 #[test]
 fn the_value_of_a_wrapper_option_is_not_a_file() {
-    for line in ["sudo -C ", "nice -n ", "timeout -s ", "env -S "] {
+    for line in ["sudo -C ", "nice -n ", "timeout -k ", "env -S "] {
         assert!(complete("", line).is_empty(), "{line:?}");
     }
+    // `timeout -s` lists POSIX signals, never files.
+    let signals = complete("", "timeout -s ");
+    assert!(values(&signals).contains(&"TERM"));
+    assert!(!offers_files(&signals));
     // Options whose values are paths still complete them.
     assert!(offers_files(&complete("", "time -o ")));
 }

@@ -33,6 +33,7 @@ libc.workspace = true
 
 [dependencies]
 nu-cmd-base.workspace = true
+nu-completion.workspace = true
 nu-command = { workspace = true, features = ["os"] }
 nu-engine = { workspace = true, features = ["os"] }
 nu-glob.workspace = true
