@@ -7,6 +7,11 @@
 
 pub mod grammar;
 pub mod scan;
+pub mod spec;
 
 pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};
 pub use scan::{Event, Kind, Profile, Scan};
+pub use spec::{
+    Arity, Code, Diagnostic, Domain, Grammars, Lookup, Mount, Provider, Rule, RuleKind, Slot,
+    SlotKind, Spec, Terminator, WordItem,
+};
