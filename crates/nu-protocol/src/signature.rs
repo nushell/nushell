@@ -432,6 +432,56 @@ pub enum Purity {
     Unknown,
 }
 
+/// How a command's output type relates to its piped input type for static pipeline typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Follows {
+    /// Output type is determined solely by `input_output_types`.
+    #[default]
+    Declared,
+    /// Output keeps the input type (`where`, `sort-by`, `reverse`, `skip`, `take`, `uniq`, `compact`, `tee`).
+    Input,
+    /// Output is one element/row of the input (`first`, `last`).
+    Row,
+    /// Output projects to the cell-path arguments (`select`).
+    Select,
+    /// Output drops the cell-path arguments (`reject`).
+    Reject,
+    /// Output extracts the value at a cell-path argument (`get`).
+    Get,
+    /// Output renames columns (`rename`).
+    Rename,
+    /// Output inserts a column (`insert`).
+    Insert,
+    /// Output updates a column (`update`).
+    Update,
+    /// Output upserts a column (`upsert`).
+    Upsert,
+    /// Output merges a record or table (`merge`).
+    Merge,
+    /// Output wraps rows in `{index: int, item: <row>}` (`enumerate`).
+    Enumerate,
+    /// Output is a list of the closure argument's return type (`each`, `par-each`).
+    Each,
+    /// Output is the closure argument's return type (`collect`, `do`, `reduce`).
+    Closure,
+}
+
+/// What value a command pipes into its closure/block argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Handed {
+    /// No special piping into closure arguments.
+    #[default]
+    None,
+    /// Each row/element of the piped input (`each`, `where`, `sort-by`, `group-by`, ...).
+    Row,
+    /// The whole piped input (`collect`, `tee`).
+    Whole,
+    /// `(key, value)` of a record (`items`).
+    Item,
+    /// `(acc, row)` (`reduce`).
+    Fold,
+}
+
 /// Signature information of a [`Command`]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signature {
@@ -458,6 +508,15 @@ pub struct Signature {
     /// Purity classification for speculative completion evaluation.
     #[serde(default)]
     pub purity: Purity,
+    /// How this command transforms its piped input type.
+    #[serde(default)]
+    pub follows: Follows,
+    /// What value this command hands into its closure argument.
+    #[serde(default)]
+    pub handed: Handed,
+    /// Flag-dependent output type overrides (flag long name -> output type when set).
+    #[serde(default)]
+    pub flag_outputs: Vec<(String, Type)>,
 }
 
 impl PartialEq for Signature {
@@ -529,6 +588,9 @@ impl Signature {
             rejects_unknown_flags: false,
             complete: None,
             purity: Purity::Unknown,
+            follows: Follows::Declared,
+            handed: Handed::None,
+            flag_outputs: vec![],
         }
     }
 
@@ -536,6 +598,37 @@ impl Signature {
     pub fn purity(mut self, purity: Purity) -> Signature {
         self.purity = purity;
         self
+    }
+
+    /// Declare how this command's output type follows its piped input type.
+    pub fn follows(mut self, follows: Follows) -> Signature {
+        self.follows = follows;
+        self
+    }
+
+    /// Declare what value this command hands to its closure argument.
+    pub fn handed(mut self, handed: Handed) -> Signature {
+        self.handed = handed;
+        self
+    }
+
+    /// Declare a flag-dependent output type override (when `--<flag>` is passed).
+    pub fn flag_output(mut self, flag: impl Into<String>, output: Type) -> Signature {
+        self.flag_outputs.push((flag.into(), output));
+        self
+    }
+
+    /// Look up a flag by [`crate::ast::FlagRef`].
+    pub fn flag(&self, r: crate::ast::FlagRef<'_>) -> Option<&Flag> {
+        match r {
+            crate::ast::FlagRef::Long(name) => {
+                (!name.is_empty()).then(|| self.named.iter().find(|f| f.long == name))?
+            }
+            crate::ast::FlagRef::Short(s) => {
+                let ch = s.chars().next()?;
+                self.named.iter().find(|f| f.short == Some(ch))
+            }
+        }
     }
 
     /// Gets the input type from the signature
