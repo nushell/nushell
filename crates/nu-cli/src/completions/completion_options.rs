@@ -1,6 +1,8 @@
 use nu_protocol::{CompletionAlgorithm, CompletionSort};
 use nu_utils::IgnoreCaseExt;
-use std::{borrow::Cow, collections::HashSet, fmt::Display, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow, cmp::Ordering, collections::HashSet, fmt::Display, path::PathBuf, sync::Arc,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
@@ -33,8 +35,7 @@ type BoostFn<'a> = Box<dyn Fn(&str) -> Boost + 'a>;
 pub struct NuMatcher<'a, T> {
     options: &'a CompletionOptions,
     should_sort: bool,
-    needle: String,
-    state: State<T>,
+    mode: Mode,
     /// What the caller knows about a candidate besides its text: see [`NuMatcher::with_boost`].
     boost: Option<BoostFn<'a>>,
     /// The candidates that take what is piped into them: see [`NuMatcher::with_fits`].
@@ -44,30 +45,42 @@ pub struct NuMatcher<'a, T> {
     keep_order: bool,
     /// Whether a candidate that matches only with a slip is one: see [`NuMatcher::with_typos`].
     typos: bool,
+    matches: Vec<Found<T>>,
+    /// Candidates that match only with a slip in a start of a name. They are results only if
+    /// nothing reads as meant.
+    slips: Vec<Found<T>>,
 }
 
-enum State<T> {
-    Unscored(Vec<UnscoredMatch<T>>),
-    Fuzzy {
-        ranker: Box<Ranker>,
-        matches: Vec<FuzzyMatch<T>>,
-        /// Candidates that match only with a typo. They are results only if nothing else matched.
-        typos: Vec<FuzzyMatch<T>>,
-    },
+/// How the needle is matched.
+enum Mode {
+    /// A case-folded (unless case-sensitive) prefix, unscored.
+    Prefix(String),
+    /// [`Ranker`]'s fuzzy match, scored.
+    Fuzzy(Box<Ranker>),
 }
 
-struct UnscoredMatch<T> {
+/// A candidate that matched, before the results are taken.
+struct Found<T> {
     item: T,
     haystack: String,
-    match_indices: Vec<usize>,
-}
-
-struct FuzzyMatch<T> {
-    item: T,
-    haystack: String,
-    score: Score,
-    match_indices: Vec<usize>,
+    /// `None` in [`Mode::Prefix`], which does not score.
+    score: Option<Score>,
+    indices: Vec<usize>,
     typo: bool,
+}
+
+impl<T> Found<T> {
+    fn total(&self) -> i32 {
+        self.score.map_or(0, |score| score.total())
+    }
+
+    fn into_matched(self) -> Matched<T> {
+        Matched {
+            item: self.item,
+            indices: self.indices,
+            score: self.score,
+        }
+    }
 }
 
 /// A candidate that matched, as [`NuMatcher::results_ranked`] offers it.
@@ -95,38 +108,23 @@ impl<'a, T> NuMatcher<'a, T> {
         // NOTE: Should match `'bar baz'` when completing `foo "b<tab>`
         // https://github.com/nushell/nushell/issues/16860#issuecomment-3402016955
         let needle = needle.as_ref().trim_matches(QUOTES);
-        match options.match_algorithm {
-            MatchAlgorithm::Prefix => {
-                let lowercase_needle = if options.case_sensitive {
-                    needle.to_owned()
-                } else {
-                    needle.to_folded_case()
-                };
-                NuMatcher {
-                    options,
-                    should_sort,
-                    needle: lowercase_needle,
-                    state: State::Unscored(Vec::new()),
-                    boost: None,
-                    fits: None,
-                    keep_order: false,
-                    typos: true,
-                }
+        let mode = match options.match_algorithm {
+            MatchAlgorithm::Prefix if options.case_sensitive => Mode::Prefix(needle.to_owned()),
+            MatchAlgorithm::Prefix => Mode::Prefix(needle.to_folded_case()),
+            MatchAlgorithm::Fuzzy => {
+                Mode::Fuzzy(Box::new(Ranker::new(needle, options.case_sensitive)))
             }
-            MatchAlgorithm::Fuzzy => NuMatcher {
-                options,
-                should_sort,
-                needle: needle.to_owned(),
-                state: State::Fuzzy {
-                    ranker: Box::new(Ranker::new(needle, options.case_sensitive)),
-                    matches: Vec::new(),
-                    typos: Vec::new(),
-                },
-                boost: None,
-                fits: None,
-                keep_order: false,
-                typos: true,
-            },
+        };
+        NuMatcher {
+            options,
+            should_sort,
+            mode,
+            boost: None,
+            fits: None,
+            keep_order: false,
+            typos: true,
+            matches: Vec::new(),
+            slips: Vec::new(),
         }
     }
 
@@ -173,85 +171,30 @@ impl<'a, T> NuMatcher<'a, T> {
         }
     }
 
-    /// Returns whether or not the haystack matches the needle. If it does, `item` is added
-    /// to the list of matches (if given).
-    ///
-    /// Helper to avoid code duplication between [NuMatcher::add] and [NuMatcher::matches].
-    fn matches_aux(&mut self, orig_haystack: &str, item: Option<T>) -> Option<Vec<usize>> {
-        let haystack = orig_haystack.trim_start_matches(QUOTES);
-        let offset = orig_haystack.len() - haystack.len();
+    /// The graphemes of `quoted` that match the needle, if it matches; `item`, if given, is then
+    /// kept as a result. Quotes around the candidate are not part of what is matched.
+    fn matches_aux(&mut self, quoted: &str, item: Option<T>) -> Option<Vec<usize>> {
+        let haystack = quoted.trim_start_matches(QUOTES);
+        let offset = quoted.len() - haystack.len();
         // A combining mark can share a displayed grapheme with a stripped quote.
-        let offset = if offset == 0 || orig_haystack.is_ascii() {
+        let offset = if offset == 0 || quoted.is_ascii() {
             offset
         } else {
-            orig_haystack
-                .grapheme_indices(true)
+            (quoted.grapheme_indices(true))
                 .take_while(|(start, _)| *start <= offset)
                 .count()
                 .saturating_sub(1)
         };
         let haystack = haystack.trim_end_matches(QUOTES);
-        match &mut self.state {
-            State::Unscored(matches) => {
-                let haystack_folded = if self.options.case_sensitive {
-                    Cow::Borrowed(haystack)
-                } else {
-                    Cow::Owned(haystack.to_folded_case())
-                };
-                let match_start = haystack_folded
-                    .starts_with(self.needle.as_str())
-                    .then_some(0);
-                match_start.map(|byte_start| {
-                    let byte_end = byte_start + self.needle.len();
-                    let match_indices: Vec<usize> =
-                        if haystack.is_ascii() && !haystack.contains('\r') {
-                            (offset + byte_start..offset + byte_end).collect()
-                        } else {
-                            // Folding can expand a displayed grapheme (`ß` becomes `ss`). Map
-                            // overlapping folded byte ranges back to the original graphemes.
-                            let mut indices = Vec::new();
-                            let mut end = 0;
-                            for (index, grapheme) in haystack.graphemes(true).enumerate() {
-                                if end >= byte_end {
-                                    break;
-                                }
-                                // Reuse the folded text when the byte length is unchanged,
-                                // including expansions such as `ß` -> `ss`. Only folds that
-                                // change byte length need another allocation (`İ` -> `i̇`).
-                                let same_folded_byte_len = self.options.case_sensitive
-                                    || grapheme.is_ascii()
-                                    || haystack_folded
-                                        .get(end..end + grapheme.len())
-                                        .is_some_and(|folded| grapheme.eq_ignore_case(folded));
-                                end += if same_folded_byte_len {
-                                    grapheme.len()
-                                } else {
-                                    grapheme.to_folded_case().len()
-                                };
-                                if byte_start < end {
-                                    indices.push(offset + index);
-                                }
-                            }
-                            indices
-                        };
-                    if let Some(item) = item {
-                        matches.push(UnscoredMatch {
-                            item,
-                            haystack: haystack.to_string(),
-                            match_indices: match_indices.clone(),
-                        });
-                    }
-                    match_indices
-                })
+        let (score, indices, typo, whole) = match &mut self.mode {
+            Mode::Prefix(needle) => {
+                let indices = prefix_indices(haystack, needle, self.options.case_sensitive)?;
+                (None, indices, false, false)
             }
-            State::Fuzzy {
-                ranker,
-                matches,
-                typos,
-            } => {
+            Mode::Fuzzy(ranker) => {
                 let boost = self.boost.as_ref().map(|f| f(haystack)).unwrap_or_default();
-                // A typo is a match too, as far as the caller can tell: whether it is a result is
-                // decided when the results are taken.
+                // A typo is a match too, as far as the caller can tell: whether it is a result
+                // is decided when the results are taken.
                 let Ranked {
                     mut score,
                     indices,
@@ -263,22 +206,27 @@ impl<'a, T> NuMatcher<'a, T> {
                 if self.fits.is_some_and(|fits| fits.contains(haystack)) {
                     score.fits = FITS;
                 }
-                let indices: Vec<usize> = indices.iter().map(|i| offset + i).collect();
-                if let Some(item) = item {
-                    let found = FuzzyMatch {
-                        item,
-                        haystack: haystack.to_string(),
-                        score,
-                        match_indices: indices.clone(),
-                        typo,
-                    };
-                    // A whole-name correction competes with the matches;
-                    // one in a start of a name only stands in for them.
-                    if typo && !whole { typos } else { matches }.push(found);
-                }
-                Some(indices)
+                (Some(score), indices, typo, whole)
+            }
+        };
+        let indices: Vec<usize> = indices.into_iter().map(|i| offset + i).collect();
+        if let Some(item) = item {
+            let found = Found {
+                item,
+                haystack: haystack.to_owned(),
+                score,
+                indices: indices.clone(),
+                typo,
+            };
+            // A whole-name correction competes with the matches; one in a start of a name only
+            // stands in for them.
+            if typo && !whole {
+                self.slips.push(found);
+            } else {
+                self.matches.push(found);
             }
         }
+        Some(indices)
     }
 
     /// Add the given item if the given haystack matches the needle.
@@ -297,39 +245,30 @@ impl<'a, T> NuMatcher<'a, T> {
 
     fn sort(&mut self) {
         let keep_order = self.keep_order;
-        match &mut self.state {
-            State::Unscored(_) if keep_order && self.needle.is_empty() => {}
-            State::Unscored(matches) => {
-                matches.sort_by(|a, b| {
-                    let cmp_sensitive = a.haystack.cmp(&b.haystack);
-                    if self.options.case_sensitive {
-                        cmp_sensitive
-                    } else {
-                        a.haystack
-                            .to_folded_case()
-                            .cmp(&b.haystack.to_folded_case())
-                            .then(cmp_sensitive)
-                    }
-                });
+        match &self.mode {
+            Mode::Prefix(needle) if keep_order && needle.is_empty() => {}
+            Mode::Prefix(_) if self.options.case_sensitive => {
+                self.matches.sort_by(|a, b| a.haystack.cmp(&b.haystack));
             }
-            State::Fuzzy {
-                ranker,
-                matches,
-                typos,
-            } => {
+            // Case-folded, then as written; each name folded once.
+            Mode::Prefix(_) => self.matches.sort_by_cached_key(|found| {
+                (found.haystack.to_folded_case(), found.haystack.clone())
+            }),
+            Mode::Fuzzy(ranker) => {
                 // Equal candidates keep the order they were offered in: the sort is stable. With
                 // nothing to rank by (nothing typed, or only the dashes of a flag): alphabetical,
                 // as before, unless that order means something.
                 let nothing_typed = ranker.is_unranked();
-                for found in [matches, typos] {
-                    match self.options.sort {
+                let sort = self.options.sort;
+                for found in [&mut self.matches, &mut self.slips] {
+                    match sort {
                         CompletionSort::Alphabetical => {
                             found.sort_by(|a, b| a.haystack.cmp(&b.haystack));
                         }
                         CompletionSort::Smart => found.sort_by(|a, b| {
-                            b.score.total().cmp(&a.score.total()).then_with(|| {
+                            b.total().cmp(&a.total()).then_with(|| {
                                 if nothing_typed && keep_order {
-                                    std::cmp::Ordering::Equal
+                                    Ordering::Equal
                                 } else if nothing_typed {
                                     a.haystack.cmp(&b.haystack)
                                 } else {
@@ -364,69 +303,86 @@ impl<'a, T> NuMatcher<'a, T> {
         if self.should_sort {
             self.sort();
         }
-        match self.state {
-            State::Unscored(matches) => (
-                matches
-                    .into_iter()
-                    .map(|mat| Matched {
-                        item: mat.item,
-                        indices: mat.match_indices,
-                        score: None,
-                    })
-                    .collect::<Vec<_>>(),
+        let Self {
+            mode,
+            matches,
+            slips,
+            ..
+        } = self;
+        let Mode::Fuzzy(ranker) = mode else {
+            return (
+                matches.into_iter().map(Found::into_matched).collect(),
                 Vec::new(),
-            ),
-            State::Fuzzy {
-                matches,
-                typos,
-                ranker,
-            } => {
-                // A name that only scatters the typed letters through itself
-                // (`swift-package-collection` for `selec`) is noise. Whether it does depends on
-                // it and what is typed alone, and typing on only scatters them more, so a name
-                // left out never comes back.
-                let needle = ranker.needle();
-                let (matches, scattered): (Vec<_>, Vec<_>) = matches.into_iter().partition(|mat| {
-                    ranker.is_unranked() || mat.typo || jumps(&mat.haystack, needle) <= 1
-                });
-                let mut left_out: Vec<_> = scattered.into_iter().map(|mat| mat.haystack).collect();
-                // Typo corrections go ahead of matches that only scatter the
-                // typed letters, and are not offered beside one that reads as
-                // meant.
-                // With nothing to rank by (nothing typed, or only a flag's
-                // dashes) the order is alphabetical and no correction applies.
-                let strong = ranker.is_unranked()
-                    || matches
-                        .iter()
-                        .any(|mat| !mat.typo && ranker.is_strong(&mat.score, &mat.match_indices));
-                // Without one, every reading competes on its score: a whole
-                // name one slip away, then a start of a name one slip away,
-                // then letters that only occur in order.
-                let shown: Vec<_> = if strong {
-                    left_out.extend(typos.into_iter().map(|typo| typo.haystack));
-                    matches
-                } else {
-                    let mut all: Vec<_> = typos.into_iter().chain(matches).collect();
-                    all.sort_by(|a, b| {
-                        b.score
-                            .total()
-                            .cmp(&a.score.total())
-                            .then_with(|| tie_break(&a.haystack, &b.haystack))
-                    });
-                    all
-                };
-                let shown = shown
-                    .into_iter()
-                    .map(|mat| Matched {
-                        item: mat.item,
-                        indices: mat.match_indices,
-                        score: Some(mat.score),
-                    })
-                    .collect::<Vec<_>>();
-                (shown, left_out)
-            }
-        }
+            );
+        };
+        // A name that only scatters the typed letters through itself (`swift-package-collection`
+        // for `selec`) is noise. Whether it does depends on it and what is typed alone, and typing
+        // on only scatters them more, so a name left out never comes back.
+        let unranked = ranker.is_unranked();
+        let (matches, scattered): (Vec<_>, Vec<_>) = matches.into_iter().partition(|found| {
+            unranked || found.typo || jumps(&found.haystack, ranker.needle()) <= 1
+        });
+        let mut left_out: Vec<String> = scattered.into_iter().map(|found| found.haystack).collect();
+        // Typo corrections are not offered beside a match that reads as meant. With nothing to
+        // rank by (nothing typed, or only a flag's dashes) no correction applies.
+        let strong = unranked
+            || matches.iter().any(|found| {
+                !found.typo
+                    && (found.score).is_some_and(|score| ranker.is_strong(&score, &found.indices))
+            });
+        // Without one, every reading competes on its score: a whole name one slip away, then a
+        // start of a name one slip away, then letters that only occur in order.
+        let shown = if strong {
+            left_out.extend(slips.into_iter().map(|slip| slip.haystack));
+            matches
+        } else {
+            let mut all: Vec<_> = slips.into_iter().chain(matches).collect();
+            all.sort_by(|a, b| {
+                (b.total().cmp(&a.total())).then_with(|| tie_break(&a.haystack, &b.haystack))
+            });
+            all
+        };
+        (
+            shown.into_iter().map(Found::into_matched).collect(),
+            left_out,
+        )
     }
+}
+
+/// The graphemes of `haystack` that a prefix match of `needle` covers, if `haystack` starts with
+/// it: `needle` is case-folded unless the match is `case_sensitive`.
+fn prefix_indices(haystack: &str, needle: &str, case_sensitive: bool) -> Option<Vec<usize>> {
+    let folded = if case_sensitive {
+        Cow::Borrowed(haystack)
+    } else {
+        Cow::Owned(haystack.to_folded_case())
+    };
+    if !folded.starts_with(needle) {
+        return None;
+    }
+    if haystack.is_ascii() && !haystack.contains('\r') {
+        return Some((0..needle.len()).collect());
+    }
+    // Folding can expand a displayed grapheme (`ß` becomes `ss`): map the folded bytes the needle
+    // covers back to the original graphemes. Only folds that change a grapheme's byte length
+    // (`İ` to `i̇`) need it folded on its own.
+    let mut end = 0;
+    let covered = haystack.graphemes(true).map_while(|grapheme| {
+        if end >= needle.len() {
+            return None;
+        }
+        let same_len = case_sensitive
+            || grapheme.is_ascii()
+            || (folded.get(end..end + grapheme.len()))
+                .is_some_and(|folded| grapheme.eq_ignore_case(folded));
+        end += if same_len {
+            grapheme.len()
+        } else {
+            grapheme.to_folded_case().len()
+        };
+        Some(())
+    });
+    Some((0..covered.count()).collect())
 }
 
 /// How many of the letters of `needle` land in the middle of a word of `haystack` after a skip,
@@ -447,18 +403,20 @@ pub(crate) fn jumps(haystack: &str, needle: &str) -> usize {
         }
     };
     let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
-    // `best[i]`: the fewest jumps with the last letter so far on `hay[i]`.
-    let mut best: Vec<Option<usize>> = Vec::new();
+    let fewer = |a: Option<usize>, b: Option<usize>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    // `best[i]`: the fewest jumps with the last letter so far on `hay[i]`; two rows, reused.
+    let mut best: Vec<Option<usize>> = vec![None; hay.len()];
+    let mut next: Vec<Option<usize>> = vec![None; hay.len()];
     for (index, letter) in needle.chars().filter(|c| !c.is_whitespace()).enumerate() {
-        let mut next = vec![None; hay.len()];
+        next.fill(None);
         // The fewest jumps with the last letter on any of `hay[..at - 1]`.
         let mut before: Option<usize> = None;
         for at in 0..hay.len() {
             if index > 0 && at >= 2 {
-                before = match (before, best[at - 2]) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                before = fewer(before, best[at - 2]);
             }
             if !same(hay[at], letter) {
                 continue;
@@ -468,14 +426,10 @@ pub(crate) fn jumps(haystack: &str, needle: &str) -> usize {
                 Some(jump)
             } else {
                 let adjacent = at.checked_sub(1).and_then(|before| best[before]);
-                let skipped = before.map(|cost| cost + jump);
-                match (adjacent, skipped) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                }
+                fewer(adjacent, before.map(|cost| cost + jump))
             };
         }
-        best = next;
+        std::mem::swap(&mut best, &mut next);
     }
     best.into_iter().flatten().min().unwrap_or(usize::MAX)
 }

@@ -147,6 +147,8 @@ pub struct Ranker {
     case_sensitive: bool,
     /// The needle's graphemes, as typed.
     graphemes: Vec<String>,
+    /// Case-folded needle graphemes, computed once for typo matching.
+    folded_graphemes: Vec<String>,
     /// The needle's words: one, unless the needle has whitespace in it.
     words: Vec<Word>,
     /// The needle ends in whitespace after its words: a separator must follow the last word.
@@ -202,10 +204,17 @@ impl Ranker {
                 atom: atom(needle),
             }]
         };
+        let graphemes: Vec<String> = graphemes_of(needle);
+        let folded_graphemes: Vec<String> = if case_sensitive {
+            graphemes.clone()
+        } else {
+            graphemes.iter().map(|g| g.to_folded_case()).collect()
+        };
         Self {
             needle: needle.to_owned(),
             case_sensitive,
-            graphemes: graphemes_of(needle),
+            graphemes,
+            folded_graphemes,
             words,
             blank_tail: multiword && trimmed.ends_with(char::is_whitespace),
             multiword,
@@ -484,16 +493,18 @@ impl Ranker {
         let allowed = if n >= 8 { 2 } else { 1 };
         let graphemes: Vec<&str> = haystack.graphemes(true).collect();
         let (_, component) = self.last_component(&graphemes);
-        let folded = |g: &str| {
-            if self.case_sensitive {
-                g.to_owned()
-            } else {
-                g.to_folded_case()
-            }
-        };
-        let needle: Vec<String> = self.graphemes.iter().map(|g| folded(g)).collect();
+        let needle = &self.folded_graphemes;
         let longest = (n + allowed).min(component.len());
-        let hay: Vec<String> = component[..longest].iter().map(|g| folded(g)).collect();
+        let hay: Vec<String> = component[..longest]
+            .iter()
+            .map(|g| {
+                if self.case_sensitive {
+                    (*g).to_owned()
+                } else {
+                    g.to_folded_case()
+                }
+            })
+            .collect();
         if swap_only {
             let swapped = hay.len() == n
                 && (0..n - 1).any(|i| {
@@ -512,14 +523,14 @@ impl Ranker {
         }
         let distance = (n.saturating_sub(allowed)..=longest)
             .filter(|len| *len > 0 && (!swap_only || *len == n))
-            .map(|len| damerau_levenshtein(&needle, &hay[..len]))
+            .map(|len| damerau_levenshtein(needle, &hay[..len]))
             .min()?;
         if distance == 0 || distance > allowed {
             return None;
         }
         // The whole name, not a start of it, is the typo's.
         let whole = component.len() <= longest
-            && damerau_levenshtein(&needle, &hay[..component.len()]) == distance;
+            && damerau_levenshtein(needle, &hay[..component.len()]) == distance;
         let typed = i32::try_from(n).unwrap_or(i32::MAX);
         let mut score = Score {
             // A whole name one slip away reads as meant: it ranks with a
@@ -545,64 +556,95 @@ impl Ranker {
 }
 
 /// The optimal string alignment distance: insertions, deletions, substitutions and transpositions
-/// of neighbours, each one edit.
-pub(crate) fn damerau_levenshtein(a: &[String], b: &[String]) -> usize {
-    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for (i, row) in rows.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in rows[0].iter_mut().enumerate() {
+/// of neighbours, each one edit. Keeps only the three rows a transposition looks back over, in
+/// one buffer.
+pub(crate) fn damerau_levenshtein<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let cols = b.len() + 1;
+    let mut rows = vec![0usize; 3 * cols];
+    let row = |i: usize| (i % 3) * cols;
+    for (j, cell) in rows[..cols].iter_mut().enumerate() {
         *cell = j;
     }
     for i in 1..=a.len() {
+        let (this, up, up2) = (row(i), row(i - 1), row(i.wrapping_sub(2)));
+        rows[this] = i;
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut best = (rows[i - 1][j] + 1)
-                .min(rows[i][j - 1] + 1)
-                .min(rows[i - 1][j - 1] + cost);
+            let mut best = (rows[up + j] + 1)
+                .min(rows[this + j - 1] + 1)
+                .min(rows[up + j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(rows[i - 2][j - 2] + 1);
+                best = best.min(rows[up2 + j - 2] + 1);
             }
-            rows[i][j] = best;
+            rows[this + j] = best;
         }
     }
-    rows[a.len()][b.len()]
+    rows[row(a.len()) + b.len()]
+}
+
+/// How many slips apart `a` and `b` are, grapheme by grapheme and case aside: the
+/// optimal string alignment distance a typo correction is judged by.
+pub fn slips(a: &str, b: &str) -> usize {
+    let letters = |text: &str| -> Vec<String> {
+        (text.graphemes(true))
+            .map(|grapheme| grapheme.to_folded_case())
+            .collect()
+    };
+    damerau_levenshtein(&letters(a), &letters(b))
+}
+
+/// The name among `names` that `word` most likely misspells: at most `max` [`slips`] away and not
+/// `word` itself, the fewest slips first, then the shortest.
+pub fn nearest<'n>(
+    word: &str,
+    names: impl IntoIterator<Item = &'n str>,
+    max: usize,
+) -> Option<&'n str> {
+    (names.into_iter())
+        .filter(|name| *name != word)
+        .map(|name| (slips(word, name), name))
+        .filter(|(distance, _)| *distance <= max)
+        .min_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.len().cmp(&y.len())))
+        .map(|(_, name)| name)
 }
 
 /// Compare two names so that `file2` comes before `file10`: runs of digits compare as numbers,
-/// the rest by case-folded text, then as written.
+/// the rest by case-folded text, then as written. Streams chunks without heap allocation.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    fn chunks(s: &str) -> Vec<(bool, &str)> {
-        let mut out = Vec::new();
-        let mut start = 0;
-        let mut digits = None;
-        for (i, c) in s.char_indices() {
-            let is_digit = c.is_ascii_digit();
-            if digits.is_some_and(|d| d != is_digit) {
-                out.push((digits.unwrap_or(false), &s[start..i]));
-                start = i;
+    fn next_chunk<'a>(s: &mut &'a str) -> Option<(bool, &'a str)> {
+        let first = s.chars().next()?;
+        let is_digit = first.is_ascii_digit();
+        let split = s
+            .char_indices()
+            .find(|(_, c)| c.is_ascii_digit() != is_digit)
+            .map_or(s.len(), |(i, _)| i);
+        let (head, rest) = s.split_at(split);
+        *s = rest;
+        Some((is_digit, head))
+    }
+    let (mut ra, mut rb) = (a, b);
+    loop {
+        match (next_chunk(&mut ra), next_chunk(&mut rb)) {
+            (Some((da, x)), Some((db, y))) => {
+                let order = if da && db {
+                    let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+                    x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+                } else if x.is_ascii() && y.is_ascii() {
+                    x.bytes()
+                        .map(|c| c.to_ascii_lowercase())
+                        .cmp(y.bytes().map(|c| c.to_ascii_lowercase()))
+                } else {
+                    x.to_folded_case().cmp(&y.to_folded_case())
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
             }
-            digits = Some(is_digit);
-        }
-        if start < s.len() {
-            out.push((digits.unwrap_or(false), &s[start..]));
-        }
-        out
-    }
-    let (ca, cb) = (chunks(a), chunks(b));
-    for ((a_digits, x), (b_digits, y)) in ca.iter().zip(&cb) {
-        let order = if *a_digits && *b_digits {
-            // Without leading zeros, a longer run is a bigger number.
-            let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
-            x.len().cmp(&y.len()).then_with(|| x.cmp(y))
-        } else {
-            x.to_folded_case().cmp(&y.to_folded_case())
-        };
-        if order != Ordering::Equal {
-            return order;
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return a.cmp(b),
         }
     }
-    ca.len().cmp(&cb.len()).then_with(|| a.cmp(b))
 }
 
 /// How candidates of equal total are ordered: the shorter one, then natural order. (Candidates
@@ -867,5 +909,25 @@ mod tests {
                 prop_assert_eq!(offered(&needle, &names), offered(&needle, &names));
             }
         }
+    }
+
+    #[test]
+    fn slips_count_edits_with_a_swap_as_one() {
+        let distance = |a: &str, b: &str| {
+            let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+            damerau_levenshtein(&a, &b)
+        };
+        assert_eq!(distance("", ""), 0);
+        assert_eq!(distance("", "abc"), 3);
+        assert_eq!(distance("abc", ""), 3);
+        assert_eq!(distance("gti", "git"), 1);
+        assert_eq!(distance("kitten", "sitting"), 3);
+        assert_eq!(distance("ca", "abc"), 3);
+        assert_eq!(slips("GIT", "gti"), 1);
+        assert_eq!(
+            nearest("gti", ["git", "gist", "grep", "gti"], 2),
+            Some("git")
+        );
+        assert_eq!(nearest("zzzz", ["git"], 2), None);
     }
 }
