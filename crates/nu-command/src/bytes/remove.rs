@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 struct Arguments {
     pattern: Vec<u8>,
@@ -24,6 +25,7 @@ impl Command for BytesRemove {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes remove")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (Type::table(), Type::table()),
