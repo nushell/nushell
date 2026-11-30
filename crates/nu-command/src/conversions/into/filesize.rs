@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 use nu_utils::get_system_locale;
 
@@ -13,6 +14,7 @@ impl Command for IntoFilesize {
 
     fn signature(&self) -> Signature {
         Signature::build("into filesize")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Int, Type::Filesize),
                 (Type::Number, Type::Filesize),

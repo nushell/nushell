@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct IntoValue;
@@ -10,6 +11,7 @@ impl Command for IntoValue {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .description(self.description())
             .extra_description(self.extra_description())
             .input_output_type(Type::Any, Type::Any)
