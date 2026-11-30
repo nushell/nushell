@@ -1,5 +1,6 @@
 use crate::formats::dedupe_headers;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{Config, shell_error::generic::GenericError};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for Headers {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::table(), Type::table())])
             .category(Category::Filters)
     }
