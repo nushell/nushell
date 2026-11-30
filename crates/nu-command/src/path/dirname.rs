@@ -1,5 +1,6 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::engine::StateWorkingSet;
 use std::path::Path;
 
@@ -20,6 +21,7 @@ impl Command for PathDirname {
 
     fn signature(&self) -> Signature {
         Signature::build("path dirname")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
