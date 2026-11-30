@@ -1,5 +1,6 @@
 use crate::semver::value::SemverValue;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{DurationMaxUnit, format_duration_as_timeperiod};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for IntoRecord {
 
     fn signature(&self) -> Signature {
         Signature::build("into record")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Date, Type::record()),
                 (Type::Duration, Type::record()),

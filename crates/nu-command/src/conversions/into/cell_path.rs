@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{ast::PathMember, casing::Casing};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for IntoCellPath {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("into cell-path")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::CellPath, Type::CellPath),
                 (Type::Int, Type::CellPath),

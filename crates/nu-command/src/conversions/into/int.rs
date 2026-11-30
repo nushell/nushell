@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 use nu_heavy_utils::endian::Endian;
 use nu_utils::get_system_locale;
@@ -27,6 +28,7 @@ impl Command for IntoInt {
 
     fn signature(&self) -> Signature {
         Signature::build("into int")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::Int),
                 (Type::Number, Type::Int),

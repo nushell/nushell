@@ -1,6 +1,7 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::Config;
+use nu_protocol::Purity;
 use nu_utils::get_system_locale;
 use num_format::{Grouping, ToFormattedString};
 use std::sync::Arc;
@@ -28,6 +29,7 @@ impl Command for IntoString {
 
     fn signature(&self) -> Signature {
         Signature::build("into string")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::String),
                 (Type::Int, Type::String),
