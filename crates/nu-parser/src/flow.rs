@@ -21,8 +21,8 @@ use crate::cursor::Frame;
 use nu_protocol::{
     CompareTypes, Effect, Follows, Handed, IN_VARIABLE_ID, Signature, Span, Type, Value, VarId,
     ast::{
-        Block, Call, Expr, Expression, Operator, PathMember, PipelineElement, PipelineRedirection,
-        RecordItem, Traverse,
+        Block, Call, Expr, Expression, MatchPattern, Operator, PathMember, PipelineElement,
+        PipelineRedirection, RecordItem, Traverse,
     },
     engine::{Command, CommandType, StateWorkingSet},
     record,
@@ -329,11 +329,21 @@ impl<'a> Flow<'a> {
                 else {
                     return None;
                 };
-                let signature = &self.working_set.get_block(id).signature;
+                let block = self.working_set.get_block(id);
+                let signature = &block.signature;
                 let first = (signature.required_positional.first())
-                    .or(signature.optional_positional.first());
-                Some((first?.var_id?, row.clone()))
+                    .or(signature.optional_positional.first())?
+                    .var_id?;
+                let mut bound = vec![(first, row.clone())];
+                // `{|{$name}| ..}` hands the row to its pattern, which binds the variables.
+                if let Some((_, pattern)) =
+                    (block.parameter_patterns.iter()).find(|(parameter, _)| *parameter == first)
+                {
+                    bind_pattern(pattern, row, &mut bound);
+                }
+                Some(bound)
             })
+            .flatten()
             .collect()
     }
 
@@ -347,12 +357,16 @@ impl<'a> Flow<'a> {
             })?;
         let variable = call
             .positional_iter()
-            .find_map(|argument| match argument.expr {
-                Expr::VarDecl(id) => Some(id),
-                _ => None,
-            })?;
+            .find(|argument| matches!(argument.expr, Expr::VarDecl(_) | Expr::Pattern(_)))?;
         let row = row_of(&self.within(looped, None, None, BODIES));
-        Some((vec![(variable, row)], looped.span))
+        let mut bound = Vec::new();
+        match &variable.expr {
+            Expr::VarDecl(id) => bound.push((*id, row)),
+            // `for {$name} in rows { .. }` binds the variables of the pattern to each row's parts.
+            Expr::Pattern(pattern) => bind_pattern(pattern, &row, &mut bound),
+            _ => {}
+        }
+        Some((bound, looped.span))
     }
 
     /// What `element` outputs when `input` is piped into it.
@@ -518,6 +532,12 @@ impl<'a> Flow<'a> {
         let input = input.filter(|_| block.pipelines.len() == 1).cloned();
         self.through(&last.elements, input, depth)
     }
+}
+
+/// Push the variables of a destructuring `pattern`, each with the type of the part of a `ty`
+/// value it gets.
+fn bind_pattern(pattern: &MatchPattern, ty: &Type, bound: &mut Vec<(VarId, Type)>) {
+    crate::parse_patterns::visit_binding_types(pattern, ty, &mut |id, ty, _| bound.push((id, ty)));
 }
 
 /// The output `signature` pairs with what flows in, when that is known, else `declared`.

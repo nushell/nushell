@@ -15,8 +15,8 @@ use nu_completion::script::Quoting;
 use nu_protocol::{
     BlockId, Flag, Record, Signature, Span, Value, VarId,
     ast::{
-        Argument, Block, Call, Expr, Expression, ExternalArgument, FlagRef, Operator, PathMember,
-        RecordItem, Role, each_element, path_at,
+        Argument, Block, Call, Expr, Expression, ExternalArgument, FlagRef, MatchPattern, Operator,
+        PathMember, RecordItem, Role, each_element, path_at,
     },
     engine::StateWorkingSet,
 };
@@ -1350,6 +1350,25 @@ fn locate_hole<'a>(
     (atoms, insert_at, 0)
 }
 
+/// Push each variable a destructuring `pattern` declares, by the name it is written with.
+fn push_pattern(
+    ws: &StateWorkingSet,
+    pattern: &MatchPattern,
+    push: &mut impl FnMut(String, VarId),
+) {
+    for id in pattern.variables() {
+        let span = ws.get_variable(id).declaration_span;
+        let raw = String::from_utf8_lossy(ws.get_span_contents(span));
+        let name = raw
+            .trim_start_matches("..")
+            .trim_start_matches('$')
+            .to_owned();
+        if !name.is_empty() {
+            push(name, id);
+        }
+    }
+}
+
 /// Collect variables declared in `block` (and its enclosing scopes) before `at`.
 pub fn visible_variables(
     working_set: &StateWorkingSet,
@@ -1392,6 +1411,10 @@ pub fn visible_variables(
                 push(f.long.clone(), id);
             }
         }
+        // `{|{$name}| ..}` binds the variables of the pattern, not the parameter.
+        for (_, pattern) in &blk.parameter_patterns {
+            push_pattern(ws, pattern, push);
+        }
         for pipeline in &blk.pipelines {
             for elem in &pipeline.elements {
                 if elem.expr.span.start > at {
@@ -1399,13 +1422,19 @@ pub fn visible_variables(
                 }
                 if let Expr::Call(call) = &elem.expr.expr
                     && let Some(first) = call.positional_iter().next()
-                    && let Expr::VarDecl(id) = first.expr
                     && first.span.end <= at
                 {
-                    let raw = String::from_utf8_lossy(ws.get_span_contents(first.span));
-                    let name = raw.trim_start_matches('$').to_owned();
-                    if !name.is_empty() {
-                        push(name, id);
+                    match &first.expr {
+                        Expr::VarDecl(id) => {
+                            let raw = String::from_utf8_lossy(ws.get_span_contents(first.span));
+                            let name = raw.trim_start_matches('$').to_owned();
+                            if !name.is_empty() {
+                                push(name, *id);
+                            }
+                        }
+                        // `let {$a, $b} = ..` declares the variables of its pattern.
+                        Expr::Pattern(pattern) => push_pattern(ws, pattern, push),
+                        _ => {}
                     }
                 }
             }
