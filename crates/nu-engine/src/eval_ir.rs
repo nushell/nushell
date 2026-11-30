@@ -1050,13 +1050,7 @@ fn eval_instruction<D: DebugContext>(
                 );
             }
             #[cfg(not(feature = "os"))]
-            ctx.put_reg(
-                *src_dst,
-                PipelineExecutionData {
-                    body: result,
-                    early_return: false,
-                },
-            );
+            ctx.put_reg(*src_dst, PipelineExecutionData::from(result));
             Ok(Continue)
         }
         Instruction::StringAppend { src_dst, val } => {
