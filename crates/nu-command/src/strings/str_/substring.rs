@@ -1,3 +1,4 @@
+use nu_protocol::Purity;
 use std::ops::Bound;
 
 use crate::{grapheme_flags, grapheme_flags_const};
@@ -28,6 +29,7 @@ impl Command for StrSubstring {
 
     fn signature(&self) -> Signature {
         Signature::build("str substring")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::List(Box::new(Type::String)), Type::List(Box::new(Type::String))),

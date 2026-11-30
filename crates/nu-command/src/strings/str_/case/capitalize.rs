@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct StrCapitalize;
@@ -10,6 +11,7 @@ impl Command for StrCapitalize {
 
     fn signature(&self) -> Signature {
         Signature::build("str capitalize")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
