@@ -1,6 +1,7 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, get_full_help};
 use nu_protocol::DeclId;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct HelpCommands;
@@ -16,6 +17,7 @@ impl Command for HelpCommands {
 
     fn signature(&self) -> Signature {
         Signature::build("help commands")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)

@@ -1,6 +1,7 @@
 use crate::{DirBuilder, DirInfo, ExcludeGlob, FileInfo, SeenSet};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
+use nu_protocol::Purity;
 use nu_protocol::{
     DeprecationEntry, DeprecationType, NuGlob, PipelineMetadata, ReportMode, Signals,
 };
@@ -39,6 +40,7 @@ impl Command for Du {
 
     fn signature(&self) -> Signature {
         Signature::build("du")
+            .purity(Purity::Reads)
             .input_output_types(vec![(
                 Type::Nothing,
                 Type::Table(

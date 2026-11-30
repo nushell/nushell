@@ -1,5 +1,6 @@
 use nu_engine::{command_prelude::*, env};
 use nu_protocol::PipelineMetadata;
+use nu_protocol::Purity;
 use nu_protocol::engine::CommandType;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -18,6 +19,7 @@ impl Command for Which {
 
     fn signature(&self) -> Signature {
         Signature::build("which")
+            .purity(Purity::Reads)
             .input_output_types(vec![(
                 Type::Nothing,
                 Type::Table(

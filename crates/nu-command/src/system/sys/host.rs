@@ -1,6 +1,7 @@
 use super::trim_cstyle_null;
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Purity;
 use sysinfo::System;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for SysHost {
 
     fn signature(&self) -> Signature {
         Signature::build("sys host")
+            .purity(Purity::Reads)
             .filter()
             .category(Category::System)
             // A platform may lack some of these.
