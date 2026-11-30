@@ -3,11 +3,12 @@
 use crate::parse_captures_compile::compile_block;
 use crate::parse_expressions::{parse_closure_expression, parse_math_expression, parse_value};
 use crate::parse_literals::parse_full_cell_path;
+use crate::parse_patterns::{annotate_binding, parse_binding_pattern};
 use crate::{
     Token, TokenContents,
     lex::lex_signature,
     parse_helpers::{SPREAD_OPERATOR, earlier_use, garbage, is_variable},
-    parse_shape_specs::{parse_completer, parse_shape_name, parse_type},
+    parse_shape_specs::{completer_position, parse_completer, parse_shape_name, parse_type},
     type_check::type_compatible,
 };
 use log::trace;
@@ -170,6 +171,30 @@ pub fn parse_import_pattern<'a>(
     )
 }
 
+/// Parse the type annotation that starts at `spans[*spans_idx]` and runs to the end of `spans`,
+/// leaving `spans_idx` at the last span.
+fn parse_annotation(
+    working_set: &mut StateWorkingSet,
+    spans: &[Span],
+    spans_idx: &mut usize,
+) -> Type {
+    // signature like record<a: int b: int> is broken into multiple spans due to
+    // whitespaces. Collect the rest into one span and work on it
+    let full_span = Span::concat(&spans[*spans_idx..]);
+    let type_bytes = working_set.get_span_contents(full_span).to_vec();
+
+    let (tokens, parse_error) = lex_signature(&type_bytes, full_span.start, &[], &[b','], true);
+
+    if let Some(parse_error) = parse_error {
+        working_set.error(parse_error);
+    }
+
+    let type_span = tokens.first().map_or(full_span, |token| token.span);
+    let ty = parse_type(working_set, &type_bytes, type_span);
+    *spans_idx = spans.len() - 1;
+    ty
+}
+
 pub fn parse_var_with_opt_type(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
@@ -179,6 +204,38 @@ pub fn parse_var_with_opt_type(
 ) -> (Expression, Option<Type>) {
     let name_span = spans[*spans_idx];
     let bytes = working_set.get_span_contents(name_span);
+
+    // `let {$a, $b} = ...` and `let [$a, $b] = ...` destructure the value.
+    if matches!(bytes.first(), Some(b'{' | b'[')) {
+        // `let {$a}: record<a: int> = ...` annotates the whole value, and the variables take
+        // their types from the annotation.
+        let (pattern_span, annotation) = if bytes.ends_with(b":") {
+            let pattern_span = Span::new(name_span.start, name_span.end - 1);
+            if *spans_idx + 1 < spans.len() {
+                *spans_idx += 1;
+                (
+                    pattern_span,
+                    Some(parse_annotation(working_set, spans, spans_idx)),
+                )
+            } else {
+                working_set.error(ParseError::MissingType(name_span));
+                (pattern_span, None)
+            }
+        } else {
+            (name_span, None)
+        };
+        let pattern = parse_binding_pattern(working_set, pattern_span, mutable);
+        if let Some(ty) = &annotation {
+            annotate_binding(working_set, &pattern, ty, pattern_span);
+        }
+        let expr = Expression::new(
+            working_set,
+            Expr::Pattern(Box::new(pattern)),
+            pattern_span,
+            Type::Any,
+        );
+        return (expr, annotation);
+    }
 
     if bytes.contains(&b' ')
         || bytes.contains(&b'"')
@@ -196,20 +253,7 @@ pub fn parse_var_with_opt_type(
         // We end with colon, so the next span should be the type
         if *spans_idx + 1 < spans.len() {
             *spans_idx += 1;
-            // signature like record<a: int b: int> is broken into multiple spans due to
-            // whitespaces. Collect the rest into one span and work on it
-            let full_span = Span::concat(&spans[*spans_idx..]);
-            let type_bytes = working_set.get_span_contents(full_span).to_vec();
-
-            let (tokens, parse_error) =
-                lex_signature(&type_bytes, full_span.start, &[], &[b','], true);
-
-            if let Some(parse_error) = parse_error {
-                working_set.error(parse_error);
-            }
-
-            let ty = parse_type(working_set, &type_bytes, tokens[0].span);
-            *spans_idx = spans.len() - 1;
+            let ty = parse_annotation(working_set, spans, spans_idx);
 
             if !is_variable(&var_name) {
                 working_set.error(ParseError::Expected(
@@ -585,12 +629,43 @@ pub fn parse_signature_helper(
     span: Span,
     is_external: bool,
 ) -> Box<Signature> {
+    parse_signature_inner(working_set, span, is_external, None)
+}
+
+/// Parse the parameters of a closure, between its `|`s.
+///
+/// A closure parameter may be a destructuring pattern, as in `{|acc, {$name, $size}| ...}`. It
+/// becomes a positional parameter with a hidden variable, returned with its pattern for the body
+/// to destructure. The parameter is optional when the whole pattern is (`{$a}?`), and a type
+/// annotation or default value applies to the whole value.
+pub fn parse_closure_signature(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+) -> (Box<Signature>, Vec<(VarId, MatchPattern)>) {
+    let mut patterns = vec![];
+    let signature = parse_signature_inner(working_set, span, false, Some(&mut patterns));
+    (signature, patterns)
+}
+
+/// [`parse_signature_helper`], with `patterns` collecting the pattern parameters where a
+/// signature can have them (see [`parse_closure_signature`]).
+fn parse_signature_inner(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    is_external: bool,
+    mut patterns: Option<&mut Vec<(VarId, MatchPattern)>>,
+) -> Box<Signature> {
     enum ParseMode {
         Arg,
         AfterCommaArg,
         Type,
         AfterType,
         DefaultValue,
+        AfterDefaultValue,
+        /// The next item token is the value of a rejected `:` or `=`
+        SkipValue,
+        /// The current parameter has already been reported malformed
+        AfterError,
     }
 
     #[derive(Debug)]
@@ -607,10 +682,9 @@ pub fn parse_signature_helper(
         },
     }
 
-    let source = working_set.get_span_contents(span);
-
+    let source_start = span.start;
     let (output, err) = lex_signature(
-        source,
+        working_set.get_span_contents(span),
         span.start,
         &[b'\n', b'\r'],
         &[b':', b'=', b','],
@@ -622,6 +696,7 @@ pub fn parse_signature_helper(
 
     let mut args: Vec<Arg> = vec![];
     let mut parse_mode = ParseMode::Arg;
+
     // Track variables whose name→VarId mappings have not yet been inserted
     // into the overlay scope
     //
@@ -658,6 +733,14 @@ pub fn parse_signature_helper(
                             // We're seeing two types for the same thing for some reason, error
                             working_set.error(ParseError::Expected("type", span));
                         }
+                        ParseMode::AfterDefaultValue => {
+                            // A type annotation after a default value, error
+                            working_set.error(ParseError::Expected("type", span));
+                            parse_mode = ParseMode::SkipValue;
+                        }
+                        // The error for this parameter was already reported
+                        ParseMode::AfterError => parse_mode = ParseMode::SkipValue,
+                        ParseMode::SkipValue => {}
                     }
                 }
                 // The = symbol separates a variable from its default value
@@ -666,9 +749,15 @@ pub fn parse_signature_helper(
                         ParseMode::Arg | ParseMode::AfterType if last_token => working_set.error(
                             ParseError::Expected("default value", Span::new(span.end, span.end)),
                         ),
-                        ParseMode::Arg | ParseMode::AfterType => {
-                            parse_mode = ParseMode::DefaultValue;
+                        ParseMode::Arg => {
+                            if args.is_empty() {
+                                working_set.error(ParseError::Expected("parameter or flag", span));
+                                parse_mode = ParseMode::SkipValue;
+                            } else {
+                                parse_mode = ParseMode::DefaultValue;
+                            }
                         }
+                        ParseMode::AfterType => parse_mode = ParseMode::DefaultValue,
                         ParseMode::Type => {
                             working_set.error(ParseError::Expected("type", span));
                         }
@@ -676,9 +765,23 @@ pub fn parse_signature_helper(
                             working_set.error(ParseError::Expected("parameter or flag", span));
                         }
                         ParseMode::DefaultValue => {
-                            // We're seeing two default values for some reason, error
+                            // We're seeing a `=` right after another `=` with no
+                            // value in between, error
                             working_set.error(ParseError::Expected("default value", span));
                         }
+                        ParseMode::AfterDefaultValue => {
+                            // We're seeing two default values for the same argument, error
+                            working_set.error(ParseError::LabeledErrorWithHelp {
+                                error: "A positional parameter or flag can have at most one default value.".to_string(),
+                                label: "extra default value".to_string(),
+                                help: "remove the extra default value".to_string(),
+                                span,
+                            });
+                            parse_mode = ParseMode::SkipValue;
+                        }
+                        // The error for this parameter was already reported
+                        ParseMode::AfterError => parse_mode = ParseMode::SkipValue,
+                        ParseMode::SkipValue => {}
                     }
                 }
                 // The , symbol separates params only
@@ -695,6 +798,13 @@ pub fn parse_signature_helper(
                         }
                         ParseMode::DefaultValue => {
                             working_set.error(ParseError::Expected("default value", span));
+                        }
+                        ParseMode::AfterDefaultValue => {
+                            parse_mode = ParseMode::AfterCommaArg;
+                        }
+                        // The missing value was already reported at the `:`/`=`
+                        ParseMode::SkipValue | ParseMode::AfterError => {
+                            parse_mode = ParseMode::AfterCommaArg;
                         }
                     }
                 } else {
@@ -715,7 +825,11 @@ pub fn parse_signature_helper(
                         };
 
                     match parse_mode {
-                        ParseMode::Arg | ParseMode::AfterCommaArg | ParseMode::AfterType => {
+                        ParseMode::Arg
+                        | ParseMode::AfterCommaArg
+                        | ParseMode::AfterType
+                        | ParseMode::AfterDefaultValue
+                        | ParseMode::AfterError => {
                             // Long flag with optional short form following with no whitespace, e.g. --output, --age(-a)
                             if contents.starts_with(b"--") && contents.len() > 2 {
                                 // Split the long flag from the short flag with the ( character as delimiter.
@@ -760,11 +874,13 @@ pub fn parse_signature_helper(
                                         },
                                         type_annotated: false,
                                     });
+                                    parse_mode = ParseMode::Arg;
                                 } else if flags.len() >= 3 {
                                     working_set.error(ParseError::Expected(
                                         "only one short flag alternative",
                                         span,
                                     ));
+                                    parse_mode = ParseMode::AfterError;
                                 } else {
                                     let short_flag = &flags[1];
                                     let short_flag = if !short_flag.starts_with(b"-")
@@ -800,11 +916,12 @@ pub fn parse_signature_helper(
                                             },
                                             type_annotated: false,
                                         });
+                                        parse_mode = ParseMode::Arg;
                                     } else {
                                         working_set.error(ParseError::Expected("short flag", span));
+                                        parse_mode = ParseMode::AfterError;
                                     }
                                 }
-                                parse_mode = ParseMode::Arg;
                             }
                             // Mandatory short flag, e.g. -e (must be one character)
                             else if contents.starts_with(b"-") && contents.len() > 1 {
@@ -886,6 +1003,44 @@ pub fn parse_signature_helper(
                                     }
                                 } else {
                                     working_set.error(ParseError::Expected("short flag", span));
+                                }
+                            }
+                            // A destructuring pattern, as in `{|{$name}| ...}`
+                            else if matches!(contents.first(), Some(b'{' | b'[')) && !is_external
+                            {
+                                if let Some(patterns) = patterns.as_deref_mut() {
+                                    let pattern = parse_binding_pattern(working_set, span, false);
+                                    let var_id = working_set.add_variable_without_scope(
+                                        span,
+                                        Type::Any,
+                                        false,
+                                    );
+                                    let required =
+                                        !matches!(pattern.pattern, Pattern::Optional { .. });
+                                    patterns.push((var_id, pattern));
+                                    args.push(Arg::Positional {
+                                        arg: PositionalArg {
+                                            desc: String::new(),
+                                            name: String::from_utf8_lossy(&contents).to_string(),
+                                            shape: SyntaxShape::Any,
+                                            var_id: Some(var_id),
+                                            default_value: None,
+                                            completion: None,
+                                        },
+                                        required,
+                                        type_annotated: false,
+                                    });
+                                    parse_mode = ParseMode::Arg;
+                                } else {
+                                    working_set.error(ParseError::LabeledErrorWithHelp {
+                                        error: "A command's parameter can't be a pattern".into(),
+                                        label: "destructuring pattern".into(),
+                                        help: "Name the parameter, then destructure it in the \
+                                            body: `let {$a, $b} = $param`."
+                                            .into(),
+                                        span,
+                                    });
+                                    parse_mode = ParseMode::AfterError;
                                 }
                             }
                             // Positional arg, optional
@@ -986,9 +1141,7 @@ pub fn parse_signature_helper(
                         }
                         ParseMode::Type => {
                             if let Some(last) = args.last_mut() {
-                                let (syntax_shape, completer) = contents
-                                    .iter()
-                                    .position(|b| *b == b'@')
+                                let (syntax_shape, completer) = completer_position(&contents)
                                     .and_then(|idx| {
                                         let (shape, completer) = contents.split_at_checked(idx)?;
                                         let (shape_span, completer_span) = span.split_at(idx)?;
@@ -1180,19 +1333,46 @@ pub fn parse_signature_helper(
                                     }
                                 }
                             }
-                            parse_mode = ParseMode::Arg;
+                            parse_mode = ParseMode::AfterDefaultValue;
+                        }
+                        ParseMode::SkipValue => {
+                            // This token is the value of a rejected `:` or `=`; it is
+                            // intentionally skipped since the error was already reported.
+                            parse_mode = ParseMode::AfterError;
                         }
                     }
                 }
             }
             Token {
                 contents: TokenContents::Comment,
-                span,
+                span: comment_span,
             } => {
-                let contents = working_set.get_span_contents(Span::new(span.start + 1, span.end));
+                let is_standalone = working_set
+                    .get_span_contents(Span::new(source_start, comment_span.start))
+                    .rsplit(|byte| *byte == b'\n')
+                    .next()
+                    .is_some_and(|line_prefix| {
+                        line_prefix.iter().all(|byte| byte.is_ascii_whitespace())
+                    });
+
+                let contents = working_set
+                    .get_span_contents(Span::new(comment_span.start + 1, comment_span.end));
 
                 let mut contents = String::from_utf8_lossy(contents).to_string();
                 contents = contents.trim().into();
+
+                // A comment-only line that starts like a flag or rest parameter is a
+                // commented-out parameter (#7377), so it describes nothing. Any other
+                // comment-only line continues the previous parameter's description.
+                let commented_out_param = ["--", "-", "..."].iter().any(|prefix| {
+                    contents
+                        .strip_prefix(prefix)
+                        .and_then(|rest| rest.chars().next())
+                        .is_some_and(|c| c.is_alphabetic() || c == '$' || c == '_')
+                });
+                if is_standalone && commented_out_param {
+                    continue;
+                }
 
                 if let Some(last) = args.last_mut() {
                     match last {

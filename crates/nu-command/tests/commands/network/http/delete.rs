@@ -4,6 +4,8 @@ use mockito::Server;
 use nu_protocol::shell_error;
 use nu_test_support::prelude::*;
 
+use super::unpooled_server;
+
 #[test]
 fn http_delete_is_success() -> Result {
     let mut server = Server::new();
@@ -100,12 +102,13 @@ fn http_delete_redirect_mode_error() -> Result {
 
 #[test]
 fn http_delete_timeout() -> Result {
-    let mut server = Server::new();
+    let mut server = unpooled_server();
 
     let _mock = server
         .mock("DELETE", "/")
         .with_chunked_body(|w| {
-            thread::sleep(Duration::from_secs(10));
+            // Keep this well above `--max-time 100ms` so the client still times out.
+            thread::sleep(Duration::from_millis(500));
             w.write_all(b"Delayed response!")
         })
         .create();

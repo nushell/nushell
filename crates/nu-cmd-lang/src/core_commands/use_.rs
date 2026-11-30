@@ -1,9 +1,5 @@
 use nu_engine::{command_prelude::*, get_eval_block, redirect_env};
-use nu_protocol::{
-    ast::{Expr, Expression},
-    engine::CommandType,
-    shell_error::generic::GenericError,
-};
+use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::generic::GenericError};
 
 #[derive(Clone)]
 pub struct Use;
@@ -47,6 +43,8 @@ impl Command for Use {
         "See `help std` for the standard library module.
 See `help modules` to list all available modules.
 
+Running `use` again reads the module's file again if it changed. Commands, constants and submodules deleted from the file go away.
+
 This command is a parser keyword. For details, check:
   https://www.nushell.sh/book/thinking_in_nu.html"
     }
@@ -65,10 +63,8 @@ This command is a parser keyword. For details, check:
         if call.get_parser_info(caller_stack, "noop").is_some() {
             return Ok(PipelineData::empty());
         }
-        let Some(Expression {
-            expr: Expr::ImportPattern(import_pattern),
-            ..
-        }) = call.get_parser_info(caller_stack, "import_pattern")
+        let Some(ParserInfo::ImportPattern(import_pattern)) =
+            call.get_parser_info(caller_stack, "import_pattern")
         else {
             return Err(ShellError::Generic(GenericError::new(
                 "Unexpected import",
@@ -78,7 +74,7 @@ This command is a parser keyword. For details, check:
         };
 
         // Necessary so that we can modify the stack.
-        let import_pattern = import_pattern.clone();
+        let import_pattern = import_pattern.as_ref().clone();
 
         if let Some(module_id) = import_pattern.head.id {
             // Add constants

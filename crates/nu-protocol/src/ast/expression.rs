@@ -1,6 +1,6 @@
 use crate::{
     BlockId, GetSpan, IN_VARIABLE_ID, Signature, Span, SpanId, Type, VarId,
-    ast::{Argument, Block, Expr, ExternalArgument, ImportPattern, MatchPattern, RecordItem},
+    ast::{Argument, Block, Expr, ExternalArgument, ImportPattern, MatchArm, RecordItem},
     engine::{StateWorkingSet, UNKNOWN_SPAN_ID},
 };
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ impl Expression {
         }
     }
 
-    pub fn as_match_block(&self) -> Option<&[(MatchPattern, Expression)]> {
+    pub fn as_match_block(&self) -> Option<&[MatchArm]> {
         match &self.expr {
             Expr::MatchBlock(matches) => Some(matches),
             _ => None,
@@ -82,6 +82,21 @@ impl Expression {
         match self.expr {
             Expr::Var(var_id) => Some(var_id),
             Expr::VarDecl(var_id) => Some(var_id),
+            _ => None,
+        }
+    }
+
+    /// The variable a bare `$name` refers to: an [`Expr::Var`], or a cell path on one with no
+    /// members, which is how `$name` is parsed as an argument.
+    pub fn as_bare_var(&self) -> Option<VarId> {
+        match &self.expr {
+            Expr::Var(var_id) => Some(*var_id),
+            Expr::FullCellPath(cell_path) if cell_path.tail.is_empty() => {
+                match cell_path.head.expr {
+                    Expr::Var(var_id) => Some(var_id),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -169,12 +184,7 @@ impl Expression {
             Expr::Filepath(_, _) => false,
             Expr::Directory(_, _) => false,
             Expr::Float(_) => false,
-            Expr::FullCellPath(full_cell_path) => {
-                if full_cell_path.head.has_in_variable(working_set) {
-                    return true;
-                }
-                false
-            }
+            Expr::FullCellPath(full_cell_path) => full_cell_path.head.has_in_variable(working_set),
             Expr::Garbage => false,
             Expr::Nothing => false,
             Expr::GlobPattern(_, _) => false,
@@ -197,7 +207,14 @@ impl Expression {
                 false
             }
             Expr::Operator(_) => false,
-            Expr::MatchBlock(_) => false,
+            // A guard and a bare-expression body read the match's pipeline input. A block body
+            // has already wrapped its own `$in`, so checking it finds nothing.
+            Expr::MatchBlock(arms) => arms.iter().any(|arm| {
+                arm.guard
+                    .as_ref()
+                    .is_some_and(|guard| guard.has_in_variable(working_set))
+                    || arm.body.has_in_variable(working_set)
+            }),
             Expr::Range(range) => {
                 if let Some(left) = &range.from
                     && left.has_in_variable(working_set)
@@ -275,7 +292,7 @@ impl Expression {
 
             Expr::ValueWithUnit(value) => value.expr.has_in_variable(working_set),
             Expr::Var(var_id) => *var_id == IN_VARIABLE_ID,
-            Expr::VarDecl(_) => false,
+            Expr::VarDecl(_) | Expr::Pattern(_) | Expr::AssignmentPattern(_) => false,
         }
     }
 
@@ -432,7 +449,7 @@ impl Expression {
 
             Expr::ValueWithUnit(value) => value.expr.replace_span(working_set, replaced, new_span),
             Expr::Var(_) => {}
-            Expr::VarDecl(_) => {}
+            Expr::VarDecl(_) | Expr::Pattern(_) | Expr::AssignmentPattern(_) => {}
         }
     }
 
@@ -459,6 +476,7 @@ impl Expression {
                     *var_id = new_var_id;
                 }
             }
+            Expr::Pattern(_) | Expr::AssignmentPattern(_) => {}
             Expr::Call(call) => {
                 for arg in call.arguments.iter_mut() {
                     match arg {
@@ -515,9 +533,12 @@ impl Expression {
                     expr.replace_in_variable(working_set, new_var_id);
                 }
             }
-            Expr::MatchBlock(match_patterns) => {
-                for (_, expr) in match_patterns.iter_mut() {
-                    expr.replace_in_variable(working_set, new_var_id);
+            Expr::MatchBlock(arms) => {
+                for arm in arms.iter_mut() {
+                    if let Some(guard) = &mut arm.guard {
+                        guard.replace_in_variable(working_set, new_var_id);
+                    }
+                    arm.body.replace_in_variable(working_set, new_var_id);
                 }
             }
             Expr::List(items) => {

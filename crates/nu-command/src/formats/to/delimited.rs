@@ -4,7 +4,7 @@ use nu_protocol::{
     ByteStream, ByteStreamType, Config, PipelineData, ShellError, Signals, Span, Spanned, Value,
     shell_error::generic::GenericError, shell_error::io::IoError,
 };
-use std::{iter, sync::Arc};
+use std::{borrow::Cow, iter, sync::Arc};
 
 fn make_csv_error(error: csv::Error, format_name: &str, head: Span) -> ShellError {
     if let csv::ErrorKind::Io(error) = error.kind() {
@@ -18,14 +18,15 @@ fn make_csv_error(error: csv::Error, format_name: &str, head: Span) -> ShellErro
     }
 }
 
-fn to_string_tagged_value(
-    v: &Value,
+/// The text of one cell. Strings are borrowed, so most cells cost no allocation.
+fn to_string_tagged_value<'a>(
+    v: &'a Value,
     config: &Config,
     format_name: &'static str,
-) -> Result<String, ShellError> {
+) -> Result<Cow<'a, str>, ShellError> {
     match &v {
-        Value::String { .. }
-        | Value::Bool { .. }
+        Value::String { val, .. } => Ok(Cow::Borrowed(val)),
+        Value::Bool { .. }
         | Value::Int { .. }
         | Value::Duration { .. }
         | Value::Binary { .. }
@@ -33,8 +34,8 @@ fn to_string_tagged_value(
         | Value::Filesize { .. }
         | Value::CellPath { .. }
         | Value::Float { .. }
-        | Value::Date { .. } => Ok(v.to_expanded_string(", ", config)),
-        Value::Nothing { .. } => Ok(String::new()),
+        | Value::Date { .. } => Ok(Cow::Owned(v.to_expanded_string(", ", config))),
+        Value::Nothing { .. } => Ok(Cow::Borrowed("")),
         // Propagate existing errors
         Value::Error { error, .. } => Err(*error.clone()),
         _ => Err(make_cant_convert_error(v, format_name)),
@@ -87,11 +88,55 @@ fn make_schema_drift_error(format_name: &str, new_column: &str, head: Span) -> S
 pub struct ToDelimitedDataArgs {
     pub noheaders: bool,
     pub separator: Spanned<char>,
+    pub quote: Spanned<char>,
+    pub escape: Option<Spanned<char>>,
     pub columns: Option<Vec<String>>,
     pub format_name: &'static str,
     pub input: PipelineData,
     pub head: Span,
     pub content_type: Option<String>,
+}
+
+/// Parses a flag's `Value` as a single character, producing an error that names the flag
+/// (rather than `Value::as_char`'s hardcoded "separator") when the value isn't one character.
+pub fn parse_single_char_flag(value: Value, flag_name: &str) -> Result<Spanned<char>, ShellError> {
+    let span = value.span();
+    match value.as_char() {
+        Ok(item) => Ok(Spanned { item, span }),
+        Err(ShellError::MissingParameter { span, .. }) => Err(ShellError::MissingParameter {
+            param_name: format!("single character {flag_name}"),
+            span,
+        }),
+        Err(err) => Err(err),
+    }
+}
+
+/// Validates that a flag's character is ASCII and converts it to the byte the `csv` crate wants,
+/// pointing any error at the flag's own value instead of the command's head.
+fn ascii_char_flag(value: Spanned<char>, flag_name: &str, head: Span) -> Result<u8, ShellError> {
+    if value.item.is_ascii() {
+        Ok(value.item as u8)
+    } else {
+        Err(ShellError::IncorrectValue {
+            msg: format!("{flag_name} must be an ASCII character"),
+            val_span: value.span,
+            call_span: head,
+        })
+    }
+}
+
+/// Doubles every occurrence of the escape byte already present in `field`, so that
+/// `WriterBuilder::escape` (which only ever rewrites the quote byte, never a pre-existing
+/// escape byte) round-trips through the matching `from`/`ReaderBuilder::escape` reader.
+fn escape_delimited_field(field: &str, escape: Option<u8>) -> Cow<'_, str> {
+    if let Some(escape) = escape {
+        let escape_char = escape as char;
+        if field.contains(escape_char) {
+            let doubled = format!("{escape_char}{escape_char}");
+            return Cow::Owned(field.replace(escape_char, &doubled));
+        }
+    }
+    Cow::Borrowed(field)
 }
 
 /// Helper function to extract column names from a Value
@@ -128,7 +173,10 @@ fn current_stream_columns<'a>(
     }
 }
 
-/// Helper function to write a single row to CSV
+/// Helper function to write a single row to CSV.
+///
+/// Every cell is converted before the first one is written, so a cell that can't be converted
+/// leaves no partial row behind in the writer's buffer.
 fn write_csv_row(
     wtr: &mut csv::Writer<&mut Vec<u8>>,
     record: &nu_protocol::Record,
@@ -136,13 +184,17 @@ fn write_csv_row(
     config: &Config,
     format_name: &'static str,
     head: Span,
+    escape: Option<u8>,
 ) -> Result<(), ShellError> {
-    for column in columns {
-        let field = record
-            .get(column)
-            .map(|v| to_string_tagged_value(v, config, format_name))
-            .unwrap_or(Ok(String::new()))?;
-        wtr.write_field(field)
+    let fields = columns
+        .iter()
+        .map(|column| match record.get(column) {
+            Some(v) => to_string_tagged_value(v, config, format_name),
+            None => Ok(Cow::Borrowed("")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for field in &fields {
+        wtr.write_field(escape_delimited_field(field, escape).as_bytes())
             .map_err(|err| make_csv_error(err, format_name, head))?;
     }
     wtr.write_record(iter::empty::<String>())
@@ -150,10 +202,29 @@ fn write_csv_row(
     Ok(())
 }
 
+/// Writes a header row, escaping column names the same way data fields are escaped, since a
+/// column name can contain the escape character too.
+fn write_csv_header(
+    wtr: &mut csv::Writer<&mut Vec<u8>>,
+    columns: &[String],
+    escape: Option<u8>,
+    format_name: &'static str,
+    head: Span,
+) -> Result<(), ShellError> {
+    wtr.write_record(
+        columns
+            .iter()
+            .map(|c| escape_delimited_field(c, escape).into_owned()),
+    )
+    .map_err(|err| make_csv_error(err, format_name, head))
+}
+
 pub fn to_delimited_data(
     ToDelimitedDataArgs {
         noheaders,
         separator,
+        quote,
+        escape,
         columns,
         format_name,
         mut input,
@@ -170,11 +241,44 @@ pub fn to_delimited_data(
             .with_content_type(content_type),
     );
 
-    let separator = u8::try_from(separator.item).map_err(|_| ShellError::IncorrectValue {
-        msg: "separator must be an ASCII character".into(),
-        val_span: separator.span,
-        call_span: head,
-    })?;
+    let separator_span = separator.span;
+    let separator = ascii_char_flag(separator, "separator", head)?;
+    let quote_span = quote.span;
+    let quote = ascii_char_flag(quote, "quote", head)?;
+    let escape_span = escape.as_ref().map(|e| e.span);
+    let escape = escape
+        .map(|e| ascii_char_flag(e, "escape", head))
+        .transpose()?;
+
+    if quote == separator {
+        return Err(ShellError::IncompatibleParameters {
+            left_message: "separator".into(),
+            left_span: separator_span,
+            right_message: "quote".into(),
+            right_span: quote_span,
+        });
+    }
+    if escape == Some(separator)
+        && let Some(escape_span) = escape_span
+    {
+        return Err(ShellError::IncompatibleParameters {
+            left_message: "separator".into(),
+            left_span: separator_span,
+            right_message: "escape".into(),
+            right_span: escape_span,
+        });
+    }
+
+    let mut builder = WriterBuilder::new();
+    builder.delimiter(separator).quote(quote);
+    if let Some(escape) = escape {
+        // The escape character only has an effect once double_quote (the default
+        // doubled-quote escaping) is turned off.
+        builder.double_quote(false).escape(escape);
+    }
+    // csv-core already writes `escape, quote` for every quote byte, so an escape byte that is
+    // also the quote byte must not be doubled a second time by escape_delimited_field.
+    let escape = escape.filter(|&e| e != quote);
 
     // Check to ensure the input is likely one of our supported types first. We can't check a stream
     // without consuming it though
@@ -201,33 +305,58 @@ pub fn to_delimited_data(
         };
         let mut iter = input.into_iter();
         let mut header_written = noheaders; // If noheaders is true, consider it already written
+        // A row that fails after other rows of its chunk were written, reported on the next call.
+        let mut pending_error = None;
 
         let stream = ByteStream::from_fn(
             head,
             Signals::empty(),
             ByteStreamType::String,
             move |buffer| {
-                let mut wtr = WriterBuilder::new()
-                    .delimiter(separator)
-                    .from_writer(buffer);
+                if let Some(err) = pending_error.take() {
+                    return Err(err);
+                }
+                let mut wtr = builder.from_writer(buffer);
 
                 // Write header once if not already written
                 if !header_written {
-                    wtr.write_record(&columns)
-                        .map_err(|err| make_csv_error(err, format_name, head))?;
+                    write_csv_header(&mut wtr, &columns, escape, format_name, head)?;
                     header_written = true;
                 }
 
-                if let Some(row) = iter.next() {
-                    if let Value::Error { error, .. } = &row {
-                        return Err(*error.clone());
+                // The rows are already in memory, so keep writing until the csv writer's own
+                // buffer spills into `buffer`. A chunk per row would cost a write (a syscall in
+                // `save`) per row.
+                let mut wrote_row = false;
+                for row in iter.by_ref() {
+                    let written = match row {
+                        Value::Error { error, .. } => Err(*error),
+                        row => row.into_record().and_then(|record| {
+                            write_csv_row(
+                                &mut wtr,
+                                &record,
+                                &columns,
+                                &config,
+                                format_name,
+                                head,
+                                escape,
+                            )
+                        }),
+                    };
+                    match written {
+                        Ok(()) => wrote_row = true,
+                        // Hand out the rows before it first, as when each row was its own chunk.
+                        Err(err) if wrote_row => {
+                            pending_error = Some(err);
+                            break;
+                        }
+                        Err(err) => return Err(err),
                     }
-                    let record = row.into_record()?;
-                    write_csv_row(&mut wtr, &record, &columns, &config, format_name, head)?;
-                    Ok(true)
-                } else {
-                    Ok(false)
+                    if !wtr.get_ref().is_empty() {
+                        break;
+                    }
                 }
+                Ok(wrote_row)
             },
         );
         return Ok(PipelineData::byte_stream(stream, metadata));
@@ -249,13 +378,10 @@ pub fn to_delimited_data(
         Signals::empty(),
         ByteStreamType::String,
         move |buffer| {
-            let mut wtr = WriterBuilder::new()
-                .delimiter(separator)
-                .from_writer(buffer);
+            let mut wtr = builder.from_writer(buffer);
 
             if explicit_columns && !header_written {
-                wtr.write_record(&columns)
-                    .map_err(|err| make_csv_error(err, format_name, head))?;
+                write_csv_header(&mut wtr, &columns, escape, format_name, head)?;
                 header_written = true;
             }
 
@@ -280,13 +406,12 @@ pub fn to_delimited_data(
                         )?;
 
                         if !header_written {
-                            wtr.write_record(cols)
-                                .map_err(|err| make_csv_error(err, format_name, head))?;
+                            write_csv_header(&mut wtr, cols, escape, format_name, head)?;
                             header_written = true;
                         }
 
                         let record = row.into_record()?;
-                        write_csv_row(&mut wtr, &record, cols, &config, format_name, head)?;
+                        write_csv_row(&mut wtr, &record, cols, &config, format_name, head, escape)?;
 
                         first_row_processed = true;
                         Ok(true)
@@ -322,7 +447,7 @@ pub fn to_delimited_data(
                             }
                         }
 
-                        write_csv_row(&mut wtr, &record, cols, &config, format_name, head)?;
+                        write_csv_row(&mut wtr, &record, cols, &config, format_name, head, escape)?;
 
                         Ok(true)
                     }
@@ -333,4 +458,66 @@ pub fn to_delimited_data(
     );
 
     Ok(PipelineData::byte_stream(stream, metadata))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::{Record, shell_error::bridge::ShellErrorBridge};
+    use std::io::Read;
+
+    fn to_csv(rows: Vec<Value>) -> nu_protocol::ByteStream {
+        let span = Span::test_data();
+        let args = ToDelimitedDataArgs {
+            noheaders: false,
+            separator: Spanned { item: ',', span },
+            quote: Spanned { item: '"', span },
+            escape: None,
+            columns: None,
+            format_name: "CSV",
+            input: PipelineData::value(Value::test_list(rows), None),
+            head: span,
+            content_type: None,
+        };
+        match to_delimited_data(args, Arc::new(Config::default())) {
+            Ok(PipelineData::ByteStream(stream, ..)) => stream,
+            _ => panic!("to csv makes a byte stream"),
+        }
+    }
+
+    fn row(i: i64) -> Value {
+        let mut record = Record::new();
+        record.push("a", Value::test_int(i));
+        record.push("b", Value::test_string("some text to fill the chunks"));
+        Value::test_record(record)
+    }
+
+    #[test]
+    fn rows_before_a_bad_row_are_still_written() {
+        // Enough rows for several chunks, so the bad row lands in a later one.
+        let good: Vec<Value> = (0..2000).map(row).collect();
+        let mut bad = Record::new();
+        bad.push("a", Value::test_list(vec![Value::test_int(1)]));
+        let mut rows = good.clone();
+        rows.push(Value::test_record(bad));
+
+        let mut expected = String::new();
+        to_csv(good)
+            .reader()
+            .expect("has a reader")
+            .read_to_string(&mut expected)
+            .expect("good rows write");
+
+        let mut written = Vec::new();
+        let err = to_csv(rows)
+            .reader()
+            .expect("has a reader")
+            .read_to_end(&mut written)
+            .expect_err("the bad row fails");
+        assert_eq!(String::from_utf8_lossy(&written), expected);
+        assert!(matches!(
+            ShellErrorBridge::try_from(err),
+            Ok(ShellErrorBridge(ShellError::CantConvert { .. }))
+        ));
+    }
 }

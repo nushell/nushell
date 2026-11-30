@@ -1,4 +1,3 @@
-use chrono::{FixedOffset, TimeZone};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 
@@ -228,41 +227,25 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
             if radix == 10 {
                 input.clone()
             } else {
-                convert_int(input, head, radix)
+                convert_int(input, head, radix, "int")
             }
         }
         Value::Filesize { val, .. } => Value::int(val.get(), head),
-        Value::Float { val, .. } => Value::int(
-            {
-                if radix == 10 {
-                    *val as i64
-                } else {
-                    match convert_int(&Value::int(*val as i64, head), head, radix).as_int() {
-                        Ok(v) => v,
-                        _ => {
-                            return Value::error(
-                                ShellError::CantConvert {
-                                    to_type: "float".to_string(),
-                                    from_type: "int".to_string(),
-                                    span: head,
-                                    help: None,
-                                },
-                                head,
-                            );
-                        }
-                    }
-                }
-            },
-            head,
-        ),
+        Value::Float { val, .. } => {
+            if radix == 10 {
+                Value::int(*val as i64, head)
+            } else {
+                convert_int(&Value::int(*val as i64, val_span), head, radix, "float")
+            }
+        }
         Value::String { val, .. } => {
             if radix == 10 {
-                match int_from_string(val, head) {
+                match int_from_string(val, val_span) {
                     Ok(val) => Value::int(val, head),
                     Err(error) => Value::error(error, head),
                 }
             } else {
-                convert_int(input, head, radix)
+                convert_int(input, head, radix, "string")
             }
         }
         Value::Bool { val, .. } => {
@@ -273,17 +256,10 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
             }
         }
         Value::Date { val, .. } => {
-            if val
-                < &FixedOffset::east_opt(0)
-                    .expect("constant")
-                    .with_ymd_and_hms(1677, 9, 21, 0, 12, 44)
-                    .unwrap()
-                || val
-                    > &FixedOffset::east_opt(0)
-                        .expect("constant")
-                        .with_ymd_and_hms(2262, 4, 11, 23, 47, 16)
-                        .unwrap()
-            {
+            // Whole seconds inside the range of i64 nanoseconds.
+            const LIMIT: i128 = 9_223_372_036_000_000_000;
+            let nanos = val.unix_nanos();
+            if !(-LIMIT..=LIMIT).contains(&nanos) {
                 Value::error (
                     ShellError::IncorrectValue {
                         msg: "DateTime out of range for timestamp: 1677-09-21T00:12:43Z to 2262-04-11T23:47:16".to_string(),
@@ -293,7 +269,7 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
                     head,
                 )
             } else {
-                Value::int(val.timestamp_nanos_opt().unwrap_or_default(), head)
+                Value::int(nanos as i64, head)
             }
         }
         Value::Duration { val, .. } => Value::int(*val, head),
@@ -351,7 +327,7 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     }
 }
 
-fn convert_int(input: &Value, head: Span, radix: u32) -> Value {
+fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value {
     let i = match input {
         Value::Int { val, .. } => val.to_string(),
         Value::String { val, .. } => {
@@ -361,7 +337,7 @@ fn convert_int(input: &Value, head: Span, radix: u32) -> Value {
                 || val.starts_with("0o")
             // octal
             {
-                match int_from_string(val, head) {
+                match int_from_string(val, input.span()) {
                     Ok(x) => return Value::int(x, head),
                     Err(e) => return Value::error(e, head),
                 }
@@ -372,9 +348,9 @@ fn convert_int(input: &Value, head: Span, radix: u32) -> Value {
                     Err(e) => {
                         return Value::error(
                             ShellError::CantConvert {
-                                to_type: "string".to_string(),
-                                from_type: "int".to_string(),
-                                span: head,
+                                to_type: "int".to_string(),
+                                from_type: from_type.to_string(),
+                                span: input.span(),
                                 help: Some(e.to_string()),
                             },
                             head,
@@ -400,12 +376,12 @@ fn convert_int(input: &Value, head: Span, radix: u32) -> Value {
     };
     match i64::from_str_radix(i.trim(), radix) {
         Ok(n) => Value::int(n, head),
-        Err(_reason) => Value::error(
+        Err(reason) => Value::error(
             ShellError::CantConvert {
-                to_type: "string".to_string(),
-                from_type: "int".to_string(),
-                span: head,
-                help: None,
+                to_type: "int".to_string(),
+                from_type: from_type.to_string(),
+                span: input.span(),
+                help: Some(reason.to_string()),
             },
             head,
         ),
@@ -485,7 +461,7 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
 
 #[cfg(test)]
 mod test {
-    use chrono::{DateTime, FixedOffset};
+    use nu_protocol::DateTime;
     use rstest::rstest;
 
     use super::Value;
@@ -570,10 +546,7 @@ mod test {
     #[case("2262-04-11T23:47:16+00:00", 0x7fff_ffff_ffff_ffff)]
     #[case("1970-01-01T00:00:00+00:00", 0)]
     #[case("1677-09-21T00:12:44+00:00", -0x7fff_ffff_ffff_ffff)]
-    fn datetime_to_int_values_that_work(
-        #[case] dt_in: DateTime<FixedOffset>,
-        #[case] int_expected: i64,
-    ) {
+    fn datetime_to_int_values_that_work(#[case] dt_in: DateTime, #[case] int_expected: i64) {
         let s = Value::test_date(dt_in);
         let actual = action(
             &s,
@@ -593,10 +566,7 @@ mod test {
     #[rstest]
     #[case("2262-04-11T23:47:17+00:00", "DateTime out of range for timestamp")]
     #[case("1677-09-21T00:12:43+00:00", "DateTime out of range for timestamp")]
-    fn datetime_to_int_values_that_fail(
-        #[case] dt_in: DateTime<FixedOffset>,
-        #[case] err_expected: &str,
-    ) {
+    fn datetime_to_int_values_that_fail(#[case] dt_in: DateTime, #[case] err_expected: &str) {
         let s = Value::test_date(dt_in);
         let actual = action(
             &s,

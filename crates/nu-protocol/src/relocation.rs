@@ -239,17 +239,11 @@ pub fn collect_imports<T>(
 }
 
 /// Run `f`, relocating every id and span that gets deserialized on this thread meanwhile.
-pub fn relocate<T>(relocator: IdRelocator, f: impl FnOnce() -> T) -> (T, IdRelocator) {
-    match with_context(Context::Relocate(relocator), f) {
-        (value, Some(Context::Relocate(relocator))) => (value, relocator),
-        _ => unreachable!("relocation context was replaced while relocating"),
-    }
+pub fn relocate<T>(relocator: IdRelocator, f: impl FnOnce() -> T) -> T {
+    with_context(Context::Relocate(relocator), f).0
 }
 
 /// Serialization hook: record `id` if an [`ImportCollector`] is active.
-///
-/// Also used for ids that are stored untyped (as plain integers), which the serde hooks cannot
-/// see.
 pub fn note_id(kind: IdKind, id: usize) {
     if CONTEXTS.load(Ordering::Relaxed) == 0 {
         return;
@@ -334,7 +328,7 @@ mod tests {
 
         let mut relocator = IdRelocator::new(bases(10, 30), bases(20, 100));
         relocator.bind(IdKind::Decl, 3, 7);
-        let (value, _) = relocate(relocator, || {
+        let value = relocate(relocator, || {
             serde_json::from_str::<(DeclId, DeclId, BlockId, RegId, Span, Span)>(&json)
         });
         assert_eq!(
@@ -353,7 +347,7 @@ mod tests {
     #[test]
     fn unresolved_import_is_an_error() {
         let json = serde_json::to_string(&DeclId::new(3)).unwrap();
-        let (value, _) = relocate(IdRelocator::new(bases(10, 0), bases(20, 0)), || {
+        let value = relocate(IdRelocator::new(bases(10, 0), bases(20, 0)), || {
             serde_json::from_str::<DeclId>(&json)
         });
         assert!(value.is_err());

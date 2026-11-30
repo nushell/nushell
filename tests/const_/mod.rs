@@ -226,6 +226,17 @@ fn const_subexpression_supported() -> Result {
     test().run(code).expect_value_eq("spam")
 }
 
+/// Only the first pipeline of a block gets its input, as when it runs.
+#[rstest]
+#[case::after_a_semicolon("const x = ([1 2 3]; describe); $x", "nothing")]
+#[case::input_of_the_block("const x = ([1 2 3] | (1; describe)); $x", "nothing")]
+fn const_later_pipelines_get_no_input(
+    #[case] code: &str,
+    #[case] expect: impl IntoValue,
+) -> Result {
+    test().run(code).expect_value_eq(expect)
+}
+
 #[test]
 fn const_command_supported() -> Result {
     let code = "
@@ -539,4 +550,34 @@ fn const_const() -> Result {
     assert!(matches!(err, ParseError::VariableNotFound(..)));
 
     Ok(())
+}
+
+#[test]
+fn const_destructure() -> Result {
+    let code = "
+        const {$a, b: [$c, ..$d]} = {a: 1, b: [2 3 4]}
+        const e = $a + $c
+        [$e $d]
+    ";
+
+    test().run(code).expect_value_eq(test_value!([3, [3, 4]]))
+}
+
+#[rstest]
+#[case::missing_field("const {$a, $b} = {a: 1}", "record has no field `b`")]
+#[case::list_length("const [$a] = [1 2]", "list has 2 items, the pattern takes 1")]
+fn const_destructure_mismatch(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::PatternMismatch { msg, .. } if msg == expected));
+    Ok(())
+}
+
+#[rstest]
+#[case::glob("use spam *; $a + $b")]
+#[case::members("use spam [a b]; $a + $b")]
+#[case::module_record("use spam; $spam.a + $spam.b")]
+fn export_const_destructure(#[case] code: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run("module spam { export const {$a, b: [$b]} = {a: 1, b: [2]} }")?;
+    tester.run(code).expect_value_eq(3)
 }

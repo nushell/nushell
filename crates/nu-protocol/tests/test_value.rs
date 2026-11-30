@@ -1,6 +1,7 @@
 use nu_protocol::{
-    Config, DurationMaxUnit, Span, Value,
+    Config, DurationMaxUnit, Record, Span, Value,
     engine::{EngineState, Stack},
+    record,
 };
 use rstest::rstest;
 use std::cmp::Ordering;
@@ -234,4 +235,59 @@ fn test_case_insensitive_env_var() {
 
     assert_eq!(stack_path_lower, stack_path_upper);
     assert_eq!(stack_path_lower, stack_path_mixed);
+}
+
+#[test]
+fn test_record_partial_ord_transitivity() {
+    let r_empty = Value::test_record(Record::new());
+    let r_a1 = Value::test_record(record! { "a" => Value::test_int(1) });
+    let r_a2 = Value::test_record(record! { "a" => Value::test_int(2) });
+    let r_ab = Value::test_record(record! {
+        "a" => Value::test_int(3),
+        "b" => Value::test_int(1),
+    });
+    let r_ab_reordered = Value::test_record(record! {
+        "b" => Value::test_int(1),
+        "a" => Value::test_int(3),
+    });
+    let r_ac = Value::test_record(record! {
+        "a" => Value::test_int(1),
+        "c" => Value::test_int(1),
+    });
+
+    assert_eq!(r_ab.partial_cmp(&r_ab_reordered), Some(Ordering::Equal));
+
+    // Strictly ascending order: columns compared lexicographically (including length) before values.
+    let ordered = [&r_empty, &r_a1, &r_a2, &r_ab, &r_ac];
+    for (i, lhs) in ordered.iter().enumerate() {
+        assert_eq!(lhs.partial_cmp(lhs), Some(Ordering::Equal));
+        for rhs in &ordered[i + 1..] {
+            assert_eq!(lhs.partial_cmp(rhs), Some(Ordering::Less));
+            assert_eq!(rhs.partial_cmp(lhs), Some(Ordering::Greater));
+        }
+    }
+
+    // Sorting repeated records whose column lists form prefixes must not violate total-order
+    // invariants in std::slice::sort_by (28 elements in [A, B, C, B] pattern panics in std sort
+    // if PartialOrd is non-transitive).
+    let mut values: Vec<Value> = (0..7)
+        .flat_map(|_| [r_ab.clone(), r_ac.clone(), r_a2.clone(), r_ac.clone()])
+        .collect();
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+
+    assert_eq!(values.len(), 28);
+    assert!(values[..7].iter().all(|v| v == &r_a2));
+    assert!(values[7..14].iter().all(|v| v == &r_ab));
+    assert!(values[14..].iter().all(|v| v == &r_ac));
+
+    // Records with identical columns and an incomparable value (NaN) still return None.
+    let r_nan = Value::test_record(record! {
+        "a" => Value::test_int(1),
+        "b" => Value::test_float(f64::NAN),
+    });
+    let r_num = Value::test_record(record! {
+        "a" => Value::test_int(1),
+        "b" => Value::test_float(2.0),
+    });
+    assert_eq!(r_nan.partial_cmp(&r_num), None);
 }

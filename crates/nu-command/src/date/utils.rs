@@ -1,40 +1,67 @@
-use chrono::{DateTime, FixedOffset, Local, LocalResult, TimeZone};
+use super::formats::{FormatRow, format_rows, parse_date_text};
+use jiff::tz::TimeZone;
+use nu_protocol::DateTime;
 use nu_protocol::{ShellError, Span, Value, record};
 
-pub(crate) fn parse_date_from_string(
+pub(crate) fn parse_date_from_string(input: &str, span: Span) -> Result<DateTime, Value> {
+    parse_date_from_string_in(input, None, span)
+}
+
+/// [`parse_date_from_string`] with `zone` in place of local time: a date or time without an
+/// offset is read in `zone`, and the date is shown in `zone`, so a string with its own offset is
+/// converted to it. `None` reads and shows dates as [`parse_date_from_string`] does.
+pub(crate) fn parse_date_from_string_in(
     input: &str,
+    zone: Option<&TimeZone>,
     span: Span,
-) -> Result<DateTime<FixedOffset>, Value> {
-    match dtparse::parse(input) {
-        Ok((native_dt, fixed_offset)) => {
-            let offset = match fixed_offset {
-                Some(offset) => offset,
-                None => *Local
-                    .from_local_datetime(&native_dt)
-                    .single()
-                    .unwrap_or_default()
-                    .offset(),
-            };
-            match offset.from_local_datetime(&native_dt) {
-                LocalResult::Single(d) => Ok(d),
-                LocalResult::Ambiguous(d, _) => Ok(d),
-                LocalResult::None => Err(Value::error(
-                    ShellError::DatetimeParseError {
-                        msg: input.into(),
-                        span,
-                    },
+) -> Result<DateTime, Value> {
+    // RFC 3339 date-times (`2025-04-18T04:04:32-07:00`) are the usual form in data, and read
+    // many times faster than trying layouts.
+    let date = match DateTime::parse_rfc3339(input) {
+        Ok(date) => date,
+        Err(_) => parse_date_text(input, zone).ok_or_else(|| {
+            Value::error(
+                ShellError::DatetimeParseError {
+                    msg: input.into(),
                     span,
-                )),
-            }
-        }
-        Err(_) => Err(Value::error(
-            ShellError::DatetimeParseError {
-                msg: input.into(),
+                },
                 span,
-            },
-            span,
-        )),
-    }
+            )
+        })?,
+    };
+    Ok(match zone {
+        Some(zone) => date.to_time_zone(zone),
+        None => date,
+    })
+}
+
+/// The table for `into datetime --formats`: what `into datetime` reads without `--format`, with
+/// an example of each.
+pub(crate) fn generate_date_formats_list(head: Span) -> Value {
+    // read by `into datetime` itself, after the string isn't a date
+    let timestamp = FormatRow {
+        kind: "timestamp",
+        format: "integer",
+        example: "1744972472500000000".into(),
+        description: "Nanoseconds since 1970-01-01 UTC, as an int or a string of digits. \
+                      Write seconds as @1744972472.",
+    };
+    let rows = format_rows()
+        .into_iter()
+        .chain([timestamp])
+        .map(|row| {
+            Value::record(
+                record! {
+                    "Recognized_Format" => Value::string(row.example, head),
+                    "Format" => Value::string(row.format, head),
+                    "Kind" => Value::string(row.kind, head),
+                    "Description" => Value::string(row.description, head),
+                },
+                head,
+            )
+        })
+        .collect();
+    Value::list(rows, head)
 }
 
 /// Generates a table containing available datetime format specifiers
@@ -43,7 +70,7 @@ pub(crate) fn parse_date_from_string(
 /// * `head` - use the call's head
 /// * `show_parse_only_formats` - whether parse-only format specifiers (that can't be outputted) should be shown. Should only be used for `into datetime`, not `format date`
 pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) -> Value {
-    let now = Local::now();
+    let now = nu_protocol::DateTime::now();
 
     struct FormatSpecification<'a> {
         spec: &'a str,
@@ -124,6 +151,10 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
             description: "Same as %U but uses the week number in ISO 8601 week date (01--53).",
         },
         FormatSpecification {
+            spec: "%q",
+            description: "Quarter of the year (1--4).",
+        },
+        FormatSpecification {
             spec: "%j",
             description: "Day of the year (001--366), zero-padded to 3 digits.",
         },
@@ -173,7 +204,7 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
         },
         FormatSpecification {
             spec: "%S",
-            description: "Second number (00--60), zero-padded to 2 digits.",
+            description: "Second number (00--59), zero-padded to 2 digits.",
         },
         FormatSpecification {
             spec: "%f",
@@ -208,6 +239,10 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
             description: "Similar to %.9f but without the leading dot.",
         },
         FormatSpecification {
+            spec: "%N",
+            description: "Nanoseconds, always 9 digits. Same as %9f.",
+        },
+        FormatSpecification {
             spec: "%R",
             description: "Hour-minute format. Same as %H:%M.",
         },
@@ -225,7 +260,7 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
         },
         FormatSpecification {
             spec: "%Z",
-            description: "Local time zone name. Skips all non-whitespace characters during parsing.",
+            description: "The offset, such as +05:30, since dates keep an offset rather than a zone name. When parsing, reads UTC or GMT in any case as offset zero, or an offset such as +05:30. Other names are an error, unless %z reads the offset: then %Z skips the name, so %z %Z reads +0900 JST.",
         },
         FormatSpecification {
             spec: "%z",
@@ -234,6 +269,14 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
         FormatSpecification {
             spec: "%:z",
             description: "Same as %z but with a colon.",
+        },
+        FormatSpecification {
+            spec: "%::z",
+            description: "Same as %:z but with seconds, such as +05:30:00. When parsing, reads an offset as %z does.",
+        },
+        FormatSpecification {
+            spec: "%:::z",
+            description: "The offset in whole hours, such as +05. When parsing, reads an offset as %z does.",
         },
         FormatSpecification {
             spec: "%c",
@@ -245,7 +288,7 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
         },
         FormatSpecification {
             spec: "%s",
-            description: "UNIX timestamp, the number of seconds since 1970-01-01",
+            description: "UNIX timestamp, the number of seconds since 1970-01-01, negative before it.",
         },
         FormatSpecification {
             spec: "%J",
@@ -271,13 +314,10 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
 
     let mut records = specifications
         .iter()
+        // jiff doesn't read the quarter, so `into datetime` doesn't list it.
+        .filter(|s| !(show_parse_only_formats && s.spec == "%q"))
         .map(|s| {
-            // Handle custom format specifiers that aren't supported by chrono
-            let example = match s.spec {
-                "%J" => now.format("%Y%m%d").to_string(),
-                "%Q" => now.format("%H%M%S").to_string(),
-                _ => now.format(s.spec).to_string(),
-            };
+            let example = now.format(s.spec).unwrap_or_default();
 
             Value::record(
                 record! {
@@ -291,14 +331,8 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
         .collect::<Vec<Value>>();
 
     if show_parse_only_formats {
-        // now.format("%#z") will panic since it is parse-only
-        // so here we emulate how it will look:
-        let example = now
-            .format("%:z") // e.g. +09:30
-            .to_string()
-            .get(0..3) // +09:30 -> +09
-            .unwrap_or("")
-            .to_string();
+        // `%#z` reads an offset with or without minutes; show the shortest it reads.
+        let example = now.format("%:::z").unwrap_or_default();
 
         let description = "Parsing only: Same as %z but allows minutes to be missing or present.";
 
@@ -313,4 +347,40 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
     }
 
     Value::list(records, head)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn rfc3339_reads_the_same_as_the_layouts() {
+        let parse = |input| {
+            parse_date_from_string(input, Span::test_data())
+                .ok()
+                .map(|date| (date, date.offset()))
+        };
+        let parse_with_layouts =
+            |input| parse_date_text(input, None).map(|date| (date, date.offset()));
+        for input in [
+            "2025-04-18T04:04:32-07:00",
+            "2026-05-14T03:37:00Z",
+            "2025-04-18t04:04:32z",
+            "2025-04-18 04:04:32+05:30",
+            "2025-04-18T04:04:32.123456789+01:00",
+            "2025-04-18T04:04:32.1-00:00",
+        ] {
+            assert!(parse(input).is_some(), "{input}");
+            assert_eq!(parse(input), parse_with_layouts(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn leap_second_reads_as_59() {
+        let date = parse_date_from_string("2016-12-31T23:59:60Z", Span::test_data());
+        assert_eq!(
+            date.ok().map(DateTime::to_rfc3339).as_deref(),
+            Some("2016-12-31T23:59:59+00:00")
+        );
+    }
 }

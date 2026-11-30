@@ -1,4 +1,5 @@
-use nu_test_support::{fs::Stub::FileWithContentToBeTrimmed, prelude::*};
+use nu_test_support::prelude::*;
+use pretty_assertions::assert_matches;
 
 #[test]
 fn from_range() -> Result {
@@ -21,6 +22,7 @@ fn from_number() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_float() -> Result {
     let code = "
         echo 1.5 | into string
@@ -93,43 +95,40 @@ fn from_string() -> Result {
 }
 
 #[test]
-fn from_filename() -> Result {
-    Playground::setup("from_filename", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContentToBeTrimmed(
-            "sample.toml",
-            r#"
-                [dependency]
-                name = "nu"
-            "#,
-        )]);
+fn from_filename(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        indoc::indoc! {r#"
+        [dependency]
+        name = "nu"
+    "#},
+    )?;
 
-        let code = "ls sample.toml | get name | into string | get 0";
-        test()
-            .cwd(dirs.test())
-            .run(code)
-            .expect_value_eq("sample.toml")
-    })
+    let code = "ls sample.toml | get name | into string | get 0";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("sample.toml")
 }
 
 #[test]
-fn from_filesize() -> Result {
-    Playground::setup("from_filesize", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContentToBeTrimmed(
-            "sample.toml",
-            r#"
-                [dependency]
-                name = "nu"
-            "#,
-        )]);
+fn from_filesize(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        indoc::indoc! {r#"
+            [dependency]
+            name = "nu"
+        "#},
+    )?;
 
-        let code = "ls sample.toml | get size | into string | get 0";
-        let expected = if cfg!(windows) { "27 B" } else { "25 B" };
-
-        test().cwd(dirs.test()).run(code).expect_value_eq(expected)
-    })
+    test()
+        .cwd(playground.path())
+        .run("ls sample.toml | get size | into string | get 0")
+        .expect_value_eq("25 B")
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_float_correct_trailing_zeros() -> Result {
     let code = "
         1.23000 | into string -d 3
@@ -141,6 +140,7 @@ fn from_float_correct_trailing_zeros() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_int_float_correct_trailing_zeros() -> Result {
     let code = "
         1.00000 | into string -d 3
@@ -163,6 +163,7 @@ fn from_int_float_trim_trailing_zeros() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_float_rounding() -> Result {
     let code = "
         1.23450 | into string -d 3
@@ -172,6 +173,7 @@ fn from_float_rounding() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_float_int_rounding() -> Result {
     let code = "
         1.995 | into string -d 2
@@ -181,6 +183,7 @@ fn from_float_int_rounding() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_float_neg_rounding() -> Result {
     let code = "
         -1.23450 | into string -d 3
@@ -190,6 +193,7 @@ fn from_float_neg_rounding() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn from_table() -> Result {
     let code = r#"
         echo '[{"name": "foo", "weight": 32.377}, {"name": "bar", "weight": 15.2}]'
@@ -490,6 +494,7 @@ fn filesize_into_string_group_digits_decimals_above_u16_range_errors() -> Result
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn float_into_string_large_decimals() -> Result {
     let code = "
     1.5 | into string -d 400
@@ -500,6 +505,7 @@ fn float_into_string_large_decimals() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn float_into_string_large_negative_decimals() -> Result {
     let code = "
     -1.5 | into string -d 400
@@ -510,6 +516,7 @@ fn float_into_string_large_negative_decimals() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
 fn float_into_string_precision_overflow() -> Result {
     let code = "
     1e300 | into string -d 10
@@ -527,4 +534,28 @@ fn int_into_string_i64_min() -> Result {
     ";
 
     test().run(code).expect_value_eq("-9223372036854775808")
+}
+
+#[test]
+fn from_binary_errors_with_decode_hint() -> Result {
+    let code = "
+    0x[31 32 33] | into string
+    ";
+
+    let err = test().run(code).expect_shell_error()?;
+    assert_matches!(
+        err,
+        ShellError::CantConvert { to_type, from_type, help: Some(help), .. }
+            if to_type == "string" && from_type == "binary" && help.contains("`decode`")
+    );
+    Ok(())
+}
+
+#[test]
+fn help_says_binary_needs_decode() -> Result {
+    let code = "
+    help into string | str contains 'decode'
+    ";
+
+    test().run(code).expect_value_eq(true)
 }

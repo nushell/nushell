@@ -1,7 +1,8 @@
 use nu_engine::{command_prelude::*, get_eval_block, redirect_env};
 use nu_parser::trim_quotes_str;
-use nu_protocol::{ModuleId, ast::Expr, engine::CommandType};
+use nu_protocol::{ModuleId, engine::CommandType, ir::ParserInfo};
 
+use super::keep_cwd;
 use std::path::Path;
 
 #[derive(Clone)]
@@ -42,14 +43,18 @@ impl Command for OverlayUse {
             )
             .switch(
                 "reload",
-                "If the overlay already exists, reload its definitions and environment.",
+                "If the overlay already exists, load its definitions and run its `export-env` again, even if its file didn't change.",
                 Some('r'),
             )
             .category(Category::Core)
     }
 
     fn extra_description(&self) -> &str {
-        "This command is a parser keyword. For details, check:
+        "Running `overlay use` again reads the module's file again if it changed. Commands, constants and submodules deleted from the file go away.
+
+The current directory stays the same unless the module's `export-env` changes it.
+
+This command is a parser keyword. For details, check:
   https://www.nushell.sh/book/thinking_in_nu.html"
     }
 
@@ -73,14 +78,14 @@ impl Command for OverlayUse {
         let name_arg_item = trim_quotes_str(&name_arg.item);
 
         let maybe_origin_module_id: Option<ModuleId> =
-            if let Some(overlay_expr) = call.get_parser_info(caller_stack, "overlay_expr") {
-                if let Expr::Overlay(module_id) = &overlay_expr.expr {
+            if let Some(overlay_info) = call.get_parser_info(caller_stack, "overlay_expr") {
+                if let ParserInfo::Overlay(module_id) = overlay_info {
                     *module_id
                 } else {
                     return Err(ShellError::NushellFailedSpanned {
                         msg: "Not an overlay".to_string(),
                         label: "requires an overlay (path or a string)".to_string(),
-                        span: overlay_expr.span,
+                        span: call.head,
                     });
                 }
             } else {
@@ -98,6 +103,8 @@ impl Command for OverlayUse {
             .is_some()
         {
             name_arg_item.to_string()
+        } else if let Some(module_id) = maybe_origin_module_id {
+            String::from_utf8_lossy(&engine_state.get_module(module_id).name).to_string()
         } else if let Some(os_str) = Path::new(name_arg_item).file_stem() {
             if let Some(name) = os_str.to_str() {
                 name.to_string()
@@ -119,8 +126,6 @@ impl Command for OverlayUse {
             // b) refreshing an active overlay (the origin module changed)
 
             let module = engine_state.get_module(module_id);
-            // in such case, should also make sure that PWD is not restored in old overlays.
-            let cwd = caller_stack.get_env_var(engine_state, "PWD").cloned();
 
             // Evaluate the export-env block (if any) and keep its environment
             if let Some(block_id) = module.env_block {
@@ -145,23 +150,21 @@ impl Command for OverlayUse {
                 let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
 
                 // The export-env block should see the env vars *before* activating this overlay
-                caller_stack.add_overlay(overlay_name);
-                // make sure that PWD is not restored in old overlays.
-                if let Some(cwd) = cwd {
-                    caller_stack.add_env_var("PWD".to_string(), cwd);
-                }
+                keep_cwd(engine_state, caller_stack, |stack| {
+                    stack.add_overlay(overlay_name)
+                });
 
                 // Merge the block's environment to the current stack
                 redirect_env(engine_state, caller_stack, &callee_stack);
             } else {
-                caller_stack.add_overlay(overlay_name);
-                // make sure that PWD is not restored in old overlays.
-                if let Some(cwd) = cwd {
-                    caller_stack.add_env_var("PWD".to_string(), cwd);
-                }
+                keep_cwd(engine_state, caller_stack, |stack| {
+                    stack.add_overlay(overlay_name)
+                });
             }
         } else {
-            caller_stack.add_overlay(overlay_name);
+            keep_cwd(engine_state, caller_stack, |stack| {
+                stack.add_overlay(overlay_name)
+            });
             caller_stack.update_config(engine_state)?;
         }
 

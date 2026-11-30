@@ -1,5 +1,5 @@
 use itertools::Itertools;
-use nu_engine::command_prelude::*;
+use nu_engine::{command_prelude::*, nu_highlight_string};
 
 #[derive(Clone)]
 pub struct Tutor;
@@ -103,6 +103,10 @@ fn tutor(
             conditional_tutorial(),
         ),
         (
+            vec!["for", "loop", "loops", "while", "break", "continue"],
+            for_loop_tutor(),
+        ),
+        (
             vec![
                 "custom-command",
                 "custom-commands",
@@ -116,6 +120,17 @@ fn tutor(
         (
             vec!["pipeline-input", "pipeline-inputs", "pipeline", "pipelines"],
             pipeline_input_tutor(),
+        ),
+        (
+            vec![
+                "error-handling",
+                "error",
+                "errors",
+                "try",
+                "catch",
+                "finally",
+            ],
+            error_handling_tutor(),
         ),
         (vec!["shorthand", "shorthands"], shorthand_tutor()),
         (
@@ -302,8 +317,9 @@ tutor echo
 
 fn echo_tutor() -> &'static str {
     r#"
-The `echo` command in Nushell is a powerful tool for not only seeing values,
-but also for creating new ones.
+The `echo` command returns the values you give it. Most of the time you
+don't need it: a value on its own, like `"Hello"`, does the same thing as
+`echo "Hello"`.
 ```
 echo "Hello"
 ```
@@ -318,7 +334,7 @@ example, `echo` will create the values from 1 to 10 as a list.
 echo 1 2 3 4 5
 ```
 You can also create lists of values by passing `echo` multiple arguments.
-This can be helpful if you want to later processes these values.
+This can be helpful if you want to process these values later.
 
 The `echo` command can pair well with the `each` command which can run
 code on each row, or item, of input.
@@ -349,6 +365,10 @@ tutor closures
 You can also learn more about variables by running:
 ```
 tutor variables
+```
+You can learn more about loops by running:
+```
+tutor for
 ```
 "
 }
@@ -400,6 +420,11 @@ while $x < 5 {
 One special feature of blocks is that they can modify mutable variables
 from the parent scope. For example, the `while` loop above mutates `$x`
 even though it was declared outside the block.
+
+You can learn more about loops by running:
+```
+tutor for
+```
 "#
 }
 
@@ -508,6 +533,102 @@ You can also see more details about the `if` and `match` commands with:
 ```
 help if
 help match
+```
+"#
+}
+
+fn for_loop_tutor() -> &'static str {
+    r#"
+The `for` command runs a block once for each value in a list, range, or table.
+
+The loop variable comes after `for`, and the values to loop over come after
+`in`:
+```
+for x in 1..3 {
+    print $x
+}
+```
+This prints `1`, `2`, and `3`.
+
+You can loop over a list of any kind of value:
+```
+for name in ["alice" "bob"] {
+    print $"Hello, ($name)!"
+}
+```
+
+When the input is a table, `for` gives you one row at a time, which makes it
+easy to work with commands like `ls`:
+```
+for file in (ls) {
+    print $file.name
+}
+```
+
+If you also need the position of each item, use `enumerate`:
+```
+for entry in (["bob" "fred"] | enumerate) {
+    print $"($entry.index): ($entry.item)"
+}
+```
+
+Unlike `each`, `for` runs code for its side effects and returns nothing. When
+you want to transform values into a new list, `each` is usually the better
+choice:
+```
+[1 2 3] | each { |x| $x * 2 }
+```
+
+You can learn more about `each` by running:
+```
+tutor each
+```
+
+The `loop` command repeats a block until you tell it to stop with `break`:
+```
+mut count = 0
+
+loop {
+    $count += 1
+    if $count >= 3 {
+        break
+    }
+}
+```
+Be careful with `loop`: if it never reaches `break`, it runs forever.
+
+Use `while` when you already have a condition to check:
+```
+mut x = 0
+
+while $x < 3 {
+    print $x
+    $x += 1
+}
+```
+
+Inside any of these loops, `continue` skips the rest of the current
+iteration:
+```
+for x in 1..5 {
+    if $x mod 2 == 0 {
+        continue
+    }
+    print $x
+}
+```
+This prints only the odd numbers.
+
+You can use `break` and `continue` in `for`, `loop`, and `while`, but not
+inside `each` or other commands that take a closure.
+
+You can learn more about the commands in this tutorial with:
+```
+help for
+help loop
+help while
+help break
+help continue
 ```
 "#
 }
@@ -663,6 +784,11 @@ You can learn more about using pipeline input with custom commands by running:
 tutor pipeline-input
 ```
 
+You can also learn about handling and creating errors by running:
+```
+tutor error-handling
+```
+
 You can learn more about custom commands and see additional examples by
 running:
 ```
@@ -709,6 +835,102 @@ tutor closures
 "
 }
 
+fn error_handling_tutor() -> &'static str {
+    r#"
+When a command fails in Nushell, it raises an error and stops the current
+pipeline or script. You can use `try` and `catch` to handle errors instead of
+letting them stop execution.
+
+The `try` command runs a block. If an error occurs, the `catch` closure runs
+and returns a fallback value:
+```
+try { 1 / 0 } catch { "cannot divide by zero" }
+```
+
+If the `try` block succeeds, `catch` is skipped and the result of the `try`
+block is returned:
+```
+try { "42" | into int } catch { 0 }
+```
+
+Because the `try` command returns a value, you can store it in a variable or
+use it in a pipeline:
+```
+let count = try { "not a number" | into int } catch { 0 }
+$count
+```
+
+The `catch` clause is optional. Using `try` by itself catches the error and
+returns nothing (`null`):
+```
+try { 1 / 0 }
+```
+
+The `catch` closure receives a record describing the error. You can bind it to
+a parameter such as `|err|` and read fields like `msg`:
+```
+try { 1 / 0 } catch { |err| $"Error: ($err.msg)" }
+```
+
+You can also add a `finally` closure for cleanup code that should always run,
+whether the `try` block succeeds or fails:
+```
+try {
+    1 / 0
+} catch {
+    "fallback"
+} finally {
+    print "cleanup"
+}
+```
+This prints `cleanup` and returns `"fallback"`.
+
+The output of `finally` is ignored. Without `catch`, the error still
+propagates after `finally` runs.
+
+When writing custom commands or scripts, you can create your own errors with
+the `error make` command. For a simple error, pass a message string:
+```
+error make "something went wrong"
+```
+
+For clearer error messages, pass a record with `msg` and `labels` pointing to
+the offending value using the `metadata` command:
+```
+def set-port [port: int] {
+    if $port < 1 or $port > 65535 {
+        error make {
+            msg: "invalid port number"
+            labels: [
+                {
+                    text: "must be between 1 and 65535"
+                    span: (metadata $port).span
+                }
+            ]
+        }
+    }
+    $"Using port ($port)"
+}
+```
+Calling `set-port 0` raises an error highlighting the `0` argument, and
+callers can still catch it with `try`:
+```
+try { set-port 0 } catch { |err| $err.msg }
+```
+
+You can learn more about closures, which `catch` and `finally` use, by running:
+```
+tutor closures
+```
+
+You can learn more about the commands in this tutorial with:
+```
+help try
+help error make
+```
+"#
+}
+
 fn display(help: &str, engine_state: &EngineState, stack: &mut Stack, span: Span) -> PipelineData {
     let help = help.split('`');
 
@@ -720,26 +942,7 @@ fn display(help: &str, engine_state: &EngineState, stack: &mut Stack, span: Span
             code_mode = false;
 
             //TODO: support no-color mode
-            if let Some(highlighter) = engine_state.find_decl(b"nu-highlight", &[]) {
-                let decl = engine_state.get_decl(highlighter);
-                let result = decl.run(
-                    engine_state,
-                    stack,
-                    &Call::new(span),
-                    Value::string(item, span).into_pipeline_data(),
-                );
-
-                if let Ok(value) = result.and_then(|data| data.into_value(span)) {
-                    match value.coerce_into_string() {
-                        Ok(s) => {
-                            build.push_str(&s);
-                        }
-                        _ => {
-                            build.push_str(item);
-                        }
-                    }
-                }
-            }
+            build.push_str(&nu_highlight_string(item, engine_state, stack, span));
         } else {
             code_mode = true;
             build.push_str(item);
@@ -756,5 +959,13 @@ mod tests {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Tutor)
+    }
+
+    #[test]
+    fn display_keeps_code_without_nu_highlight() -> nu_test_support::Result {
+        let span = Span::test_data();
+        let shown = display("run `ls` now", &EngineState::new(), &mut Stack::new(), span);
+        assert_eq!(shown.into_value(span)?.into_string()?, "run ls now");
+        Ok(())
     }
 }

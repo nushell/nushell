@@ -18,7 +18,7 @@ mod whoami;
 pub use clear::Clear;
 #[cfg(not(target_arch = "wasm32"))]
 pub use clip::{ClipCommand, ClipCopy, ClipPaste};
-pub use dir_info::{DirBuilder, DirInfo, ExcludeGlob, FileInfo};
+pub use dir_info::{DirBuilder, DirInfo, ExcludeGlob, FileInfo, SeenSet};
 pub use input::Input;
 pub use input::InputList;
 pub use input::InputListen;
@@ -31,5 +31,5 @@ pub use term::{Term, TermQuery, TermSize};
 #[cfg(unix)]
 pub use ulimit::ULimit;
 #[cfg(unix)]
-pub use umask_::UMask;
+pub use umask_::{UMask, get_umask};
 pub use whoami::Whoami;

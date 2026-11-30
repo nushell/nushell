@@ -25,23 +25,25 @@
 //! commit), and a checksum turns a damaged pickle into an error. See `devdocs/persistent_ir.md`
 //! for the design.
 
-use crate::{KnownExternal, type_check::type_compatible};
-use nu_engine::HELP_DECL_ID_PARSER_INFO;
+use crate::{KnownExternal, StructuredOutput, type_check::type_compatible};
+use nu_path::expand_path;
 use nu_protocol::{
     Alias, BlockId, Category, CustomExample, DeclId, LAST_VARIABLE_ID, LabeledError, Module,
     ModuleId, ParseError, ShellError, Signature, Span, Type, TypeAlias, TypeAliasId, Value, VarId,
     ast::{Block, Expr, Expression, Traverse},
     engine::{
-        Command, CommandType, EngineState, ParseTimeValue, ScopeFrame, StateWorkingSet, Variable,
+        Command, CommandType, EngineState, ParseTimeValue, ScopeBindings, ScopeFrame,
+        StateWorkingSet, Variable,
     },
     eval_const::eval_constant,
-    ir::Instruction,
+    ir::{Instruction, ParserInfo, ScopeRegion},
     parser_path::ParserPath,
     relocation::{self, IdBases, IdKind, IdRelocator, ImportCollector},
 };
 use postcard::de_flavors::{Flavor, Slice};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    any::Any,
     cell::Cell,
     collections::{HashMap, HashSet},
     fs::File,
@@ -55,7 +57,7 @@ pub const MAGIC: &[u8] = b"\0nu-pickle\0";
 
 /// Bump whenever the layout of [`PickleHeader`], [`Linkage`] or [`Body`] changes. It is written as
 /// four little-endian bytes right after [`MAGIC`], so any later layout can still be told apart.
-const FORMAT_VERSION: u32 = 9;
+const FORMAT_VERSION: u32 = 10;
 
 /// The git commit of this build (see `build.rs`), empty when the build couldn't tell.
 const NU_COMMIT_HASH: &str = env!("NU_COMMIT_HASH");
@@ -66,14 +68,6 @@ const LZ4_MAX_RATIO: usize = 255;
 /// The most stack decoding a pickle's body may use. Postcard has no recursion limit, so a crafted
 /// pickle nested deeply enough would overflow the stack instead of failing to load.
 const MAX_DECODE_STACK: usize = 1 << 20;
-
-/// Parser info entries that hold an id as a plain `Expr::Int`. The relocation hooks only see
-/// typed ids, so these are rewritten by hand.
-const PARSER_INFO_IDS: &[(&str, IdKind)] = &[
-    ("block_id", IdKind::Block),
-    ("main_block_id", IdKind::Block),
-    (HELP_DECL_ID_PARSER_INFO, IdKind::Decl),
-];
 
 /// Who made a pickle. Loading requires the version and build to match the nushell that loads it.
 ///
@@ -201,7 +195,6 @@ impl DeclShape {
         }
 
         let mut shape = encode(&signature)?;
-        shape.push(u8::from(decl.requires_ast_for_arguments()));
         shape.extend(format!("{:?}", decl.pipe_redirection()).bytes());
         Ok(Self {
             command_type: decl.command_type(),
@@ -221,13 +214,71 @@ struct Body {
     /// machine the program runs on.
     parse_time_values: Vec<(VarId, ParseTimeValue)>,
     decls: Vec<PickledDecl>,
-    blocks: Vec<Block>,
+    blocks: Vec<PickledBlock>,
     modules: Vec<PickledModule>,
     /// Only the scope frames and modules name type aliases: where one is used, the parser stores
     /// its expansion.
     type_aliases: Vec<TypeAlias>,
     scope: Vec<ScopeFrame>,
+    block: PickledBlock,
+}
+
+/// A block of the program and the names it and the keyword bodies inlined into its IR bind.
+///
+/// `Block` and `IrBlock` don't serialize these (`ast --json` and `view ir --json` show them), but
+/// `scope` lists a block's own commands from them, and `run` finds a script's commands by name in
+/// them (for `which` and `help`).
+#[derive(Serialize, Deserialize)]
+struct PickledBlock {
     block: Block,
+    scope_bindings: Option<ScopeBindings>,
+    /// The `scope_regions` of the block's IR, as `(start, end, bindings)`.
+    scope_regions: Vec<(usize, usize, ScopeBindings)>,
+}
+
+impl PickledBlock {
+    /// What a pickle stores of `block`: everything but its AST, unless `keep_ast`.
+    ///
+    /// Evaluation only runs IR. The AST of a compiled block is read by introspection like
+    /// `explain`, and blocks without IR (subexpressions and keyword bodies) are inlined into their
+    /// parent's IR and never run on their own. Only computing the parse-time values again when
+    /// the pickle is loaded reads an AST, so the blocks those reach keep theirs.
+    fn of(block: &Block, keep_ast: bool) -> Self {
+        let mut stored = block.clone();
+        if !keep_ast {
+            stored.pipelines = vec![];
+        }
+        Self {
+            scope_bindings: stored.scope_bindings.as_deref().cloned(),
+            scope_regions: stored
+                .ir_block
+                .iter()
+                .flat_map(|ir_block| &ir_block.scope_regions)
+                .map(|region| (region.start, region.end, (*region.bindings).clone()))
+                .collect(),
+            block: stored,
+        }
+    }
+
+    /// The block as it was parsed, apart from the AST the pickle left out.
+    fn into_block(self) -> Block {
+        let mut block = Block {
+            scope_bindings: self.scope_bindings.map(Arc::new),
+            ..self.block
+        };
+        if let Some(ir_block) = &mut block.ir_block {
+            ir_block.scope_regions = self
+                .scope_regions
+                .into_iter()
+                .map(|(start, end, bindings)| ScopeRegion {
+                    start,
+                    end,
+                    bindings: Arc::new(bindings),
+                })
+                .collect();
+        }
+        block
+    }
 }
 
 /// A source file of the program. Embedded so errors can show source and spans stay valid.
@@ -254,6 +305,8 @@ enum PickledDecl {
         signature: Box<Signature>,
         attributes: Vec<(String, Value)>,
         examples: Vec<CustomExample>,
+        /// The `@structured` attribute, which the parser keeps out of `attributes`.
+        structured: Option<StructuredOutput>,
         span: Span,
     },
     Alias {
@@ -297,6 +350,9 @@ impl PickledDecl {
                 signature,
                 attributes,
                 examples,
+                structured: (decl as &dyn Any)
+                    .downcast_ref::<KnownExternal>()
+                    .and_then(|external| external.structured.clone()),
                 span,
             }),
             (command_type, ..) => Err(save_error(format!(
@@ -320,11 +376,13 @@ impl PickledDecl {
                 signature,
                 attributes,
                 examples,
+                structured,
                 span,
             } => Box::new(KnownExternal {
                 signature,
                 attributes,
                 examples,
+                structured,
                 span,
             }),
             PickledDecl::Alias {
@@ -461,13 +519,20 @@ pub fn save(
 
     let permanent = working_set.permanent_state;
     let bases = IdBases::of(permanent);
-    let carried: HashSet<&str> = working_set
+    // The program's files by the names the parser gave them, and by those names expanded the way
+    // `ParserInfo::from_expression` expands an unquoted `block_id_name` (`../x.nu`).
+    let carried: HashSet<String> = working_set
         .files()
         .skip(bases.files)
-        .map(|file| &*file.name)
+        .flat_map(|file| {
+            let expanded = expand_path(&*file.name, true)
+                .to_string_lossy()
+                .into_owned();
+            [file.name.to_string(), expanded]
+        })
         .collect();
-    // Constants are computed again when the pickle is loaded, by the AST evaluator, so the blocks
-    // their expressions reach (like `(...)` subexpressions) keep their AST.
+    // Constants are computed again from their AST when the pickle is loaded, so the blocks their
+    // expressions reach (like `(...)` subexpressions) keep their AST.
     let mut needs_ast = HashSet::new();
     for (_, value) in &working_set.parse_time_values {
         if let ParseTimeValue::Expression(expr, _) = value {
@@ -517,7 +582,9 @@ pub fn save(
             .blocks
             .iter()
             .enumerate()
-            .map(|(index, block)| stored_block(block, needs_ast.contains(&(bases.blocks + index))))
+            .map(|(index, block)| {
+                PickledBlock::of(block, needs_ast.contains(&(bases.blocks + index)))
+            })
             .collect(),
         modules: (bases.modules..working_set.num_modules())
             .map(ModuleId::new)
@@ -542,9 +609,9 @@ pub fn save(
             .map(|id| working_set.get_type_alias(TypeAliasId::new(id)).clone())
             .collect(),
         scope: working_set.delta.scope.clone(),
-        block: stored_block(block, false),
+        block: PickledBlock::of(block, false),
     };
-    for block in body.blocks.iter_mut().chain([&mut body.block]) {
+    for PickledBlock { block, .. } in body.blocks.iter_mut().chain([&mut body.block]) {
         // `run --full-reparse` reads its file again, so a file the program doesn't carry keeps
         // the path the parser found.
         map_file_names(block, |path| {
@@ -559,15 +626,8 @@ pub fn save(
         });
     }
 
-    let (encoded, collector) = relocation::collect_imports(ImportCollector::new(bases), || {
-        for block in body.blocks.iter_mut().chain([&mut body.block]) {
-            for_each_parser_info_id(block, |kind, id| {
-                relocation::note_id(kind, id);
-                Ok(id)
-            })?;
-        }
-        encode(&body)
-    });
+    let (encoded, collector) =
+        relocation::collect_imports(ImportCollector::new(bases), || encode(&body));
     let encoded = encoded?;
     // A pickle that saves has to load: postcard can't decode everything serde can describe.
     // Without a relocation context this decodes ids unchanged.
@@ -691,22 +751,21 @@ pub fn load(
     let relocator = link(working_set, &linkage)?;
 
     let encoded = decompress(reader)?;
-    let (body, relocator) = relocation::relocate(relocator, || decode::<Body>(&encoded));
-    let mut body = body?;
+    let mut body = relocation::relocate(relocator, || decode::<Body>(&encoded))?;
     let carried: HashSet<&str> = body
         .files
         .iter()
         .filter(|file| file.relative)
         .map(|file| file.name.as_str())
         .collect();
-    for block in body.blocks.iter_mut().chain([&mut body.block]) {
-        for_each_parser_info_id(block, |kind, id| {
-            relocator.map_id(kind, id).map_err(load_error)
-        })?;
+    for PickledBlock { block, .. } in body.blocks.iter_mut().chain([&mut body.block]) {
+        // Expanded like the parser info of a script that is run from source.
         map_file_names(block, |path| {
-            carried
-                .contains(path)
-                .then(|| resolve_path(path, base).to_string_lossy().into_owned())
+            carried.contains(path).then(|| {
+                expand_path(resolve_path(path, base), true)
+                    .to_string_lossy()
+                    .into_owned()
+            })
         });
     }
 
@@ -734,7 +793,7 @@ pub fn load(
     // `$module` records are built from the module.
     let blocks_base = working_set.num_blocks();
     for block in body.blocks {
-        working_set.add_block(Arc::new(block));
+        working_set.add_block(Arc::new(block.into_block()));
     }
     for PickledModule {
         mut module,
@@ -819,7 +878,7 @@ pub fn load(
     // scope frames are the ones the parser left behind.
     working_set.delta.scope = body.scope;
 
-    Ok(Arc::new(body.block))
+    Ok(Arc::new(body.block.into_block()))
 }
 
 /// A pickle's format version and, if it is this nushell's format, its header, compared with this
@@ -1070,47 +1129,6 @@ fn resolve_decl(working_set: &StateWorkingSet, import: &DeclImport) -> Result<De
     .into())
 }
 
-/// A copy of `block` to store in a pickle, without its AST unless `keep_ast`.
-///
-/// Evaluation only runs IR. The AST of a compiled block is read by introspection like `explain`,
-/// and blocks without IR (subexpressions and keyword bodies) are inlined into their parent's IR
-/// and never run on their own. The AST evaluator could only reach them through `IrAstRef`
-/// arguments, which no command requests (`requires_ast_for_arguments_inventory` in nu-command's
-/// tests keeps it that way), and when loading computes parse-time values again.
-fn stored_block(block: &Block, keep_ast: bool) -> Block {
-    let mut block = block.clone();
-    if !keep_ast {
-        block.pipelines = vec![];
-    }
-    block
-}
-
-/// Call `f` with every id stored as a plain integer in the parser info of `block`'s IR, and
-/// replace it with the result.
-fn for_each_parser_info_id(
-    block: &mut Block,
-    mut f: impl FnMut(IdKind, usize) -> Result<usize, ShellError>,
-) -> Result<(), ShellError> {
-    let Some(ir_block) = &mut block.ir_block else {
-        return Ok(());
-    };
-    for instruction in &mut ir_block.instructions {
-        if let Instruction::PushParserInfo { name, info } = instruction
-            && let Expr::Int(id) = &mut info.expr
-            && let Some((_, kind)) = PARSER_INFO_IDS
-                .iter()
-                .find(|(key, _)| key.as_bytes() == &ir_block.data[*name])
-        {
-            let old = usize::try_from(*id)
-                .map_err(|_| load_error(format!("invalid {kind:?} id {id} in parser info")))?;
-            let new = f(*kind, old)?;
-            *id = i64::try_from(new)
-                .map_err(|_| load_error(format!("{kind:?} id {new} is out of range")))?;
-        }
-    }
-    Ok(())
-}
-
 /// Replace the file paths in the `block_id_name` parser info of `block`'s `source`,
 /// `source-env` and `run` calls with what `f` returns for them, if anything. Those commands
 /// run the file the parser compiled and only use its path for `FILE_PWD` and `CURRENT_FILE`, so
@@ -1122,7 +1140,7 @@ fn map_file_names(block: &mut Block, f: impl Fn(&str) -> Option<String>) {
     for instruction in &mut ir_block.instructions {
         if let Instruction::PushParserInfo { name, info } = instruction
             && &ir_block.data[*name] == b"block_id_name"
-            && let Expr::Filepath(path, _) = &mut info.expr
+            && let ParserInfo::Path(path) = info.as_mut()
             && let Some(new) = f(path)
         {
             *path = new;

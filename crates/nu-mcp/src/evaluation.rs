@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
 const OUTPUT_LIMIT_ENV_VAR: &str = "NU_MCP_OUTPUT_LIMIT";
-const DEFAULT_OUTPUT_LIMIT: usize = 10 * 1024; // 10kb
+const DEFAULT_OUTPUT_LIMIT: usize = 10 * 1024; // 10kib
 
 /// Formats a miette Diagnostic error as NUON text plus a JSON mirror for MCP.
 ///
@@ -221,10 +221,21 @@ const DEFAULT_PROMOTE_AFTER: Duration = Duration::from_secs(120);
 /// The evaluator maintains a `$history` list that stores all command outputs.
 /// Each evaluation can access previous outputs via `$history.0`, `$history.1`, etc.
 /// History is stored as a ring buffer with a configurable limit (default: 100 entries) via
-/// `NU_MCP_HISTORY_LIMIT` env var. When the limit is reached, oldest entries are evicted.
+/// `NU_MCP_HISTORY_LIMIT` env var. When the limit is reached, oldest entries are evicted;
+/// indices don't shift, and an evicted index reads as `null`.
 /// Large outputs are truncated in the response but stored in full in history.
+///
+/// # Concurrency
+///
+/// Evaluations run one at a time, like lines typed into a REPL: a call made while another
+/// is running waits until that one commits its state or is promoted to a background job.
+/// Otherwise two calls would fork the same state, and the one that finished last would
+/// overwrite the other's history entry and variables.
 pub struct Evaluator {
     state: Mutex<EvalState>,
+    /// Held from fork to commit, so that evaluations don't overlap. `state` is only
+    /// locked briefly, so `list_commands` and `command_help` don't wait for an evaluation.
+    eval_lock: Mutex<()>,
 }
 
 /// The mutable evaluation state that persists across evaluations.
@@ -284,6 +295,7 @@ impl Evaluator {
                 stack: Stack::new().capture_all(),
                 history,
             }),
+            eval_lock: Mutex::new(()),
         }
     }
 
@@ -306,6 +318,10 @@ impl Evaluator {
         nu_source: &str,
         ct: CancellationToken,
     ) -> Result<EvalOutput, rmcp::ErrorData> {
+        // Released when this call returns: after the commit below, or once the
+        // evaluation is promoted to a background job (whose state is never committed).
+        let _eval_guard = self.eval_lock.lock().await;
+
         let (forked_state, interrupt, promote_after) = {
             let state = self.state.lock().await;
             let timeout = promote_timeout(&state.engine_state, &state.stack);
@@ -595,6 +611,10 @@ fn eval_inner(
     } = &mut state;
 
     let result = eval_on_state(engine_state, stack, history, nu_source);
+    // Like the REPL after each line, free the values this evaluation shadowed, or a long session
+    // keeps every one of them. The state is kept even when the evaluation failed, so clean up
+    // either way.
+    engine_state.cleanup_stack_variables(stack);
     (state, result)
 }
 
@@ -611,7 +631,14 @@ fn eval_on_state(
 
         if let Some(err) = working_set.parse_errors.first() {
             let span = block.span.unwrap_or(Span::unknown());
-            return Err(user_input_error(&working_set, err, None, span));
+            // A parse-time evaluation error's message is a full report; its code, help and
+            // labels come from the evaluation error inside it.
+            return Err(user_input_error(
+                &working_set,
+                err.one_line_diagnostic(),
+                None,
+                span,
+            ));
         }
 
         if let Some(err) = working_set.compile_errors.first() {
@@ -649,7 +676,9 @@ fn eval_on_state(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as i64)
         .unwrap_or(0);
-    let timestamp_value = chrono::DateTime::from_timestamp_nanos(timestamp).fixed_offset();
+    let timestamp_value =
+        nu_protocol::DateTime::from_unix_nanos(timestamp.into(), jiff::tz::Offset::UTC)
+            .unwrap_or(nu_protocol::DateTime::UNIX_EPOCH);
 
     // Store in history
     let history_index = history.push(output_value.clone(), engine_state, stack);
@@ -719,7 +748,7 @@ fn promote_timeout(engine_state: &EngineState, stack: &Stack) -> Duration {
 
 /// Returns the output limit in bytes.
 ///
-/// Defaults to 10kb. Can be overridden via `NU_MCP_OUTPUT_LIMIT` env var.
+/// Defaults to 10kib. Can be overridden via `NU_MCP_OUTPUT_LIMIT` env var.
 /// Set to `0` to disable truncation entirely.
 fn output_limit(engine_state: &EngineState, stack: &Stack) -> Option<usize> {
     let limit = stack
@@ -781,6 +810,15 @@ fn process_pipeline(
         }
     }
 
+    // Lists, streamed or not, are collected item by item like everything
+    // else, so remember which results were one: a lone item is only the value
+    // itself when the pipeline did not produce a list. Unwrapped, `[{a: 1}]`
+    // would come back as `{a: 1}`.
+    let is_list = matches!(
+        pipeline_execution_data.body,
+        PipelineData::ListStream(..) | PipelineData::Value(Value::List { .. }, ..)
+    );
+
     let mut values = Vec::new();
     for item in pipeline_execution_data.body {
         if let Value::Error { error, .. } = &item {
@@ -794,7 +832,7 @@ fn process_pipeline(
     }
 
     let value_to_store = match values.len() {
-        1 => values.pop().unwrap_or_else(|| Value::nothing(span)),
+        1 if !is_list => values.pop().unwrap_or_else(|| Value::nothing(span)),
         _ => Value::list(values, span),
     };
 
@@ -813,8 +851,6 @@ fn process_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use nu_engine::eval_expression;
     #[cfg(unix)]
     use nu_protocol::engine::StateWorkingSet;
     #[cfg(unix)]
@@ -870,13 +906,12 @@ mod tests {
 
         fn run(
             &self,
-            engine_state: &EngineState,
+            _engine_state: &EngineState,
             stack: &mut Stack,
             call: &Call,
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
-            let args: Vec<Value> =
-                call.rest_iter_flattened(engine_state, stack, eval_expression::<WithoutDebug>, 0)?;
+            let args: Vec<Value> = call.rest_iter_flattened(stack, 0)?;
             let args = args
                 .into_iter()
                 .map(|value| value.coerce_into_string())
@@ -1007,6 +1042,28 @@ mod tests {
             ),
             "list field should remain a list, got: {result_nuon}"
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_single_item_list_stays_a_list() -> Result<(), Box<dyn std::error::Error>> {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let evaluator = Evaluator::new(engine_state);
+
+        for source in ["[{a: 1}]", "$history.0"] {
+            let result_nuon = evaluator.eval(source)?;
+            let result = nuon::from_nuon(&result_nuon, None)?;
+            let output = result
+                .into_record()?
+                .remove("output")
+                .ok_or("missing output field in evaluate response")?;
+            assert_eq!(
+                output.into_list()?.len(),
+                1,
+                "`{source}` should give a list of one record, got: {result_nuon}"
+            );
+        }
 
         Ok(())
     }
@@ -1152,6 +1209,23 @@ mod tests {
         );
     }
 
+    /// A parse-time evaluation error is reported with the evaluation error's own fields, not a
+    /// rendered report in `msg`.
+    #[test]
+    fn test_evaluator_parse_time_eval_error_fields() {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let evaluator = Evaluator::new(engine_state);
+
+        let err = evaluator
+            .eval("const x = (1 / 0)")
+            .expect_err("dividing by zero in a const should fail");
+        let data = err.data.expect("error data");
+
+        assert_eq!(data["code"], "nu::shell::division_by_zero");
+        assert_eq!(data["msg"], "Division by zero.");
+        assert_eq!(data["labels"][0]["text"], "division by zero");
+    }
+
     #[test]
     fn test_evaluator_compile_error_nuon_format() {
         let engine_state = nu_cmd_lang::create_default_context();
@@ -1267,6 +1341,29 @@ mod tests {
             output.contains("hello_repl"),
             "Env var should be 'hello_repl', got: {output}"
         );
+    }
+
+    /// Like the REPL, the session frees a value once a later binding shadows it.
+    #[test]
+    fn shadowed_variable_is_cleaned_up() -> Result<(), Box<dyn std::error::Error>> {
+        let evaluator = Evaluator::new(nu_cmd_lang::create_default_context());
+        evaluator.eval(r#"let x = "first"; let x = "second""#)?;
+
+        let first_kept = evaluator
+            .state
+            .blocking_lock()
+            .stack
+            .vars
+            .iter()
+            .any(|(_, value)| value.as_str().is_ok_and(|s| s == "first"));
+        assert!(!first_kept, "the shadowed value is still on the stack");
+
+        let result = evaluator.eval("$x")?;
+        assert!(
+            result.contains("second"),
+            "$x should be second, got: {result}"
+        );
+        Ok(())
     }
 
     /// An evaluator with a documented `foo bar`, an alias `fb` of it, and a module command that
@@ -1567,36 +1664,98 @@ mod tests {
         let engine_state = nu_cmd_lang::create_default_context();
         let evaluator = Evaluator::new(engine_state);
 
-        // Set a small history limit
+        // Set a small history limit (the env var set counts as entry 0)
         evaluator.eval("$env.NU_MCP_HISTORY_LIMIT = 3")?;
 
-        // Add items to history (the env var set above counts as first)
-        // After limit=3 is set: history=[{set_result}]
-        evaluator.eval("'second'")?; // history=[{set}, {second}]
-        evaluator.eval("'third'")?; // history=[{set}, {second}, {third}] - at limit
-        evaluator.eval("'fourth'")?; // evict oldest -> history=[{second}, {third}, {fourth}]
-        evaluator.eval("'fifth'")?; // evict oldest -> history=[{third}, {fourth}, {fifth}]
-
-        // At this point, before checking $history:
-        // history = [{third}, {fourth}, {fifth}]
-        // $history.0 should be "third"
-        let result = evaluator.eval("$history.0")?;
+        evaluator.eval("'second'")?; // 1
+        evaluator.eval("'third'")?; // 2 - at limit
+        evaluator.eval("'fourth'")?; // 3, evicts 0
+        let result = evaluator.eval("'fifth'")?; // 4, evicts 1
         assert!(
-            result.contains("third"),
-            "Oldest entry should be 'third' after eviction, got: {result}"
+            result.contains("history_index:4") || result.contains("history_index: 4"),
+            "Indices should keep increasing after eviction, got: {result}"
         );
 
-        // After the above query, history was:
-        // evict oldest -> [{fourth}, {fifth}]
-        // append result -> [{fourth}, {fifth}, {result_of_query}]
-        // So now $history.1 = "fifth"
-        let result = evaluator.eval("$history.1")?;
+        // Indices don't shift (entry 2 is still "third"), and evicted entries read as null
+        let result = evaluator.eval("$history == [null, null, third, fourth, fifth]")?;
         assert!(
-            result.contains("fifth"),
-            "Entry at index 1 should be 'fifth', got: {result}"
+            result.contains("output:true"),
+            "Entries should keep their indices after eviction, got: {result}"
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn test_history_lowering_limit_trims_to_new_limit() -> Result<(), Box<dyn std::error::Error>> {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let evaluator = Evaluator::new(engine_state);
+
+        evaluator.eval("'a'")?; // 0
+        evaluator.eval("'b'")?; // 1
+        evaluator.eval("'c'")?; // 2
+        // Entry 3 is the assignment's empty output; storing it under the new limit evicts 0 and 1
+        evaluator.eval("$env.NU_MCP_HISTORY_LIMIT = 2")?;
+
+        let result = evaluator.eval("$history == [null, null, c, []]")?; // 4, evicts 2
+        assert!(
+            result.contains("output:true"),
+            "History should be trimmed to the new limit, got: {result}"
+        );
+
+        // A limit of 0 still keeps the newest entry
+        evaluator.eval("$env.NU_MCP_HISTORY_LIMIT = 0; 'd'")?; // 5
+        let result = evaluator.eval("$history == [null, null, null, null, null, d]")?;
+        assert!(
+            result.contains("output:true"),
+            "A limit of 0 should keep only the newest entry, got: {result}"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_evaluations_run_one_at_a_time() {
+        let engine_state = nu_cmd_lang::create_default_context();
+        let evaluator = Evaluator::new(engine_state);
+
+        // If both calls forked the same state, both would report history_index 0, and the
+        // one that committed last would drop the other's history entry and env change
+        let (first, second) = tokio::join!(
+            evaluator.eval_async("$env.A = 1; 'first'", CancellationToken::new()),
+            evaluator.eval_async("$env.B = 2; 'second'", CancellationToken::new()),
+        );
+        let history_index = |result: &CallToolResult| {
+            result
+                .structured_content
+                .as_ref()
+                .and_then(|value| value.get("history_index"))
+                .and_then(|value| value.as_u64())
+        };
+        // Either call may run first; what matters is that each gets its own index
+        let mut indices = [history_index(&first), history_index(&second)];
+        indices.sort();
+        assert_eq!(
+            indices,
+            [Some(0), Some(1)],
+            "each call should get its own index"
+        );
+
+        let result = evaluator
+            .eval_async(
+                "$env.A == 1 and $env.B == 2 and ($history == [first, second] or $history == [second, first])",
+                CancellationToken::new(),
+            )
+            .await;
+        assert_tool_success(&result);
+        let output = result
+            .structured_content
+            .and_then(|value| value.get("output").cloned());
+        assert_eq!(
+            output,
+            Some(json!(true)),
+            "Both calls' env changes and history entries should be kept"
+        );
     }
 
     #[tokio::test]

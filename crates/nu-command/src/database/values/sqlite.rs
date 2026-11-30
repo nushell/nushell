@@ -8,7 +8,8 @@ use nu_protocol::{
     shell_error::io::IoError,
 };
 use rusqlite::{
-    Connection, Error as SqliteError, OpenFlags, Row, Statement, ToSql, types::ValueRef,
+    Connection, Error as SqliteError, OpenFlags, Row, Statement, ToSql, backup::NO_PROGRESS,
+    types::ValueRef,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -220,8 +221,6 @@ impl SQLiteDatabase {
             let table_name: String = row?;
             tables.push(DbTable {
                 name: table_name,
-                create_time: None,
-                update_time: None,
                 engine: None,
                 schema: None,
             })
@@ -256,7 +255,7 @@ impl SQLiteDatabase {
         conn: &Connection,
         filename: String,
     ) -> Result<(), SqliteError> {
-        conn.backup(DATABASE_NAME, Path::new(&filename), None)?;
+        conn.backup(DATABASE_NAME, Path::new(&filename), NO_PROGRESS)?;
         Ok(())
     }
 
@@ -505,7 +504,7 @@ pub fn open_sqlite_db(path: &Path, call_span: Span) -> Result<OpenedConnection, 
     }
 
     let path = path.to_string_lossy().to_string();
-    let conn = Connection::open(path).map_err(|err| {
+    let mut conn = Connection::open(path).map_err(|err| {
         ShellError::Generic(GenericError::new(
             "Failed to open SQLite database",
             err.to_string(),
@@ -546,7 +545,17 @@ pub fn value_to_sql(
         Value::Float { val, .. } => Ok(Box::new(val)),
         Value::Filesize { val, .. } => Ok(Box::new(val.get())),
         Value::Duration { val, .. } => Ok(Box::new(val)),
-        Value::Date { val, .. } => Ok(Box::new(val)),
+        // The text rusqlite's chrono support wrote, so dates compare and sort as before:
+        // `2001-02-03 04:05:06.500+05:30`.
+        Value::Date { val, .. } => val
+            .format("%F %T%.f%:z")
+            .map(|text| Box::new(text) as Box<dyn rusqlite::ToSql>)
+            .map_err(|_| ShellError::CantConvert {
+                to_type: "SQLite text".into(),
+                from_type: "date".into(),
+                span: call_span,
+                help: None,
+            }),
         Value::String { val, .. } => Ok(Box::new(val)),
         Value::Binary { val, .. } => Ok(Box::new(val.into_owned())),
         Value::Nothing { .. } => Ok(Box::new(rusqlite::types::Null)),
@@ -685,7 +694,7 @@ pub struct TypedColumn {
 }
 
 impl TypedColumn {
-    pub fn from_rusqlite_column(c: &rusqlite::Column) -> Self {
+    pub fn from_rusqlite_column(c: rusqlite::Column) -> Self {
         Self {
             name: c.name().to_owned(),
             decl_type: c.decl_type().and_then(DeclType::from_str),
@@ -702,7 +711,6 @@ fn prepared_statement_to_nu_list(
 ) -> Result<Value, SqliteOrShellError> {
     let columns: Vec<TypedColumn> = stmt
         .columns()
-        .iter()
         .map(TypedColumn::from_rusqlite_column)
         .collect();
 
@@ -715,9 +723,7 @@ fn prepared_statement_to_nu_list(
 
         for row_result in row_results {
             signals.check(&call_span)?;
-            if let Ok(row_value) = row_result {
-                row_values.push(row_value);
-            }
+            row_values.push(row_result?);
         }
 
         Ok(row_values)
@@ -777,14 +783,14 @@ fn read_entire_sqlite_db(
     for row in rows {
         let table_name: String = row?;
         // TODO: Should use params here?
-        let table_stmt = conn.prepare(&format!("select * from [{table_name}]"))?;
-        let rows = prepared_statement_to_nu_list(
-            table_stmt,
-            NuSqlParams::default(),
-            call_span,
-            signals,
-            None,
-        )?;
+        let sql = Spanned {
+            item: format!("select * from [{table_name}]"),
+            span: call_span,
+        };
+        let rows =
+            run_sql_query(conn, &sql, NuSqlParams::default(), signals, None).map_err(|err| {
+                err.into_shell_error(call_span, &format!("Failed to read table `{table_name}`"))
+            })?;
         tables.push(table_name, rows);
     }
 
@@ -835,9 +841,11 @@ fn convert_sqlite_value_to_nu_value_with_adapter(
 ) -> Value {
     match adapter {
         Some(SQLiteColumnAdapter::UnixMillisToDate) => match value {
-            ValueRef::Integer(i) => chrono::DateTime::from_timestamp_millis(i)
-                .map(|datetime| Value::date(datetime.into(), span))
-                .unwrap_or_else(|| Value::int(i, span)),
+            ValueRef::Integer(i) => {
+                nu_protocol::DateTime::from_unix_millis(i, jiff::tz::Offset::UTC)
+                    .map(|datetime| Value::date(datetime, span))
+                    .unwrap_or_else(|| Value::int(i, span))
+            }
             _ => convert_sqlite_value_to_nu_value(value, decl_type, span),
         },
         Some(SQLiteColumnAdapter::MillisToDuration) => match value {
@@ -876,7 +884,7 @@ pub fn convert_sqlite_value_to_nu_value(
 
 pub fn open_connection_in_memory_custom() -> Result<Connection, ShellError> {
     let flags = OpenFlags::default();
-    let conn = Connection::open_with_flags(MEMORY_DB, flags).map_err(|e| {
+    let mut conn = Connection::open_with_flags(MEMORY_DB, flags).map_err(|e| {
         ShellError::Generic(GenericError::new(
             "Failed to open SQLite custom connection in memory",
             e.to_string(),

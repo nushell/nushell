@@ -1,8 +1,8 @@
-use chrono::{Duration, Local, NaiveDate, NaiveDateTime};
+use jiff::{civil, tz::Offset};
 use nu_engine::command_prelude::*;
+use nu_protocol::{DateTime, ParsedDate};
 use nu_protocol::{FromValue, shell_error::generic::GenericError};
-
-use std::fmt::Write;
+use num_traits::Zero;
 
 const NANOSECONDS_IN_DAY: i64 = 1_000_000_000i64 * 60i64 * 60i64 * 24i64;
 
@@ -274,14 +274,25 @@ impl Command for SeqDate {
     }
 }
 
-#[allow(clippy::unnecessary_lazy_evaluations)]
-pub fn parse_date_string(s: &str, format: &str) -> Result<NaiveDateTime, &'static str> {
-    NaiveDateTime::parse_from_str(s, format).or_else(|_| {
-        // If parsing as DateTime fails, try parsing as Date before throwing error
-        let date = NaiveDate::parse_from_str(s, format).map_err(|_| "Failed to parse date.")?;
-        date.and_hms_opt(0, 0, 0)
-            .ok_or_else(|| "Failed to convert NaiveDate to NaiveDateTime.")
-    })
+/// Reads `s` with `format` as a wall-clock date and time; a date alone is midnight, minutes
+/// left out after an hour are 0, and an offset in the text is ignored. The wall-clock time is
+/// returned as a date at UTC, which `seq date` steps through without time zones.
+pub fn parse_date_string(s: &str, format: &str) -> Result<DateTime, &'static str> {
+    ParsedDate::parse(s, format)
+        .and_then(|parsed| parsed.to_wall_clock())
+        .map_err(|_| "Failed to parse date.")
+}
+
+fn error_out_of_range(msg: &'static str, span: Span) -> ShellError {
+    ShellError::Generic(GenericError::new("Value is out of range", msg, span))
+}
+
+fn error_large_days(span: Span) -> ShellError {
+    error_out_of_range("The number of days is too large or too small", span)
+}
+
+fn error_large_increment(span: Span) -> ShellError {
+    error_out_of_range("The period increment is too large or too small", span)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -296,17 +307,29 @@ pub fn run_seq_dates(
     reverse: bool,
     call_span: Span,
 ) -> Result<Value, ShellError> {
-    let today = Local::now().naive_local();
     // if cannot convert , it will return error
     let increment_span = increment.span();
     let mut step_size: i64 = i64::from_value(increment)?;
 
+    let now = jiff::ZonedDateTime::now().datetime();
+    let today = if step_size % NANOSECONDS_IN_DAY == 0 {
+        now.date().to_datetime(civil::Time::midnight())
+    } else {
+        now
+    };
+    let today = DateTime::from_civil(today, Offset::UTC).unwrap_or(DateTime::UNIX_EPOCH);
+
     if step_size == 0 {
         return Err(ShellError::Generic(GenericError::new(
-            "increment cannot be 0",
-            "increment cannot be 0",
+            "Increment cannot be 0",
+            "Increment cannot be 0",
             increment_span,
         )));
+    }
+
+    // The sign of the step gets flipped below, and `i64::MIN` has no positive counterpart.
+    if step_size == i64::MIN {
+        return Err(error_large_increment(increment_span));
     }
 
     let in_format = match input_format {
@@ -363,49 +386,59 @@ pub fn run_seq_dates(
         _ => today,
     };
 
-    let mut days_to_output = match day_count {
-        Some(d) => i64::from_value(d)?,
-        None => 0i64,
+    let mut return_empty = false;
+    let (mut days_to_output, days_to_output_span) = match day_count {
+        Some(i) => {
+            let days = i.as_int()?;
+            return_empty = days.is_zero() && period_count.is_none();
+            (days, Some(i.span()))
+        }
+        None => (0, None),
     };
 
-    let mut periods_to_output = match period_count {
-        Some(d) => i64::from_value(d)?,
-        None => 0i64,
+    let (mut periods_to_output, periods_to_output_span) = match period_count {
+        Some(i) => {
+            let periods = i.as_int()?;
+            return_empty = periods.is_zero();
+            (periods, Some(i.span()))
+        }
+        None => (0, None),
     };
+
+    if return_empty {
+        return Ok(Value::list(Vec::new(), call_span));
+    }
 
     // Make the signs opposite if we're created dates in reverse direction
     if reverse {
-        step_size *= -1;
-        days_to_output *= -1;
-        periods_to_output *= -1;
+        step_size = -step_size;
+        // --days is ignored when --periods is set, so only flip it when it's used
+        if periods_to_output == 0 {
+            let span = days_to_output_span.unwrap_or(call_span);
+            days_to_output = days_to_output
+                .checked_neg()
+                .ok_or_else(|| error_large_days(span))?;
+        }
+        let span = periods_to_output_span.unwrap_or(call_span);
+        periods_to_output = periods_to_output
+            .checked_neg()
+            .ok_or_else(|| error_large_increment(span))?;
     }
 
     // --days is ignored when --periods is set
     if periods_to_output != 0 {
         end_date = periods_to_output
-            .checked_sub(1)
+            .checked_sub(periods_to_output.signum())
             .and_then(|val| val.checked_mul(step_size.abs()))
-            .map(Duration::nanoseconds)
-            .and_then(|inc| start_date.checked_add_signed(inc))
-            .ok_or_else(|| {
-                ShellError::Generic(GenericError::new(
-                    "incrementing by the number of periods is too large",
-                    "incrementing by the number of periods is too large",
-                    call_span,
-                ))
-            })?;
+            .and_then(|inc| start_date.checked_add_nanos(inc))
+            .ok_or_else(|| error_large_increment(call_span))?;
     } else if days_to_output != 0 {
+        let span = days_to_output_span.unwrap_or(call_span);
         end_date = days_to_output
-            .checked_sub(1)
-            .and_then(Duration::try_days)
-            .and_then(|days| start_date.checked_add_signed(days))
-            .ok_or_else(|| {
-                ShellError::Generic(GenericError::new(
-                    "int value too large",
-                    "int value too large",
-                    call_span,
-                ))
-            })?;
+            .checked_sub(days_to_output.signum())
+            .and_then(|days| days.checked_mul(86_400))
+            .and_then(|seconds| start_date.checked_add_seconds(seconds))
+            .ok_or_else(|| error_large_days(span))?;
     }
 
     // conceptually counting down with a positive step or counting up with a negative step
@@ -416,9 +449,6 @@ pub fn run_seq_dates(
 
     let is_out_of_range =
         |next| (step_size > 0 && next > end_date) || (step_size < 0 && next < end_date);
-
-    // Bounds are enforced by i64 conversion above
-    let step_size = Duration::nanoseconds(step_size);
 
     let mut next = start_date;
     if is_out_of_range(next) {
@@ -431,19 +461,19 @@ pub fn run_seq_dates(
 
     let mut ret = vec![];
     loop {
-        let mut date_string = String::new();
-        match write!(date_string, "{}", next.format(&out_format)) {
-            Ok(_) => {}
+        // The date has no offset; UTC stands in for one so `%z` has something to print.
+        let formatted = next.format(&out_format).map_err(|e| e.to_string());
+        match formatted {
+            Ok(date_string) => ret.push(Value::string(date_string, call_span)),
             Err(e) => {
                 return Err(ShellError::Generic(GenericError::new(
                     "Invalid output format",
-                    e.to_string(),
+                    e,
                     call_span,
                 )));
             }
         }
-        ret.push(Value::string(date_string, call_span));
-        if let Some(n) = next.checked_add_signed(step_size) {
+        if let Some(n) = next.checked_add_nanos(step_size) {
             next = n;
         } else {
             return Err(ShellError::Generic(GenericError::new(

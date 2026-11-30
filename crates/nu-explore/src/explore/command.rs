@@ -8,6 +8,7 @@ use nu_ansi_term::Style;
 use nu_color_config::StyleComputer;
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
+use nu_table::common::row_stripes;
 
 /// A `less` like program to render a [`Value`] as a table.
 #[derive(Clone)]
@@ -71,6 +72,7 @@ impl Command for Explore {
         explore_config.table.show_header = show_head;
         explore_config.table.show_index = show_index;
         explore_config.table.separator_style = lookup_color(&style_computer, "separator");
+        explore_config.table.stripes = row_stripes(&nu_config);
 
         let lscolors = create_lscolors(engine_state, stack);
         let cwd = engine_state.cwd(Some(stack)).map_or(String::new(), |path| {
@@ -87,7 +89,11 @@ impl Command for Explore {
             &cwd,
         );
 
-        let result = run_pager(engine_state, &mut stack.clone(), input, config);
+        // The pager owns the terminal. `:nu` and `:try` discard any output that no pipe takes, like an
+        // external's in an earlier pipeline, instead of writing it over the screen. Externals also
+        // stay off the terminal, so one that reads input can't wait behind a prompt nobody can see.
+        let mut stack = stack.clone().suppress_output().suppress_stdin();
+        let result = run_pager(engine_state, &mut stack, input, config);
 
         match result {
             Ok(Some(value)) => Ok(PipelineData::value(value, None)),

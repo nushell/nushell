@@ -1,13 +1,17 @@
 use nu_parser::*;
 use nu_protocol::{
-    DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit,
-    ast::{Argument, Expr, Expression, ExternalArgument, PathMember, Range},
+    DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
+    ast::{
+        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
+    },
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
 use rstest::rstest;
+use std::ops::ControlFlow;
 
 use mock::{
-    Alias, AttrEcho, Const, Def, IfMocked, Let, LsCustom, LsTest, MatchMocked, Mut, ToCustom, Where,
+    Alias, AttrEcho, Const, Def, Extern, IfMocked, Let, LsCustom, LsTest, MatchMocked, Mut,
+    ToCustom, Where,
 };
 
 fn test_int(
@@ -292,6 +296,52 @@ pub fn parse_filesize() {
 
     assert_eq!(value.expr.expr, Expr::Int(99_936_915_947));
     assert_eq!(value.unit.item, Unit::Filesize(FilesizeUnit::B));
+}
+
+// Whole-number literals must convert exactly (see issue #10612). Both types are
+// backed by an `i64`, but the literal used to go through an `f64`, which
+// silently rounded large values (e.g. `6504534684301572998b` became
+// `6504534684301573120`). `KB`, `MB`, `us` and `min` go through the unit
+// conversion multiply.
+#[rstest]
+#[case(
+    b"6504534684301572998b",
+    6504534684301572998,
+    Unit::Filesize(FilesizeUnit::B)
+)]
+#[case(b"-6504534684301572998b", -6504534684301572998, Unit::Filesize(FilesizeUnit::B))]
+#[case(
+    b"9007199254740993KB",
+    9007199254740993000,
+    Unit::Filesize(FilesizeUnit::B)
+)]
+#[case(
+    b"9007199254741MB",
+    9_007_199_254_741_000_000,
+    Unit::Filesize(FilesizeUnit::B)
+)]
+#[case(b"8191PiB", 8191 * 1024_i64.pow(5), Unit::Filesize(FilesizeUnit::B))]
+#[case(b"6504534684301572998ns", 6504534684301572998, Unit::Nanosecond)]
+#[case(b"9007199254740993us", 9007199254740993000, Unit::Nanosecond)]
+#[case(b"-153722867min", -153722867 * 60_000_000_000, Unit::Nanosecond)]
+fn parse_unit_integer_is_exact(#[case] input: &[u8], #[case] expected: i64, #[case] unit: Unit) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+
+    let block = parse(&mut working_set, None, input, true);
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    let element = &block.pipelines[0].elements[0];
+    let Expr::ValueWithUnit(value) = &element.expr.expr else {
+        panic!("should be a ValueWithUnit");
+    };
+
+    assert_eq!(value.expr.expr, Expr::Int(expected));
+    assert_eq!(value.unit.item, unit);
 }
 
 #[test]
@@ -652,6 +702,156 @@ pub fn parse_call_short_flag_batch_disallow_multiple_args() {
     ));
 }
 
+/// A flag written with more than one byte doesn't move where the batch ends: `-j` isn't last.
+#[test]
+pub fn parse_call_short_flag_batch_arg_disallowed_after_a_multibyte_flag() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+
+    let sig = Signature::build("foo")
+        .switch("--eh", "Eh.", Some('é'))
+        .named("--jazz", SyntaxShape::Int, "Jazz!!.", Some('j'))
+        .switch("--math", "Math!!.", Some('m'));
+    working_set.add_decl(sig.predeclare());
+
+    parse(&mut working_set, None, "foo -éjm 10".as_bytes(), true);
+    assert!(matches!(
+        working_set.parse_errors.first(),
+        Some(ParseError::OnlyLastFlagInBatchCanTakeArg(..))
+    ));
+}
+
+/// A known external's program reads the rest of `-j8` as the value of `-j`, so the word goes to
+/// it as written, and the next word stays an argument of its own. The word is a flag word, so
+/// the `int` rest parameter doesn't reject it.
+#[rstest]
+#[case::value_flag("-Zscript")]
+#[case::after_a_switch("-vj8")]
+#[case::before_a_switch("-Zv")]
+fn extern_forwards_a_short_flag_with_an_attached_value(#[case] word: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let source = format!(
+        "extern cmd [-Z: string, --jobs(-j): int, --verbose(-v), ...rest: int]; cmd {word} 1"
+    );
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let [Argument::Unknown(flags), Argument::Positional(next)] = call.arguments.as_slice() else {
+        panic!("expected the word and `1`, got {:?}", call.arguments);
+    };
+    assert!(
+        matches!(&flags.expr, Expr::String(s) if s == word),
+        "{:?}",
+        flags.expr
+    );
+    assert_eq!(working_set.get_span_contents(next.span), b"1");
+}
+
+/// An attached value is checked against the flag's type, as `-j abc` is, even though the word
+/// goes to the program as written.
+#[test]
+fn extern_checks_the_type_of_an_attached_value() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    parse(
+        &mut working_set,
+        None,
+        b"extern cmd [--jobs(-j): int, --verbose(-v), ...rest]; cmd -vjabc",
+        false,
+    );
+
+    let [err] = working_set.parse_errors.as_slice() else {
+        panic!("expected one error, got {:?}", working_set.parse_errors);
+    };
+    assert_eq!(working_set.get_span_contents(err.span()), b"abc");
+}
+
+/// `-inf` with a value flag `-i` is that flag and its value, as the program reads it, even where
+/// a number could go.
+#[test]
+fn extern_forwards_an_attached_value_that_spells_a_number() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(
+        &mut working_set,
+        None,
+        b"extern cmd [-i: string, n?: number]; cmd -inf",
+        false,
+    );
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let [Argument::Unknown(word)] = call.arguments.as_slice() else {
+        panic!("expected only the word, got {:?}", call.arguments);
+    };
+    assert_eq!(working_set.get_span_contents(word.span), b"-inf");
+}
+
+/// `-1e5` starts with `1`, which isn't a flag, so it stays a number even though `-e` takes a value.
+#[test]
+fn extern_number_with_a_value_flag_letter_stays_a_number() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(
+        &mut working_set,
+        None,
+        b"extern cmd [-e: string, n: number]; cmd -1e5",
+        false,
+    );
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let [Argument::Positional(n)] = call.arguments.as_slice() else {
+        panic!("expected only `n`, got {:?}", call.arguments);
+    };
+    assert_eq!(n.expr, Expr::Float(-1e5));
+}
+
+/// A value that starts with `$` or `(` reads differently inside the word than on its own, so it
+/// isn't checked: `-Z$x` reaches the program as written, and `-Z(1 + 2)` as `-Z3`.
+#[rstest]
+#[case::variable("-Z$undefined")]
+#[case::subexpression("-Z(1 + 2)")]
+fn extern_does_not_check_an_attached_value_spelled_with_code(#[case] word: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let source = format!("extern cmd [-Z: string, ...rest]; cmd {word}");
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let [Argument::Unknown(arg)] = call.arguments.as_slice() else {
+        panic!("expected only the word, got {:?}", call.arguments);
+    };
+    assert_eq!(working_set.get_span_contents(arg.span), word.as_bytes());
+}
+
 #[test]
 pub fn parse_call_unknown_shorthand() {
     let engine_state = EngineState::new();
@@ -831,13 +1031,15 @@ pub fn parse_attributes_external_alias() {
 
     assert!(!working_set.parse_errors.is_empty());
 
-    let ParseError::LabeledError(shell_error, parse_error, _span) = &working_set.parse_errors[0]
-    else {
-        panic!("Expected LabeledError");
+    let ParseError::ParseTimeEval { report, error, .. } = &working_set.parse_errors[0] else {
+        panic!("Expected ParseTimeEval");
     };
 
-    assert!(shell_error.contains("nu::shell::not_a_const_command"));
-    assert!(parse_error.contains("Encountered error during parse-time evaluation"));
+    assert!(report.contains("nu::shell::not_a_const_command"));
+    assert!(matches!(
+        **error,
+        nu_protocol::ShellError::NotAConstCommand { .. }
+    ));
 }
 
 #[rstest]
@@ -845,10 +1047,31 @@ pub fn parse_attributes_external_alias() {
 #[case::leading_space(" foo")]
 #[case::trailing_space("foo ")]
 #[case::tab("foo\tbar")]
-pub fn parse_rejects_irregular_whitespace_in_command_names(#[case] name: &str) {
+#[case::hex("0x10")]
+#[case::binary("0b101")]
+#[case::octal("0o17")]
+#[case::digit_separator("1_2")]
+#[case::float_digit_separator("1.2_345")]
+#[case::hex_digit_separator("0x_10")]
+#[case::out_of_range("0x10000000000000000")]
+#[case::leading_separator("_1")]
+#[case::signed_hex("-0x10")]
+#[case::signed_separator("+1_2")]
+#[case::filesize_with_separator("1_0kb")]
+#[case::duration("1sec")]
+#[case::datetime("2020-01-01")]
+#[case::range("1..2")]
+#[case::head_word_is_a_number("1 2")]
+#[case::head_word_is_a_filesize("1kb 2")]
+#[case::escaped_number("0x\\u{31}0")]
+#[case::binary_literal("0x[FF]")]
+pub fn parse_rejects_uncallable_command_names(#[case] name: &str) {
     // https://github.com/nushell/nushell/issues/15539
-    // A call is looked up by its words joined with single spaces, so a name
-    // with any other whitespace could never be called.
+    // https://github.com/nushell/nushell/issues/16815
+    // A call is looked up by its words joined with single spaces, so a name with any other
+    // whitespace could never be called. A name that the call site reads as a value is shadowed
+    // by that value, so it could never be called either: a number, a filesize, a duration, a
+    // datetime and a range all win at the call site.
     let first_error = |source: &str| {
         let engine_state = EngineState::new();
         let mut working_set = StateWorkingSet::new(&engine_state);
@@ -859,10 +1082,15 @@ pub fn parse_rejects_irregular_whitespace_in_command_names(#[case] name: &str) {
         working_set.parse_errors.first().cloned()
     };
 
+    // Backticks don't decode escapes, so a backtick name with an escape in it is a bare word.
+    let backtick = !name.contains('\\');
     for source in [
         format!("def \"{name}\" [] {{}}"),
         format!("extern \"{name}\" []"),
-    ] {
+    ]
+    .into_iter()
+    .chain(backtick.then(|| format!("def `{name}` [] {{}}")))
+    {
         assert!(
             matches!(
                 first_error(&source),
@@ -872,11 +1100,81 @@ pub fn parse_rejects_irregular_whitespace_in_command_names(#[case] name: &str) {
         );
     }
 
-    let source = format!("alias \"{name}\" = attr echo");
-    assert!(
-        matches!(first_error(&source), Some(ParseError::AliasNotValid(_))),
-        "{source:?}"
+    for source in [format!("alias \"{name}\" = attr echo")]
+        .into_iter()
+        .chain(backtick.then(|| format!("alias `{name}` = attr echo")))
+    {
+        assert!(
+            matches!(first_error(&source), Some(ParseError::AliasNotValid(_))),
+            "{source:?}"
+        );
+    }
+}
+
+#[rstest]
+#[case::hex_without_digits("0xZZ", "0xZZ")]
+#[case::binary_without_digits("0b2", "0b2")]
+#[case::octal_without_digits("0o18", "0o18")]
+#[case::bare_prefix("0x", "0x")]
+#[case::value_in_a_later_word("foo 0x10", "foo 0x10")]
+#[case::escaped_name("foo\\u{2D}bar", "foo-bar")]
+#[case::float_spelling_infinity("infinity", "infinity")]
+#[case::float_spelling_inf("INF", "INF")]
+#[case::float_spelling_nan("Nan", "Nan")]
+pub fn parse_accepts_bare_word_names_that_are_not_values(#[case] name: &str, #[case] call: &str) {
+    // https://github.com/nushell/nushell/issues/16815
+    // These are read as bare words rather than as values, so they name a command that can still
+    // be called. The call has to come back as a call to that declaration, not as the value the
+    // name looks like.
+    // The name is the name as it is written in the definition; the call is the name the
+    // declaration is registered under, which for a name written with escapes is the decoded
+    // name, because a bare word does not decode escapes.
+    let call_of = |source: &str| {
+        let mut engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(Box::new(Def));
+        working_set.add_decl(Box::new(Alias));
+        working_set.add_decl(Box::new(AttrEcho));
+
+        // The built-in declarations have to be permanent for the `def` keyword to be found,
+        // and the declaration itself has to be permanent for the call to find it.
+        let _ = engine_state.merge_delta(working_set.render());
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+        let _ = engine_state.merge_delta(working_set.render());
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        let block = parse(&mut working_set, None, format!("{call}\n").as_bytes(), true);
+
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "{name:?}: {:?}",
+            working_set.parse_errors
+        );
+
+        let decl_id = working_set.find_decl(call.as_bytes());
+        let pipeline = block
+            .pipelines
+            .last()
+            .expect("the call should be a pipeline");
+        match &pipeline.elements[0].expr.expr {
+            Expr::Call(call) => (call.decl_id, decl_id),
+            other => panic!("{name:?} should parse as a call, got {other:?}"),
+        }
+    };
+
+    let (call_decl, decl_id) = call_of(&format!("def \"{name}\" [] {{}}\n"));
+    assert_eq!(
+        call_decl,
+        decl_id.unwrap_or_else(|| panic!("{name:?} should be declared")),
+        "{name:?}"
     );
+
+    // An alias is expanded into its body, so the call is to the body rather than to the
+    // alias, but it still has to be a call.
+    let (_, decl_id) = call_of(&format!("alias \"{name}\" = attr echo hi\n"));
+    assert!(decl_id.is_some(), "{name:?} should be declared");
 }
 
 #[test]
@@ -2756,6 +3054,37 @@ mod mock {
     }
 
     #[derive(Clone)]
+    pub struct Extern;
+
+    impl Command for Extern {
+        fn name(&self) -> &str {
+            "extern"
+        }
+
+        fn description(&self) -> &str {
+            "Mock extern command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            Signature::build("extern")
+                .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                .required("def_name", SyntaxShape::String, "Definition name.")
+                .required("params", SyntaxShape::ExternalSignature, "Parameters.")
+                .category(Category::Core)
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+    }
+
+    #[derive(Clone)]
     pub struct Alias;
 
     impl Command for Alias {
@@ -3817,6 +4146,295 @@ fn conditional_branch_types(#[case] code: &str, #[case] expected_tys: &[Type]) {
     assert_eq!(out_ty, expected_ty);
 }
 
+fn engine_with_def_and_extern() -> EngineState {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(Extern));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    engine_state
+}
+
+/// Whether a signature was reported as having more than one default value.
+fn reports_extra_default_value(working_set: &StateWorkingSet) -> bool {
+    working_set.parse_errors.iter().any(|error| {
+        matches!(error, ParseError::LabeledErrorWithHelp { error, .. }
+            if error == "A positional parameter or flag can have at most one default value.")
+    })
+}
+
+#[rstest]
+#[case::positional("def cmd [arg = 1 = 2] { $arg }")]
+#[case::flag("def cmd [--flag = 1 = 2] { $flag }")]
+#[case::typed("def cmd [arg: int = 1 = 2 = 3] { $arg }")]
+// The first argument's default must not make the second one's count as extra.
+#[case::second_param("def cmd [a = 1, b = 2 = 3] { $a }")]
+#[case::extern_positional("extern cmd [arg = 1 = 2]")]
+#[case::extern_flag("extern cmd [--flag = 1 = 2]")]
+#[case::closure("{|a = 1 = 2| $a}")]
+fn rejects_multiple_default_values(#[case] source: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        reports_extra_default_value(&working_set),
+        "expected extra default value diagnostic, got {:?}",
+        working_set.parse_errors
+    );
+}
+
+// The value of a rejected extra default must be skipped rather than parsed as
+// a new parameter, so only the duplicate default diagnostic is reported.
+#[rstest]
+#[case::positional("def cmd [a = 1 = 2] { $a }")]
+#[case::flag("def cmd [--flag = 1 = 2] { $flag }")]
+#[case::extern_positional("extern cmd [a = 1 = 2]")]
+#[case::closure("{|a = 1 = 2| $a}")]
+fn extra_default_value_reports_a_single_error(#[case] source: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert_eq!(
+        working_set.parse_errors.len(),
+        1,
+        "expected exactly one error, got {:?}",
+        working_set.parse_errors
+    );
+    assert!(
+        reports_extra_default_value(&working_set),
+        "expected extra default value diagnostic, got {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn extra_default_value_keeps_the_first_default_and_adds_no_parameter() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, b"def cmd [a = 1 = 2] { $a }", false);
+
+    let decl_id = working_set
+        .find_decl(b"cmd")
+        .expect("`cmd` should be declared");
+    let signature = working_set.get_decl(decl_id).signature();
+
+    assert!(
+        signature.required_positional.is_empty(),
+        "{:?}",
+        signature.required_positional
+    );
+    assert_eq!(signature.optional_positional.len(), 1);
+    let arg = &signature.optional_positional[0];
+    assert_eq!(arg.name, "a");
+    assert!(
+        matches!(arg.default_value, Some(Value::Int { val: 1, .. })),
+        "{:?}",
+        arg.default_value
+    );
+}
+
+/// Names of all positional parameters in declaration order: required, then
+/// optional, then rest.
+fn positional_names(signature: &Signature) -> Vec<&str> {
+    signature
+        .required_positional
+        .iter()
+        .chain(&signature.optional_positional)
+        .chain(&signature.rest_positional)
+        .map(|arg| arg.name.as_str())
+        .collect()
+}
+
+// A malformed parameter is reported once, and the tokens following the error
+// must not be parsed as new parameters.
+#[rstest]
+#[case::extra_default("def cmd [a = 1 = 2] { $a }", &["a"])]
+#[case::extra_defaults("def cmd [a = 1 = 2 = 3] { $a }", &["a"])]
+#[case::type_after_default("def cmd [a = 1 : string] { $a }", &["a"])]
+#[case::type_after_extra_default("def cmd [a = 1 = 2 : int] { $a }", &["a"])]
+#[case::leading_default("def cmd [= 1] { 1 }", &[])]
+#[case::leading_default_then_param("def cmd [= 1, b = 2] { $b }", &["b"])]
+#[case::missing_extra_default("def cmd [a = 1 = , b = 3] { $b }", &["a", "b"])]
+#[case::missing_extra_default_typed("def cmd [a = 1 =, b: int = 3] { $b }", &["a", "b"])]
+#[case::invalid_short_flag_default("def cmd [--a(-bc) = 1] { }", &[])]
+// `extern` signatures always get an implicit `args` rest parameter.
+#[case::extern_leading_default("extern cmd [= 1]", &["args"])]
+#[case::extern_type_after_default("extern cmd [a = 1 : string]", &["a", "args"])]
+fn malformed_signature_reports_one_error_without_inventing_params(
+    #[case] source: &str,
+    #[case] expected_names: &[&str],
+) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert_eq!(
+        working_set.parse_errors.len(),
+        1,
+        "expected exactly one error, got {:?}",
+        working_set.parse_errors
+    );
+    let decl_id = working_set
+        .find_decl(b"cmd")
+        .expect("`cmd` should be declared");
+    let signature = working_set.get_decl(decl_id).signature();
+    assert_eq!(positional_names(&signature), expected_names);
+}
+
+// A flag whose declaration failed must not let its `:`/`=` modify the
+// previous parameter.
+#[test]
+fn failed_flag_does_not_modify_previous_param() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(
+        &mut working_set,
+        None,
+        b"def cmd [x: int = 1, --a(-bc): string = 2] { $x }",
+        false,
+    );
+
+    assert_eq!(
+        working_set.parse_errors.len(),
+        1,
+        "expected exactly one error, got {:?}",
+        working_set.parse_errors
+    );
+    let decl_id = working_set
+        .find_decl(b"cmd")
+        .expect("`cmd` should be declared");
+    let signature = working_set.get_decl(decl_id).signature();
+    assert_eq!(signature.optional_positional.len(), 1);
+    let arg = &signature.optional_positional[0];
+    assert_eq!(arg.name, "x");
+    assert_eq!(arg.shape, SyntaxShape::Int);
+    assert!(
+        matches!(arg.default_value, Some(Value::Int { val: 1, .. })),
+        "{:?}",
+        arg.default_value
+    );
+}
+
+#[rstest]
+#[case::type_after_default("{|a = 1 : string| $a}")]
+#[case::leading_default("{|= 1| 1}")]
+#[case::missing_extra_default("{|a = 1 = , b = 2| $b}")]
+fn malformed_closure_signature_reports_one_error(#[case] source: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert_eq!(
+        working_set.parse_errors.len(),
+        1,
+        "expected exactly one error, got {:?}",
+        working_set.parse_errors
+    );
+}
+
+// A type annotation after a default value (`: string`) should also be rejected;
+// it was previously accepted silently because the parse mode reset to `Arg`
+// after a default value.
+#[rstest]
+#[case::positional("def cmd [a = 1 : string] { $a }")]
+#[case::typed("def cmd [a: int = 1 : string] { $a }")]
+#[case::flag("def cmd [--f = 1 : string] { $f }")]
+fn rejects_type_annotation_after_default_value(#[case] source: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|error| matches!(error, ParseError::Expected("type", _))),
+        "expected Expected(\"type\") error, got {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::positional("def cmd [arg = 1] { $arg }")]
+#[case::flag("def cmd [--flag = 1] { $flag }")]
+#[case::distinct_params("def cmd [a = 1, b = 2] { $a }")]
+// Commas between arguments are optional, so this is still two arguments with
+// one default each rather than one argument with two defaults.
+#[case::no_comma("def cmd [a = 1 b = 2] { $a }")]
+#[case::extern_positional("extern cmd [arg = 1]")]
+#[case::extern_flag("extern cmd [--flag = 1]")]
+#[case::closure("{|a = 1| $a}")]
+fn accepts_a_single_default_value(#[case] source: &str) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::def_single(b"def cmd [...rest = 1] { $rest }")]
+#[case::extern_single(b"extern cmd [...rest = 1]")]
+fn rest_positional_default_is_not_reported_as_a_duplicate(#[case] source: &[u8]) {
+    // A single default on a rest positional should not trigger the duplicate
+    // default value diagnostic. For `def`, the rest param gets its own
+    // `AssignmentMismatch` error; for `extern`, defaults aren't stored in the
+    // AST so nothing reports it (pre-existing behavior).
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source, false);
+
+    assert!(
+        !reports_extra_default_value(&working_set),
+        "{:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::def_duplicate(b"def cmd [...rest = 1 = 2] { $rest }")]
+#[case::extern_duplicate(b"extern cmd [...rest = 1 = 2]")]
+fn rest_positional_duplicate_default_is_reported(#[case] source: &[u8]) {
+    // Duplicate defaults on a rest positional should be caught even for
+    // extern commands, where defaults aren't stored in the AST.
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source, false);
+
+    assert!(
+        reports_extra_default_value(&working_set),
+        "{:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn default_before_any_argument_is_reported_as_an_error() {
+    // An `=` with no preceding parameter is an error: `def cmd [= 1, arg = 2]`
+    // used to silently drop the `= 1` before this change.
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(
+        &mut working_set,
+        None,
+        b"def cmd [= 1, arg = 2] { $arg }",
+        false,
+    );
+
+    assert!(
+        !working_set.parse_errors.is_empty(),
+        "expected an error for a default value with no parameter, got {:?}",
+        working_set.parse_errors
+    );
+}
+
 #[rstest]
 #[case::malformed_table("[a b c; [1 2 3]]")]
 #[case::between_items("[1; 2]")]
@@ -4057,5 +4675,264 @@ fn empty_and_complete_lines_error_kinds() {
             .any(|e| matches!(e, ParseError::Unclosed(..) | ParseError::UnexpectedEof(..))),
         "open block should be Unclosed/UnexpectedEof, got {:?}",
         unclosed.parse_errors
+    );
+}
+
+#[rstest]
+#[case::quoted_name("\"foo\"")]
+#[case::backtick_name("`foo`")]
+#[case::escaped_name("\"foo\\u{2D}bar\"")]
+pub fn parse_name_check_leaves_no_file_in_the_state(#[case] name: &str) {
+    // The name check reads the head word of the name, to see whether the call site would read
+    // that word as a value. It has to read it without leaving a file in the state it checks.
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(Alias));
+    working_set.add_decl(Box::new(AttrEcho));
+
+    let _ = parse(
+        &mut working_set,
+        None,
+        format!("def {name} [] {{}}").as_bytes(),
+        false,
+    );
+
+    let left = working_set
+        .files()
+        .filter(|file| file.name.starts_with("command name"))
+        .map(|file| file.name.to_string())
+        .collect::<Vec<_>>();
+
+    assert!(left.is_empty(), "{name:?} left {left:?} in the state");
+}
+
+#[test]
+pub fn parse_name_check_leaves_no_block_in_the_state() {
+    // A range bound such as `(foo)` is parsed as a subexpression, which adds a block. The name
+    // check must not leave that block in the state it checks.
+    let blocks_after = |source: &str| {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(Box::new(Alias));
+        working_set.add_decl(Box::new(AttrEcho));
+        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+        working_set.num_blocks()
+    };
+
+    assert_eq!(
+        blocks_after(r#"alias "x..(foo)" = attr echo"#),
+        blocks_after("alias foo = attr echo"),
+    );
+}
+
+/// A match block's type includes `nothing` unless an arm matches every value. A guarded `_` can
+/// still fall through, so it doesn't count.
+#[rstest]
+#[case::wildcard("_ => 1", "int")]
+#[case::variable("$x => 1", "int")]
+#[case::guarded_wildcard("_ if false => 1", "oneof<int, nothing>")]
+fn match_block_type_with_a_guard(#[case] arm: &str, #[case] ty: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let source = format!("match 1 {{ {arm} }}");
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let Expr::Call(call) = &block.pipelines[0].elements[0].expr.expr else {
+        panic!("expected a call to `match`");
+    };
+    let match_block = call.positional_iter().nth(1).expect("a match block");
+    assert_eq!(match_block.ty.to_string(), ty);
+}
+
+/// `Traverse` reaches the expression in a match guard.
+#[test]
+fn traverse_reaches_a_match_guard() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let block = parse(
+        &mut working_set,
+        None,
+        b"match 1 { $x if $x > 0 => 1 }",
+        false,
+    );
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let is_comparison = |expr: &Expression| matches!(expr.expr, Expr::BinaryOp(..));
+    let found = block.find_map(&working_set, &|expr| {
+        if is_comparison(expr) {
+            ControlFlow::Break(Some(expr.span))
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    let mut all = vec![];
+    block.flat_map(
+        &working_set,
+        &|expr| {
+            if is_comparison(expr) {
+                vec![expr.span]
+            } else {
+                vec![]
+            }
+        },
+        &mut all,
+    );
+
+    let guard: &[u8] = b"$x > 0";
+    assert_eq!(
+        found.map(|span| working_set.get_span_contents(span)),
+        Some(guard)
+    );
+    assert_eq!(
+        all.iter()
+            .map(|span| working_set.get_span_contents(*span))
+            .collect::<Vec<_>>(),
+        [guard]
+    );
+}
+
+/// Flattening (what the highlighter colors) covers a match guard, in source order.
+#[test]
+fn flatten_includes_a_match_guard() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let block = parse(
+        &mut working_set,
+        None,
+        b"match 1 { $x if $x > 0 => 1 }",
+        false,
+    );
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("match", "shape_internalcall"),
+        ("1", "shape_int"),
+        ("$x", "shape_vardecl"),
+        ("$x", "shape_variable"),
+        (">", "shape_operator"),
+        ("0", "shape_int"),
+        ("1", "shape_int"),
+    ]
+    .map(|(text, shape)| (text.to_string(), shape.to_string()));
+    assert_eq!(shapes, expected);
+}
+
+#[test]
+fn math_expression_collapses_precedence_before_if_and_match() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    // `2 * 3 + if true { 1 } else { 2 }` must parse as `(2 * 3) + (if ...)`, not `2 * (3 + (if ...))`.
+    for (source, expected_outer_op) in [
+        ("2 * 3 + if true { 1 } else { 2 }", Math::Add),
+        ("10 - 3 - if true { 1 } else { 2 }", Math::Subtract),
+        ("2 * 3 + match 1 { 1 => 1, _ => 2 }", Math::Add),
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+
+        let expr = &block.pipelines[0].elements[0].expr;
+        let Expr::BinaryOp(lhs, op, rhs) = &expr.expr else {
+            panic!(
+                "expected outer BinaryOp for `{source}`, got {:?}",
+                expr.expr
+            );
+        };
+        assert_eq!(
+            op.expr,
+            Expr::Operator(Operator::Math(expected_outer_op)),
+            "wrong outer operator for `{source}`"
+        );
+        assert!(
+            matches!(lhs.expr, Expr::BinaryOp(..)),
+            "expected collapsed BinaryOp on lhs for `{source}`, got {:?}",
+            lhs.expr
+        );
+        assert!(
+            matches!(rhs.expr, Expr::Call(..)),
+            "expected Call on rhs for `{source}`, got {:?}",
+            rhs.expr
+        );
+    }
+}
+
+#[test]
+fn unary_not_accepts_if_and_match_operand() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    for source in [
+        "not if true { false } else { true }",
+        "not match 1 { 1 => false, _ => true }",
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+        let expr = &block.pipelines[0].elements[0].expr;
+        assert!(
+            matches!(&expr.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..))),
+            "expected UnaryNot(Call) for `{source}`, got {:?}",
+            expr.expr
+        );
+    }
+
+    let source = "true and not if true { false } else { true }";
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    let expr = &block.pipelines[0].elements[0].expr;
+    assert!(
+        matches!(
+            &expr.expr,
+            Expr::BinaryOp(_, _, rhs)
+                if matches!(&rhs.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..)))
+        ),
+        "expected BinaryOp(..., UnaryNot(Call)) for `{source}`, got {:?}",
+        expr.expr
     );
 }

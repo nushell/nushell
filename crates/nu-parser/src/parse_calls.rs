@@ -3,7 +3,7 @@ use crate::{
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, extract_spread_list, extract_spread_record, garbage,
     },
-    parse_source::find_dirs_var,
+    parse_source::{add_script_arguments, find_dirs_var},
     type_check::type_compatible,
 };
 use log::trace;
@@ -127,6 +127,21 @@ fn parse_unknown_arg(
     };
 
     crate::parser::parse_value(working_set, span, &shape, None)
+}
+
+/// Whether `extern --strict` still forwards a flag its signature doesn't declare. `--help`
+/// reaches every command, a flag spelled at run time (`-$x`, `--(expr)`) can't be checked when
+/// parsing, and `-10` (as in `git log -10`) is a count rather than a cluster of short flags.
+fn strict_extern_forwards(word: &[u8]) -> bool {
+    match word {
+        [b'-', b'-', b'$' | b'(', ..] | [b'-', b'$' | b'(', ..] => true,
+        [b'-', b'-', flag @ ..] => flag
+            .split(|byte| *byte == b'=')
+            .next()
+            .is_some_and(|name| name == b"help"),
+        [b'-', count @ ..] => !count.is_empty() && count.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
 }
 
 fn parse_external_string(working_set: &mut StateWorkingSet, span: Span) -> Expression {
@@ -445,13 +460,43 @@ fn ensure_flag_arg_type(
     }
 }
 
+/// Parse a named flag's value, allowing a bare `null` when requested if its own shape rejects it.
+///
+/// Parsing the declared shape first preserves its diagnostics and literal interpretations, such
+/// as the cell path `$.null`. Known externals disable the fallback to preserve their argument parsing.
+///
+/// Null flag values are handled according to the flag's signature at evaluation time: they omit
+/// flags whose type does not accept `nothing`, and are passed through otherwise.
+fn parse_flag_value(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    shape: &SyntaxShape,
+    allow_null: bool,
+) -> Expression {
+    let starting_error_count = working_set.parse_errors.len();
+    let arg = crate::parser::parse_value(working_set, span, shape, None);
+    if allow_null
+        && working_set.parse_errors.len() > starting_error_count
+        && working_set.get_span_contents(span) == b"null"
+    {
+        working_set.parse_errors.truncate(starting_error_count);
+        crate::parser::parse_value(working_set, span, &SyntaxShape::Nothing, None)
+    } else {
+        arg
+    }
+}
+
 /// Result of attempting to parse a long flag.
 ///
-/// This tri-state enum indicates whether a long flag was found, no flag was found,
-/// or the end-of-options delimiter `--` was found (which stops all flag parsing).
+/// This enum indicates whether a declared long flag was found, an undeclared one was found,
+/// no flag was found, or the end-of-options delimiter `--` was found (which stops all flag
+/// parsing).
 enum LongFlagParseResult {
     /// A long flag was successfully parsed: (flag_name, value_expression)
     FoundFlag(Spanned<String>, Option<Expression>),
+    /// A long flag the signature doesn't declare. Its `UnknownFlag` error is already reported,
+    /// and commands that pass unknown arguments through drop it to forward the word instead.
+    UnknownFlag(Spanned<String>),
     /// No long flag found at this position
     NoFlag,
     /// End-of-options delimiter `--` found; stop flag parsing
@@ -463,6 +508,7 @@ fn parse_long_flag(
     spans: &[Span],
     spans_idx: &mut usize,
     sig: &Signature,
+    allow_null: bool,
 ) -> LongFlagParseResult {
     let arg_span = spans[*spans_idx];
     let arg_contents = working_set.get_span_contents(arg_span);
@@ -486,7 +532,7 @@ fn parse_long_flag(
                         let mut span = arg_span;
                         span.start += long_name_len + 3; //offset by long flag and '='
 
-                        let arg = crate::parser::parse_value(working_set, span, arg_shape, None);
+                        let arg = parse_flag_value(working_set, span, arg_shape, allow_null);
                         let (arg_name, val_expression) = ensure_flag_arg_type(
                             working_set,
                             long_name,
@@ -496,7 +542,7 @@ fn parse_long_flag(
                         );
                         LongFlagParseResult::FoundFlag(arg_name, Some(val_expression))
                     } else if let Some(arg) = spans.get(*spans_idx + 1) {
-                        let arg = crate::parser::parse_value(working_set, *arg, arg_shape, None);
+                        let arg = parse_flag_value(working_set, *arg, arg_shape, allow_null);
 
                         *spans_idx += 1;
                         let (arg_name, val_expression) =
@@ -526,12 +572,8 @@ fn parse_long_flag(
                         let mut span = arg_span;
                         span.start += long_name_len + 3; //offset by long flag and '='
 
-                        let arg = crate::parser::parse_value(
-                            working_set,
-                            span,
-                            &SyntaxShape::Boolean,
-                            None,
-                        );
+                        let arg =
+                            parse_flag_value(working_set, span, &SyntaxShape::Boolean, allow_null);
 
                         let (arg_name, val_expression) = ensure_flag_arg_type(
                             working_set,
@@ -562,13 +604,10 @@ fn parse_long_flag(
                     suggestion,
                 ));
                 // Move `long_name`; the clone was already consumed above.
-                LongFlagParseResult::FoundFlag(
-                    Spanned {
-                        item: long_name,
-                        span: arg_span,
-                    },
-                    None,
-                )
+                LongFlagParseResult::UnknownFlag(Spanned {
+                    item: long_name,
+                    span: arg_span,
+                })
             }
         } else {
             working_set.error(ParseError::NonUtf8(arg_span));
@@ -594,13 +633,27 @@ fn shape_allows_negative_number(shape: &SyntaxShape) -> bool {
     ) || matches!(shape, SyntaxShape::OneOf(shapes) if shapes.iter().any(shape_allows_negative_number))
 }
 
+/// The flags named by a word of short flags, such as `-abc`.
+struct ShortFlags {
+    flags: Vec<Flag>,
+    /// The flag whose value is the rest of the word, as `-j` takes `8` in `-j8`, and the span of
+    /// that value. `flags` ends before that flag.
+    attached_value: Option<(Flag, Span)>,
+}
+
+/// Parse a word of short flags, such as `-abc`.
+///
+/// Only the last flag in the word can take a value, from the next word. With `attached_values`,
+/// the rest of the word after a flag that takes a value is that value instead, as `getopt` reads
+/// `-j8` and `-Zscript`, and no error is reported for it. The caller checks that value.
 fn parse_short_flags(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
     spans_idx: &mut usize,
     positional_idx: usize,
     sig: &Signature,
-) -> Option<Vec<Flag>> {
+    attached_values: bool,
+) -> Option<ShortFlags> {
     let arg_span = spans[*spans_idx];
 
     let arg_contents = working_set.get_span_contents(arg_span);
@@ -608,19 +661,24 @@ fn parse_short_flags(
     if let Ok(arg_contents_uft8_ref) = str::from_utf8(arg_contents) {
         if arg_contents_uft8_ref.starts_with('-') && arg_contents_uft8_ref.len() > 1 {
             let short_flags = &arg_contents_uft8_ref[1..];
-            let num_chars = short_flags.chars().count();
             let mut found_short_flags = vec![];
             let mut unmatched_short_flags = vec![];
+            let mut attached_value = None;
             for (offset, short_flag) in short_flags.char_indices() {
                 let short_flag_span = Span::new(
                     arg_span.start + 1 + offset,
                     arg_span.start + 1 + offset + short_flag.len_utf8(),
                 );
                 if let Some(flag) = sig.get_short_flag(short_flag) {
-                    // Allow args in short flag batches as long as it is the last flag.
-                    if flag.arg.is_some() && offset < num_chars - 1 {
-                        working_set
-                            .error(ParseError::OnlyLastFlagInBatchCanTakeArg(short_flag_span));
+                    let is_last = short_flag_span.end == arg_span.end;
+                    if flag.arg.is_some() && !is_last {
+                        if attached_values {
+                            let value_span = Span::new(short_flag_span.end, arg_span.end);
+                            attached_value = Some((flag, value_span));
+                        } else {
+                            working_set
+                                .error(ParseError::OnlyLastFlagInBatchCanTakeArg(short_flag_span));
+                        }
                         break;
                     }
                     found_short_flags.push(flag);
@@ -629,8 +687,14 @@ fn parse_short_flags(
                 }
             }
 
+            // A word that starts with a value flag, as `-inf` does with `-i`, is that flag and its
+            // value, not a number.
+            let starts_with_value_flag =
+                attached_value.is_some() && unmatched_short_flags.is_empty();
+
             if found_short_flags.is_empty()
                 // check to see if we have a negative number
+                && !starts_with_value_flag
                 && sig
                     .get_positional(positional_idx)
                     .is_some_and(|p| shape_allows_negative_number(&p.shape))
@@ -649,7 +713,10 @@ fn parse_short_flags(
                 ));
             }
 
-            Some(found_short_flags)
+            Some(ShortFlags {
+                flags: found_short_flags,
+                attached_value,
+            })
         } else {
             None
         }
@@ -860,8 +927,32 @@ pub fn parse_multispan_value(
         SyntaxShape::VarWithOptType => {
             trace!("parsing: var with opt type");
 
-            crate::parser::parse_var_with_opt_type(working_set, spans, spans_idx, false, input_type)
-                .0
+            let (expr, annotation) = crate::parser::parse_var_with_opt_type(
+                working_set,
+                spans,
+                spans_idx,
+                false,
+                input_type,
+            );
+            // `$value | let {$a}` destructures the pipeline input, which only `let` gets here.
+            if let (Expr::Pattern(pattern), Some(input_type)) = (&expr.expr, input_type) {
+                match annotation {
+                    Some(annotation) if !type_compatible(&annotation, input_type) => working_set
+                        .error(ParseError::TypeMismatch(
+                            annotation,
+                            input_type.clone(),
+                            expr.span,
+                        )),
+                    Some(_) => {}
+                    None => crate::parse_patterns::check_binding_type(
+                        working_set,
+                        pattern,
+                        input_type,
+                        expr.span,
+                    ),
+                }
+            }
+            expr
         }
         SyntaxShape::RowCondition => {
             trace!("parsing: row condition");
@@ -1013,6 +1104,67 @@ fn short_spanned(short: char, span: Span) -> Spanned<String> {
     }
 }
 
+/// Fill in the value of a flag that an alias's expansion ends with.
+///
+/// `alias myfind = find -r` stores `-r` without its value. `myfind 'txt$'` should parse like
+/// `find -r 'txt$'`, so the first word after the alias becomes the value. If there is no word,
+/// the missing value is reported at `command_span`, the alias's name. `myfind --help` (or `-h`)
+/// still asks for help instead of searching for `--help`. Returns how many of `spans` were used.
+fn fill_alias_flag_value(
+    working_set: &mut StateWorkingSet,
+    call: &mut Call,
+    signature: &Signature,
+    command_span: Span,
+    spans: &[Span],
+    allow_null: bool,
+) -> usize {
+    let Some(Argument::Named((long, short, None))) = call.arguments.last() else {
+        return 0;
+    };
+    let flag = match short.as_ref().and_then(|short| short.item.chars().next()) {
+        Some(short) if long.item.is_empty() => signature.get_short_flag(short),
+        _ => signature.get_long_flag(&long.item),
+    };
+    // A switch has no value to fill.
+    let Some(shape) = flag.and_then(|flag| flag.arg) else {
+        return 0;
+    };
+    let long_name = long.item.clone();
+
+    let Some(&value_span) = spans.first() else {
+        working_set.error(ParseError::MissingFlagParam(
+            shape.to_string(),
+            command_span,
+        ));
+        return 0;
+    };
+    let help_short = signature.get_long_flag("help").and_then(|flag| flag.short);
+    let asks_for_help = match working_set.get_span_contents(value_span) {
+        b"--help" => true,
+        [b'-', short] => help_short == Some(char::from(*short)),
+        _ => false,
+    };
+    if asks_for_help {
+        return 0;
+    }
+
+    // The flag's name spans come from the alias definition, maybe in another file. With the
+    // value's span from here, `Argument::span` would run from one to the other, so the name
+    // gets an empty span where the value starts. It stays clear of the alias name, which
+    // highlighting colors as a command.
+    let name_span = Span::new(value_span.start, value_span.start);
+    let value = parse_flag_value(working_set, value_span, &shape, allow_null);
+    let (_, value) = ensure_flag_arg_type(working_set, long_name, value, &shape, name_span);
+    if let Some(Argument::Named((long, short, slot))) = call.arguments.last_mut() {
+        long.span = name_span;
+        if let Some(short) = short {
+            short.span = name_span;
+        }
+        *slot = Some(value);
+    }
+    1
+}
+
 pub fn parse_internal_call(
     working_set: &mut StateWorkingSet,
     command_span: Span,
@@ -1092,7 +1244,9 @@ pub fn parse_internal_call(
     // Starting at the first argument
     let mut spans_idx = 0;
 
+    let mut is_alias = false;
     if let Some(alias) = decl.as_alias() {
+        is_alias = true;
         if let Expression {
             expr: Expr::Call(wrapped_call),
             ..
@@ -1127,7 +1281,29 @@ pub fn parse_internal_call(
         working_set.enter_scope();
     }
 
+    // After alias resolution, call.decl_id names the aliased command.
+    let is_known_external = working_set.get_decl(call.decl_id).is_known_external();
+    let allow_null_flag_value = !is_known_external;
     let mut end_of_options = false;
+
+    if is_alias {
+        spans_idx = fill_alias_flag_value(
+            working_set,
+            &mut call,
+            &signature,
+            command_span,
+            spans,
+            allow_null_flag_value,
+        );
+    }
+
+    // Commands that pass unknown arguments through (extern, def --wrapped, exec, etc.) forward
+    // a flag the signature doesn't declare to the program instead of reporting it.
+    // `extern --strict` reports it, except for the words `strict_extern_forwards` accepts.
+    let forwards_unknown_flag = |word: &[u8]| {
+        signature.allows_unknown_args
+            && (!signature.rejects_unknown_flags || strict_extern_forwards(word))
+    };
 
     while spans_idx < spans.len() {
         let arg_span = spans[spans_idx];
@@ -1137,7 +1313,13 @@ pub fn parse_internal_call(
         // If we've seen --, skip all flag parsing and go straight to positional parsing
         if !end_of_options {
             // Check if we're on a long flag, if so, parse
-            let flag_parse_result = parse_long_flag(working_set, spans, &mut spans_idx, &signature);
+            let flag_parse_result = parse_long_flag(
+                working_set,
+                spans,
+                &mut spans_idx,
+                &signature,
+                allow_null_flag_value,
+            );
 
             match flag_parse_result {
                 LongFlagParseResult::EndOfOptions => {
@@ -1155,18 +1337,21 @@ pub fn parse_internal_call(
                     continue;
                 }
                 LongFlagParseResult::FoundFlag(long_name, arg) => {
-                    // We found a long flag, like --bar
-                    if working_set.parse_errors[starting_error_count..]
-                        .iter()
-                        .any(|x| matches!(x, ParseError::UnknownFlag(_, _, _, _)))
-                        && signature.allows_unknown_args
-                    {
+                    // We found a long flag, like --bar. Errors in its value (an unknown flag
+                    // in `--bar (ls --baz)`) stay reported.
+                    call.add_named((long_name, None, arg));
+
+                    spans_idx += 1;
+                    continue;
+                }
+                LongFlagParseResult::UnknownFlag(long_name) => {
+                    if forwards_unknown_flag(working_set.get_span_contents(arg_span)) {
                         working_set.parse_errors.truncate(starting_error_count);
                         let arg = parse_unknown_arg(working_set, arg_span, &signature);
 
                         call.add_unknown(arg);
                     } else {
-                        call.add_named((long_name, None, arg));
+                        call.add_named((long_name, None, None));
                     }
 
                     spans_idx += 1;
@@ -1182,33 +1367,68 @@ pub fn parse_internal_call(
         if !end_of_options {
             let starting_error_count = working_set.parse_errors.len();
 
-            // Check if we're on a short flag or group of short flags, if so, parse
+            // Check if we're on a short flag or group of short flags, if so, parse.
+            // A known external's program reads `-j8` as `-j 8`, so its value can be attached.
             let short_flags = parse_short_flags(
                 working_set,
                 spans,
                 &mut spans_idx,
                 positional_idx,
                 &signature,
+                is_known_external,
             );
 
-            if let Some(short_flags) = short_flags {
-                if working_set.parse_errors[starting_error_count..]
+            if let Some(ShortFlags {
+                flags,
+                attached_value,
+            }) = short_flags
+            {
+                let unknown_flag = working_set.parse_errors[starting_error_count..]
                     .iter()
-                    .any(|x| matches!(x, ParseError::UnknownFlag(_, _, _, _)))
-                    && signature.allows_unknown_args
-                {
+                    .any(|x| matches!(x, ParseError::UnknownFlag(_, _, _, _)));
+
+                if unknown_flag && forwards_unknown_flag(working_set.get_span_contents(arg_span)) {
                     working_set.parse_errors.truncate(starting_error_count);
                     let arg = parse_unknown_arg(working_set, arg_span, &signature);
 
                     call.add_unknown(arg);
+                } else if let Some((flag, value_span)) = attached_value.filter(|_| !unknown_flag) {
+                    // A word with an attached value goes to the program as written. It names only
+                    // declared flags, so `extern --strict` takes it too. Its value is checked as
+                    // `-j 8` checks `8`, and the word is a string, not one of the rest arguments.
+                    // A value that starts with `$` or `(` reads differently inside the word
+                    // (`-Z$x` stays as written, `-j(1 + 2)` becomes `-j3`), so it isn't checked.
+                    let checkable =
+                        !matches!(working_set.get_span_contents(value_span), [b'$' | b'(', ..]);
+                    if let Some(arg_shape) = flag.arg.as_ref().filter(|_| checkable) {
+                        let value = parse_flag_value(
+                            working_set,
+                            value_span,
+                            arg_shape,
+                            allow_null_flag_value,
+                        );
+                        ensure_flag_arg_type(working_set, flag.long, value, arg_shape, value_span);
+                    }
+                    let arg = crate::parser::parse_value(
+                        working_set,
+                        arg_span,
+                        &SyntaxShape::String,
+                        None,
+                    );
+
+                    call.add_unknown(arg);
                 } else {
-                    for flag in short_flags {
+                    for flag in flags {
                         let _ = working_set.add_span(spans[spans_idx]);
 
                         if let Some(arg_shape) = flag.arg {
                             if let Some(arg) = spans.get(spans_idx + 1) {
-                                let arg =
-                                    crate::parser::parse_value(working_set, *arg, &arg_shape, None);
+                                let arg = parse_flag_value(
+                                    working_set,
+                                    *arg,
+                                    &arg_shape,
+                                    allow_null_flag_value,
+                                );
                                 let (arg_name, val_expression) = ensure_flag_arg_type(
                                     working_set,
                                     flag.long.clone(),
@@ -1728,26 +1948,9 @@ pub fn parse_call(
             // Store the head expression for the IR compiler to pick up.
             call.set_parser_info(PERCENT_FORCED_BUILTIN_PARSER_INFO.to_string(), head_expr);
 
-            // Mirror the dynamic external-call path by preserving `...expr` as an explicit spread
-            // argument so runtime dispatch can forward it without flattening first.
-            for arg_span in resolution_spans.iter().skip(head_idx + 1) {
-                let contents = working_set.get_span_contents(*arg_span);
-                if let Some(Spanned { span: arg_span, .. }) =
-                    extract_spread_list(contents.into_spanned(*arg_span))
-                {
-                    let spread_expr = crate::parser::parse_value(
-                        working_set,
-                        arg_span,
-                        &SyntaxShape::List(Box::new(SyntaxShape::Any)),
-                        None,
-                    );
-                    call.arguments.push(Argument::Spread(spread_expr));
-                } else {
-                    let arg_expr =
-                        crate::parser::parse_value(working_set, *arg_span, &SyntaxShape::Any, None);
-                    call.arguments.push(Argument::Positional(arg_expr));
-                }
-            }
+            // The builtin is only known at runtime, so parse its arguments the way `run` parses a
+            // script's: without a signature, for `run-internal` to bind to the builtin's.
+            add_script_arguments(working_set, &mut call, &resolution_spans[head_idx + 1..]);
 
             return Expression::new(
                 working_set,

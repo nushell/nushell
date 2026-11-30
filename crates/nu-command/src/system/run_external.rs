@@ -1,11 +1,14 @@
 use itertools::Itertools;
 use nu_cmd_base::hook::eval_hook;
-use nu_engine::{command_prelude::*, env_to_strings};
+use nu_engine::{command_prelude::*, env_to_strings, eval_ir_call};
 use nu_path::{AbsolutePath, dots::expand_ndots_safe, expand_tilde};
 use nu_protocol::{
-    ByteStream, DeclId, NuGlob, OutDest, Signals, UseAnsiColoring, did_you_mean,
+    ByteStream, DeclId, NuGlob, OutDest, Signals, UseAnsiColoring, did_you_mean, ir,
     process::{ChildProcess, PostWaitCallback},
-    shell_error::io::IoError,
+    shell_error::{
+        generic::GenericError,
+        io::{ErrorKind, IoError},
+    },
 };
 use nu_system::ForegroundChild;
 #[cfg(unix)]
@@ -17,9 +20,11 @@ use std::os::windows::process::CommandExt;
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    io::Write,
+    fs::File,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, OnceLock},
     thread,
 };
 
@@ -174,7 +179,7 @@ If you create a custom command with this name, that will be used instead."
         let mut command = std::process::Command::new(&executable);
 
         // Configure PWD.
-        command.current_dir(cwd);
+        command.current_dir(&cwd);
 
         // Configure environment variables.
         let envs = env_to_strings(engine_state, stack)?;
@@ -185,10 +190,20 @@ If you create a custom command with this name, that will be used instead."
         let args = eval_external_arguments(engine_state, stack, call_args)?;
         #[cfg(windows)]
         if is_cmd_internal_command(&name_str) || pathext_script_in_windows {
+            // For a script run through its file association, normalize the name as
+            // typed so that `./script.nu` isn't parsed as the command `.` (#19584).
+            // Only the typed name is handed to CMD, never the cwd or a PATH dir, so
+            // characters such as spaces or `&` in those directories can't reach
+            // CMD's parser.
+            let cmd_target = if pathext_script_in_windows && !is_cmd_internal_command(&name_str) {
+                cmd_script_path(&expanded_name)
+            } else {
+                expanded_name.clone()
+            };
             // The /D flag disables execution of AutoRun commands from registry.
             // The /C flag followed by a command name instructs CMD to execute
             // that command and quit.
-            command.args(["/D", "/C", &expanded_name.to_string_lossy()]);
+            command.args(["/D", "/C", &cmd_target.to_string_lossy()]);
             for arg in &args {
                 command.raw_arg(escape_cmd_argument(arg)?);
             }
@@ -318,21 +333,44 @@ If you create a custom command with this name, that will be used instead."
         };
 
         let mut child = child
-            .map_err(|err| {
-                let context = format!("Could not spawn foreground child: {err}");
-                IoError::new_internal(err, context)
+            .map_err(|err| -> ShellError {
+                // `which` found the executable, so "not found" here means that something the OS
+                // needs to start it is missing. Only Unix has shebang lines, and if the
+                // executable was removed since `which` found it, the path is what is missing.
+                if cfg!(unix) && err.kind() == std::io::ErrorKind::NotFound && executable.exists() {
+                    return ShellError::ExternalCommand {
+                        label: format!("`{name_str}` exists but could not be started"),
+                        help: start_failure_help(&executable, &cwd, &err),
+                        span: call.head,
+                    };
+                }
+                IoError::new_with_additional_context(
+                    err,
+                    call.head,
+                    Some(executable.clone()),
+                    "Could not start the external command",
+                )
+                .into()
             })?
             .ok_or(ShellError::Interrupted { span: call.head })?;
 
         // If we need to copy data into the child process, do it now.
+        let mut stdin_failure = None;
         if let Some(data) = data_to_copy_into_stdin {
-            let stdin = child.as_mut().stdin.take().expect("stdin is piped");
+            let mut stdin = child.as_mut().stdin.take().expect("stdin is piped");
             let engine_state = engine_state.clone();
             let stack = stack.clone();
+            let failure = Arc::new(OnceLock::new());
+            stdin_failure = Some(failure.clone());
             thread::Builder::new()
                 .name("external stdin worker".into())
                 .spawn(move || {
-                    let _ = write_pipeline_data(engine_state, stack, data, stdin);
+                    // Write through a reference, so that stdin stays open until the failure is set.
+                    if let Err(err) = write_pipeline_data(engine_state, stack, data, &mut stdin)
+                        && !is_expected_stdin_error(&err)
+                    {
+                        let _ = failure.set(err);
+                    }
                 })
                 .map_err(|err| {
                     IoError::new_with_additional_context(
@@ -361,7 +399,8 @@ If you create a custom command with this name, that will be used instead."
                     .and_then(|it| it.to_str())
                     .map(|it| it.to_string()),
             )),
-        )?;
+        )?
+        .with_stdin_failure(stdin_failure);
 
         Ok(PipelineData::byte_stream(
             ByteStream::child(child, call.head),
@@ -387,6 +426,11 @@ If you create a custom command with this name, that will be used instead."
                 result: None,
             },
         ]
+    }
+
+    // Like `^cmd`, the external command reads its input as text.
+    fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
+        (Some(OutDest::PipeRaw), None)
     }
 }
 
@@ -528,18 +572,70 @@ fn write_pipeline_data(
         engine_state.set_config(config);
 
         // Invoke the `table` command.
-        let output =
-            crate::Table.run(&engine_state, &mut stack, &Call::new(Span::unknown()), data)?;
+        let output = match engine_state.table_decl_id {
+            Some(decl_id) => {
+                let call = ir::Call::build(decl_id, Span::unknown());
+                eval_ir_call(&engine_state, &mut stack, call, data)?
+            }
+            None => data,
+        };
 
         // Write the output.
         for value in output {
-            let bytes = value.coerce_into_binary()?;
+            // `table` passes a lone value like a number through, and that has no bytes to write.
+            // This ends the input, without being a failure.
+            let Ok(bytes) = value.unwrap_error()?.coerce_into_binary() else {
+                break;
+            };
             writer
                 .write_all(&bytes)
                 .map_err(|err| IoError::new_internal(err, "Could not write pipeline data"))?;
         }
     }
     Ok(())
+}
+
+/// Whether `err`, from feeding an external's stdin, is not worth reporting: the external stopped
+/// reading, which is up to the external, an external earlier in the pipeline failed, which only
+/// pipefail reports, or the user interrupted, which is seen wherever the shell checks next.
+fn is_expected_stdin_error(err: &ShellError) -> bool {
+    let stopped_reading = matches!(
+        err,
+        ShellError::Io(IoError {
+            kind: ErrorKind::Std(std::io::ErrorKind::BrokenPipe, ..),
+            ..
+        })
+    );
+    stopped_reading || err.external_exit_code().is_some() || err.is_interrupt()
+}
+
+/// Explains why an `executable` that exists could not be started, given the "not found" `err`
+/// from spawning it.
+///
+/// If its first line is a shebang (`#!`) that names an interpreter that doesn't exist, that is
+/// the interpreter to blame. Otherwise a file it needs, such as a shared library or its program
+/// loader, is missing.
+fn start_failure_help(executable: &Path, cwd: &AbsolutePath, err: &std::io::Error) -> String {
+    let shebang_interpreter = || {
+        let mut first_line = Vec::new();
+        BufReader::new(File::open(executable).ok()?.take(256))
+            .read_until(b'\n', &mut first_line)
+            .ok()?;
+        let first_line = String::from_utf8_lossy(&first_line).into_owned();
+        let interpreter = first_line.strip_prefix("#!")?.split_whitespace().next()?;
+        Some(interpreter.to_owned())
+    };
+
+    match shebang_interpreter() {
+        Some(interpreter) if !cwd.as_std_path().join(&interpreter).exists() => format!(
+            "`{}` starts with `#!{interpreter}`, but `{interpreter}` was not found ({err})",
+            executable.display()
+        ),
+        _ => format!(
+            "`{}` exists, but a file it needs to start, such as a shared library or its program loader, was not found ({err})",
+            executable.display()
+        ),
+    }
 }
 
 /// Returns a helpful error message given an invalid command name.
@@ -552,33 +648,35 @@ pub fn command_not_found(
 ) -> ShellError {
     // Run the `command_not_found` hook if there is one.
     if let Some(hook) = &stack.get_config(engine_state).hooks.command_not_found {
-        let mut stack = stack.start_collect_value();
         // Set a special environment variable to avoid infinite loops when the
         // `command_not_found` hook triggers itself.
-        let canary = "ENTERED_COMMAND_NOT_FOUND";
-        if stack.has_env_var(engine_state, canary) {
+        const CANARY: &str = "ENTERED_COMMAND_NOT_FOUND";
+        const HOOK_NAME: &str = "command_not_found";
+
+        let mut stack = stack.start_collect_value();
+        if stack.has_env_var(engine_state, CANARY) {
             return ShellError::ExternalCommand {
-                label: format!(
-                    "Command {name} not found while running the `command_not_found` hook"
+                label: format!("Command {name} not found while running the `{HOOK_NAME}` hook"),
+                help: format!(
+                    "Make sure the `{HOOK_NAME}` hook itself does not use unknown commands"
                 ),
-                help: "Make sure the `command_not_found` hook itself does not use unknown commands"
-                    .into(),
                 span,
             };
         }
-        stack.add_env_var(canary.into(), Value::bool(true, Span::unknown()));
+        stack.add_env_var(CANARY.into(), Value::bool(true, Span::unknown()));
 
+        let mut hook_state = engine_state.clone(); // we only have immutable access to state so we have to clone it
         let output = eval_hook(
-            &mut engine_state.clone(),
-            &mut stack,
+            &mut hook_state,
+            &mut stack.clone(), // state is also coupled with the stack, cannot let `eval_hook` push stuff onto it
             None,
-            vec![("cmd_name".into(), Value::string(name, span))],
+            &[("cmd_name".into(), Value::string(name, span))],
             hook,
-            "command_not_found",
+            HOOK_NAME,
         );
 
         // Remove the special environment variable that we just set.
-        stack.remove_env_var(engine_state, canary);
+        stack.remove_env_var(engine_state, CANARY);
 
         match output {
             Ok(PipelineData::Value(Value::String { val, .. }, ..)) => {
@@ -588,22 +686,24 @@ pub fn command_not_found(
                     span,
                 };
             }
-            Err(err) => {
+            // We generally cannot return err directly, because its span is pointing at the parsed hook source,
+            // which in case of a string hook was only parsed into its own cloned engine state.
+            // However, exiting error has no span, so it's safe to return directly,
+            // and we can tell closure hooks apart by the cloned state not having any extra files.
+            Err(err) if err.is_exit() || hook_state.num_files() == engine_state.num_files() => {
                 return err;
             }
-            _ => {
-                // The hook did not return a string, so ignore it.
+            Err(err) => {
+                // stringly typed hook
+                return GenericError::new(
+                    err.to_string(),
+                    format!("`{HOOK_NAME}` hook was erroneous"),
+                    hook.span(),
+                )
+                .into();
             }
+            _ => (), // The hook did not return a string, so ignore it.
         }
-    }
-
-    // If the name is one of the removed commands, recommend a replacement.
-    if let Some(replacement) = crate::removed_commands().get(&name.to_lowercase()) {
-        return ShellError::RemovedCommand {
-            removed: name.to_lowercase(),
-            replacement: replacement.clone(),
-            span,
-        };
     }
 
     // Making this a closure allows using return inside instead of nesting if-else's
@@ -731,6 +831,18 @@ fn is_cmd_internal_command(name: &str) -> bool {
     COMMANDS.iter().any(|cmd| cmd.eq_ignore_ascii_case(name))
 }
 
+/// Normalize a script name, as typed by the user, before handing it to `cmd.exe /C`.
+///
+/// CMD treats `/` as a switch character, so a name such as `./sub/script.nu`
+/// would be split at the first `/`. Collecting the components rewrites every
+/// separator as `\` and drops redundant `.` components, while keeping a leading
+/// `.` so the name stays relative: `./sub/./script.nu` becomes `.\sub\script.nu`
+/// (#19584).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cmd_script_path(script: &Path) -> PathBuf {
+    script.components().collect()
+}
+
 /// Returns true if a string contains CMD special characters.
 fn has_cmd_special_character(s: impl AsRef<[u8]>) -> bool {
     s.as_ref()
@@ -784,44 +896,44 @@ fn escape_cmd_argument(arg: &Spanned<OsString>) -> Result<Cow<'_, OsStr>, ShellE
 #[cfg(test)]
 mod test {
     use super::*;
-    use nu_test_support::{fs::Stub, playground::Playground};
+    use nu_test_support::{Result, prelude::*};
 
     #[test]
-    fn test_expand_glob() {
-        Playground::setup("test_expand_glob", |dirs, play| {
-            play.with_files(&[Stub::EmptyFile("a.txt"), Stub::EmptyFile("b.txt")]);
+    fn test_expand_glob(playground: Playground) -> Result {
+        playground.empty_file("a.txt")?;
+        playground.empty_file("b.txt")?;
 
-            let cwd = dirs.test().as_std_path();
+        let cwd = playground.path();
 
-            let actual = expand_glob("*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
-            let expected = &["a.txt", "b.txt"];
-            assert_eq!(actual, expected);
+        let actual = expand_glob("*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = &["a.txt", "b.txt"];
+        assert_eq!(actual, expected);
 
-            let actual = expand_glob("./*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
-            assert_eq!(actual, expected);
+        let actual = expand_glob("./*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, expected);
 
-            let actual = expand_glob("'*.txt'", cwd, Span::test_data(), Signals::empty()).unwrap();
-            let expected = &["'*.txt'"];
-            assert_eq!(actual, expected);
+        let actual = expand_glob("'*.txt'", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = &["'*.txt'"];
+        assert_eq!(actual, expected);
 
-            let actual = expand_glob(".", cwd, Span::test_data(), Signals::empty()).unwrap();
-            let expected = &["."];
-            assert_eq!(actual, expected);
+        let actual = expand_glob(".", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = &["."];
+        assert_eq!(actual, expected);
 
-            let actual = expand_glob("./a.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
-            let expected = &["./a.txt"];
-            assert_eq!(actual, expected);
+        let actual = expand_glob("./a.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = &["./a.txt"];
+        assert_eq!(actual, expected);
 
-            let actual = expand_glob("[*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
-            let expected = &["[*.txt"];
-            assert_eq!(actual, expected);
+        let actual = expand_glob("[*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let expected = &["[*.txt"];
+        assert_eq!(actual, expected);
 
-            let actual =
-                expand_glob("~/foo.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
-            let home = dirs::home_dir().expect("failed to get home dir");
-            let expected: Vec<OsString> = vec![home.join("foo.txt").into()];
-            assert_eq!(actual, expected);
-        })
+        let actual = expand_glob("~/foo.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        let home = dirs::home_dir().expect("failed to get home dir");
+        let expected: Vec<OsString> = vec![home.join("foo.txt").into()];
+        assert_eq!(actual, expected);
+
+        Ok(())
     }
 
     #[test]
@@ -864,6 +976,21 @@ mod test {
         );
         write_pipeline_data(engine_state.clone(), stack.clone(), input, &mut buf).unwrap();
         assert_eq!(buf, b"foo");
+    }
+
+    // Names as typed by the user (#19584): forward slashes become `\`, a
+    // leading `.` is kept and inner `.` components are dropped.
+    #[cfg(windows)]
+    #[rstest::rstest]
+    #[case("./hello.nu", r".\hello.nu")]
+    #[case("./hello", r".\hello")]
+    #[case("sub/hello.nu", r"sub\hello.nu")]
+    #[case("./sub/./hello.nu", r".\sub\hello.nu")]
+    #[case("../up/hello.nu", r"..\up\hello.nu")]
+    #[case(r".\hello.nu", r".\hello.nu")]
+    #[case("hello.nu", "hello.nu")]
+    fn cmd_script_path_uses_backslashes(#[case] typed: &str, #[case] expected: &str) {
+        assert_eq!(cmd_script_path(Path::new(typed)), PathBuf::from(expected));
     }
 }
 

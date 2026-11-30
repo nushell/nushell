@@ -164,6 +164,8 @@ pub(crate) fn compile_expression(
             Ok(())
         }
         Expr::VarDecl(_) => Err(unexpected("VarDecl")),
+        Expr::Pattern(_) => Err(unexpected("Pattern")), // only for `let`, `mut` and `for`
+        Expr::AssignmentPattern(_) => Err(unexpected("AssignmentPattern")), // only for `=`
         Expr::Call(call) => {
             move_in_reg_to_out_reg(builder)?;
 
@@ -432,7 +434,7 @@ pub(crate) fn compile_expression(
                                 key: key_reg,
                                 val: val_reg,
                             }
-                            .into_spanned(expr.span),
+                            .into_spanned(key.span.merge(val.span)),
                         )?;
                     }
                     RecordItem::Spread(spread_span, expr) => {
@@ -451,7 +453,7 @@ pub(crate) fn compile_expression(
                                 src_dst: out_reg,
                                 items: reg,
                             }
-                            .into_spanned(*spread_span),
+                            .into_spanned(spread_span.merge(expr.span)),
                         )?;
                     }
                 }

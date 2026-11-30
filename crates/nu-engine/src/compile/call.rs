@@ -1,12 +1,11 @@
 use super::{BlockBuilder, CompileError, RedirectModes, compile_expression, keyword::*};
-use crate::HELP_DECL_ID_PARSER_INFO;
+use crate::{DEFERRED_ARGUMENTS_PARSER_INFO, HELP_DECL_ID_PARSER_INFO};
 use nu_protocol::{
     DeclId, IntoSpanned, RegId, Span, Spanned, Type,
     ast::{Argument, Call, Expr, Expression, ExternalArgument, FlagRef},
-    engine::{ENV_VARIABLE_ID, IN_VARIABLE_ID, NU_VARIABLE_ID, StateWorkingSet, UNKNOWN_SPAN_ID},
-    ir::{Instruction, IrAstRef, Literal},
+    engine::{ENV_VARIABLE_ID, IN_VARIABLE_ID, NU_VARIABLE_ID, StateWorkingSet},
+    ir::{Instruction, Literal, ParserInfo},
 };
-use std::sync::Arc;
 
 pub(crate) fn compile_call(
     working_set: &StateWorkingSet,
@@ -19,7 +18,8 @@ pub(crate) fn compile_call(
     // Handle dynamic percent builtin dispatch: `%($cmd)` or `%$cmd`.
     // The parser stored the head expression in parser_info as a placeholder.
     // Rewrite this call as `run-internal <head-expr> ...args`, mirroring how
-    // `compile_external_call` rewrites dynamic external calls to `run-external`.
+    // `compile_external_call` rewrites dynamic external calls to `run-external`. The parser info
+    // tells `run-internal` to bind the arguments, which the parser read without a signature.
     if let Some(head_expr) = call.parser_info.get("percent_forced_builtin") {
         let run_internal_id = working_set.find_decl(b"run-internal").ok_or_else(|| {
             CompileError::MissingRequiredDeclaration {
@@ -36,6 +36,10 @@ pub(crate) fn compile_call(
         for arg in &call.arguments {
             new_call.arguments.push(arg.clone());
         }
+        new_call.set_parser_info(
+            DEFERRED_ARGUMENTS_PARSER_INFO.to_string(),
+            Expression::new_unknown(Expr::Bool(true), call.head, Type::Bool),
+        );
 
         return compile_call(
             working_set,
@@ -217,8 +221,6 @@ pub(crate) fn compile_call(
         return compile_unlet(working_set, builder, call, io_reg);
     }
 
-    // Keep AST if the decl needs it.
-    let requires_ast = decl.requires_ast_for_arguments();
     // `metadata $var` needs the variable's definition span, not the use-site span.
     let preserve_var_origin = decl.name() == "metadata";
 
@@ -229,9 +231,9 @@ pub(crate) fn compile_call(
     // the argument state, but we'd have to check all of that first and it just isn't really worth
     // it.
     enum CompiledArg<'a> {
-        Positional(RegId, Span, Option<IrAstRef>),
-        Named(FlagRef<'a>, Option<RegId>, Span, Option<IrAstRef>),
-        Spread(RegId, Span, Option<IrAstRef>),
+        Positional(RegId, Span),
+        Named(FlagRef<'a>, Option<RegId>, Span),
+        Spread(RegId, Span),
     }
 
     let mut compiled_args = vec![];
@@ -243,7 +245,7 @@ pub(crate) fn compile_call(
                 let arg_reg = builder.next_register()?;
 
                 // Bare variables for `metadata` load with origin span preserved.
-                if preserve_var_origin && let Some(var_id) = bare_var_id(expr) {
+                if preserve_var_origin && let Some(var_id) = expr.as_bare_var() {
                     builder.push(
                         Instruction::LoadVariable {
                             dst: arg_reg,
@@ -268,29 +270,18 @@ pub(crate) fn compile_call(
             })
             .transpose()?;
 
-        let ast_ref = arg
-            .expr()
-            .filter(|_| requires_ast)
-            .map(|expr| IrAstRef(Arc::new(expr.clone())));
-
         match arg {
-            Argument::Positional(_) | Argument::Unknown(_) => {
-                compiled_args.push(CompiledArg::Positional(
-                    arg_reg.expect("expr() None in non-Named"),
-                    arg.span(),
-                    ast_ref,
-                ))
-            }
+            Argument::Positional(_) | Argument::Unknown(_) => compiled_args.push(
+                CompiledArg::Positional(arg_reg.expect("expr() None in non-Named"), arg.span()),
+            ),
             Argument::Named((long, short, _)) => compiled_args.push(CompiledArg::Named(
                 FlagRef::from_named(long, short.as_ref()),
                 arg_reg,
                 arg.span(),
-                ast_ref,
             )),
             Argument::Spread(_) => compiled_args.push(CompiledArg::Spread(
                 arg_reg.expect("expr() None in non-Named"),
                 arg.span(),
-                ast_ref,
             )),
         }
     }
@@ -298,12 +289,11 @@ pub(crate) fn compile_call(
     // Now that the args are all compiled, set up the call state (argument stack and redirections)
     for arg in compiled_args {
         match arg {
-            CompiledArg::Positional(reg, span, ast_ref) => {
+            CompiledArg::Positional(reg, span) => {
                 builder.push(Instruction::PushPositional { src: reg }.into_spanned(span))?;
-                builder.set_last_ast(ast_ref);
             }
             // The long/short × with-value/bare grid, spelled out once.
-            CompiledArg::Named(flag, reg, span, ast_ref) => {
+            CompiledArg::Named(flag, reg, span) => {
                 let instruction = match (flag, reg) {
                     (FlagRef::Long(name), Some(src)) => Instruction::PushNamed {
                         name: builder.data(name)?,
@@ -321,19 +311,23 @@ pub(crate) fn compile_call(
                     },
                 };
                 builder.push(instruction.into_spanned(span))?;
-                builder.set_last_ast(ast_ref);
             }
-            CompiledArg::Spread(reg, span, ast_ref) => {
+            CompiledArg::Spread(reg, span) => {
                 builder.push(Instruction::AppendRest { src: reg }.into_spanned(span))?;
-                builder.set_last_ast(ast_ref);
             }
         }
     }
 
     // Add any parser info from the call
-    for (name, info) in &call.parser_info {
+    for (name, expr) in &call.parser_info {
+        let info = ParserInfo::from_expression(name, expr).ok_or_else(|| {
+            CompileError::UnexpectedExpression {
+                expr_name: format!("parser info `{name}`: {}", expr.expr.description()),
+                span: expr.span,
+            }
+        })?;
         let name = builder.data(name)?;
-        let info = Box::new(info.clone());
+        let info = Box::new(info);
         builder.push(Instruction::PushParserInfo { name, info }.into_spanned(call.head))?;
     }
 
@@ -388,14 +382,12 @@ pub(crate) fn compile_help(
 
     builder.push(Instruction::PushPositional { src: name_literal }.into_spanned(decl_name.span))?;
 
-    if let Some(resolved_help_decl) =
-        resolved_help_decl.and_then(|decl_id| help_decl_parser_info_expr(decl_id, decl_name.span))
-    {
+    if let Some(resolved_help_decl) = resolved_help_decl {
         let parser_info_name = builder.data(HELP_DECL_ID_PARSER_INFO)?;
         builder.push(
             Instruction::PushParserInfo {
                 name: parser_info_name,
-                info: Box::new(resolved_help_decl),
+                info: Box::new(ParserInfo::DeclId(resolved_help_decl)),
             }
             .into_spanned(decl_name.span),
         )?;
@@ -412,17 +404,6 @@ pub(crate) fn compile_help(
     Ok(())
 }
 
-// When compile_call rewrites `<cmd> --help` to `help <name>`, preserve the already-resolved
-// declaration identity so help output reflects the original command resolution.
-fn help_decl_parser_info_expr(decl_id: DeclId, span: Span) -> Option<Expression> {
-    i64::try_from(decl_id.get()).ok().map(|decl_id| Expression {
-        expr: Expr::Int(decl_id),
-        span,
-        span_id: UNKNOWN_SPAN_ID,
-        ty: Type::Int,
-    })
-}
-
 pub(crate) fn compile_external_call(
     working_set: &StateWorkingSet,
     builder: &mut BlockBuilder,
@@ -432,10 +413,16 @@ pub(crate) fn compile_external_call(
     input_reg: Option<RegId>,
     io_reg: RegId,
 ) -> Result<(), CompileError> {
-    // Pass everything to run-external
-    let run_external_id = working_set
-        .find_decl(b"run-external")
-        .ok_or(CompileError::RunExternalNotFound { span: head.span })?;
+    // A custom `run-external` still wins. An extern of that name calls itself
+    // (#11335), so fall back to the built-in, `hide` or not. A hide with no
+    // extern still fails.
+    let run_external_id = match working_set.find_decl(b"run-external") {
+        Some(decl_id) if working_set.get_decl(decl_id).is_known_external() => {
+            crate::find_builtin_decl(working_set.permanent_state, "run-external")
+        }
+        found => found,
+    }
+    .ok_or(CompileError::RunExternalNotFound { span: head.span })?;
 
     let mut call = Call::new(head.span);
     call.decl_id = run_external_id;
@@ -463,18 +450,6 @@ pub(crate) fn compile_external_call(
     )
 }
 
-/// Extract a bare variable id from `$var` or a FullCellPath with empty tail.
-fn bare_var_id(expr: &Expression) -> Option<nu_protocol::VarId> {
-    match &expr.expr {
-        Expr::Var(var_id) => Some(*var_id),
-        Expr::FullCellPath(cell_path) if cell_path.tail.is_empty() => match &cell_path.head.expr {
-            Expr::Var(var_id) => Some(*var_id),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 pub(crate) fn compile_unlet(
     working_set: &StateWorkingSet,
     builder: &mut BlockBuilder,
@@ -488,11 +463,7 @@ pub(crate) fn compile_unlet(
     for arg in call.positional_iter() {
         iter_empty = false;
 
-        // Handle both direct variable references (Expr::Var) and full cell paths (Expr::FullCellPath)
-        // that represent simple variables (e.g., $var parsed as FullCellPath with empty tail).
-        let var_id = bare_var_id(arg);
-
-        match var_id {
+        match arg.as_bare_var() {
             Some(var_id) => {
                 let variable = working_set.get_variable(var_id);
                 // Prevent deletion of built-in variables that are essential for nushell
@@ -513,18 +484,10 @@ pub(crate) fn compile_unlet(
                     });
                 }
 
-                // A constant lives in the engine state, not on the stack, and reading it after
-                // a `DropVariable` falls back to its value. It was also already inlined where
-                // the parser evaluated constants, so deleting it can't work. (`$nu` is a constant
-                // too, which is why the built-ins are checked first.)
-                if variable.const_val.is_some() {
-                    return Err(CompileError::InvalidLiteral {
-                        msg: "constants cannot be deleted".into(),
-                        span: arg.span,
-                    });
-                }
-
-                // Emit instruction to drop the variable
+                // The parser already hid a constant for the rest of the block (see
+                // `parse_pipeline_element`). A constant isn't on the stack, but dropping it
+                // still records the deletion, which `scope variables` reads. nu-cli's cleanup
+                // after each source unit skips constants (see `evaluate_parsed_block`).
                 builder.push(Instruction::DropVariable { var_id }.into_spanned(call.head))?;
             }
             None => {

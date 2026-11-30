@@ -86,6 +86,51 @@ fn table_general_header_on_separator_trim_algorithm() -> Result {
         "})
 }
 
+// The border holds one character per column of width, so a header with a wide
+// character on it would shift the border: that header keeps its own row.
+#[test]
+fn header_on_separator_keeps_wide_char_header_in_its_own_row() -> Result {
+    test()
+        .run_with_data(
+            "
+                let data = $in
+                $env.config.table.header_on_separator = true
+                $data | table --theme basic
+            ",
+            test_table![
+                ["名前", "size"];
+                ["漢字", 1],
+            ],
+        )
+        .expect_value_eq(indoc! {"
+            +---+------+------+
+            | # | 名前 | size |
+            +---+------+------+
+            | 0 | 漢字 |    1 |
+            +---+------+------+
+        "})
+}
+
+#[test]
+fn header_on_separator_is_decided_per_nested_table() -> Result {
+    test()
+        .run(
+            "
+                $env.config.table.header_on_separator = true
+                [[id inner]; [1 [[名前 a]; [x 1]]]] | table --expand --theme basic
+            ",
+        )
+        .expect_value_eq(indoc! {"
+            +-#-+-id-+------inner-------+
+            | 0 |  1 | +---+------+---+ |
+            |   |    | | # | 名前 | a | |
+            |   |    | +---+------+---+ |
+            |   |    | | 0 | x    | 1 | |
+            |   |    | +---+------+---+ |
+            +---+----+------------------+
+        "})
+}
+
 fn issue_18966_table() -> Value {
     test_value!([{
         name: "whatever",
@@ -111,17 +156,18 @@ fn table_trim_wrapping_wraps_squeezed_column() -> Result {
             "
                 let data = $in
                 $env.config.table.trim = { methodology: 'wrapping', wrapping_try_keep_words: true }
-                $data | table --width 110 --theme basic
+                $data | select name created | table --width 36 --theme basic
             ",
             issue_18966_table(),
         )
         .expect_value_eq(indoc! {"
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
-            | # |   name   |  type   |   target   | readonly |   mode    | num_links |  inode   |  user   | group  | ... |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
-            | 0 | whatever | symlink | /some/path | false    | rwxrwxrwx |         1 | 12653657 | gibbert | gibber | ... |
-            |   |          |         |            |          |           |           |          |         | t      |     |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
+            +---+----------+-------------------+
+            | # |   name   |      created      |
+            +---+----------+-------------------+
+            | 0 | whatever | 2026-04-03T22:09: |
+            |   |          | 22.526691315+07:0 |
+            |   |          | 0                 |
+            +---+----------+-------------------+
         "})
 }
 
@@ -132,16 +178,16 @@ fn table_trim_truncating_keeps_squeezed_column_on_one_line() -> Result {
             "
                 let data = $in
                 $env.config.table.trim = { methodology: 'truncating', truncating_suffix: '...' }
-                $data | table --width 110 --theme basic
+                $data | select name created | table --width 36 --theme basic
             ",
             issue_18966_table(),
         )
         .expect_value_eq(indoc! {"
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
-            | # |   name   |  type   |   target   | readonly |   mode    | num_links |  inode   |  user   | group  | ... |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
-            | 0 | whatever | symlink | /some/path | false    | rwxrwxrwx |         1 | 12653657 | gibbert | gib... | ... |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
+            +---+----------+-------------------+
+            | # |   name   |      created      |
+            +---+----------+-------------------+
+            | 0 | whatever | 2026-04-03T22:... |
+            +---+----------+-------------------+
         "})
 }
 
@@ -190,11 +236,11 @@ fn table_trim_truncating_stays_one_line_above_width_threshold() -> Result {
             issue_18966_table(),
         )
         .expect_value_eq(indoc! {"
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+---------+------+-------------------------------------+-----+
-            | # |   name   |  type   |   target   | readonly |   mode    | num_links |  inode   |  user   |  group  | size |               created               | ... |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+---------+------+-------------------------------------+-----+
-            | 0 | whatever | symlink | /some/path | false    | rwxrwxrwx |         1 | 12653657 | gibbert | gibbert |   10 | 2026-04-03T22:09:22.526691315+07:00 | ... |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+---------+------+-------------------------------------+-----+
+            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+---------+------+---------------+---------------+---------------+
+            | # |   name   |  type   |   target   | readonly |   mode    | num_links |  inode   |  user   |  group  | size |    created    |   accessed    |   modified    |
+            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+---------+------+---------------+---------------+---------------+
+            | 0 | whatever | symlink | /some/path | false    | rwxrwxrwx |         1 | 12653657 | gibbert | gibbert |   10 | 2026-04-03... | 2026-09-04... | 2026-04-03... |
+            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+---------+------+---------------+---------------+---------------+
         "})
 }
 
@@ -597,9 +643,9 @@ fn table_trim_header_on_separator_keeps_header_text() -> Result {
             issue_18966_table(),
         )
         .expect_value_eq(indoc! {"
-            +-#-+---name---+--type---+---target---+-readonly-+---mode----+-num_links-+--inode---+--user---+-group--+-...-+
-            | 0 | whatever | symlink | /some/path | false    | rwxrwxrwx |         1 | 12653657 | gibbert | gib... | ... |
-            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+--------+-----+
+            +-#-+---name---+--type---+---target---+-readonly-+---mode----+-num_links-+--inode---+--user---+-...-+
+            | 0 | whatever | symlink | /some/path | false    | rwxrwxrwx |         1 | 12653657 | gibbert | ... |
+            +---+----------+---------+------------+----------+-----------+-----------+----------+---------+-----+
         "})
 }
 
@@ -666,8 +712,8 @@ fn table_colors() -> Result {
     let mut tester = test();
     let colored = indoc! {"
         \u{1b}[39m╭───┬───╮\u{1b}[0m
-        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32ma\u{1b}[0m \u{1b}[39m│\u{1b}[0m \u{1b}[39m1\u{1b}[0m \u{1b}[39m│\u{1b}[0m
-        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32mb\u{1b}[0m \u{1b}[39m│\u{1b}[0m \u{1b}[39m2\u{1b}[0m \u{1b}[39m│\u{1b}[0m
+        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32ma\u{1b}[0m │ \u{1b}[39m1\u{1b}[0m │
+        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32mb\u{1b}[0m │ \u{1b}[39m2\u{1b}[0m │
         \u{1b}[39m╰───┴───╯\u{1b}[0m"};
     tester
         .run_with_data(
@@ -709,8 +755,8 @@ fn table_semver_list_colors() -> Result {
     // cyan_bold = bold cyan (1;36)
     let colored = indoc! {"
         \u{1b}[39m╭───┬───────╮\u{1b}[0m
-        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32m0\u{1b}[0m \u{1b}[39m│\u{1b}[0m \u{1b}[1;36m1.0.0\u{1b}[0m \u{1b}[39m│\u{1b}[0m
-        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32m1\u{1b}[0m \u{1b}[39m│\u{1b}[0m \u{1b}[1;36m2.0.0\u{1b}[0m \u{1b}[39m│\u{1b}[0m
+        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32m0\u{1b}[0m │ \u{1b}[1;36m1.0.0\u{1b}[0m │
+        \u{1b}[39m│\u{1b}[0m \u{1b}[1;32m1\u{1b}[0m │ \u{1b}[1;36m2.0.0\u{1b}[0m │
         \u{1b}[39m╰───┴───────╯\u{1b}[0m
     "};
     tester
@@ -740,12 +786,12 @@ fn table_empty_colors() -> Result {
     let mut tester = test();
     let empty_list_colored = indoc! {"
         \u{1b}[39m╭────────────╮\u{1b}[0m
-        \u{1b}[39m│\u{1b}[0m \u{1b}[2mempty list\u{1b}[0m \u{1b}[39m│\u{1b}[0m
+        \u{1b}[39m│\u{1b}[0m \u{1b}[2mempty list\u{1b}[0m │
         \u{1b}[39m╰────────────╯\u{1b}[0m
     "};
     let empty_record_colored = indoc! {"
         \u{1b}[39m╭──────────────╮\u{1b}[0m
-        \u{1b}[39m│\u{1b}[0m \u{1b}[2mempty record\u{1b}[0m \u{1b}[39m│\u{1b}[0m
+        \u{1b}[39m│\u{1b}[0m \u{1b}[2mempty record\u{1b}[0m │
         \u{1b}[39m╰──────────────╯\u{1b}[0m"};
     tester
         .run("$env.config.use_ansi_coloring = true; [] | table")
@@ -834,21 +880,21 @@ fn expand_nested_tables_keep_intact_boxes() -> Result {
             issue_19002_plugin_list_table(),
         )
         .expect_value_eq(indoc! {r#"
-            +------+---------+-------------------+----------+-------+--------------------------------------------+---------+-----------------------------------------------+
-            |    # |  name   |      version      |  status  |  pid  |                  filename                  |  shell  |                   commands                    |
-            +------+---------+-------------------+----------+-------+--------------------------------------------+---------+-----------------------------------------------+
-            |    0 | dns     | 4.0.13-alpha.1    | loaded   |       | C:\Users\x\.cargo\bin\nu_plugin_dns.exe    |         | +---+-----------+---------------------+       |
-            |      |         |                   |          |       |                                            |         | | # |   name    |     description     |       |
-            |      |         |                   |          |       |                                            |         | +---+-----------+---------------------+       |
-            |      |         |                   |          |       |                                            |         | | 0 | dns query | Perform a DNS query |       |
-            |      |         |                   |          |       |                                            |         | +---+-----------+---------------------+       |
-            +------+---------+-------------------+----------+-------+--------------------------------------------+---------+-----------------------------------------------+
-            |    1 | file    | 0.27.0            | loaded   |       | C:\Users\x\.cargo\bin\nu_plugin_file.exe   |         | +---+------+------------------------------+   |
-            |      |         |                   |          |       |                                            |         | | # | name |         description          |   |
-            |      |         |                   |          |       |                                            |         | +---+------+------------------------------+   |
-            |      |         |                   |          |       |                                            |         | | 0 | file | View file format information |   |
-            |      |         |                   |          |       |                                            |         | +---+------+------------------------------+   |
-            +------+---------+-------------------+----------+-------+--------------------------------------------+---------+-----------------------------------------------+
+            +---+---------+-------------------+-----------+--------+---------------------------------------------+---------+-----------------------------------------------+
+            | # |  name   |      version      |  status   |  pid   |                  filename                   |  shell  |                   commands                    |
+            +---+---------+-------------------+-----------+--------+---------------------------------------------+---------+-----------------------------------------------+
+            | 0 | dns     | 4.0.13-alpha.1    | loaded    |        | C:\Users\x\.cargo\bin\nu_plugin_dns.exe     |         | +---+-----------+---------------------+       |
+            |   |         |                   |           |        |                                             |         | | # |   name    |     description     |       |
+            |   |         |                   |           |        |                                             |         | +---+-----------+---------------------+       |
+            |   |         |                   |           |        |                                             |         | | 0 | dns query | Perform a DNS query |       |
+            |   |         |                   |           |        |                                             |         | +---+-----------+---------------------+       |
+            +---+---------+-------------------+-----------+--------+---------------------------------------------+---------+-----------------------------------------------+
+            | 1 | file    | 0.27.0            | loaded    |        | C:\Users\x\.cargo\bin\nu_plugin_file.exe    |         | +---+------+------------------------------+   |
+            |   |         |                   |           |        |                                             |         | | # | name |         description          |   |
+            |   |         |                   |           |        |                                             |         | +---+------+------------------------------+   |
+            |   |         |                   |           |        |                                             |         | | 0 | file | View file format information |   |
+            |   |         |                   |           |        |                                             |         | +---+------+------------------------------+   |
+            +---+---------+-------------------+-----------+--------+---------------------------------------------+---------+-----------------------------------------------+
         "#})
 }
 
@@ -899,26 +945,23 @@ fn expand_nested_tables_wrapping_squeezes_inner_cells() -> Result {
             issue_19002_plugin_list_table(),
         )
         .expect_value_eq(indoc! {r#"
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
-            | # | name |    version     | status | pid |                 filename                 | shell |        commands        |
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
-            | 0 | dns  | 4.0.13-alpha.1 | loaded |     | C:\Users\x\.cargo\bin\nu_plugin_dns.exe  |       | +---+-----------+      |
-            |   |      |                |        |     |                                          |       | | # |   name    |      |
-            |   |      |                |        |     |                                          |       | +---+-----------+      |
-            |   |      |                |        |     |                                          |       | | 0 | dns query |      |
-            |   |      |                |        |     |                                          |       | +---+-----------+      |
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
-            | 1 | file | 0.27.0         | loaded |     | C:\Users\x\.cargo\bin\nu_plugin_file.exe |       | +---+------+---------+ |
-            |   |      |                |        |     |                                          |       | | # | name | descrip | |
-            |   |      |                |        |     |                                          |       | |   |      | tion    | |
-            |   |      |                |        |     |                                          |       | +---+------+---------+ |
-            |   |      |                |        |     |                                          |       | | 0 | file | View    | |
-            |   |      |                |        |     |                                          |       | |   |      | file    | |
-            |   |      |                |        |     |                                          |       | |   |      | format  | |
-            |   |      |                |        |     |                                          |       | |   |      | informa | |
-            |   |      |                |        |     |                                          |       | |   |      | tion    | |
-            |   |      |                |        |     |                                          |       | +---+------+---------+ |
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
+            | # | name |    version     | status | pid |            filename             | shell |            commands             |
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
+            | 0 | dns  | 4.0.13-alpha.1 | loaded |     | C:\Users\x\.cargo\bin\nu_plugin |       | +---+-----------+-------------+ |
+            |   |      |                |        |     | _dns.exe                        |       | | # |   name    | description | |
+            |   |      |                |        |     |                                 |       | +---+-----------+-------------+ |
+            |   |      |                |        |     |                                 |       | | 0 | dns query | Perform a   | |
+            |   |      |                |        |     |                                 |       | |   |           | DNS query   | |
+            |   |      |                |        |     |                                 |       | +---+-----------+-------------+ |
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
+            | 1 | file | 0.27.0         | loaded |     | C:\Users\x\.cargo\bin\nu_plugin |       | +---+------+------------------+ |
+            |   |      |                |        |     | _file.exe                       |       | | # | name |   description    | |
+            |   |      |                |        |     |                                 |       | +---+------+------------------+ |
+            |   |      |                |        |     |                                 |       | | 0 | file | View file format | |
+            |   |      |                |        |     |                                 |       | |   |      |  information     | |
+            |   |      |                |        |     |                                 |       | +---+------+------------------+ |
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
         "#})
 }
 
@@ -934,21 +977,21 @@ fn expand_nested_tables_truncating_squeezes_inner_cells() -> Result {
             issue_19002_plugin_list_table(),
         )
         .expect_value_eq(indoc! {r#"
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
-            | # | name |    version     | status | pid |                 filename                 | shell |        commands        |
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
-            | 0 | dns  | 4.0.13-alpha.1 | loaded |     | C:\Users\x\.cargo\bin\nu_plugin_dns.exe  |       | +---+-----------+      |
-            |   |      |                |        |     |                                          |       | | # |   name    |      |
-            |   |      |                |        |     |                                          |       | +---+-----------+      |
-            |   |      |                |        |     |                                          |       | | 0 | dns query |      |
-            |   |      |                |        |     |                                          |       | +---+-----------+      |
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
-            | 1 | file | 0.27.0         | loaded |     | C:\Users\x\.cargo\bin\nu_plugin_file.exe |       | +---+------+---------+ |
-            |   |      |                |        |     |                                          |       | | # | name | desc... | |
-            |   |      |                |        |     |                                          |       | +---+------+---------+ |
-            |   |      |                |        |     |                                          |       | | 0 | file | View... | |
-            |   |      |                |        |     |                                          |       | +---+------+---------+ |
-            +---+------+----------------+--------+-----+------------------------------------------+-------+------------------------+
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
+            | # | name |    version     | status | pid |            filename             | shell |            commands             |
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
+            | 0 | dns  | 4.0.13-alpha.1 | loaded |     | C:\Users\x\.cargo\bin\nu_plu... |       | +---+-----------+-------------+ |
+            |   |      |                |        |     |                                 |       | | # |   name    | description | |
+            |   |      |                |        |     |                                 |       | +---+-----------+-------------+ |
+            |   |      |                |        |     |                                 |       | | 0 | dns query | Perform ... | |
+            |   |      |                |        |     |                                 |       | +---+-----------+-------------+ |
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
+            | 1 | file | 0.27.0         | loaded |     | C:\Users\x\.cargo\bin\nu_plu... |       | +---+------+------------------+ |
+            |   |      |                |        |     |                                 |       | | # | name |   description    | |
+            |   |      |                |        |     |                                 |       | +---+------+------------------+ |
+            |   |      |                |        |     |                                 |       | | 0 | file | View file for... | |
+            |   |      |                |        |     |                                 |       | +---+------+------------------+ |
+            +---+------+----------------+--------+-----+---------------------------------+-------+---------------------------------+
         "#})
 }
 
@@ -1022,17 +1065,18 @@ fn expand_hidden_column_does_not_set_row_height() -> Result {
         .run(
             "
                 [{ a: ('' | fill --character x --width 30), b: (1..10 | each {|i| { k: $i } }) }]
-                | table --expand --width 40 --theme basic
+                | table --expand --width 28 --theme basic
                 | ansi strip
             ",
         )
         .expect_value_eq(indoc! {"
-            +---+----------------------------+-----+
-            | # |             a              | ... |
-            +---+----------------------------+-----+
-            | 0 | xxxxxxxxxxxxxxxxxxxxxxxxxx | ... |
-            |   | xxxx                       |     |
-            +---+----------------------------+-----+
+            +---+----------------+-----+
+            | # |       a        | ... |
+            +---+----------------+-----+
+            | 0 | xxxxxxxxxxxxxx | ... |
+            |   | xxxxxxxxxxxxxx |     |
+            |   | xx             |     |
+            +---+----------------+-----+
         "})
 }
 
@@ -1137,4 +1181,113 @@ fn table_empty_placeholder_too_narrow(#[case] command: &str, #[case] expected: &
     // a terminal too narrow for the bordered placeholder falls back to the bare
     // text instead of panicking (#15328)
     test().run(command).expect_value_eq(expected)
+}
+
+/// Whether each line of `table`, a table of three rows drawn with `setup`, is
+/// on the background of a striped row.
+fn striped_lines(setup: &str, table: &str) -> Result<String> {
+    test().run(format!(
+        "
+            $env.config.use_ansi_coloring = true
+            $env.config.color_config.row_stripe_alt = '#303030'
+            {setup}
+            [[a]; [1] [2] [3]] | {table} | lines
+            | each {{ str contains (ansi --escape '48;2;48;48;48m') }} | str join ' '
+        "
+    ))
+}
+
+#[test]
+fn table_striped_rows() -> Result {
+    let on = "$env.config.table.striped = true";
+    // The second data row is striped: not the header, not the borders.
+    assert_eq!(
+        striped_lines(on, "table")?,
+        "false false false false true false false"
+    );
+    assert_eq!(
+        striped_lines(on, "table --expand")?,
+        "false false false false true false false"
+    );
+    Ok(())
+}
+
+/// The backgrounds of the lines of a table of three rows drawn with `colors`
+/// merged into `color_config`: `b` for 0;0;1, `a` for 0;0;2, `d` for 26;26;26,
+/// the second blended into black at 0.1, and `-` for none.
+fn row_backgrounds(colors: &str) -> Result<String> {
+    test().run(format!(
+        "
+            $env.config.use_ansi_coloring = true
+            $env.config.table.striped = true
+            $env.config.table.stripe_blend = 0.1
+            $env.config.color_config = $env.config.color_config | merge {colors}
+            [[a]; [1] [2] [3]] | table | lines | each {{|line|
+                [[code name]; ['0;0;1' b] ['0;0;2' a] ['26;26;26' d]]
+                | where {{|color| $line | str contains (ansi --escape $'48;2;($color.code)m') }}
+                | get 0?.name | default '-'
+            }} | str join
+        "
+    ))
+}
+
+#[test]
+fn table_row_stripe_colors() -> Result {
+    // Both set, `row_stripe_alt` made from `row_stripe_bg`, and it alone.
+    assert_eq!(
+        row_backgrounds("{row_stripe_bg: '#000001', row_stripe_alt: '#000002'}")?,
+        "---bab-"
+    );
+    assert_eq!(row_backgrounds("{row_stripe_bg: '#000000'}")?, "----d--");
+    assert_eq!(row_backgrounds("{row_stripe_alt: '#000002'}")?, "----a--");
+    Ok(())
+}
+
+#[test]
+fn table_striped_rows_of_the_outer_table_only() -> Result {
+    // A nested table has no stripes of its own: its lines are on the stripe of
+    // the row it is in, the second one here.
+    let lines = striped_lines(
+        "$env.config.table.striped = true",
+        "each {|row| {a: $row.a, b: [[x]; [1] [2] [3]]} } | first 2 | table --expand",
+    )?;
+    let expected = [vec!["false"; 10], vec!["true"; 7], vec!["false"]].concat();
+    assert_eq!(lines, expected.join(" "));
+    Ok(())
+}
+
+#[test]
+fn table_stripe_starts_before_an_unpadded_first_cell() -> Result {
+    // The background of the first cell is set after the stripe, so it stays.
+    let stripe_first: bool = test().run(
+        "
+            $env.config.use_ansi_coloring = true
+            $env.config.table.striped = true
+            $env.config.table.padding.left = 0
+            $env.config.color_config.row_stripe_alt = '#303030'
+            $env.config.color_config.row_index = {fg: green, bg: blue}
+            let line = [[a]; [1] [2]] | table | lines | get 4
+            let stripe = $line | str index-of (ansi --escape '48;2;48;48;48m')
+            $stripe >= 0 and $stripe < ($line | str index-of (ansi --escape '44;32m'))
+        ",
+    )?;
+    assert!(stripe_first);
+    Ok(())
+}
+
+#[test]
+fn table_not_striped() -> Result {
+    let on = "$env.config.table.striped = true";
+    let none = |lines: usize| vec!["false"; lines].join(" ");
+    // Off by default, and no stripes in markup or without colors.
+    assert_eq!(striped_lines("", "table")?, none(7));
+    assert_eq!(striped_lines(on, "table --theme markdown")?, none(5));
+    assert_eq!(
+        striped_lines(
+            &format!("{on}; $env.config.use_ansi_coloring = false"),
+            "table"
+        )?,
+        none(7)
+    );
+    Ok(())
 }

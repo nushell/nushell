@@ -18,7 +18,8 @@ bench = false
 bench = false
 
 [dependencies]
-nu-protocol.workspace = true
+# `chrono` converts nushell dates for the polars API, which uses chrono.
+nu-protocol = { workspace = true, features = ["chrono"] }
 nu-plugin.workspace = true
 nu-path.workspace = true
 nu-utils.workspace = true
@@ -116,6 +117,6 @@ nu-cmd-lang = { workspace = true, features = ["plugin"] }
 nu-engine = { workspace = true, features = ["plugin"] }
 nu-parser = { workspace = true, features = ["plugin"] }
 nu-command = { workspace = true, features = ["plugin"] }
-nu-plugin-test-support.workspace = true
+nu-plugin-test-support = { workspace = true, features = ["local-socket"] }
 
 tempfile.workspace = true

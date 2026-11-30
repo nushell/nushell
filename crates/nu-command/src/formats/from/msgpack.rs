@@ -8,9 +8,12 @@ use std::{
 };
 
 use byteorder::{BigEndian, ReadBytesExt};
-use chrono::{TimeZone, Utc};
 use nu_engine::command_prelude::*;
-use nu_protocol::{Signals, shell_error::generic::GenericError};
+use nu_protocol::DateTime;
+use nu_protocol::{
+    Signals,
+    shell_error::{bridge::ShellErrorBridge, generic::GenericError},
+};
 use rmp::decode::{self as mp, ValueReadError};
 
 /// Max recursion depth
@@ -75,25 +78,17 @@ MessagePack: https://msgpack.org/
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
                         "event_name" => Value::test_string("Apollo 11 Landing"),
-                        "time" => Value::test_date(Utc.with_ymd_and_hms(
-                            1969,
-                            7,
-                            24,
-                            16,
-                            50,
-                            35,
-                        ).unwrap().into())
+                        "time" => Value::test_date(
+                            DateTime::parse_rfc3339("1969-07-24T16:50:35Z")
+                                .expect("example date is valid")
+                        )
                     }),
                     Value::test_record(record! {
                         "event_name" => Value::test_string("Nushell first commit"),
-                        "time" => Value::test_date(Utc.with_ymd_and_hms(
-                            2019,
-                            5,
-                            10,
-                            16,
-                            59,
-                            12,
-                        ).unwrap().into())
+                        "time" => Value::test_date(
+                            DateTime::parse_rfc3339("2019-05-10T16:59:12Z")
+                                .expect("example date is valid")
+                        )
                     }),
                 ])),
             },
@@ -195,20 +190,23 @@ impl From<ReadError> for ShellError {
                 format!("exceeded depth limit ({MAX_DEPTH})"),
                 span,
             )),
-            ReadError::Io(err, span) => ShellError::Generic(
-                GenericError::new(
-                    "Error while reading MessagePack data",
-                    err.to_string(),
-                    span,
-                )
-                .with_inner(
-                    err.source()
-                        .and_then(|s| s.downcast_ref::<ShellError>())
-                        .cloned()
-                        .into_iter()
-                        .collect::<Vec<_>>(),
+            ReadError::Io(err, span) => match ShellErrorBridge::try_from(err) {
+                Ok(ShellErrorBridge(err)) => err,
+                Err(err) => ShellError::Generic(
+                    GenericError::new(
+                        "Error while reading MessagePack data",
+                        err.to_string(),
+                        span,
+                    )
+                    .with_inner(
+                        err.source()
+                            .and_then(|s| s.downcast_ref::<ShellError>())
+                            .cloned()
+                            .into_iter()
+                            .collect::<Vec<_>>(),
+                    ),
                 ),
-            ),
+            },
             ReadError::TypeMismatch(marker, span) => ShellError::Generic(GenericError::new(
                 "Invalid marker while reading MessagePack data",
                 format!("unexpected {marker:?} in data"),
@@ -466,9 +464,9 @@ fn read_ext(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, 
 }
 
 fn make_date(secs: i64, nanos: u32, span: Span) -> Result<Value, ReadError> {
-    match Utc.timestamp_opt(secs, nanos) {
-        chrono::offset::LocalResult::Single(dt) => Ok(Value::date(dt.into(), span)),
-        _ => Err(ShellError::Generic(
+    match DateTime::from_unix_timestamp(secs, nanos, jiff::tz::Offset::UTC) {
+        Some(dt) => Ok(Value::date(dt, span)),
+        None => Err(ShellError::Generic(
             GenericError::new(
                 "Invalid MessagePack timestamp",
                 "datetime is out of supported range",

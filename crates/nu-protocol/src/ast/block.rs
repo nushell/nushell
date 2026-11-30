@@ -1,7 +1,7 @@
-use super::Pipeline;
+use super::{MatchPattern, Pipeline};
 use crate::{
     OutDest, Signature, Span, Type, VarId,
-    engine::{ScopeBindings, StateWorkingSet},
+    engine::{BoundNames, ScopeBindings, StateWorkingSet},
     ir::IrBlock,
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,10 @@ pub struct Block {
     /// The block compiled to IR instructions. Not available for subexpressions.
     pub ir_block: Option<IrBlock>,
     pub span: Option<Span>, // None option encodes no span to avoid using test_span()
+    /// The closure parameters written as destructuring patterns, as in `{|{$name}| ...}`. Each
+    /// argument arrives in the hidden variable of its signature parameter, and the body binds the
+    /// pattern's variables from it before anything else runs.
+    pub parameter_patterns: Vec<(VarId, MatchPattern)>,
     /// Local command/module name bindings introduced while parsing this block.
     ///
     /// Nested parse scopes discard their name maps on exit; this snapshot lets `scope`
@@ -30,6 +34,13 @@ pub struct Block {
     /// snapshots as `None`. Needed so `source` does not reuse a `source-env` parse.
     #[serde(skip)]
     pub parsed_scoped: bool,
+    /// For a file parsed without a scope of its own (`scoped = false`), the names the parse bound
+    /// in the caller's scope frame, or `None` if it changed that frame in other ways too.
+    ///
+    /// The parser reuses a cached unscoped block only where these names are still bound, since
+    /// reusing it doesn't declare them again. See [`BoundNames`].
+    #[serde(skip)]
+    pub bound_names: Option<Arc<BoundNames>>,
 }
 
 impl Block {
@@ -68,8 +79,10 @@ impl Block {
             redirect_env: false,
             ir_block: None,
             span: None,
+            parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            bound_names: None,
         }
     }
 
@@ -81,8 +94,10 @@ impl Block {
             redirect_env: false,
             ir_block: None,
             span: None,
+            parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            bound_names: None,
         }
     }
 
@@ -120,8 +135,10 @@ where
             redirect_env: false,
             ir_block: None,
             span: None,
+            parameter_patterns: vec![],
             scope_bindings: None,
             parsed_scoped: false,
+            bound_names: None,
         }
     }
 }

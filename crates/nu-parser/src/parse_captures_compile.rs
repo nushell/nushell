@@ -99,6 +99,9 @@ pub fn discover_captures_in_closure(
             seen.push(var_id);
         }
     }
+    for (_, pattern) in &block.parameter_patterns {
+        discover_captures_in_pattern(pattern, seen);
+    }
 
     for positional in &block.signature.required_positional {
         if let Some(var_id) = positional.var_id {
@@ -123,10 +126,72 @@ pub fn discover_captures_in_closure(
     Ok(())
 }
 
+/// Finds the variables that a closure's block captures from around it. A closure runs on copies
+/// of what it captures, so an assignment to a captured `mut` variable would be lost, and
+/// capturing one is an error.
+pub(crate) fn discover_closure_captures(
+    working_set: &StateWorkingSet,
+    block: &Block,
+    seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
+) -> Result<Vec<(VarId, Span)>, ParseError> {
+    let mut seen = SeenVars::default();
+    let mut results = vec![];
+    discover_captures_in_closure(working_set, block, &mut seen, seen_blocks, &mut results)?;
+
+    for (var_id, span) in results.iter() {
+        if !seen.contains(var_id)
+            && let Some(variable) = working_set.get_variable_if_possible(*var_id)
+            && variable.mutable
+        {
+            return Err(ParseError::CaptureOfMutableVar(*span));
+        }
+    }
+
+    Ok(results)
+}
+
 fn parser_info_block_id(call: &Call) -> Option<BlockId> {
     match &call.get_parser_info("block_id")?.expr {
         Expr::Int(id) if *id >= 0 => Some(BlockId::new(*id as usize)),
         _ => None,
+    }
+}
+
+/// Mark the variables a sourced file declares at its top level as seen.
+///
+/// `source` parses a file without a scope of its own, so its top-level `let`, `mut` and `const`
+/// are variables of the block around the `source` call, set when the file runs there. They aren't
+/// captures: `do { source x.nu; $x }` would otherwise look for `$x` outside the closure when the
+/// closure is made, and fail. A nested `source` in the file declares into the same block. Blocks
+/// parsed in a scope of their own (`source-env`, `run`) declare nothing outside, so they're skipped.
+fn see_sourced_variables(
+    working_set: &StateWorkingSet,
+    block_id: BlockId,
+    seen: &mut SeenVars,
+    visited: &mut HashSet<BlockId>,
+) {
+    let block = working_set.get_block(block_id);
+    if block.parsed_scoped || !visited.insert(block_id) {
+        return;
+    }
+    for element in block
+        .pipelines
+        .iter()
+        .flat_map(|pipeline| &pipeline.elements)
+    {
+        let Expr::Call(call) = &element.expr.expr else {
+            continue;
+        };
+        for arg in call.positional_iter() {
+            match &arg.expr {
+                Expr::VarDecl(var_id) => seen.push(*var_id),
+                Expr::Pattern(pattern) => discover_captures_in_pattern(pattern, seen),
+                _ => {}
+            }
+        }
+        if let Some(nested) = parser_info_block_id(call) {
+            see_sourced_variables(working_set, nested, seen, visited);
+        }
     }
 }
 
@@ -246,8 +311,9 @@ pub fn discover_captures_in_pattern(pattern: &MatchPattern, seen: &mut SeenVars)
             }
         }
         Pattern::Rest(var_id) => seen.push(*var_id),
-        Pattern::Expression(_)
-        | Pattern::Value(_)
+        Pattern::Optional { pattern, .. } => discover_captures_in_pattern(pattern, seen),
+        Pattern::Value(_)
+        | Pattern::Interval { .. }
         | Pattern::IgnoreValue
         | Pattern::IgnoreRest
         | Pattern::Garbage => {}
@@ -265,23 +331,24 @@ fn assigned_mutable_capture(
         let Expr::BinaryOp(lhs, op, _) = &expr.expr else {
             return ControlFlow::Continue(());
         };
-        let target = match &lhs.expr {
-            Expr::Var(var_id) => Some(*var_id),
+        let targets = match &lhs.expr {
+            Expr::Var(var_id) => vec![*var_id],
             Expr::FullCellPath(path) => match path.head.expr {
-                Expr::Var(var_id) => Some(var_id),
-                _ => None,
+                Expr::Var(var_id) => vec![var_id],
+                _ => vec![],
             },
-            _ => None,
+            Expr::AssignmentPattern(pattern) => pattern.variables(),
+            _ => vec![],
         };
-        match target {
-            Some(var_id)
-                if matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
-                    && captures.iter().any(|(captured, _)| *captured == var_id)
-                    && working_set.get_variable(var_id).mutable =>
-            {
-                ControlFlow::Break(Some(lhs.span))
-            }
-            _ => ControlFlow::Continue(()),
+        let assigns_capture = matches!(op.expr, Expr::Operator(Operator::Assignment(_)))
+            && targets.iter().any(|var_id| {
+                captures.iter().any(|(captured, _)| captured == var_id)
+                    && working_set.get_variable(*var_id).mutable
+            });
+        if assigns_capture {
+            ControlFlow::Break(Some(lhs.span))
+        } else {
+            ControlFlow::Continue(())
         }
     })
 }
@@ -306,29 +373,7 @@ pub fn discover_captures_in_expr(
         }
         Expr::Closure(block_id) => {
             let block = working_set.get_block(*block_id);
-            let results = {
-                let mut seen = SeenVars::default();
-                let mut results = vec![];
-
-                discover_captures_in_closure(
-                    working_set,
-                    block,
-                    &mut seen,
-                    seen_blocks,
-                    &mut results,
-                )?;
-
-                for (var_id, span) in results.iter() {
-                    if !seen.contains(var_id)
-                        && let Some(variable) = working_set.get_variable_if_possible(*var_id)
-                        && variable.mutable
-                    {
-                        return Err(ParseError::CaptureOfMutableVar(*span));
-                    }
-                }
-
-                results
-            };
+            let results = discover_closure_captures(working_set, block, seen_blocks)?;
             for &(var_id, span) in &results {
                 if !seen.contains(&var_id) {
                     output.push((var_id, span))
@@ -385,6 +430,7 @@ pub fn discover_captures_in_expr(
                         seen_blocks,
                         output,
                     )?;
+                    see_sourced_variables(working_set, block_id, seen, &mut HashSet::new());
                 }
             }
 
@@ -499,10 +545,14 @@ pub fn discover_captures_in_expr(
                 discover_captures_in_expr(working_set, expr, seen, seen_blocks, output)?;
             }
         }
-        Expr::MatchBlock(match_block) => {
-            for match_ in match_block {
-                discover_captures_in_pattern(&match_.0, seen);
-                discover_captures_in_expr(working_set, &match_.1, seen, seen_blocks, output)?;
+        Expr::MatchBlock(arms) => {
+            for arm in arms {
+                // The pattern binds its variables before the guard and the body read them.
+                discover_captures_in_pattern(&arm.pattern, seen);
+                if let Some(guard) = &arm.guard {
+                    discover_captures_in_expr(working_set, guard, seen, seen_blocks, output)?;
+                }
+                discover_captures_in_expr(working_set, &arm.body, seen, seen_blocks, output)?;
             }
         }
         Expr::Collect(var_id, expr) => {
@@ -565,6 +615,15 @@ pub fn discover_captures_in_expr(
         }
         Expr::VarDecl(var_id) => {
             seen.push(*var_id);
+        }
+        Expr::Pattern(pattern) => discover_captures_in_pattern(pattern, seen),
+        // An assignment uses the variables it assigns, like `$x = ...`.
+        Expr::AssignmentPattern(pattern) => {
+            for var_id in pattern.variables() {
+                if var_id > LAST_VARIABLE_ID && !seen.contains(&var_id) {
+                    output.push((var_id, expr.span));
+                }
+            }
         }
     }
     Ok(())
@@ -656,8 +715,17 @@ pub fn parse_fresh(
     parse_with_block_cache(working_set, fname, contents, scoped, false)
 }
 
+/// Whether a cached parse of the same file can stand in for parsing it again here.
+///
+/// An unscoped parse declares the file's names in the caller's scope frame. Reusing its block
+/// declares nothing by itself, so the block needs a record of the names it bound, for the caller to
+/// bind them again (see [`BoundNames`](nu_protocol::engine::BoundNames)). A parse that changed the
+/// frame in other ways, such as activating an overlay or hiding a name, has no record and isn't
+/// reused.
 fn cached_block_reusable(working_set: &StateWorkingSet, block: &Block, scoped: bool) -> bool {
-    block.parsed_scoped == scoped && cached_block_captures_still_valid(working_set, block)
+    block.parsed_scoped == scoped
+        && (scoped || block.bound_names.is_some())
+        && cached_block_captures_still_valid(working_set, block)
 }
 
 /// Child sourced blocks can hold captures that are not on this block yet.
@@ -785,10 +853,14 @@ fn parse_with_block_cache(
 
     let new_span = working_set.get_span_for_file(file_id);
 
-    // Reuse when scoped-ness matches and free vars still bind to these VarIds.
+    // Reuse when scoped-ness matches and free vars still bind to these VarIds. An unscoped block's
+    // names are bound again where they're missing, as in `do { source x.nu }; source x.nu`.
     if use_block_cache {
         for cached in working_set.blocks_with_span_newest_first(new_span) {
             if cached_block_reusable(working_set, &cached, scoped) {
+                if let Some(names) = &cached.bound_names {
+                    working_set.bind_names(names);
+                }
                 return cached;
             }
         }
@@ -799,20 +871,21 @@ fn parse_with_block_cache(
     // A bracket table recorded for the file serves only this parse (see `lex_file`).
     let bracket_tables = working_set.bracket_tables.len();
 
+    // An unscoped parse declares the file's names in the current scope frame; what it bound there
+    // decides where the block can be reused (see `cached_block_reusable`).
+    let frame_before = (!scoped).then(|| working_set.delta.last_scope_frame().clone());
+
     let mut output = {
         let (output, err) = lex_file(working_set, new_span, &[], &[], false);
         if let Some(err) = err {
             working_set.error(err)
         }
 
-        Arc::new(parse_block(
-            working_set,
-            &output,
-            new_span,
-            scoped,
-            false,
-            None,
-        ))
+        let mut block = parse_block(working_set, &output, new_span, scoped, false, None);
+        if let Some(frame_before) = &frame_before {
+            block.bound_names = working_set.names_bound_since(frame_before).map(Arc::new);
+        }
+        Arc::new(block)
     };
     working_set.bracket_tables.truncate(bracket_tables);
 

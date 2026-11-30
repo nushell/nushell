@@ -1,8 +1,26 @@
 use nu_engine::{command_prelude::*, get_eval_block_with_early_return};
 use nu_path::{absolute_with, is_windows_device_path};
-use nu_protocol::{BlockId, engine::CommandType, shell_error::io::IoError};
+use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::io::IoError};
+use std::path::{Path, PathBuf};
 
-/// Source a file for environment variables.
+/// Returns the absolute path of the file the parser read for `source` or `source-env`.
+///
+/// The parser compiled the file, so it doesn't have to exist any more, like the files of a
+/// pickled script.
+pub(crate) fn sourced_file_path(
+    engine_state: &EngineState,
+    stack: &Stack,
+    path: &Path,
+    span: Span,
+) -> Result<PathBuf, ShellError> {
+    let cwd = engine_state.cwd_as_string(Some(stack))?;
+    if is_windows_device_path(path) {
+        return Ok(path.to_path_buf());
+    }
+    absolute_with(path, cwd).map_err(|err| IoError::new(err, span, path.to_path_buf()).into())
+}
+
+/// Include a script file in the current scope at parse time and run statements outside of custom commands.
 #[derive(Clone)]
 pub struct Source;
 
@@ -23,11 +41,11 @@ impl Command for Source {
     }
 
     fn description(&self) -> &str {
-        "Runs a script file in the current context."
+        "Includes a script file in the current scope at parse time and runs statements outside of custom commands."
     }
 
     fn extra_description(&self) -> &str {
-        "This command is a parser keyword. For details, check:
+        "This command is a parser keyword. The file is read and parsed before the script runs, so the path must be a literal or a constant, not the value of a variable. Definitions in the file become available at parse time, but any other top-level statements in the file are run when `source` is evaluated. For details, check:
   https://www.nushell.sh/book/thinking_in_nu.html"
     }
 
@@ -48,21 +66,11 @@ impl Command for Source {
         // Note: two hidden positionals are used here that are injected by the parser:
         // 1. The block_id that corresponded to the 0th position
         // 2. The block_id_name that corresponded to the file name at the 0th position
-        let block_id: i64 = call.req_parser_info(engine_state, stack, "block_id")?;
-        let block_id_name: String = call.req_parser_info(engine_state, stack, "block_id_name")?;
-        let block_id = BlockId::new(block_id as usize);
+        let block_id = call.req_parser_info(stack, "block_id", ParserInfo::block_id)?;
+        let pb = PathBuf::from(call.req_parser_info(stack, "block_id_name", ParserInfo::path)?);
         let block = engine_state.get_block(block_id).clone();
-        let cwd = engine_state.cwd_as_string(Some(stack))?;
-        let pb = std::path::PathBuf::from(block_id_name);
-        let parent = pb.parent().unwrap_or(std::path::Path::new(""));
-        let file_path = if is_windows_device_path(pb.as_path()) {
-            pb.clone()
-        } else {
-            // The parser compiled the file, so it doesn't have to exist any more, like the
-            // files of a pickled script.
-            absolute_with(pb.as_path(), cwd)
-                .map_err(|err| IoError::new(err, call.head, pb.clone()))?
-        };
+        let parent = pb.parent().unwrap_or(Path::new(""));
+        let file_path = sourced_file_path(engine_state, stack, &pb, call.head)?;
 
         // Note: We intentionally left out PROCESS_PATH since it's supposed to
         // to work like argv[0] in C, which is the name of the program being executed.
@@ -105,12 +113,12 @@ impl Command for Source {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Runs foo.nu in the current context.",
+                description: "Includes foo.nu in the current scope.",
                 example: "source foo.nu",
                 result: None,
             },
             Example {
-                description: "Runs foo.nu in current context and call the command defined, suppose foo.nu has content: `def say-hi [] { echo 'Hi!' }`.",
+                description: "Includes foo.nu in the current scope and calls the command defined, suppose foo.nu has content: `def say-hi [] { echo 'Hi!' }`.",
                 example: "source ./foo.nu; say-hi",
                 result: None,
             },

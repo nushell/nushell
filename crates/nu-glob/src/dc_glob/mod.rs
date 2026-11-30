@@ -14,65 +14,102 @@ mod parser;
 const GLOB_CHARS: &[char] = &['*', '?', '['];
 
 /// Options for dc-glob filesystem traversal.
+///
+/// Patterns follow nu-glob's rules, with `{a,b}` alternatives added: a trailing `**` matches the
+/// directories below its prefix but not the prefix itself, and `\` is a literal character.
 #[derive(Debug, Clone, Default)]
 pub struct GlobWalkOptions {
     /// Maximum recursion depth. `None` means unbounded.
     pub max_depth: Option<usize>,
     /// Follow directory symlinks while traversing.
     pub follow_symlinks: bool,
-    /// Exclusion glob patterns used to filter and prune traversal.
+    /// Exclusion glob patterns used to filter and prune traversal. They match the way
+    /// [`DcPattern`] does: nu-glob's rules, `{a,b}` included.
     pub excludes: Vec<String>,
     /// Optional interrupt flag. When set to `true` the traversal stops as soon
     /// as possible and the iterator ends.
     pub interrupt: Option<Arc<AtomicBool>>,
     /// When `true`, match path components case-insensitively (ASCII only).
     pub ignore_case: bool,
+    /// When `true`, `*`, `?` and `[...]` don't match a `.` at the start of a name, so a hidden
+    /// name matches only where the pattern spells its dot out. Mirrors
+    /// [`MatchOptions::require_literal_leading_dot`](crate::MatchOptions).
+    pub require_literal_leading_dot: bool,
+    /// When `true`, `**` drops a directory whose name starts with `.`: it neither descends into
+    /// it nor lets the rest of the pattern match it. Mirrors
+    /// [`MatchOptions::recursive_match_hidden_dir`](crate::MatchOptions) set to `false`.
+    pub skip_hidden_in_recursion: bool,
+}
+
+impl GlobWalkOptions {
+    /// Options that give the results nu-glob gives for `options`: directory symlinks are
+    /// followed, and case and hidden names are handled the way `options` asks.
+    pub fn nu_glob(options: crate::MatchOptions) -> Self {
+        GlobWalkOptions {
+            follow_symlinks: true,
+            ignore_case: !options.case_sensitive,
+            require_literal_leading_dot: options.require_literal_leading_dot,
+            skip_hidden_in_recursion: !options.recursive_match_hidden_dir,
+            ..GlobWalkOptions::default()
+        }
+    }
 }
 
 /// Return true if the given pattern contains glob metacharacters.
+///
+/// Braces don't count: a word like `HEAD@{1}` or `{a,b}` without `*`, `?` or `[` is not
+/// expanded, so it reaches commands and external programs unchanged.
 pub fn is_glob(pattern: &str) -> bool {
     pattern.contains(GLOB_CHARS)
 }
 
-/// Escape glob metacharacters so a pattern is matched literally.
-pub fn escape(pattern: &str) -> String {
-    crate::Pattern::escape(pattern)
+/// Return true if a path component of a glob has pattern syntax, so the walk has to match it
+/// rather than start below it.
+///
+/// Unlike [`is_glob`], `{` counts, so `{src,tests}` in `{src,tests}/**/*.rs` is matched as
+/// alternatives rather than taken as a directory name.
+pub fn is_glob_component(component: &str) -> bool {
+    is_glob(component) || component.contains('{')
 }
 
-/// Expand `pattern` relative to `relative_to` using the experimental dc-glob backend.
+/// Escape glob metacharacters, braces included, so a pattern is matched literally.
+pub fn escape(pattern: &str) -> String {
+    let mut escaped = String::with_capacity(pattern.len());
+    for ch in pattern.chars() {
+        if matches!(ch, '?' | '*' | '[' | ']' | '{' | '}') {
+            escaped.push('[');
+            escaped.push(ch);
+            escaped.push(']');
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
+}
+
+/// Reject the patterns nu-glob rejects, such as `***`, `a**` or an unclosed `[`.
+///
+/// nu-glob parses the pattern both as a whole and one path component at a time, so `a/[b/c]` is
+/// rejected too. Braces are literal to nu-glob, so `**` can't be part of `{...}`.
+fn check_nu_glob_syntax(pattern: &str) -> anyhow::Result<()> {
+    crate::Pattern::new(pattern)?;
+    for component in pattern.split(std::path::is_separator) {
+        crate::Pattern::new(component)?;
+    }
+    Ok(())
+}
+
+/// Expand `pattern` relative to `relative_to` using the experimental dc-glob backend, with the
+/// results nu-glob's `glob` gives: directory symlinks are followed.
 pub fn glob_from(
     relative_to: impl AsRef<Path>,
     pattern: impl AsRef<str>,
 ) -> anyhow::Result<Box<dyn Iterator<Item = anyhow::Result<PathBuf>> + Send>> {
-    let pattern = pattern.as_ref().to_owned();
-    let parsed = parser::parse(&pattern);
-    let fast_path = detect_recursive_suffix_fast_path(&parsed);
-    let compiled = compiler::compile(&parsed)?;
-    Ok(Box::new(globber::glob(
-        relative_to.as_ref().to_path_buf(),
-        Arc::new(compiled),
-        fast_path,
-    )))
-}
-
-/// Like [`glob_from`] but accepts an interrupt flag so the caller can cancel the traversal.
-pub fn glob_from_interruptible(
-    relative_to: impl AsRef<Path>,
-    pattern: impl AsRef<str>,
-    interrupt: Option<Arc<AtomicBool>>,
-) -> anyhow::Result<Box<dyn Iterator<Item = anyhow::Result<PathBuf>> + Send>> {
-    let pattern = pattern.as_ref().to_owned();
-    let parsed = parser::parse(&pattern);
-    let fast_path = detect_recursive_suffix_fast_path(&parsed);
-    let compiled = compiler::compile(&parsed)?;
-    Ok(Box::new(globber::glob_with_options(
-        relative_to.as_ref().to_path_buf(),
-        Arc::new(compiled),
-        globber::TraversalOptions::default(),
-        vec![],
-        globber::InterruptFlag(interrupt),
-        fast_path,
-    )))
+    glob_with(
+        relative_to,
+        pattern,
+        &GlobWalkOptions::nu_glob(crate::MatchOptions::default()),
+    )
 }
 
 /// Expand `pattern` relative to `relative_to` using dc-glob with traversal options.
@@ -81,18 +118,28 @@ pub fn glob_with(
     pattern: impl AsRef<str>,
     options: &GlobWalkOptions,
 ) -> anyhow::Result<Box<dyn Iterator<Item = anyhow::Result<PathBuf>> + Send>> {
-    let pattern = pattern.as_ref().to_owned();
-    let parsed = parser::parse(&pattern);
-    let fast_path = detect_recursive_suffix_fast_path(&parsed);
-    let include_program = compiler::compile_with_options(&parsed, options.ignore_case)?;
+    let pattern = pattern.as_ref();
+    // A mistyped `rm ***` fails rather than expanding.
+    check_nu_glob_syntax(pattern)?;
+    let parsed = parser::parse(pattern);
+    // The fast path compares only the file name, which can't tell whether a leading `.` came
+    // from a literal in the pattern, so the matcher handles those patterns.
+    let fast_path = if options.require_literal_leading_dot {
+        None
+    } else {
+        detect_recursive_suffix_fast_path(&parsed)
+    };
+    let mut include_program = compiler::compile_with_options(&parsed, options.ignore_case)?;
+    // As with nu-glob, a pattern that ends with a separator, like `*/`, matches only
+    // directories. Parsing drops that separator, so it is checked here.
+    include_program.dirs_only |= pattern.ends_with(std::path::is_separator);
+    include_program.literal_leading_dot = options.require_literal_leading_dot;
+    include_program.skip_hidden_in_recursion = options.skip_hidden_in_recursion;
 
     let exclude_programs = options
         .excludes
         .iter()
-        .map(|exclude| Pattern::new(exclude).map_err(anyhow::Error::from))
-        .collect::<Vec<_>>();
-    let exclude_programs = exclude_programs
-        .into_iter()
+        .map(|exclude| DcPattern::new(exclude))
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     Ok(Box::new(globber::glob_with_options(
@@ -187,17 +234,20 @@ pub fn debug_compile(pattern: impl AsRef<str>) -> anyhow::Result<String> {
 pub fn debug_matches(pattern: impl AsRef<str>, path: impl AsRef<Path>) -> anyhow::Result<bool> {
     let parsed = parser::parse(pattern.as_ref());
     let compiled = compiler::compile(&parsed)?;
-    Ok(matcher::path_matches(path.as_ref(), &compiled).valid_as_complete_match)
+    Ok(matcher::path_matches(path.as_ref(), false, &compiled).valid_as_complete_match)
 }
 
-/// A compiled dc-glob pattern for repeated path-matching without filesystem traversal.
+/// A glob pattern for matching paths without filesystem traversal, as `du --exclude`,
+/// `watch --glob` and dc-glob's excludes do.
 ///
-/// Unlike the free-function `debug_matches`, this compiles the pattern once and can be
-/// reused efficiently across many paths.
+/// It matches the way nu-glob's [`Pattern`] does, with `{a,b}` alternatives added: each
+/// combination of choices is a nu-glob pattern, and a path matches when one of them does. So as
+/// with nu-glob, `*` also matches `/` here, and `target/` doesn't match `target`.
 #[derive(Clone)]
 pub struct DcPattern {
     pattern: String,
-    compiled: std::sync::Arc<compiler::Program>,
+    choices: Vec<Pattern>,
+    options: crate::MatchOptions,
 }
 
 impl std::fmt::Debug for DcPattern {
@@ -209,29 +259,45 @@ impl std::fmt::Debug for DcPattern {
 }
 
 impl DcPattern {
-    /// Compile a glob pattern. Returns an error if the pattern is invalid.
+    /// Compile a glob pattern. Returns an error if the pattern is invalid, as nu-glob's
+    /// [`Pattern::new`] does.
     pub fn new(pattern: &str) -> anyhow::Result<Self> {
-        let parsed = parser::parse(pattern);
-        let compiled = compiler::compile(&parsed)?;
-        Ok(DcPattern {
-            pattern: pattern.to_owned(),
-            compiled: std::sync::Arc::new(compiled),
-        })
+        Self::compile(pattern, false)
     }
 
     /// Compile a glob pattern with case-insensitive matching (ASCII only).
     pub fn with_ignore_case(pattern: &str) -> anyhow::Result<Self> {
-        let parsed = parser::parse(pattern);
-        let compiled = compiler::compile_with_options(&parsed, true)?;
+        Self::compile(pattern, true)
+    }
+
+    fn compile(pattern: &str, case_insensitive: bool) -> anyhow::Result<Self> {
+        // Braces are literal to nu-glob, so this also rejects `**` inside `{...}`.
+        Pattern::new(pattern)?;
+        let choices = parser::expand_alternatives(pattern)?
+            .iter()
+            .map(|choice| Pattern::new(choice))
+            .collect::<Result<_, _>>()?;
         Ok(DcPattern {
             pattern: pattern.to_owned(),
-            compiled: std::sync::Arc::new(compiled),
+            choices,
+            options: crate::MatchOptions {
+                case_sensitive: !case_insensitive,
+                ..crate::MatchOptions::default()
+            },
         })
     }
 
     /// Return `true` if the given path matches this pattern.
     pub fn matches_path(&self, path: &Path) -> bool {
-        matcher::path_matches(path, &self.compiled).valid_as_complete_match
+        self.matches_path_with(path, self.options)
+    }
+
+    /// Return `true` if the given path matches this pattern with `options`, as
+    /// [`Pattern::matches_path_with`] does.
+    pub fn matches_path_with(&self, path: &Path, options: crate::MatchOptions) -> bool {
+        self.choices
+            .iter()
+            .any(|choice| choice.matches_path_with(path, options))
     }
 }
 
@@ -242,6 +308,10 @@ mod tests {
     use super::parser::{AstNode, CharacterClass};
     use super::*;
     use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir, symlink_file};
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -287,6 +357,602 @@ mod tests {
         Ok(out)
     }
 
+    fn assert_walk_paths(root: &Path, pattern: &str, expected: &[&str]) {
+        let options = crate::MatchOptions::default();
+        let limit = expected.len() + 1;
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|path| path.replace('/', std::path::MAIN_SEPARATOR_STR))
+            .collect();
+        let legacy = crate::glob_with_parent(pattern, options, root, crate::Uninterruptible)
+            .expect("legacy glob should compile");
+        let legacy = collect_ok_paths(
+            legacy
+                .take(limit)
+                .map(|path| Ok(path?.strip_prefix(root)?.to_owned())),
+        )
+        .expect("legacy glob should walk");
+        assert_eq!(legacy, expected, "legacy glob: {pattern}");
+
+        let dc = glob_with(root, pattern, &GlobWalkOptions::nu_glob(options))
+            .expect("dc-glob should compile");
+        let dc = collect_ok_paths(dc.take(limit)).expect("dc-glob should walk");
+        assert_eq!(dc, expected, "dc-glob: {pattern}");
+    }
+
+    #[test]
+    fn wildcard_walk_prunes_ancestor_cycles() {
+        let root = unique_test_dir("ancestor_cycle");
+        write_file(&root.join("a/marker.txt"));
+        write_file(&root.join("z/marker.txt"));
+        let branch = root.join("p/1");
+        fs::create_dir_all(&branch).expect("create loop parent");
+
+        for link in ["up", "again"] {
+            symlink_dir(&root, branch.join(link)).expect("create ancestor link");
+            assert_walk_paths(&root, "**/*.txt", &["a/marker.txt", "z/marker.txt"]);
+        }
+        // Links under different parents each prune against their own branch.
+        let other = root.join("p/2");
+        fs::create_dir_all(&other).expect("create second loop parent");
+        symlink_dir(&other, other.join("self")).expect("create self link");
+        assert_walk_paths(
+            &root,
+            "**/*",
+            &[
+                "a",
+                "a/marker.txt",
+                "p",
+                "p/1",
+                "p/1/again",
+                "p/1/up",
+                "p/2",
+                "p/2/self",
+                "z",
+                "z/marker.txt",
+            ],
+        );
+        assert_walk_paths(
+            &root,
+            "*/*/*/*/*.txt",
+            &[
+                "p/1/again/a/marker.txt",
+                "p/1/again/z/marker.txt",
+                "p/1/up/a/marker.txt",
+                "p/1/up/z/marker.txt",
+            ],
+        );
+        assert_walk_paths(
+            &root,
+            "p/1/up/**/*.txt",
+            &["p/1/up/a/marker.txt", "p/1/up/z/marker.txt"],
+        );
+        assert_walk_paths(&root, "a/../a/*.txt", &["a/../a/marker.txt"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wildcard_walk_can_follow_links_to_reach_recursive_components() {
+        let root = unique_test_dir("recursive_after_link");
+        write_file(&root.join("target/marker.txt"));
+        write_file(&root.join("target/deep/marker.txt"));
+        symlink_dir(root.join("target"), root.join("target/up")).expect("create self link");
+
+        assert_walk_paths(
+            &root,
+            "*/up/**/marker.txt",
+            &["target/up/deep/marker.txt", "target/up/marker.txt"],
+        );
+        assert_walk_paths(&root, "*/up/**", &["target/up/deep", "target/up/up"]);
+        assert_walk_paths(&root, "**/up/marker.txt", &["target/up/marker.txt"]);
+        assert_walk_paths(
+            &root,
+            "*/up/**/up/**/marker.txt",
+            &["target/up/up/deep/marker.txt", "target/up/up/marker.txt"],
+        );
+
+        let dc = glob_with(
+            &root,
+            "*/{up/**/marker.txt,deep/marker.txt}",
+            &GlobWalkOptions::nu_glob(crate::MatchOptions::default()),
+        )
+        .expect("dc-glob should compile");
+        assert_eq!(
+            collect_ok_paths(dc.take(4)).expect("dc-glob should walk"),
+            [
+                expected_path(&["target", "deep", "marker.txt"]),
+                expected_path(&["target", "up", "deep", "marker.txt"]),
+                expected_path(&["target", "up", "marker.txt"]),
+            ],
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recursive_walk_prunes_overlapping_pattern_progress() {
+        let root = unique_test_dir("overlapping_recursion");
+        write_file(&root.join("target/marker.txt"));
+        for name in ["one", "two"] {
+            symlink_dir(root.join("target"), root.join("target").join(name))
+                .expect("create self link");
+        }
+
+        assert_walk_paths(
+            &root,
+            "**/one/two/**/marker.txt",
+            &["target/one/two/marker.txt"],
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recursive_alternatives_prune_their_own_cycles() {
+        let root = unique_test_dir("alternate_recursion");
+        let target = root.join("target");
+        write_file(&target.join("marker.txt"));
+        write_file(&target.join("needle.txt"));
+        symlink_dir(&target, target.join("up")).expect("create self link");
+
+        let matches = glob_with(
+            &root,
+            "{./**/marker.txt,target/up/**/needle.txt}",
+            &GlobWalkOptions::nu_glob(crate::MatchOptions::default()),
+        )
+        .expect("dc-glob should compile");
+        assert_eq!(
+            collect_ok_paths(matches.take(3)).expect("dc-glob should walk"),
+            [
+                expected_path(&["target", "marker.txt"]),
+                expected_path(&["target", "up", "needle.txt"]),
+            ],
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn consecutive_recursive_components_keep_the_closing_link() {
+        let root = unique_test_dir("consecutive_recursive_components");
+        let mut directories = Vec::new();
+        let mut parent = root.clone();
+        for depth in 1..=12 {
+            parent = parent.join("a");
+            directories.push(expected_path(&vec!["a"; depth]));
+        }
+        fs::create_dir_all(&parent).expect("create nested directories");
+        symlink_dir(&parent, parent.join("up")).expect("create self link");
+        let mut closing_link = vec!["a"; 12];
+        closing_link.push("up");
+        directories.push(expected_path(&closing_link));
+
+        let pattern = ["**"; 12].join("/");
+        let matches = glob_with(
+            &root,
+            &pattern,
+            &GlobWalkOptions {
+                max_depth: Some(14),
+                follow_symlinks: true,
+                ..Default::default()
+            },
+        )
+        .expect("dc-glob should compile");
+        assert_eq!(
+            collect_ok_paths(matches.take(14)).expect("dc-glob should walk"),
+            directories,
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn overlapping_recursive_components_keep_the_closing_link() {
+        const DEPTH: usize = 96;
+
+        let root = unique_test_dir("overlapping_components");
+        let mut relative = PathBuf::new();
+        let mut expected = Vec::with_capacity(DEPTH + 1);
+        for _ in 0..DEPTH {
+            relative.push("a");
+            expected.push(relative.to_string_lossy().into_owned());
+        }
+        let leaf = root.join(&relative);
+        fs::create_dir_all(&leaf).expect("create nested directories");
+        let target = leaf.canonicalize().expect("resolve nested directory");
+        symlink_dir(target, leaf.join("up")).expect("create self link");
+        expected.push(relative.join("up").to_string_lossy().into_owned());
+
+        // Both alternatives can reach deep directories through many overlapping
+        // recursive splits. The link closes the walk and must still be emitted.
+        let pattern = format!("{{./**/,./{}/**/}}", ["**/a"; 48].join("/"));
+        let matches = glob_with(
+            &root,
+            &pattern,
+            &GlobWalkOptions {
+                max_depth: Some(DEPTH + 2),
+                follow_symlinks: true,
+                ..Default::default()
+            },
+        )
+        .expect("dc-glob should compile");
+        let paths = collect_ok_paths(matches.take(expected.len() + 1));
+        let _ = fs::remove_dir_all(root);
+        assert_eq!(paths.expect("dc-glob should walk"), expected);
+    }
+
+    #[test]
+    fn finite_match_can_restart_recursion_at_a_repeated_directory() {
+        let root = unique_test_dir("recursive_restart");
+        let back = root.join("back");
+        write_file(&back.join("marker.txt"));
+        symlink_dir(&back, back.join("back")).expect("create self link");
+
+        assert_walk_paths(
+            &root,
+            "**/back/**/marker.txt",
+            &["back/back/marker.txt", "back/marker.txt"],
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recursive_alternatives_can_share_a_suffix() {
+        let root = unique_test_dir("shared_recursive_suffix");
+        let tree = root.join("tree");
+        write_file(&tree.join("marker.txt"));
+        write_file(&tree.join("sub/marker.txt"));
+        symlink_dir(&tree, tree.join("up")).expect("create self link");
+        let options = GlobWalkOptions::nu_glob(crate::MatchOptions::default());
+        for (pattern, expected) in [
+            (
+                "{tree,tree/up}/**/marker.txt",
+                vec![
+                    expected_path(&["tree", "marker.txt"]),
+                    expected_path(&["tree", "sub", "marker.txt"]),
+                    expected_path(&["tree", "up", "marker.txt"]),
+                    expected_path(&["tree", "up", "sub", "marker.txt"]),
+                ],
+            ),
+            (
+                "{tree,tree/up}/sub/**/marker.txt",
+                vec![
+                    expected_path(&["tree", "sub", "marker.txt"]),
+                    expected_path(&["tree", "up", "sub", "marker.txt"]),
+                ],
+            ),
+        ] {
+            let paths = glob_with(&root, pattern, &options).expect("dc-glob should compile");
+            assert_eq!(
+                collect_ok_paths(paths.take(expected.len() + 1)).expect("dc-glob should walk"),
+                expected,
+                "{pattern}",
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recursive_alternative_preserves_explicit_hidden_path_through_link() {
+        let root = unique_test_dir("hidden_after_link");
+        write_file(&root.join(".hidden/marker.txt"));
+        write_file(&root.join("visible/marker.txt"));
+        symlink_dir(&root, root.join("up")).expect("create self link");
+
+        let paths = glob_with(
+            &root,
+            "{./**/{,nomatch},up/}.hidden/marker.txt",
+            &GlobWalkOptions {
+                follow_symlinks: true,
+                skip_hidden_in_recursion: true,
+                ..Default::default()
+            },
+        )
+        .expect("dc-glob should compile");
+        assert_eq!(
+            collect_ok_paths(paths.take(2)).expect("dc-glob should walk"),
+            [expected_path(&["up", ".hidden", "marker.txt"])],
+        );
+        let paths = glob_with(
+            &root,
+            "{./**/{,nomatch},up/}*/marker.txt",
+            &GlobWalkOptions {
+                follow_symlinks: true,
+                skip_hidden_in_recursion: true,
+                ..Default::default()
+            },
+        )
+        .expect("dc-glob should compile");
+        assert_eq!(
+            collect_ok_paths(paths.take(4)).expect("dc-glob should walk"),
+            [
+                expected_path(&["up", ".hidden", "marker.txt"]),
+                expected_path(&["up", "visible", "marker.txt"]),
+                expected_path(&["visible", "marker.txt"]),
+            ],
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wildcard_walk_prunes_ancestor_reentered_via_ordinary_directory() {
+        let parent = unique_test_dir("ancestor_reentry");
+        let root = parent.join("tree");
+        write_file(&root.join("own.txt"));
+        write_file(&parent.join("other.txt"));
+        symlink_dir(&parent, root.join("up")).expect("create parent link");
+
+        assert_walk_paths(&root, "**/*.txt", &["own.txt", "up/other.txt"]);
+        let _ = fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn wildcard_walk_prunes_a_link_to_an_intermediate_ancestor() {
+        let root = unique_test_dir("intermediate_ancestor");
+        write_file(&root.join("start/a/marker.txt"));
+        let branch = root.join("start/a/b/c");
+        fs::create_dir_all(&branch).expect("create loop parent");
+        symlink_dir(root.join("start/a"), branch.join("up")).expect("create ancestor link");
+
+        assert_walk_paths(&root, "start/**/*.txt", &["start/a/marker.txt"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_walk_prunes_cycles_after_dot_components() {
+        let parent = unique_test_dir("dot_ancestor_cycle");
+        let root = parent.join("tree");
+        write_file(&root.join("marker.txt"));
+        write_file(&root.join("a/inner.txt"));
+        symlink_dir(&root, root.join("a/up")).expect("create parent link");
+
+        for pattern in ["a*/./**/*.txt", "a*/.*/**/*.txt"] {
+            let paths = crate::glob_with_parent(
+                pattern,
+                crate::MatchOptions::default(),
+                &root,
+                crate::Uninterruptible,
+            )
+            .expect("legacy glob should compile");
+            let paths = collect_ok_paths(
+                paths
+                    .take(12)
+                    .map(|path| Ok(path?.strip_prefix(&root)?.to_owned())),
+            )
+            .expect("legacy glob should walk");
+            let from_dot = expected_path(&["a", ".", "inner.txt"]);
+            let via_parent = expected_path(&["a", "..", "marker.txt"]);
+            let through_link = expected_path(&["a", ".", "up", "marker.txt"]);
+            let reentry = expected_path(&["a", ".", "up", "a", ""]);
+            assert!(paths.contains(&from_dot), "{pattern}: {paths:?}");
+            assert!(paths.contains(&through_link), "{pattern}: {paths:?}");
+            assert!(
+                !paths.iter().any(|path| path.starts_with(&reentry)),
+                "{pattern}: {paths:?}",
+            );
+            if pattern.contains(".*") {
+                assert!(paths.contains(&via_parent), "{pattern}: {paths:?}");
+            }
+        }
+        let _ = fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn wildcard_walk_preserves_ordinary_paths_aliases_and_broken_links() {
+        let root = unique_test_dir("symlink_aliases");
+        write_file(&root.join("target/marker.txt"));
+        for alias in ["alias-a", "alias-b"] {
+            symlink_dir(root.join("target"), root.join(alias)).expect("create alias");
+        }
+        symlink_file(root.join("missing"), root.join("broken")).expect("create dangling link");
+
+        assert_walk_paths(
+            &root,
+            "**/*",
+            &[
+                "alias-a",
+                "alias-a/marker.txt",
+                "alias-b",
+                "alias-b/marker.txt",
+                "broken",
+                "target",
+                "target/marker.txt",
+            ],
+        );
+        let dc =
+            glob_with(&root, "**/*", &GlobWalkOptions::default()).expect("dc-glob should compile");
+        assert_eq!(
+            collect_ok_paths(dc).expect("dc-glob should walk without following"),
+            [
+                "alias-a",
+                "alias-b",
+                "broken",
+                "target",
+                &expected_path(&["target", "marker.txt"])
+            ],
+        );
+        symlink_dir(root.join("target"), root.join("target/up")).expect("create self link");
+        assert_walk_paths(
+            &root,
+            "*/up/*.txt",
+            &[
+                "alias-a/up/marker.txt",
+                "alias-b/up/marker.txt",
+                "target/up/marker.txt",
+            ],
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn negated_character_classes_exclude_members() {
+        for (pattern, path, expected) in [
+            ("[!f]*", "foo", false),
+            ("[!f]*", "bar", true),
+            ("[!a-c]", "a", false),
+            ("[!a-c]", "b", false),
+            ("[!a-c]", "c", false),
+            ("[!a-c]", "d", true),
+            ("[!é]", "é", false),
+            ("[!é]", "日", true),
+            ("[!α-γ]", "β", false),
+            ("[!α-γ]", "δ", true),
+            ("[!!]", "!", false),
+            ("[!!]", "f", true),
+            ("[!f]", "/", false),
+            ("[!f]*", "dir/file", false),
+            ("[^f]", "^", true),
+            ("[^f]", "f", true),
+            ("[!f]", "", false),
+            ("[!f]", "ab", false),
+            ("[f!]", "!", true),
+            ("[f!]", "f", true),
+            ("[f!]", "b", false),
+        ] {
+            assert_eq!(
+                debug_matches(pattern, path).unwrap(),
+                expected,
+                "{pattern}: {path}"
+            );
+        }
+        let pattern = DcPattern::with_ignore_case("[!a-c]").unwrap();
+        assert!(!pattern.matches_path(Path::new("B")));
+        assert!(pattern.matches_path(Path::new("D")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn negated_character_classes_match_undecodable_bytes() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        for (bytes, pattern, expected) in [
+            (&b"\xffoo"[..], "?oo", true),
+            (&b"\xffoo"[..], "[!f]oo", true),
+            (&b"\xffoo"[..], "[!f]*", true),
+            (&b"\xffoo"[..], "[f]*", false),
+            (&b"a\xffoo"[..], "a[!f]oo", true),
+            (&b"\xff\xfeoo"[..], "[!f][!f]oo", true),
+            (&b"\xff\xfeoo"[..], "[!f]oo", false),
+            (&b"foo"[..], "[!f]oo", false),
+            (&b"oo"[..], "[!f]oo", false),
+        ] {
+            assert_eq!(
+                debug_matches(pattern, Path::new(OsStr::from_bytes(bytes))).unwrap(),
+                expected,
+                "pattern {pattern:?}, path {bytes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn glob_with_ignore_case_matches_literal_file_with_different_case() {
+        let root = unique_test_dir("ignore_case_literal");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+        write_file(&root.join("README.md"));
+
+        let options = GlobWalkOptions {
+            ignore_case: true,
+            ..GlobWalkOptions::default()
+        };
+        let paths = collect_ok_paths(
+            glob_with(&root, "readme.md", &options).expect("ignore-case glob should compile"),
+        )
+        .expect("ignore-case glob should traverse");
+        assert_eq!(paths, vec!["README.md"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_ignore_case_resolves_literal_directory_prefix() {
+        let root = unique_test_dir("ignore_case_prefix");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+        write_file(&root.join("docs/note.md"));
+
+        let options = GlobWalkOptions {
+            ignore_case: true,
+            ..GlobWalkOptions::default()
+        };
+        let paths = collect_ok_paths(
+            glob_with(&root, "Docs/*.md", &options).expect("ignore-case glob should compile"),
+        )
+        .expect("ignore-case glob should traverse");
+        assert_eq!(paths, vec![expected_path(&["docs", "note.md"])]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_ignore_case_keeps_parent_after_literal() {
+        let root = unique_test_dir("ignore_case_parent");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+        write_file(&root.join("docs/note.md"));
+        write_file(&root.join("docs/deep/x.md"));
+
+        // A `..` after a literal component has to be resolved by the
+        // filesystem. With `-i` the literal used to be left to the matcher, so
+        // the traversal started above the `..` and never reached the parent:
+        // the pattern matched nothing.
+        for ignore_case in [false, true] {
+            let options = GlobWalkOptions {
+                ignore_case,
+                ..GlobWalkOptions::default()
+            };
+            for (pattern, expected) in [
+                (
+                    "docs/../docs/*.md",
+                    expected_path(&["docs", "..", "docs", "note.md"]),
+                ),
+                (
+                    "docs/deep/../*.md",
+                    expected_path(&["docs", "deep", "..", "note.md"]),
+                ),
+            ] {
+                let paths = collect_ok_paths(
+                    glob_with(&root, pattern, &options).expect("parent glob should compile"),
+                )
+                .unwrap_or_else(|err| panic!("{pattern}: {err:?}"));
+                assert_eq!(
+                    paths,
+                    vec![expected],
+                    "ignore_case={ignore_case}, pattern {pattern}"
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_missing_root_returns_no_results() {
+        let root = unique_test_dir("missing_root");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+
+        for pattern in [
+            "missing/x.txt",
+            "missing/*.txt",
+            "../nope/x.txt",
+            "../nope/*.txt",
+        ] {
+            let paths = collect_ok_paths(
+                glob_with(&root, pattern, &GlobWalkOptions::default())
+                    .expect("missing-path glob should compile"),
+            )
+            .unwrap_or_else(|err| panic!("{pattern}: {err:?}"));
+            assert!(paths.is_empty(), "{pattern} should not match anything");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_negated_character_class_excludes_files() {
+        let root = unique_test_dir("negated_class");
+        fs::create_dir_all(&root).unwrap();
+        write_file(&root.join("foo"));
+        write_file(&root.join("bar"));
+        let result = glob_with(&root, "[!f]*", &GlobWalkOptions::default()).unwrap();
+        let paths = collect_ok_paths(result).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(paths, vec!["bar"]);
+    }
+
     #[test]
     fn glob_with_streams_and_matches_simple_pattern() {
         let root = unique_test_dir("basic");
@@ -299,6 +965,211 @@ mod tests {
         let paths = collect_ok_paths(result).expect("failed to collect streamed paths");
 
         assert_eq!(paths, vec!["five.txt"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_explicit_current_directory_prefix() {
+        let root = unique_test_dir("current_directory");
+        write_file(&root.join("one.txt"));
+        write_file(&root.join("nested/two.txt"));
+
+        let paths = collect_ok_paths(
+            glob_with(&root, "./*.txt", &GlobWalkOptions::default())
+                .expect("current-directory glob should compile"),
+        )
+        .expect("current-directory glob should traverse");
+        assert_eq!(paths, vec!["one.txt"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_explicit_parent_directory_prefix() {
+        let root = unique_test_dir("parent_directory");
+        write_file(&root.join("one.txt"));
+        write_file(&root.join("child/grandchild/local.txt"));
+
+        for (base, pattern, expected) in [
+            (
+                root.join("child"),
+                "../*.txt",
+                expected_path(&["..", "one.txt"]),
+            ),
+            (
+                root.join("child/grandchild"),
+                "../../*.txt",
+                expected_path(&["..", "..", "one.txt"]),
+            ),
+        ] {
+            let paths = collect_ok_paths(
+                glob_with(base, pattern, &GlobWalkOptions::default())
+                    .expect("parent-directory glob should compile"),
+            )
+            .expect("parent-directory glob should traverse");
+            assert_eq!(paths, vec![expected], "pattern: {pattern}");
+        }
+
+        for pattern in ["../missing", "../one.txt/missing"] {
+            let paths = collect_ok_paths(
+                glob_with(root.join("child"), pattern, &GlobWalkOptions::default())
+                    .expect("missing literal glob should compile"),
+            )
+            .expect("missing literal glob should be an ordinary non-match");
+            assert!(paths.is_empty(), "pattern: {pattern}");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_parent_directory_recursion() {
+        let root = unique_test_dir("parent_recursion");
+        write_file(&root.join("one.txt"));
+        write_file(&root.join("child/two.txt"));
+        write_file(&root.join("sibling/deep/three.txt"));
+
+        let paths = collect_ok_paths(
+            glob_with(
+                root.join("child"),
+                "../**/*.txt",
+                &GlobWalkOptions::default(),
+            )
+            .expect("recursive parent glob should compile"),
+        )
+        .expect("recursive parent glob should traverse");
+        let mut expected = vec![
+            expected_path(&["..", "one.txt"]),
+            expected_path(&["..", "child", "two.txt"]),
+            expected_path(&["..", "sibling", "deep", "three.txt"]),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_explicit_directory_and_literal_paths() {
+        let root = unique_test_dir("literal_relative_paths");
+        write_file(&root.join("one.txt"));
+        fs::create_dir_all(root.join("child")).expect("failed to create child directory");
+
+        for (pattern, expected) in [
+            (".", String::new()),
+            ("..", "..".to_string()),
+            ("../child", expected_path(&["..", "child"])),
+            ("../one.txt", expected_path(&["..", "one.txt"])),
+        ] {
+            let paths = collect_ok_paths(
+                glob_with(root.join("child"), pattern, &GlobWalkOptions::default())
+                    .expect("literal relative glob should compile"),
+            )
+            .expect("literal relative glob should traverse");
+            assert_eq!(paths, vec![expected], "pattern: {pattern}");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_parent_directory_respects_depth_and_excludes() {
+        let root = unique_test_dir("parent_options");
+        write_file(&root.join("one.txt"));
+        write_file(&root.join("child/two.txt"));
+        write_file(&root.join("skip/three.txt"));
+        let options = GlobWalkOptions {
+            max_depth: Some(2),
+            excludes: vec!["../skip/**".to_string()],
+            ..Default::default()
+        };
+
+        let paths = collect_ok_paths(
+            glob_with(root.join("child"), "../**/*.txt", &options)
+                .expect("parent glob with options should compile"),
+        )
+        .expect("parent glob with options should traverse");
+        let mut expected = vec![
+            expected_path(&["..", "one.txt"]),
+            expected_path(&["..", "child", "two.txt"]),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+
+        let options = GlobWalkOptions {
+            max_depth: Some(1),
+            ..options
+        };
+        let paths = collect_ok_paths(
+            glob_with(root.join("child"), "../**/*.txt", &options)
+                .expect("shallow parent glob should compile"),
+        )
+        .expect("shallow parent glob should traverse");
+        assert_eq!(paths, vec![expected_path(&["..", "one.txt"])]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_literal_relative_path_respects_excludes_and_interrupt() {
+        let root = unique_test_dir("literal_options");
+        fs::create_dir_all(root.join("child")).expect("failed to create child directory");
+        let options = GlobWalkOptions {
+            excludes: vec!["..".to_string()],
+            ..Default::default()
+        };
+        let paths = collect_ok_paths(
+            glob_with(root.join("child"), "..", &options)
+                .expect("excluded literal glob should compile"),
+        )
+        .expect("excluded literal glob should traverse");
+        assert!(paths.is_empty());
+
+        let options = GlobWalkOptions {
+            interrupt: Some(Arc::new(AtomicBool::new(true))),
+            ..Default::default()
+        };
+        let paths = collect_ok_paths(
+            glob_with(&root, ".", &options).expect("interrupted literal glob should compile"),
+        )
+        .expect("interrupted literal glob should finish");
+        assert!(paths.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_with_parent_after_symlink_uses_filesystem_parent() {
+        let root = unique_test_dir("symlink_parent");
+        write_file(&root.join("wrong.txt"));
+        write_file(&root.join("target/correct.txt"));
+        fs::create_dir_all(root.join("target/child")).expect("failed to create symlink target");
+        std::os::unix::fs::symlink(root.join("target/child"), root.join("link"))
+            .expect("failed to create directory symlink");
+
+        let paths = collect_ok_paths(
+            glob_with(&root, "link/../*.txt", &GlobWalkOptions::default())
+                .expect("symlink-parent glob should compile"),
+        )
+        .expect("symlink-parent glob should traverse");
+        assert_eq!(paths, vec![expected_path(&["link", "..", "correct.txt"])]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_with_literal_symlink_loop_reports_error() {
+        let root = unique_test_dir("literal_symlink_loop");
+        fs::create_dir_all(&root).expect("failed to create root directory");
+        std::os::unix::fs::symlink("loop", root.join("loop"))
+            .expect("failed to create symlink loop");
+
+        let mut paths = glob_with(&root, "loop/file", &GlobWalkOptions::default())
+            .expect("literal glob should compile");
+        assert!(matches!(paths.next(), Some(Err(_))));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -526,7 +1397,10 @@ mod tests {
         let p = parser::parse("[a-z]");
         assert_eq!(p.nodes.len(), 1);
         match &p.nodes[0] {
-            AstNode::Characters(classes) => {
+            AstNode::Characters {
+                classes,
+                negated: false,
+            } => {
                 assert_eq!(classes.len(), 1);
                 assert_eq!(classes[0], CharacterClass::Range('a', 'z'));
             }
@@ -539,7 +1413,10 @@ mod tests {
         let p = parser::parse("[abc]");
         assert_eq!(p.nodes.len(), 1);
         match &p.nodes[0] {
-            AstNode::Characters(classes) => {
+            AstNode::Characters {
+                classes,
+                negated: false,
+            } => {
                 assert_eq!(classes.len(), 3);
                 assert!(classes.contains(&CharacterClass::Single('a')));
                 assert!(classes.contains(&CharacterClass::Single('b')));
@@ -549,29 +1426,54 @@ mod tests {
         }
     }
 
+    /// As in bash, zsh and fish, braces without a comma between them are literal, and they stay
+    /// one literal with the text around them, so the globber can treat it as a path component.
     #[test]
-    fn parser_repeat_exact() {
-        let p = parser::parse("<*:3>");
-        assert_eq!(p.nodes.len(), 1);
-        match &p.nodes[0] {
-            AstNode::Repeat { min, max, .. } => {
-                assert_eq!(*min, 3);
-                assert_eq!(*max, 3);
+    fn parser_brace_group_without_comma_is_literal() {
+        for pattern in ["a{b}", "{}", "HEAD@{1}", "{a", "a}"] {
+            let p = parser::parse(pattern);
+            match p.nodes.as_slice() {
+                [AstNode::LiteralString(bytes)] => assert_eq!(bytes, pattern.as_bytes()),
+                other => panic!("`{pattern}` should be one literal, got {other:?}"),
             }
-            other => panic!("expected Repeat, got {other:?}"),
         }
     }
 
     #[test]
-    fn parser_repeat_range() {
-        let p = parser::parse("<*:1,4>");
-        assert_eq!(p.nodes.len(), 1);
-        match &p.nodes[0] {
-            AstNode::Repeat { min, max, .. } => {
-                assert_eq!(*min, 1);
-                assert_eq!(*max, 4);
+    fn parser_literal_group_inside_alternatives_keeps_the_outer_group_open() {
+        let p = parser::parse("{a,{b}}");
+        match p.nodes.as_slice() {
+            [AstNode::Alternatives { choices }] => {
+                let choices: Vec<_> = choices
+                    .iter()
+                    .map(|choice| match choice.nodes.as_slice() {
+                        [AstNode::LiteralString(bytes)] => {
+                            String::from_utf8_lossy(bytes).into_owned()
+                        }
+                        other => panic!("expected one literal, got {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(choices, ["a", "{b}"]);
             }
-            other => panic!("expected Repeat, got {other:?}"),
+            other => panic!("expected Alternatives, got {other:?}"),
+        }
+    }
+
+    /// wax's `<x:n,m>` repeats aren't pattern syntax, and `\` doesn't escape, as with nu-glob.
+    #[test]
+    fn parser_repeats_and_backslashes_are_literal() {
+        let p = parser::parse("<a:3>");
+        match p.nodes.as_slice() {
+            [AstNode::LiteralString(bytes)] => assert_eq!(bytes, b"<a:3>"),
+            other => panic!("expected one literal, got {other:?}"),
+        }
+        #[cfg(not(windows))]
+        {
+            let p = parser::parse(r"a\*");
+            match p.nodes.as_slice() {
+                [AstNode::LiteralString(bytes), AstNode::Wildcard] => assert_eq!(bytes, br"a\"),
+                other => panic!("expected a literal and a wildcard, got {other:?}"),
+            }
         }
     }
 
@@ -659,40 +1561,31 @@ mod tests {
                 .any(|i| matches!(i, Instruction::Separator)),
             "recurse must produce Separator instruction"
         );
-        assert!(
-            prog.trailing_recursive,
-            "bare ** must set trailing_recursive"
-        );
+        assert!(prog.dirs_only, "bare ** must set dirs_only");
     }
 
     #[test]
-    fn compiler_star_star_slash_star_is_not_trailing_recursive() {
+    fn compiler_star_star_slash_star_is_not_dirs_only() {
         let prog = compile_pattern("**/*");
         assert!(
-            !prog.trailing_recursive,
+            !prog.dirs_only,
             "**/* must not be treated as directory-only trailing **"
         );
     }
 
     #[test]
-    fn compiler_prefixed_trailing_recursive_sets_flag() {
+    fn compiler_prefixed_dirs_only_sets_flag() {
         let prog = compile_pattern("foo/**");
-        assert!(
-            prog.trailing_recursive,
-            "foo/** must set trailing_recursive"
-        );
+        assert!(prog.dirs_only, "foo/** must set dirs_only");
     }
 
     #[test]
-    fn compiler_multi_component_trailing_recursive_keeps_intermediate_separators() {
+    fn compiler_multi_component_dirs_only_keeps_intermediate_separators() {
         // Regression: separator elision must only drop the `/` immediately before
         // pure terminal `**`, not every `/` in `a/b/**` (broke `ls **` via absolute
         // `{cwd}/**` rewriting in glob_from).
         let prog = compile_pattern("a/b/**");
-        assert!(
-            prog.trailing_recursive,
-            "a/b/** must set trailing_recursive"
-        );
+        assert!(prog.dirs_only, "a/b/** must set dirs_only");
 
         let mut saw_a = false;
         let mut saw_sep_after_a = false;
@@ -720,28 +1613,6 @@ mod tests {
             }
         }
         assert!(saw_a && saw_b && saw_boundary, "unexpected program: {prog}");
-    }
-
-    #[test]
-    fn compiler_nested_terminal_recurse_in_alternatives() {
-        // `{**}` should compile a terminal recurse gadget and be dir-only.
-        let prog = compile_pattern("{**}");
-        assert!(
-            prog.trailing_recursive,
-            "{{**}} must set trailing_recursive"
-        );
-        // Mixed alternatives: do not force directory-only for non-** branches.
-        let mixed = compile_pattern("{**,README.md}");
-        assert!(
-            !mixed.trailing_recursive,
-            "mixed {{**,file}} must not force directory-only expansion"
-        );
-        // Prefixed alternative of only trailing **.
-        let nested = compile_pattern("foo/{**}");
-        assert!(
-            nested.trailing_recursive,
-            "foo/{{**}} must set trailing_recursive"
-        );
     }
 
     #[test]
@@ -788,23 +1659,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compiler_repeat_produces_increment_and_branch_instructions() {
-        let prog = compile_pattern("<*:2,4>");
-        assert!(
-            prog.instructions
-                .iter()
-                .any(|i| matches!(i, Instruction::Increment(_))),
-            "repeat must produce Increment instruction"
-        );
-        assert!(
-            prog.instructions
-                .iter()
-                .any(|i| matches!(i, Instruction::BranchIfLessThan(..))),
-            "repeat must produce BranchIfLessThan instruction"
-        );
-    }
-
     // ── matcher tests ─────────────────────────────────────────────────────────
 
     fn compile_for_match(pattern: &str) -> Program {
@@ -814,12 +1668,12 @@ mod tests {
 
     fn matches_complete(pattern: &str, path: &str) -> bool {
         let prog = compile_for_match(pattern);
-        path_matches(Path::new(path), &prog).valid_as_complete_match
+        path_matches(Path::new(path), false, &prog).valid_as_complete_match
     }
 
     fn matches_prefix(pattern: &str, path: &str) -> bool {
         let prog = compile_for_match(pattern);
-        path_matches(Path::new(path), &prog).valid_as_prefix
+        path_matches(Path::new(path), false, &prog).valid_as_prefix
     }
 
     #[test]
@@ -903,8 +1757,8 @@ mod tests {
 
     #[test]
     fn matcher_bare_double_star_matches_any_depth() {
-        // Bare ** matches the empty path (start dir) and nested components.
-        assert!(matches_complete("**", ""));
+        // As with nu-glob, bare ** needs a component, so the empty path (start dir) doesn't match.
+        assert!(!matches_complete("**", ""));
         assert!(matches_complete("**", "1"));
         assert!(matches_complete("**", "1/2"));
         assert!(matches_complete("**", "1/2/3"));
@@ -919,24 +1773,15 @@ mod tests {
     }
 
     #[test]
-    fn matcher_prefixed_trailing_double_star_matches_directory_itself() {
-        // `foo/**` must complete-match `foo` (zero further components after Separator).
-        assert!(matches_complete("foo/**", "foo"));
+    fn matcher_prefixed_trailing_double_star_needs_a_component() {
+        // As with nu-glob, `foo/**` matches what is below `foo`, not `foo` itself.
+        assert!(!matches_complete("foo/**", "foo"));
         assert!(matches_complete("foo/**", "foo/bar"));
         assert!(matches_complete("foo/**", "foo/bar/baz"));
         assert!(!matches_complete("foo/**", "bar"));
         assert!(!matches_complete("foo/**", "foobar"));
         // #18600 guard still holds after Separator-at-EOF advance.
         assert!(!matches_complete("*/*", "1"));
-    }
-
-    #[test]
-    fn matcher_nested_terminal_double_star_in_alternatives() {
-        assert!(matches_complete("{**}", ""));
-        assert!(matches_complete("{**}", "a/b"));
-        assert!(matches_complete("foo/{**}", "foo"));
-        assert!(matches_complete("foo/{**}", "foo/bar"));
-        assert!(!matches_complete("foo/{**}", "bar"));
     }
 
     #[test]
@@ -982,11 +1827,16 @@ mod tests {
     }
 
     #[test]
-    fn matcher_repeat_exact_count() {
-        // <a:3> means repeat literal "a" exactly 3 times → matches "aaa" but not "aa"
-        assert!(matches_complete("<a:3>", "aaa"));
-        assert!(!matches_complete("<a:3>", "aa"));
-        assert!(!matches_complete("<a:3>", "aaaa"));
+    fn matcher_braces_alternate_only_with_a_comma() {
+        assert!(matches_complete("*.{rs,toml}", "a.rs"));
+        assert!(matches_complete("*.{rs,toml}", "a.toml"));
+        assert!(!matches_complete("*.{rs,toml}", "a.txt"));
+        assert!(matches_complete("{a,{b}}", "{b}"));
+        assert!(matches_complete("a{b}*", "a{b}.txt"));
+        assert!(!matches_complete("a{b}*", "ab.txt"));
+        // wax's repeats are gone: `<a:3>` names itself.
+        assert!(matches_complete("<a:3>", "<a:3>"));
+        assert!(!matches_complete("<a:3>", "aaa"));
     }
 
     // ── traversal start dir tests ──────────────────────────────────────────────
@@ -1004,14 +1854,14 @@ mod tests {
 
         let options = GlobWalkOptions::default();
 
-        // bare ** → start dir + nested directories only (not files)
+        // bare ** → nested directories only, as with nu-glob: not the start, not files
         let paths = collect_ok_paths(
             glob_with(root.as_path(), "**", &options).expect("glob ** should succeed"),
         )
         .expect("collect **");
         assert!(
-            paths.iter().any(|p| p.is_empty()),
-            "bare ** should include the start directory, got {paths:?}"
+            !paths.iter().any(|p| p.is_empty()),
+            "bare ** must not include the start directory, got {paths:?}"
         );
         assert!(paths.contains(&expected_path(&["1"])));
         assert!(paths.contains(&expected_path(&["1", "2"])));
@@ -1059,8 +1909,9 @@ mod tests {
     }
 
     #[test]
-    fn glob_with_prefixed_trailing_double_star_emits_prefix_dir() {
-        // `foo/**` must include `foo` itself (not only descendants), directories only.
+    fn glob_with_prefixed_trailing_double_star_lists_dirs_below_prefix() {
+        // As with nu-glob, `foo/**` lists the directories below `foo`, not `foo` itself, and no
+        // files.
         let root = unique_test_dir("prefixed_trailing");
         fs::create_dir_all(root.join("foo/bar")).expect("failed to create nested dirs");
         write_file(&root.join("foo/bar/file.txt"));
@@ -1072,24 +1923,14 @@ mod tests {
         )
         .expect("collect foo/**");
 
-        assert!(
-            paths.contains(&expected_path(&["foo"])),
-            "foo/** should include the prefix directory itself, got {paths:?}"
-        );
-        assert!(paths.contains(&expected_path(&["foo", "bar"])));
-        assert!(
-            !paths
-                .iter()
-                .any(|p| p.ends_with("file.txt") || p.ends_with("sibling.txt")),
-            "foo/** must not list files, got {paths:?}"
-        );
+        assert_eq!(paths, vec![expected_path(&["foo", "bar"])]);
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn glob_with_multi_component_trailing_double_star() {
-        // `a/b/**` must keep intermediate separators and emit a/b + nested dirs only.
+        // `a/b/**` must keep intermediate separators and emit the dirs below a/b only.
         let root = unique_test_dir("multi_component_trailing");
         fs::create_dir_all(root.join("a/b/c")).expect("failed to create nested dirs");
         write_file(&root.join("a/b/c/file.txt"));
@@ -1102,8 +1943,8 @@ mod tests {
         .expect("collect a/b/**");
 
         assert!(
-            paths.contains(&expected_path(&["a", "b"])),
-            "a/b/** should include the prefix directory itself, got {paths:?}"
+            !paths.contains(&expected_path(&["a", "b"])),
+            "a/b/** must not include the prefix directory itself, got {paths:?}"
         );
         assert!(paths.contains(&expected_path(&["a", "b", "c"])));
         assert!(
@@ -1136,11 +1977,11 @@ mod tests {
 
         let root_str = root.to_string_lossy().to_string();
         assert!(
-            paths.iter().any(|p| {
+            !paths.iter().any(|p| {
                 let p = p.trim_end_matches(['/', '\\']);
                 p == root_str.trim_end_matches(['/', '\\'])
             }),
-            "absolute /** should include the start directory, got {paths:?}"
+            "absolute /** must not include the start directory, got {paths:?}"
         );
         assert!(
             paths
@@ -1188,7 +2029,7 @@ mod tests {
             "excluded foo/** must not emit foo or descendants, got {paths:?}"
         );
 
-        // Bare `**` with nested excludes still emits the start directory.
+        // Bare `**` with nested excludes lists the other directories, and never the start.
         let options = GlobWalkOptions {
             excludes: vec!["1".to_string(), "1/**".to_string()],
             ..Default::default()
@@ -1198,8 +2039,8 @@ mod tests {
         )
         .expect("collect ** with excludes");
         assert!(
-            paths.iter().any(|p| p.is_empty()),
-            "bare ** should still emit start dir when only nested paths are excluded, got {paths:?}"
+            !paths.iter().any(|p| p.is_empty()),
+            "bare ** should not emit the start dir, got {paths:?}"
         );
         assert!(!paths.contains(&expected_path(&["1"])));
         assert!(paths.contains(&expected_path(&["other"])));
@@ -1323,6 +2164,311 @@ mod tests {
             .into_owned();
 
         assert_eq!(paths[0], expected);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// dc-glob with [`GlobWalkOptions::nu_glob`] returns the same paths as nu-glob, for every
+    /// option set a command passes: none (`open`, external arguments), a literal leading dot
+    /// (`rm`, `cp`, `mv`, `du`) and no hidden names in recursion (`ls`). Order is not compared.
+    ///
+    /// The one difference kept on purpose: for a component that starts with `.*`, nu-glob also
+    /// returns `.` and `..`, and dc-glob doesn't, like zsh, fish and bash 5.2. Those two entries
+    /// are dropped from nu-glob's results before comparing.
+    #[cfg(unix)]
+    #[test]
+    fn dc_glob_matches_legacy_nu_glob() {
+        let root = unique_test_dir("nu_glob_parity");
+        for file in [
+            "top.txt",
+            ".hidden",
+            ".dot.txt",
+            "a/one.rs",
+            "a/.hidden_in_a",
+            "a/b/two.rs",
+            "a/b/c/three.rs",
+            "a/.hd/inner.rs",
+            "a/b/.cache/f.rs",
+            ".hdir/x.rs",
+            "a]c",
+            "a[c",
+            "a,b",
+            "a{b}",
+            "sp ace.txt",
+        ] {
+            write_file(&root.join(file));
+        }
+        fs::create_dir_all(root.join("empty")).expect("create empty dir");
+        std::os::unix::fs::symlink("top.txt", root.join("link_file")).expect("file symlink");
+        std::os::unix::fs::symlink("a", root.join("link_dir")).expect("dir symlink");
+        std::os::unix::fs::symlink("nope", root.join("dangling")).expect("dangling symlink");
+
+        let option_sets = [
+            ("default", crate::MatchOptions::default()),
+            (
+                "literal leading dot",
+                crate::MatchOptions {
+                    require_literal_leading_dot: true,
+                    ..crate::MatchOptions::default()
+                },
+            ),
+            (
+                "no hidden recursion",
+                crate::MatchOptions {
+                    recursive_match_hidden_dir: false,
+                    ..crate::MatchOptions::default()
+                },
+            ),
+        ];
+        let patterns = [
+            "*",
+            "**",
+            "**/*",
+            "*/*",
+            "a/*",
+            "a/**",
+            "a/**/*",
+            "**/*.rs",
+            "a/**/*.rs",
+            "?",
+            "??",
+            "[ab]*",
+            "[!a]*",
+            "**/.h*",
+            "**/.*",
+            "**/b",
+            "**/b/*",
+            "**/*/*",
+            "**/b/.cache/*",
+            "**/.cache/*",
+            "**/b/.*",
+            "**/*/.*",
+            "a/**/.cache",
+            "*/b/**",
+            "*/**",
+            "*/",
+            "a/*/",
+            "a/b/",
+            "a/one.rs/",
+            "link_dir/",
+            "**/",
+            "a/**/",
+            "**/*/**",
+            "?/**",
+            "[at]*/**",
+            "link_dir/*",
+            "link_dir/**",
+            "empty/*",
+            "nope*",
+            "*.nope",
+            "**/nope",
+            "a]c",
+            "a{b}",
+            "a,b",
+            "a/b/../*",
+            ".*",
+            "a/.*",
+            "*/.*",
+        ];
+
+        for (name, options) in option_sets {
+            for pattern in patterns {
+                let absolute = format!("{}/{pattern}", root.display());
+                let mut legacy: Vec<PathBuf> =
+                    crate::glob_with(&absolute, options, crate::Uninterruptible)
+                        .expect("legacy pattern should parse")
+                        .map(|path| path.expect("legacy glob entry"))
+                        .filter(|path| {
+                            let path = path.to_string_lossy();
+                            !path.ends_with("/.") && !path.ends_with("/..")
+                        })
+                        .collect();
+                let mut dc: Vec<PathBuf> =
+                    glob_with(&root, &absolute, &GlobWalkOptions::nu_glob(options))
+                        .expect("dc-glob pattern should compile")
+                        .map(|path| path.expect("dc-glob entry"))
+                        .collect();
+                // nu-glob returns some paths twice, such as `a/b/c` for `**/*/**`.
+                legacy.sort();
+                legacy.dedup();
+                dc.sort();
+                assert_eq!(dc, legacy, "`{pattern}` with {name} options");
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// dc-glob rejects the patterns nu-glob rejects, so a mistyped `rm ***` fails instead of
+    /// expanding like `**/*`.
+    #[test]
+    fn dc_glob_rejects_what_nu_glob_rejects() {
+        let root = unique_test_dir("nu_glob_rejects");
+        fs::create_dir_all(&root).expect("create root");
+        let options = GlobWalkOptions::nu_glob(crate::MatchOptions::default());
+
+        // `a/[b/c]` is one valid class as a whole, but nu-glob also parses each component. Braces
+        // are literal to nu-glob, so `**` can't be part of `{...}`.
+        for pattern in [
+            "***", "a**", "**a", "a/b**/*", "[a", "a/[b/c]", "{**,a}", "{a,**}/b",
+        ] {
+            assert!(
+                crate::glob_with(
+                    pattern,
+                    crate::MatchOptions::default(),
+                    crate::Uninterruptible
+                )
+                .is_err(),
+                "nu-glob should reject `{pattern}`"
+            );
+            assert!(
+                glob_with(&root, pattern, &options).is_err(),
+                "dc-glob should reject `{pattern}`"
+            );
+        }
+        // A literal prefix escaped the way `glob_from` escapes it still parses.
+        let escaped = format!("{}/*", escape("[x]{a,b}**"));
+        assert!(glob_with(&root, &escaped, &options).is_ok(), "{escaped}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `du --exclude` and `watch --glob` match paths with [`DcPattern`] under dc-glob and with
+    /// nu-glob's [`crate::Pattern`] otherwise, so the two agree on everything but braces.
+    #[test]
+    fn dc_pattern_matches_like_legacy_pattern() {
+        let cases: &[(&str, &[&str])] = &[
+            ("*.txt", &["a.txt", "x/a.txt", "/abs/x/a.txt", "a.rs"]),
+            ("target/", &["target", "target/x"]),
+            ("**", &["", "a", "a/b"]),
+            ("a/**", &["a", "a/b", "a/b/c", "a/f.txt", "ab"]),
+            (
+                "**/target/**",
+                &["target", "x/target", "x/target/f", "target/a/b"],
+            ),
+            ("*/**", &["a", "a/b"]),
+            ("**/*.rs", &["a.rs", "x/a.rs", "x/a.txt"]),
+            ("/tmp/x/**", &["/tmp/x", "/tmp/x/y"]),
+            ("a{b}", &["a{b}", "ab"]),
+            ("<a:2>", &["<a:2>", "aa"]),
+            ("[ab]?", &["ax", "cx", "a"]),
+        ];
+        #[cfg(not(windows))]
+        let cases = [cases, &[("a\\*", &["a\\b", "a*", "ab"][..])]].concat();
+        for (pattern, paths) in cases.iter() {
+            let legacy = crate::Pattern::new(pattern).expect("nu-glob pattern");
+            let dc = DcPattern::new(pattern).expect("dc-glob pattern");
+            for path in paths.iter() {
+                let path = Path::new(path);
+                assert_eq!(
+                    dc.matches_path(path),
+                    legacy.matches_path(path),
+                    "`{pattern}` against `{}`",
+                    path.display()
+                );
+            }
+        }
+        // As with nu-glob, a malformed pattern is an error.
+        assert!(DcPattern::new("***").is_err());
+        assert!(DcPattern::new("{**,a}").is_err());
+
+        // Braces alternate, and each choice matches the way nu-glob does.
+        let pattern = DcPattern::new("*.{rs,toml}").expect("dc-glob pattern");
+        assert!(pattern.matches_path(Path::new("/abs/x/a.toml")));
+        assert!(!pattern.matches_path(Path::new("/abs/x/a.txt")));
+        let pattern = DcPattern::new("{src,tests}/*").expect("dc-glob pattern");
+        assert!(pattern.matches_path(Path::new("src/a/b.rs")));
+        assert!(!pattern.matches_path(Path::new("docs/b.rs")));
+        assert!(
+            DcPattern::new("a{b}")
+                .expect("dc-glob pattern")
+                .matches_path(Path::new("a{b}"))
+        );
+    }
+
+    /// The brace expansion behind [`DcPattern`] follows the parser's rules.
+    #[test]
+    fn expand_alternatives_follows_the_brace_rules() {
+        let expand = |pattern| parser::expand_alternatives(pattern).expect("expand");
+        assert_eq!(expand("a{b,c}d"), ["abd", "acd"]);
+        assert_eq!(expand("{a,{b,c}}"), ["a", "b", "c"]);
+        assert_eq!(expand("{x,y}/{1,2}"), ["x/1", "x/2", "y/1", "y/2"]);
+        assert_eq!(expand("{,a}.rs"), [".rs", "a.rs"]);
+        // Without a comma or a closing brace, braces are literal; in a class they are members.
+        assert_eq!(expand("a{b}"), ["a{b}"]);
+        assert_eq!(expand("{a{b,c}}"), ["{ab}", "{ac}"]);
+        assert_eq!(expand("{a,b"), ["{a,b"]);
+        assert_eq!(expand("[{,]{x,y}"), ["[{,]x", "[{,]y"]);
+        assert_eq!(expand("{[,}],z}"), ["[,}]", "z"]);
+        // A pattern that spells out too many alternatives is an error, not a slow match.
+        assert!(parser::expand_alternatives(&"{a,b}".repeat(11)).is_err());
+        let many = format!("{{{}}}", vec!["a"; 2000].join(","));
+        assert!(parser::expand_alternatives(&many).is_err());
+    }
+
+    /// `{a,b}` alternatives work wherever the pattern goes, but only arguments with `*`, `?` or
+    /// `[` are expanded at all, so words like `HEAD@{1}` reach commands unchanged.
+    #[test]
+    fn braces_alternate_when_they_hold_a_comma() {
+        let root = unique_test_dir("braces");
+        for file in [
+            "a.rs",
+            "b.toml",
+            "c.txt",
+            "src/x.rs",
+            "tests/y.rs",
+            "docs/z.rs",
+            "a{b}.txt",
+            "{}",
+            "{a,b}",
+        ] {
+            write_file(&root.join(file));
+        }
+        let options = GlobWalkOptions::nu_glob(crate::MatchOptions::default());
+        let glob = |pattern: &str| {
+            let mut paths = collect_ok_paths(
+                glob_with(&root, pattern, &options).expect("dc-glob pattern should compile"),
+            )
+            .expect("collect paths");
+            paths.sort();
+            paths
+        };
+
+        assert_eq!(glob("*.{rs,toml}"), ["a.rs", "b.toml"]);
+        assert_eq!(
+            glob("{src,tests}/*.rs"),
+            [
+                expected_path(&["src", "x.rs"]),
+                expected_path(&["tests", "y.rs"])
+            ]
+        );
+        assert_eq!(glob("{c,{d,e}}.txt"), ["c.txt"]);
+        assert_eq!(glob("{,a}.rs"), ["a.rs"]);
+        // Without a comma, the braces are literal.
+        assert_eq!(glob("a{b}*"), ["a{b}.txt"]);
+        assert_eq!(glob("{}"), ["{}"]);
+        // An escaped name matches itself.
+        assert_eq!(glob(&escape("{a,b}")), ["{a,b}"]);
+        // Excludes take braces too.
+        let options = GlobWalkOptions {
+            excludes: vec!["{src,tests}/*".to_string()],
+            ..GlobWalkOptions::nu_glob(crate::MatchOptions::default())
+        };
+        let mut paths = collect_ok_paths(
+            glob_with(&root, "**/*.rs", &options).expect("dc-glob pattern should compile"),
+        )
+        .expect("collect paths");
+        paths.sort();
+        assert_eq!(
+            paths,
+            ["a.rs".to_string(), expected_path(&["docs", "z.rs"])]
+        );
+
+        assert!(!is_glob("HEAD@{1}"));
+        assert!(!is_glob("{}"));
+        assert!(!is_glob("{a,b}"));
+        assert!(is_glob_component("{a,b}"));
+        assert!(!is_glob_component("src"));
 
         let _ = fs::remove_dir_all(&root);
     }

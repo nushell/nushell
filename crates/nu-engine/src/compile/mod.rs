@@ -64,6 +64,28 @@ fn compile_block(
     let span = block.span.unwrap_or(Span::unknown());
     let region_start = builder.instructions.len();
 
+    // A closure parameter written as a pattern, as in `{|{$name}| ...}`, arrives in a hidden
+    // variable. Bind the pattern's variables from it before the body runs.
+    for (var_id, pattern) in &block.parameter_patterns {
+        let reg = builder.next_register()?;
+        builder.push(
+            Instruction::LoadVariable {
+                dst: reg,
+                var_id: *var_id,
+                preserve_origin: false,
+            }
+            .into_spanned(pattern.span),
+        )?;
+        builder.push(
+            Instruction::Destructure {
+                pattern: Box::new(pattern.pattern.clone()),
+                src: reg,
+            }
+            .into_spanned(pattern.span),
+        )?;
+        builder.drop_reg(reg)?;
+    }
+
     let mut redirect_modes = Some(redirect_modes);
     if !block.pipelines.is_empty() {
         let last_index = block.pipelines.len() - 1;
@@ -90,7 +112,7 @@ fn compile_block(
                 // Explicitly drain the out reg after each non-final pipeline, because that's how
                 // the semicolon functions.
                 if builder.is_allocated(out_reg) {
-                    builder.push(Instruction::Drain { src: out_reg }.into_spanned(span))?;
+                    builder.drain_statement(out_reg, span)?;
                 }
                 builder.load_empty(out_reg)?;
             }
@@ -138,16 +160,19 @@ fn compile_pipeline(
             let mut modes = redirect_modes_of_expression(working_set, &next_element.expr, span)?;
 
             // If there's a next element with no inherent redirection we always pipe out *unless*
-            // this is a single redirection of stderr to pipe (e>|)
-            if modes.out.is_none()
-                && !matches!(
-                    element.redirection,
-                    Some(PipelineRedirection::Single {
-                        source: RedirectionSource::Stderr,
-                        target: RedirectionTarget::Pipe { .. }
-                    })
-                )
-            {
+            // this is a single redirection of stderr to pipe (e>|). `PipeRaw` is a plain pipe
+            // too, so `e>|` leaves stdout alone for it as well.
+            if matches!(
+                element.redirection,
+                Some(PipelineRedirection::Single {
+                    source: RedirectionSource::Stderr,
+                    target: RedirectionTarget::Pipe { .. }
+                })
+            ) {
+                modes.out = modes
+                    .out
+                    .filter(|mode| !matches!(mode.item, RedirectMode::PipeRaw));
+            } else if modes.out.is_none() {
                 let pipe_span = next_element.pipe.unwrap_or(next_element.expr.span);
                 modes.out = Some(RedirectMode::Pipe.into_spanned(pipe_span));
             }

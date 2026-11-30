@@ -1,17 +1,17 @@
-use nu_engine::{command_prelude::*, eval_call};
+use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::is_windows_device_path;
 use nu_protocol::{
-    DataSource, NuGlob, PipelineMetadata, ast,
-    debugger::{WithDebug, WithoutDebug},
+    DataSource, NuGlob, PipelineMetadata, Reader, ir,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::{
-    collections::HashMap,
+    io::Read,
     path::{Path, PathBuf},
 };
 
 #[cfg(feature = "sqlite")]
 use crate::database::SQLiteDatabase;
+use crate::formats::is_dotenv_file;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -29,7 +29,7 @@ impl Command for Open {
     }
 
     fn extra_description(&self) -> &str {
-        "Support to automatically parse files with an extension `.xyz` can be provided by a `from xyz` command in scope."
+        "Support to automatically parse files with an extension `.xyz` can be provided by a `from xyz` command in scope. Files named like `.env`, `.env.local` or `prod.env` are parsed with `from dotenv` when they hold text."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -201,16 +201,36 @@ impl Command for Open {
                             .unwrap_or(std::ffi::OsStr::new(path))
                             .to_string_lossy()
                             .to_lowercase();
-                        Some(extract_extensions(path_str.as_str()))
+                        let mut exts = extract_extensions(path_str.as_str());
+                        // `.env` has no extension, and `.env.local`'s doesn't name a format.
+                        if is_dotenv_file(&path_str) {
+                            exts.push("dotenv".into());
+                        }
+                        Some(exts)
                     };
 
-                    let converter = exts_opt.and_then(|exts| {
+                    let mut converter = exts_opt.and_then(|exts| {
                         exts.iter().find_map(|ext| {
                             engine_state
                                 .find_decl(format!("from {ext}").as_bytes(), &[])
                                 .map(|id| (id, ext.to_string()))
                         })
                     });
+
+                    // `from dotenv` is picked by the file's name alone, so a file named like
+                    // `.env.gpg` that isn't text opens as raw data.
+                    let mut stream = stream;
+                    if converter.as_ref().is_some_and(|(_, ext)| ext == "dotenv") {
+                        let bytes = std::fs::read(path)
+                            .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
+                        match String::from_utf8(bytes) {
+                            Ok(text) => {
+                                stream = Value::string(text, call_span)
+                                    .into_pipeline_data_with_metadata(stream.take_metadata());
+                            }
+                            Err(_) => converter = None,
+                        }
+                    }
 
                     match converter {
                         Some((converter_id, ext)) => {
@@ -232,17 +252,9 @@ impl Command for Open {
                                 ));
                             }
 
-                            let open_call = ast::Call {
-                                decl_id: converter_id,
-                                head: call_span,
-                                arguments: vec![],
-                                parser_info: HashMap::new(),
-                            };
-                            let command_output = if engine_state.is_debugging() {
-                                eval_call::<WithDebug>(engine_state, stack, &open_call, stream)
-                            } else {
-                                eval_call::<WithoutDebug>(engine_state, stack, &open_call, stream)
-                            };
+                            let open_call = ir::Call::build(converter_id, call_span);
+                            let command_output =
+                                eval_ir_call(engine_state, stack, open_call, stream);
                             output.push(command_output.map_err(|inner| {
                                 ShellError::Generic(
                                     GenericError::new(
@@ -287,6 +299,38 @@ impl Command for Open {
             Ok(PipelineData::empty())
         } else if output.len() == 1 {
             Ok(output.remove(0))
+        } else if output
+            .iter()
+            .all(|pipeline| matches!(pipeline, PipelineData::ByteStream(..)))
+        {
+            // Chain the files into one byte stream like `cat`, as flattening a byte stream
+            // would split it into read-buffer chunks (#10027).
+            let mut types = output.iter().filter_map(|pipeline| match pipeline {
+                PipelineData::ByteStream(stream, ..) => Some(stream.type_()),
+                _ => None,
+            });
+            let first = types.next().unwrap_or_default();
+            let type_ = if types.all(|type_| type_ == first) {
+                first
+            } else {
+                ByteStreamType::Unknown
+            };
+            let streams = output
+                .into_iter()
+                .filter_map(|pipeline| match pipeline {
+                    PipelineData::ByteStream(stream, ..) => Some(stream),
+                    _ => None,
+                })
+                .collect();
+            Ok(PipelineData::byte_stream(
+                ByteStream::read(
+                    ChainedReaders::new(streams),
+                    call_span,
+                    engine_state.signals().clone(),
+                    type_,
+                ),
+                None,
+            ))
         } else {
             Ok(output
                 .into_iter()
@@ -305,6 +349,11 @@ impl Command for Open {
             Example {
                 description: "Open a file, as raw bytes.",
                 example: "open myfile.json --raw",
+                result: None,
+            },
+            Example {
+                description: "Open several files as one byte stream, like `cat`.",
+                example: "open --raw first.txt second.txt",
                 result: None,
             },
             Example {
@@ -333,6 +382,42 @@ impl Command for Open {
                 result: None,
             },
         ]
+    }
+}
+
+/// Reads several byte streams one after another, like nested [`Read::chain`] calls but without
+/// nesting. Each stream's reader (and its buffer) is created only when the stream before it ends.
+struct ChainedReaders {
+    streams: std::vec::IntoIter<ByteStream>,
+    current: Option<Reader>,
+}
+
+impl ChainedReaders {
+    fn new(streams: Vec<ByteStream>) -> Self {
+        Self {
+            streams: streams.into_iter(),
+            current: None,
+        }
+    }
+}
+
+impl Read for ChainedReaders {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(reader) = &mut self.current {
+                let read = reader.read(buf)?;
+                if read > 0 || buf.is_empty() {
+                    return Ok(read);
+                }
+            }
+            match self.streams.next() {
+                Some(stream) => self.current = stream.reader(),
+                None => {
+                    self.current = None;
+                    return Ok(0);
+                }
+            }
+        }
     }
 }
 

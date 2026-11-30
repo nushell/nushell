@@ -1,8 +1,8 @@
-use crate::{DirBuilder, DirInfo};
-use chrono::{DateTime, Local, LocalResult, TimeZone, Utc};
+use crate::{DirBuilder, DirInfo, SeenSet};
 use nu_engine::{command_prelude::*, glob_from};
 use nu_glob::MatchOptions;
 use nu_path::{expand_path_with, expand_to_real_path};
+use nu_protocol::DateTime;
 use nu_protocol::{
     NuGlob, PipelineMetadata, Signals,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -292,7 +292,7 @@ impl Command for Ls {
             },
             Example {
                 description: "List only the names (not paths) of all dirs in your home directory which have not been modified in 7 days.",
-                example: "ls -as ~ | where type == dir and modified < ((date now) - 7day)",
+                example: "ls -as ~ | where type == dir and modified older-than 7day",
                 result: None,
             },
             Example {
@@ -456,13 +456,35 @@ fn ls_for_one_pattern(
     let no_matches = paths_peek.peek().is_none();
     signals.check(&call_span)?;
     if no_matches {
-        return Err(ShellError::Generic(
-            GenericError::new(
-                format!("No matches found for {:?}", path.item),
-                "Pattern, file or folder not found",
-                p_tag,
+        let pattern = path.item.as_ref();
+        // A string (as opposed to a glob) is taken literally, so `ls '*.rs'` looks for a file
+        // named `*.rs`. Say so instead of making it look like the pattern matched nothing.
+        let (label, help) = if !path.item.is_expand()
+            && nu_glob::is_glob_with_backend(pattern)
+            && nu_glob::Pattern::new(pattern).is_ok()
+        {
+            // Backtick strings have no escapes, so only offer one when the pattern has no backtick.
+            let backticks = if pattern.contains('`') {
+                String::new()
+            } else {
+                format!(" or backticks, as in ls `{pattern}`")
+            };
+            (
+                "File or folder not found",
+                format!(
+                    "Strings are not expanded as glob patterns. If you meant a glob, use \
+                    `into glob`{backticks}"
+                ),
             )
-            .with_help("no matches found"),
+        } else {
+            (
+                "Pattern, file or folder not found",
+                "no matches found".to_string(),
+            )
+        };
+        return Err(ShellError::Generic(
+            GenericError::new(format!("No matches found for '{pattern}'"), label, p_tag)
+                .with_help(help),
         ));
     }
 
@@ -539,9 +561,9 @@ fn ls_for_one_pattern(
                                         prefix.to_path_buf()
                                     };
 
-                                    // Bare trailing `**` (dc-glob) can match the
-                                    // start dir itself; after stripping the prefix
-                                    // that is an empty relative path → show ".".
+                                    // A match that is the prefix itself, with the
+                                    // prefix being the cwd, joins to an empty
+                                    // relative path → show ".".
                                     let joined = new_prefix.join(remainder);
                                     if joined.as_os_str().is_empty() {
                                         Some(".".to_string())
@@ -647,10 +669,7 @@ fn is_hidden_dir(dir: impl AsRef<Path>) -> bool {
 }
 
 fn path_contains_hidden_folder(path: &Path, folders: &[PathBuf]) -> bool {
-    if folders.iter().any(|p| path.starts_with(p.as_path())) {
-        return true;
-    }
-    false
+    folders.iter().any(|p| path.starts_with(p.as_path()))
 }
 
 #[cfg(unix)]
@@ -833,7 +852,11 @@ pub(crate) fn dir_entry_dict(
             if md.is_dir() {
                 if du {
                     let params = DirBuilder::new(Span::new(0, 2), None, false, None, false);
-                    let dir_size = DirInfo::new(filename, &params, None, span, signals)?.get_size();
+                    // Fresh per directory: a link is counted once inside each
+                    // directory whose size is reported here.
+                    let mut seen = SeenSet::default();
+                    let dir_size =
+                        DirInfo::new(filename, &params, None, span, signals, &mut seen)?.get_size();
 
                     Value::filesize(dir_size as i64, span)
                 } else {
@@ -866,7 +889,7 @@ pub(crate) fn dir_entry_dict(
                 if let Ok(c) = md.created()
                     && let Some(local) = try_convert_to_local_date_time(c)
                 {
-                    val = Value::date(local.with_timezone(local.offset()), span);
+                    val = Value::date(local, span);
                 }
                 val
             });
@@ -876,7 +899,7 @@ pub(crate) fn dir_entry_dict(
                 if let Ok(a) = md.accessed()
                     && let Some(local) = try_convert_to_local_date_time(a)
                 {
-                    val = Value::date(local.with_timezone(local.offset()), span)
+                    val = Value::date(local, span)
                 }
                 val
             });
@@ -887,7 +910,7 @@ pub(crate) fn dir_entry_dict(
             if let Ok(m) = md.modified()
                 && let Some(local) = try_convert_to_local_date_time(m)
             {
-                val = Value::date(local.with_timezone(local.offset()), span);
+                val = Value::date(local, span);
             }
             val
         })
@@ -905,40 +928,22 @@ pub(crate) fn dir_entry_dict(
 
 // TODO: can we get away from local times in `ls`? internals might be cleaner if we worked in UTC
 // and left the conversion to local time to the display layer
-fn try_convert_to_local_date_time(t: SystemTime) -> Option<DateTime<Local>> {
-    // Adapted from https://github.com/chronotope/chrono/blob/v0.4.19/src/datetime.rs#L755-L767.
-    let (sec, nsec) = match t.duration_since(UNIX_EPOCH) {
-        Ok(dur) => (dur.as_secs() as i64, dur.subsec_nanos()),
-        Err(e) => {
-            // unlikely but should be handled
-            let dur = e.duration();
-            let (sec, nsec) = (dur.as_secs() as i64, dur.subsec_nanos());
-            if nsec == 0 {
-                (-sec, 0)
-            } else {
-                (-sec - 1, 1_000_000_000 - nsec)
-            }
-        }
-    };
-
-    const NEG_UNIX_EPOCH: i64 = -11644473600; // t was invalid 0, UNIX_EPOCH subtracted above.
-    if sec == NEG_UNIX_EPOCH {
-        // do not tz lookup invalid SystemTime
+fn try_convert_to_local_date_time(t: SystemTime) -> Option<DateTime> {
+    // An unset Windows file time (0) is 1601-01-01, 11644473600 seconds before the Unix epoch;
+    // it has no local time to look up.
+    const UNSET_FILE_TIME: std::time::Duration = std::time::Duration::from_secs(11_644_473_600);
+    if t.duration_since(UNIX_EPOCH)
+        .is_err_and(|before| before.duration() == UNSET_FILE_TIME)
+    {
         return None;
     }
-    match Utc.timestamp_opt(sec, nsec) {
-        LocalResult::Single(t) => Some(t.with_timezone(&Local)),
-        _ => None,
-    }
+    DateTime::from_system_time(t)
 }
 
 // #[cfg(windows)] is just to make Clippy happy, remove if you ever want to use this on other platforms
 #[cfg(windows)]
-fn unix_time_to_local_date_time(secs: i64) -> Option<DateTime<Local>> {
-    match Utc.timestamp_opt(secs, 0) {
-        LocalResult::Single(t) => Some(t.with_timezone(&Local)),
-        _ => None,
-    }
+fn unix_time_to_local_date_time(secs: i64) -> Option<DateTime> {
+    DateTime::from_unix_seconds(secs, 0, jiff::tz::Offset::UTC).map(DateTime::to_local)
 }
 
 #[cfg(windows)]
@@ -1019,7 +1024,7 @@ mod windows_helper {
                 let mut val = Value::nothing(span);
                 let seconds_since_unix_epoch = unix_time_from_filetime(&find_data.ftCreationTime);
                 if let Some(local) = unix_time_to_local_date_time(seconds_since_unix_epoch) {
-                    val = Value::date(local.with_timezone(local.offset()), span);
+                    val = Value::date(local, span);
                 }
                 val
             });
@@ -1028,7 +1033,7 @@ mod windows_helper {
                 let mut val = Value::nothing(span);
                 let seconds_since_unix_epoch = unix_time_from_filetime(&find_data.ftLastAccessTime);
                 if let Some(local) = unix_time_to_local_date_time(seconds_since_unix_epoch) {
-                    val = Value::date(local.with_timezone(local.offset()), span);
+                    val = Value::date(local, span);
                 }
                 val
             });
@@ -1038,7 +1043,7 @@ mod windows_helper {
             let mut val = Value::nothing(span);
             let seconds_since_unix_epoch = unix_time_from_filetime(&find_data.ftLastWriteTime);
             if let Some(local) = unix_time_to_local_date_time(seconds_since_unix_epoch) {
-                val = Value::date(local.with_timezone(local.offset()), span);
+                val = Value::date(local, span);
             }
             val
         });
