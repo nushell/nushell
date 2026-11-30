@@ -16,7 +16,6 @@
 
 use crate::{
     TIME_ZONE_NAMES, generate_date_formats_list, generate_strftime_list, parse_date_from_string_in,
-    time_zone_named,
 };
 use jiff::{
     Timestamp, civil,
@@ -24,7 +23,7 @@ use jiff::{
 };
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-use nu_protocol::{DateParseError, DateTime, ParsedDate};
+use nu_protocol::{DateParseError, DateTime, ParsedDate, time_zone_named};
 use std::{ops::Deref, sync::LazyLock};
 
 /// The columns a record can have: the units of a date and time, biggest first, then its offset.

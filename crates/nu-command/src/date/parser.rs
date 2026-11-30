@@ -1,18 +1,8 @@
 //! Reading a time zone given as an offset (`+05:30`), `local`, or an IANA name.
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
-use nu_protocol::{DateParseError, DateTime, parse_zone_offset};
+use nu_protocol::{DateParseError, DateTime, parse_zone_offset, time_zone_named};
 use std::sync::LazyLock;
-
-/// The time zone an IANA name names, in any case. The system's zoneinfo is used when it has the
-/// name, since it may be newer; otherwise the copy compiled into nushell, so every name in
-/// [`TIME_ZONE_NAMES`] resolves on hosts with older or partial zoneinfo.
-pub(crate) fn time_zone_named(name: &str) -> Option<TimeZone> {
-    jiff::tz::db()
-        .get(name)
-        .or_else(|_| TimeZoneDatabase::bundled().get(name))
-        .ok()
-}
 
 /// The IANA time zone names in jiff's bundled database, sorted, for completions and
 /// `date list-timezone`. Command signatures build this list at startup, so it comes from the

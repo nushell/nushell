@@ -647,7 +647,7 @@ fn build(
     // In a time zone, a time the clock repeats at a DST change reads as the earlier one, and a
     // time it skips moves forward by the jump (02:30 on the spring-forward day reads as 03:30).
     if let Some(name) = zone.and_then(|z| z.iana_time_zone()) {
-        let zone = super::time_zone_named(name)?;
+        let zone = nu_protocol::time_zone_named(name)?;
         return DateTime::from_civil_in(civil, &zone);
     }
     match zone.and_then(|z| z.offset()) {
