@@ -36,10 +36,10 @@ alias "path with-stem" = with-stem
 # Note that it doesn't change the file name locally.
 @example "replace stem with 'share'" {
     "/usr/bin" | path with-stem "share"
-} --result /usr/share
+} --result ("/usr" | path join share)
 @example "replace stem with 'nushell'" {
     ["/home/alice/", "/home/bob/secret.txt"] | path with-stem "nushell"
-} --result [/home/nushell, /home/bob/nushell.txt]
+} --result [("/home" | path join nushell), ("/home/bob" | path join nushell.txt)]
 export def with-stem [stem: string] { with-field stem $stem }
 
 alias "path with-parent" = with-parent
