@@ -1,0 +1,10 @@
+//! Nushell's declarative completion language: command specs (`export complete`, `@complete`),
+//! bounded regular grammars (`export syntax`), argv parsing profiles, option presence rules,
+//! world-scoped relations, and reversible script/word routing.
+//!
+//! Zero external dependencies — compiles at the base of the workspace graph so `nu-protocol`,
+//! `nu-parser`, and `nu-cli` share one source of truth.
+
+pub mod grammar;
+
+pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};

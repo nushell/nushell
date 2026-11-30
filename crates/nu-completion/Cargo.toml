@@ -1,0 +1,14 @@
+[package]
+authors.workspace = true
+description = "Declarative completion language, regular grammars, argv profiles, and constraint router for Nushell"
+edition.workspace = true
+license.workspace = true
+name = "nu-completion"
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
