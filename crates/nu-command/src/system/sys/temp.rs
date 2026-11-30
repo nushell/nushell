@@ -1,5 +1,6 @@
 use super::sysinfo_error;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use sysinfo::Components;
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for SysTemp {
 
     fn signature(&self) -> Signature {
         Signature::build("sys temp")
+            .effect(Effect::Reads)
             .filter()
             .category(Category::System)
             // `critical` is there for the components that report one.

@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, env};
+use nu_protocol::Effect;
 use nu_protocol::PipelineMetadata;
 use nu_protocol::engine::CommandType;
 use std::collections::HashSet;
@@ -18,6 +19,7 @@ impl Command for Which {
 
     fn signature(&self) -> Signature {
         Signature::build("which")
+            .effect(Effect::Reads)
             .input_output_types(vec![(
                 Type::Nothing,
                 Type::Table(

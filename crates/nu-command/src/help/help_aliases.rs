@@ -1,5 +1,6 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, get_full_help, scope::ScopeData};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct HelpAliases;
@@ -15,6 +16,7 @@ impl Command for HelpAliases {
 
     fn signature(&self) -> Signature {
         Signature::build("help aliases")
+            .effect(Effect::Reads)
             .category(Category::Core)
             .rest(
                 "rest",
