@@ -95,4 +95,23 @@ mod tests {
         assert_eq!(completer.preview_clicked(&completions, 0, 2), Some(item));
         assert_eq!(completer.preview_clicked(&completions, 1, 0), None);
     }
+
+    /// Carriage returns in help text show as `^M` on Windows (#19629).
+    #[test]
+    fn help_menu_text_has_no_carriage_returns() {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        // An empty query matches every example.
+        let completions = ExampleIndex::of(&engine_state).search("", 0);
+        assert!(!completions.items.is_empty());
+        for item in completions.items.iter() {
+            let description = item.description.as_deref().unwrap_or_default();
+            assert!(!item.value.contains('\r'), "{:?}", item.value);
+            assert!(
+                !description.contains('\r'),
+                "{}: {description:?}",
+                item.value
+            );
+        }
+    }
 }
