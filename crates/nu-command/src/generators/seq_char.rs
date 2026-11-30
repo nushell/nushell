@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for SeqChar {
 
     fn signature(&self) -> Signature {
         Signature::build("seq char")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])
             .required(
                 "start",

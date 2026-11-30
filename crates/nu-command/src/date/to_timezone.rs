@@ -3,6 +3,7 @@ use crate::date::TIME_ZONE_NAMES;
 use crate::date::utils::parse_date_from_string;
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct DateToTimezone;
@@ -14,6 +15,7 @@ impl Command for DateToTimezone {
 
     fn signature(&self) -> Signature {
         Signature::build("date to-timezone")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Date, Type::Date),
                 (Type::String, Type::Date),

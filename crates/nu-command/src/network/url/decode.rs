@@ -1,3 +1,4 @@
+use nu_protocol::Purity;
 use std::borrow::Cow;
 
 use nu_cmd_base::input_handler::{CmdArgument, operate};
@@ -26,6 +27,7 @@ impl Command for UrlDecode {
 
     fn signature(&self) -> Signature {
         Signature::build("url decode")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::String, Type::Binary),

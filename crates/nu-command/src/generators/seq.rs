@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{ListStream, shell_error::generic::GenericError};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for Seq {
 
     fn signature(&self) -> Signature {
         Signature::build("seq")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::Number)))])
             .rest("rest", SyntaxShape::Number, "Sequence values.")
             .category(Category::Generators)

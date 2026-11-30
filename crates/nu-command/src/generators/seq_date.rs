@@ -1,5 +1,6 @@
 use jiff::{civil, tz::Offset};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{DateTime, ParsedDate};
 use nu_protocol::{FromValue, shell_error::generic::GenericError};
 use num_traits::Zero;
@@ -20,6 +21,7 @@ impl Command for SeqDate {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("seq date")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])
             .named(
                 "output-format",
