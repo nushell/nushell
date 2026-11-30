@@ -4,6 +4,7 @@ use crate::database::QueryPlan;
 use itertools::Itertools;
 use nu_engine::command_prelude::*;
 use nu_protocol::PipelineMetadata;
+use nu_protocol::{Effect, Follows};
 use nu_utils::IgnoreCaseExt;
 use std::collections::{HashMap, hash_map::IntoIter};
 
@@ -17,6 +18,8 @@ impl Command for Uniq {
 
     fn signature(&self) -> Signature {
         Signature::build("uniq")
+            .effect(Effect::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::Any)),

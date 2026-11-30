@@ -1,6 +1,7 @@
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Follows};
 use nu_protocol::{
     PipelineIterator, ast::PathMember, casing::Casing, shell_error::generic::GenericError,
 };
@@ -17,6 +18,8 @@ impl Command for Select {
     // FIXME: also add support for --skip
     fn signature(&self) -> Signature {
         Signature::build("select")
+            .effect(Effect::Const)
+            .follows(Follows::Select)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

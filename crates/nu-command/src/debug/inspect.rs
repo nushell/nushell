@@ -1,5 +1,6 @@
 use super::inspect_table;
 use nu_engine::command_prelude::*;
+use nu_protocol::Follows;
 use nu_utils::terminal_size;
 
 #[derive(Clone)]
@@ -16,6 +17,7 @@ impl Command for Inspect {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("inspect")
+            .follows(Follows::Input)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Debug)

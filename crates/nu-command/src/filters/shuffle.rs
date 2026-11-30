@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Follows};
 use rand::{prelude::SliceRandom, rng};
 
 #[derive(Clone)]
@@ -11,6 +12,8 @@ impl Command for Shuffle {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("shuffle")
+            .effect(Effect::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::Any)),

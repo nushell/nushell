@@ -4,7 +4,7 @@ use nu_protocol::{
     engine::Closure,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
-use nu_protocol::Effect;
+use nu_protocol::{Effect, Follows};
 #[cfg(feature = "os")]
 use nu_protocol::{
     OutDest,
@@ -57,6 +57,8 @@ impl Command for Do {
 
     fn signature(&self) -> Signature {
         Signature::build("do")
+            .effect(Effect::Const)
+            .follows(Follows::Closure)
             .required("closure", SyntaxShape::Closure(None), "The closure to run.")
             .input_output_types(vec![(Type::Any, Type::Any)])
             .switch(
