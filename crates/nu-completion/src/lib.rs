@@ -6,5 +6,7 @@
 //! `nu-parser`, and `nu-cli` share one source of truth.
 
 pub mod grammar;
+pub mod scan;
 
 pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};
+pub use scan::{Event, Kind, Profile, Scan};
