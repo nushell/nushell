@@ -1,0 +1,22 @@
+{
+  "license": "Apache-2.0",
+  "format": "selected option declaration columns (original help line numbers)",
+  "releases": {
+    "3.14.0": {
+      "reported_commit": "3fc9f4b2638e76f26739cd77c7017139be81d0ea",
+      "archive_sha256": "c2f36f3289a01c7c93ca11f84d740a170e0af1d2d0280bd523a409a62b8dfa1d",
+      "routes": {
+        "install": [[85, "      --atomic"], [93, "      --dry-run string[=\"client\"]"], [96, "  -g, --generate-name"], [97, "  -h, --help"], [104, "  -o, --output format"], [119, "      --timeout duration"], [121, "  -f, --values strings"]],
+        "upgrade": [[39, "      --atomic"], [48, "      --dry-run string[=\"client\"]"], [51, "  -h, --help"], [59, "  -o, --output format"], [76, "      --timeout duration"], [78, "  -f, --values strings"]]
+      }
+    },
+    "3.15.1": {
+      "reported_commit": "e211f2aa62992bd72586b395de50979e31231829",
+      "archive_sha256": "4b04ede5ab9bb226c9b198c94ce12818f0b0e302193defd66970b45fc341f6e7",
+      "routes": {
+        "install": [[89, "      --atomic"], [97, "      --dry-run string[=\"client\"]"], [100, "  -g, --generate-name"], [101, "  -h, --help"], [102, "      --hide-secret"], [109, "  -o, --output format"], [124, "      --timeout duration"], [126, "  -f, --values strings"]],
+        "upgrade": [[43, "      --atomic"], [52, "      --dry-run string[=\"client\"]"], [55, "  -h, --help"], [56, "      --hide-secret"], [64, "  -o, --output format"], [81, "      --timeout duration"], [83, "  -f, --values strings"]]
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "kube.resources": {
+    "revision": "fixture-1",
+    "keys": ["context", "namespace", "kind"],
+    "rows": [
+      {"key": ["demo", "prod", "pod"], "values": ["web-0", "worker-0"]},
+      {"key": ["demo", "prod", "deployment"], "values": ["web-blue"]},
+      {"key": ["demo", "dev", "pod"], "values": ["web-preview"]},
+      {"key": ["qa", "prod", "pod"], "values": ["web-canary"]},
+      {"key": ["demo", "empty", "pod"], "values": []}
+    ]
+  }
+}

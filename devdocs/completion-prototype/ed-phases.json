@@ -1,0 +1,13 @@
+{
+  "initial": "command",
+  "states": ["command", "input-text"],
+  "transitions": [
+    ["command", "open-input", "input-text"],
+    ["command", "dot", "command"],
+    ["command", "neutral", "command"],
+    ["input-text", "dot", "command"],
+    ["input-text", "open-input", "input-text"],
+    ["input-text", "neutral", "input-text"],
+    ["input-text", "unproved", "input-text"]
+  ]
+}

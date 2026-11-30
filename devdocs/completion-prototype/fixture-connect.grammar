@@ -1,0 +1,3 @@
+syntax fixture.connection over argv {
+  root = "fixture-connect" receiver:"element" "from" sender:"element" "using" format:"video-format"
+}

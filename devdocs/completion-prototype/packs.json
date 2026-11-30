@@ -1,0 +1,16 @@
+[
+  {"slot": ["kubectl", "get", "--field-selector"], "adapter": "selector"},
+  {"slot": ["ssh", "tail"], "adapter": "posix-gst"},
+  {"slot": ["ffmpeg", "-map"], "adapter": "filter-label"},
+  {
+    "slot": ["ssh", "-J"],
+    "adapter": "regular",
+    "grammar": "syntax jumplist over chars {\n  root = hop (\",\" hop)*\n  hop = (user \"@\")? host:(dns | ipv6) (\":\" port)?\n  user = \"user\" | \"dev\"\n  dns = \"build\" | \"east\" | \"desk\"\n  ipv6 = \"[2001:db8::1]\"\n  port = \"22\" | \"2222\"\n}",
+    "capture": "hop.host"
+  },
+  {
+    "slot": ["fixture", "inspect", "--expr"],
+    "adapter": "regular",
+    "grammar": "syntax fixture.expr over chars { root = \"(\" (\"json\" \")\" | \"juice\" \"]\") }"
+  }
+]

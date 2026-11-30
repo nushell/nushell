@@ -1,0 +1,11 @@
+{
+  "profile": "openssh-v1-fixture",
+  "initial": "before-destination",
+  "transitions": {
+    "before-destination": {"terminator": ["literal-destination", "delimiter"], "word": ["after-destination", "destination"], "option": ["before-destination", "option"]},
+    "literal-destination": {"word": ["tail", "destination"]},
+    "after-destination": {"terminator": ["tail", "delimiter"], "word": ["tail", "tail"], "option": ["after-destination", "option"]},
+    "tail": {"word": ["tail", "tail"]}
+  },
+  "options": {"J": 1, "p": 1, "v": 0, "4": 0, "6": 0}
+}

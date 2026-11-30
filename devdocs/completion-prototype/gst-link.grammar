@@ -1,0 +1,3 @@
+syntax gst.link over argv {
+  root = "gst-launch-1.0" "-q"? upstream:"element" "!" caps:"video-format" "!" downstream:"element"
+}

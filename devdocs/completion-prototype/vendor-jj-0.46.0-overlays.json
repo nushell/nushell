@@ -1,0 +1,7 @@
+[
+  {"key": ["jj", "diff", "--from"], "expect": ["option", "string", 1], "domain": "jj.revset"},
+  {"key": ["jj", "diff", "--to"], "expect": ["option", "string", 1], "domain": "jj.revset"},
+  {"key": ["jj", "diff", "--revisions"], "expect": ["option", "string", 1], "domain": "jj.revset"},
+  {"key": ["jj", "log", "--revision"], "expect": ["option", "string", 1], "domain": "jj.revset"},
+  {"key": ["jj", "run", "--sparse-patterns"], "expect": ["option", "string", 1], "domain": "jj.sparse-patterns"}
+]

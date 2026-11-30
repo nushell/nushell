@@ -1,0 +1,25 @@
+{
+  "capture": ["jj", "util", "completion", "nushell"],
+  "platform": "aarch64-apple-darwin",
+  "releases": {
+    "0.45.0": {
+      "commit": "8da2b7b45a09e740a777a1daa25d6aa45ebadbd8",
+      "binary_version": "jj 0.45.0-8da2b7b45a09e740a777a1daa25d6aa45ebadbd8",
+      "release_url": "https://github.com/jj-vcs/jj/releases/tag/v0.45.0",
+      "archive_url": "https://github.com/jj-vcs/jj/releases/download/v0.45.0/jj-v0.45.0-aarch64-apple-darwin.tar.gz",
+      "archive_sha256": "4eb739e998fed3dd9784db86349ad60133494d71e7f4e100907711dcad19c058",
+      "fixture": "vendor-jj-0.45.0.nu.gz",
+      "stdout_sha256": "f27718bcc255ac5ff42f0f869239b61f52b974a7ac73be16e6f2aad8ccfa1cd0"
+    },
+    "0.46.0": {
+      "commit": "7d382314f9420b4b8d932245b49c99492c812b9f",
+      "binary_version": "jj 0.46.0-7d382314f9420b4b8d932245b49c99492c812b9f",
+      "release_url": "https://github.com/jj-vcs/jj/releases/tag/v0.46.0",
+      "archive_url": "https://github.com/jj-vcs/jj/releases/download/v0.46.0/jj-v0.46.0-aarch64-apple-darwin.tar.gz",
+      "archive_sha256": "43daa37ce0f9716cdf6fb65a29cbcae74a3160aef048cf3cb3d166d41cb4ab58",
+      "fixture": "vendor-jj-0.46.0.nu.gz",
+      "stdout_sha256": "ae7ec2f391cc7a6f2ec401e2fa0a4fcac4fd47381bcb98fa02f1769ddd6ae434"
+    }
+  },
+  "trust": "Archive digests from the GitHub Releases API for jj-vcs/jj, verified before extracting only ./jj. Each binary's version was checked. The fixtures are gzip-compressed, unmodified stdout; their digests are over decompressed bytes. The archives and executables are not bundled."
+}

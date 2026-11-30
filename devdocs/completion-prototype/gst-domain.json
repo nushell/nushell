@@ -1,0 +1,1 @@
+{"slot":["gst-launch-1.0","caps.format"],"plan":{"op":"meet","left":{"op":"meet","left":{"op":"pad","capture":"upstream","direction":"src"},"right":{"op":"pad","capture":"downstream","direction":"sink"}},"right":{"op":"words","values":["RGB","RGBA"]}}}

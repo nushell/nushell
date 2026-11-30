@@ -1,0 +1,12 @@
+{
+  "profile": "ffmpeg-map-v1-fixture",
+  "initial": "graph-option",
+  "accept": ["after-map"],
+  "transitions": {
+    "graph-option": {"-filter_complex": ["graph-value", "graph-option"]},
+    "graph-value": {"*": ["first-map", "graph"]},
+    "first-map": {"-map": ["map-value", "map-option"]},
+    "map-value": {"*": ["after-map", "map-label"]},
+    "after-map": {"-map": ["map-value", "map-option"]}
+  }
+}

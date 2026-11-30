@@ -1,0 +1,6 @@
+[
+  {"world":"local","direction":"src","element":"videotestsrc","formats":["RGB","RGBA"]},
+  {"world":"local","direction":"sink","element":"videoconvert","formats":["RGB"]},
+  {"world":"ssh:render","direction":"src","element":"videotestsrc","formats":["RGB","RGBA"]},
+  {"world":"ssh:render","direction":"sink","element":"videoconvert","formats":["RGBA"]}
+]
