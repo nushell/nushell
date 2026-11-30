@@ -1316,3 +1316,13 @@ fn format_uses_the_zone() {
     let later = winter.checked_add_seconds(90 * 86_400).expect("in range");
     assert_eq!(f(later, "%F %T %Z"), "2025-04-15 13:33:00 EDT");
 }
+
+/// Only the `date now` command attaches the system zone; `DateTime::now` and file times, which
+/// the prompt, `ls`, `seq date` and others use, stay at an offset.
+#[test]
+fn now_and_file_times_have_no_zone() {
+    assert_eq!(DateTime::now().time_zone_name(), None);
+    assert_eq!(DateTime::now_utc().time_zone_name(), None);
+    let file_time = DateTime::from_system_time(SystemTime::now()).expect("in range");
+    assert_eq!(file_time.time_zone_name(), None);
+}
