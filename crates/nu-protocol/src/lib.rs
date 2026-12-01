@@ -20,7 +20,6 @@ mod deprecation;
 mod did_you_mean;
 pub mod engine;
 mod errors;
-pub mod eval_base;
 pub mod eval_const;
 mod example;
 mod id;
