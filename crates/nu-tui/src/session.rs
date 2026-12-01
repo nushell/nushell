@@ -3933,7 +3933,10 @@ mod tests {
             ..Config::default()
         });
         let mut stack = Stack::new();
-        stack.add_env_var("LS_COLORS".into(), Value::test_string("di=31"));
+        // The temp directory is sticky and world-writable on Linux, which
+        // `LS_COLORS` colors by `tw`, `ow` or `st` rather than `di`.
+        let ls_colors = Value::test_string("di=31:tw=31:ow=31:st=31");
+        stack.add_env_var("LS_COLORS".into(), ls_colors);
         let s = Value::test_string;
         let row = Value::test_record(record! { "name" => s("."), "type" => s("dir") });
         let fg = |rules: Vec<Value>| {
