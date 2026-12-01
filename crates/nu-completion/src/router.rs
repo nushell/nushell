@@ -1868,21 +1868,32 @@ fn push_offer(
     description: Option<String>,
     kind: Part,
 ) {
+    // Requote a whole word cleanly in single or double quotes, replacing its outer quotes too.
+    let requoted = |word: &str| {
+        if !word.contains('\'') {
+            format!("'{word}'")
+        } else {
+            format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
+        }
+    };
     let (replace, insert) = match encode_for_quoting(candidate, atom.quoting) {
         Some(encoded) => (sub_range(atom, decoded.clone()), encoded),
         None if decoded.start == 0 && atom.text.is_some_and(|t| decoded.end == t.len()) => {
-            // Requote whole atom cleanly in single or double quotes, replacing its outer quotes too.
-            let quoted = if !candidate.contains('\'') {
-                format!("'{candidate}'")
-            } else {
-                format!(
-                    "\"{}\"",
-                    candidate.replace('\\', "\\\\").replace('"', "\\\"")
-                )
-            };
-            (atom.span.clone(), quoted)
+            (atom.span.clone(), requoted(candidate))
         }
-        None => return,
+        // A part of the word, as an item of a comma list (`bug,he`), that the word cannot hold
+        // as it is quoted: the whole word is requoted with it in place.
+        None => {
+            let Some(text) = atom.text else { return };
+            let (Some(before), Some(after)) = (text.get(..decoded.start), text.get(decoded.end..))
+            else {
+                return;
+            };
+            (
+                atom.span.clone(),
+                requoted(&format!("{before}{candidate}{after}")),
+            )
+        }
     };
     section.offers.push(Offer {
         value: candidate.to_owned(),

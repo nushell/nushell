@@ -92,3 +92,24 @@ fn providers_run_in_the_directory_the_call_names() {
     let line = format!("tool -C {} add ", dir.path().display());
     assert_eq!(offered(source, &line), [name.into_owned()]);
 }
+
+/// An item of a comma list that a bare word cannot hold, `help wanted` after `bug,`, requotes
+/// the whole word with it in place.
+#[test]
+fn a_list_item_with_a_space_requotes_the_word() {
+    let source = r#"
+        export syntax tool.list over chars {
+          root = item ("," item)*
+          item = name: until ","
+        }
+        @non-destructive
+        def "tool labels" [] { [bug "help wanted"] }
+        export complete [tool] [
+            --label: by "tool labels" within tool.list at item.name
+        ]
+    "#;
+    assert_eq!(
+        offered(source, "tool --label bug,he"),
+        ["'bug,help wanted'"]
+    );
+}
