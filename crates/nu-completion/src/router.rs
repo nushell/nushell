@@ -242,6 +242,8 @@ pub struct Asked<'a> {
     pub words: Vec<&'a str>,
     /// Where the part of the word being completed is in the line.
     pub span: Range<usize>,
+    /// The directory the call runs in when it names one (`git -C dir`), as written.
+    pub cwd: Option<&'a str>,
 }
 
 impl<'a> Asked<'a> {
@@ -255,6 +257,7 @@ impl<'a> Asked<'a> {
             typed,
             words,
             span: sub_range(&atoms[hole], range),
+            cwd: None,
         }
     }
 }
@@ -1037,15 +1040,7 @@ impl<'a> Router<'a> {
             Domain::Text => section.verdict = Verdict::Text,
             Domain::Fallback => section.verdict = Verdict::Deferred(Deferred::Fallback),
             Domain::Path | Domain::Dir => {
-                let cwd = spec
-                    .slots()
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, sl)| sl.cwd)
-                    .and_then(|(s, _)| bound_slot_value(words, scan, s, hole))
-                    .or(inherited_cwd)
-                    .map(str::to_owned);
+                let cwd = call_cwd(spec, words, scan, hole, inherited_cwd).map(str::to_owned);
                 section.verdict = match self.world {
                     World::Local => Verdict::Deferred(Deferred::Paths {
                         dirs: matches!(domain, Domain::Dir),
@@ -1108,6 +1103,7 @@ impl<'a> Router<'a> {
                     hole,
                     at,
                     skip,
+                    call_cwd(spec, words, scan, hole, inherited_cwd),
                     fits,
                 );
             }
@@ -1246,6 +1242,7 @@ impl<'a> Router<'a> {
         hole: usize,
         at: usize,
         skip: &BTreeSet<&str>,
+        cwd: Option<&str>,
         fits: &dyn Fn(&str, &str) -> bool,
     ) {
         if *self.world != World::Local {
@@ -1257,7 +1254,10 @@ impl<'a> Router<'a> {
         let typed = value
             .get(range.start..value.floor_char_boundary(at.clamp(range.start, range.end)))
             .unwrap_or("");
-        let asked = Asked::at(atoms, hole, range.clone(), typed);
+        let asked = Asked {
+            cwd,
+            ..Asked::at(atoms, hole, range.clone(), typed)
+        };
         let Some(items) = self.catalog.provide(&provider.command, &inputs, &asked) else {
             section.verdict = Verdict::Opaque(format!("provider-unavailable:{}", provider.command));
             return;
@@ -1865,6 +1865,21 @@ fn push_offer(
         description,
         kind,
     });
+}
+
+/// The directory a call runs in: the value of the last slot of `spec` that rebases the
+/// directory (`-C: dir cwd`), else the one its parent call named.
+fn call_cwd<'a>(
+    spec: &Spec,
+    words: &[Option<&'a str>],
+    scan: &Scan,
+    hole: usize,
+    inherited: Option<&'a str>,
+) -> Option<&'a str> {
+    (spec.slots().iter().enumerate().rev())
+        .find(|(_, slot)| slot.cwd)
+        .and_then(|(slot, _)| bound_slot_value(words, scan, slot, hole))
+        .or(inherited)
 }
 
 fn bound_slot_value<'a>(

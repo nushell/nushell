@@ -342,12 +342,24 @@ impl Catalog for NuCatalog<'_> {
         let guard = ProviderSlot;
         let signature = decl.signature();
         let inputs = inputs.to_vec();
-        let asked = asked_inputs(asked, self.buffer);
+        let inputs_asked = asked_inputs(asked, self.buffer);
         let mut engine = self.engine_state.clone();
         let _ = engine.merge_delta(self.working_set.delta.clone());
         let interrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
         engine.set_signals(nu_protocol::Signals::new(Arc::clone(&interrupt)));
         let mut stack = self.stack.clone();
+        // A call that names its directory (`git -C sub add`) is asked about in it.
+        if let Some(dir) = asked.cwd
+            && let Ok(cwd) = self.engine_state.cwd(Some(&stack))
+        {
+            let dir = nu_path::expand_path_with(dir, &cwd, true);
+            if dir.is_dir() {
+                stack.add_env_var(
+                    "PWD".into(),
+                    Value::string(dir.to_string_lossy(), Span::unknown()),
+                );
+            }
+        }
         let result = crate::completions::host::run_with_timeout(
             "completion-provider",
             std::time::Duration::from_millis(300),
@@ -356,7 +368,14 @@ impl Catalog for NuCatalog<'_> {
                 crate::completions::catch_completion_panic(|| {
                     let span = Span::unknown();
                     let mut call = ir::Call::build(decl_id, span);
-                    bind_inputs(&mut call, &mut stack, &signature, &inputs, &asked, span);
+                    bind_inputs(
+                        &mut call,
+                        &mut stack,
+                        &signature,
+                        &inputs,
+                        &inputs_asked,
+                        span,
+                    );
                     eval_ir_call(&engine, &mut stack, call, PipelineData::empty())
                 })
                 .ok()

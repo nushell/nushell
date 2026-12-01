@@ -73,3 +73,22 @@ fn a_provider_handed_the_token_matches_as_it_likes() {
     "#;
     assert_eq!(offered(source, "tool an"), ["banana"]);
 }
+
+/// A call that names its directory (`git -C dir add`) runs its subcommand's providers there.
+#[test]
+fn providers_run_in_the_directory_the_call_names() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let name = dir.path().file_name().expect("a name").to_string_lossy();
+    let source = r#"
+        @non-destructive
+        def "tool here" [] { [($env.PWD | path basename)] }
+        export complete [tool] [
+            -C: dir cwd
+        ]
+        export complete [tool add] [
+            ...files: by "tool here"
+        ]
+    "#;
+    let line = format!("tool -C {} add ", dir.path().display());
+    assert_eq!(offered(source, &line), [name.into_owned()]);
+}
