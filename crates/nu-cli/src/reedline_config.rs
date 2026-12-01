@@ -60,12 +60,16 @@ fn add_menu(
 
     let entry = ReedlineMenu::new(name).with_marker(marker);
     let entry = match (&menu.source, layout) {
-        (Some(closure), _) => entry.with_completer(Box::new(NuMenuCompleter::new(
-            closure.block_id,
-            menu.name.span(),
-            stack.captures_to_stack(closure.captures.clone()),
-            engine_state,
-        ))),
+        // A list menu numbers its rows, which a selector such as `!2` picks.
+        (Some(closure), layout) => entry.with_completer(Box::new(
+            NuMenuCompleter::new(
+                closure.block_id,
+                menu.name.span(),
+                stack.captures_to_stack(closure.captures.clone()),
+                engine_state,
+            )
+            .with_numbers(matches!(layout, Some(MenuLayout::List))),
+        )),
         // Without a source a list menu has always listed the history, and a
         // description menu the help of commands.
         (None, Some(MenuLayout::List)) => entry.with_completer(Box::new(HistoryCompleter)),

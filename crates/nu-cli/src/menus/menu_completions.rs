@@ -17,6 +17,8 @@ pub struct NuMenuCompleter {
     span: Span,
     stack: Stack,
     engine_state: Arc<EngineState>,
+    /// Whether the list numbers its rows, as a menu of the `list` layout does.
+    numbered: bool,
 }
 
 impl NuMenuCompleter {
@@ -31,7 +33,15 @@ impl NuMenuCompleter {
             span,
             stack: stack.reset_out_dest().collect_value(),
             engine_state,
+            numbered: false,
         }
+    }
+
+    /// The same completer, its rows numbered for a row selector such as `!2` to pick.
+    #[must_use]
+    pub fn with_numbers(mut self, numbered: bool) -> Self {
+        self.numbered = numbered;
+        self
     }
 
     /// What the source offers for `line` with the cursor at `cursor`.
@@ -77,7 +87,11 @@ impl NuMenuCompleter {
 
 impl Completer for NuMenuCompleter {
     fn complete(&mut self, request: Request<'_>, reply: Reply<Completions>) {
-        reply.send(self.suggestions(request.line, request.cursor).into());
+        let completions = Completions::from(self.suggestions(request.line, request.cursor));
+        reply.send(match self.numbered {
+            true => completions.with_data(crate::completion_panel::Numbered),
+            false => completions,
+        });
     }
 }
 

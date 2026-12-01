@@ -67,6 +67,10 @@ fn mark(origin: Origin) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Marks an answer whose rows the list numbers: that of a menu of the `list` layout, whose rows a
+/// selector such as `!2` typed after the word picks.
+pub(crate) struct Numbered;
+
 /// The columns of rows a preview may have flowing out of a list `list_cols` wide on a screen
 /// `screen` wide: the list's right edge is the preview's left one.
 fn beside_room(screen: usize, list_cols: usize) -> usize {
@@ -90,6 +94,10 @@ pub(crate) struct NuPanel {
     types: Style,
     /// How the line highlights the kinds of suggestion.
     kinds: Kinds,
+    /// Whether the rows of every list show their numbers, which a row selector such as `!2` typed
+    /// after the word picks: when the completion menu is of the `list` layout. An answer marked
+    /// [`Numbered`] shows them too.
+    numbered: bool,
     strip: DefaultPanel,
     /// Where the list and the preview were last drawn, for clicks.
     placed: Placed,
@@ -177,6 +185,8 @@ struct Columns {
     types: usize,
     /// Whether the last column, the mark of the suggestions that are not live, is there.
     marks: bool,
+    /// Width of the numbers before the values, none when 0.
+    numbers: usize,
 }
 
 impl Columns {
@@ -185,7 +195,12 @@ impl Columns {
         let fields: usize = self.fields.iter().map(|(_, cols)| 2 + cols).sum();
         let types = if self.types > 0 { 2 + self.types } else { 0 };
         let marks = if self.marks { MARK_COLUMNS } else { 0 };
-        (2 + self.value + fields + types + marks).max(MIN_INNER)
+        let numbers = if self.numbers > 0 {
+            self.numbers + 1
+        } else {
+            0
+        };
+        (2 + numbers + self.value + fields + types + marks).max(MIN_INNER)
     }
 }
 
@@ -242,6 +257,12 @@ impl NuPanel {
                 Ok("completion_menu" | "ide_completion_menu")
             )
         });
+        // A menu of the `list` layout numbers its rows.
+        let numbered = configured
+            .and_then(|menu| menu.r#type.as_record().ok())
+            .and_then(|kind| kind.get("layout"))
+            .and_then(|layout| layout.as_str().ok())
+            == Some("list");
         if let Some(Value::Record { val, .. }) = configured.map(|menu| &menu.style) {
             let read = |key: &str| val.get(key).map(style_of);
             if let Some(text) = read("text") {
@@ -266,7 +287,8 @@ impl NuPanel {
                 .map(style_of)
                 .unwrap_or_else(StatusStyles::default_types),
             kinds: Kinds::new(config),
-            strip: DefaultPanel::new(style.clone()),
+            numbered,
+            strip: DefaultPanel::new(style.clone()).with_numbers(numbered),
             style,
             placed: Placed::default(),
             drawn: None,
@@ -316,6 +338,7 @@ impl NuPanel {
         details: Option<&Details>,
         sizing: std::ops::Range<usize>,
         inner: usize,
+        numbered: bool,
     ) -> Columns {
         let detail = |index: usize| details.and_then(|details| details.0.get(index));
         let sized = || {
@@ -323,7 +346,12 @@ impl NuPanel {
                 .skip(sizing.start)
                 .take(sizing.len())
         };
-        let room = inner.saturating_sub(2);
+        // The numbers line up on the widest, the last row's.
+        let numbers = match numbered {
+            true => items.len().saturating_sub(1).to_string().len(),
+            false => 0,
+        };
+        let room = inner.saturating_sub(2 + numbers + usize::from(numbers > 0));
         let value = sized()
             .map(|(index, item)| cell_width(item, detail(index)))
             .max()
@@ -368,6 +396,7 @@ impl NuPanel {
             fields,
             types,
             marks: marked && used + MARK_COLUMNS <= room,
+            numbers,
         }
     }
 
@@ -425,6 +454,7 @@ impl NuPanel {
     /// The cells of `item` between the edges of the frame, `columns.inner()` wide.
     fn row(
         &self,
+        index: usize,
         item: &Suggestion,
         detail: Option<&Detail>,
         columns: &Columns,
@@ -471,9 +501,14 @@ impl NuPanel {
         };
 
         let mut row = spaces(1);
+        let mut used = 1 + columns.value;
+        if columns.numbers > 0 {
+            let number = format!("{index:>width$} ", width = columns.numbers);
+            row.push_str(&bar(&number, self.dim));
+            used += columns.numbers + 1;
+        }
         row.push_str(&value);
         row.push_str(&spaces(columns.value - cols));
-        let mut used = 1 + columns.value;
         // A type reads as one: its names coloured, what joins them quiet.
         let typed = |text: &str| match selected || !ansi {
             true => bar(text, self.dim),
@@ -757,7 +792,9 @@ impl Panel for NuPanel {
         if items.is_empty() {
             return self.preview_alone(view);
         }
+        let numbered = self.numbered || view.completions.data::<Numbered>().is_some();
         if view.list_rows <= BORDER_ROWS {
+            self.strip = std::mem::take(&mut self.strip).with_numbers(numbered);
             return self.strip.render(&View {
                 anchor: 0,
                 rows: 1,
@@ -774,7 +811,7 @@ impl Panel for NuPanel {
         let screen = usize::from(view.width).saturating_sub(1);
         let content_rows = |rows: u16| usize::from(rows.saturating_sub(BORDER_ROWS));
         let (_, sizing) = self.window(view, items, content_rows(view.list_rows));
-        let mut columns = self.columns(items, details, sizing, screen - 2);
+        let mut columns = self.columns(items, details, sizing, screen - 2, numbered);
         if let Some(directory) = &shared {
             // The directory in the top edge widens the list, as far as a value may be wide.
             let widest = ((screen - 2) * VALUE_SHARE / 100).max(MIN_VALUE) + 2;
@@ -802,6 +839,7 @@ impl Panel for NuPanel {
             .clone()
             .map(|index| {
                 self.row(
+                    index,
                     &items[index],
                     details.and_then(|details| details.0.get(index)),
                     &columns,
@@ -1041,6 +1079,7 @@ impl Panel for NuPanel {
             view.completions.data::<Details>(),
             sizing,
             screen - 2,
+            self.numbered || view.completions.data::<Numbered>().is_some(),
         );
         let list_cols = columns.inner() + 2;
         let room = if beside_room(screen, list_cols) >= MIN_BESIDE {
@@ -1283,7 +1322,7 @@ fn paint(style: Option<Style>, text: &str) -> String {
 mod tests {
     use super::*;
     use crate::completions::{CompletionCache, CompletionEngine};
-    use nu_protocol::{Record, Span as NuSpan, engine::Stack};
+    use nu_protocol::{ParsedMenu, Record, Span as NuSpan, engine::Stack};
     use reedline::{Completions, Span};
 
     fn plain(values: &[(&str, &str)]) -> Completions {
@@ -1344,6 +1383,47 @@ mod tests {
             ..Detail::default()
         });
         Completions::new(plain(pairs).items.clone()).with_data(Details(details.collect()))
+    }
+
+    /// A list menu's answer numbers its rows, lined up on the widest, for a row selector such
+    /// as `!2` to pick by (nushell/nushell#19477); as does every list when the completion menu
+    /// is of the `list` layout. Other lists don't.
+    #[test]
+    fn a_list_menu_numbers_its_rows() {
+        let values: Vec<String> = (0..12).map(|index| format!("v{index}")).collect();
+        let pairs: Vec<(&str, &str)> = values.iter().map(|value| (value.as_str(), "")).collect();
+        let numbered = Completions::new(plain(&pairs).items.clone()).with_data(Numbered);
+        let rows = panel().render(&View {
+            rows: 14,
+            list_rows: 14,
+            ..view(&numbered, Some(1))
+        });
+        assert!(rows[1].starts_with("│  0 v0 "), "{rows:?}");
+        assert!(rows[2].starts_with("│  1 v1 "), "{rows:?}");
+        assert!(rows[11].starts_with("│ 10 v10"), "{rows:?}");
+
+        let plain_rows = panel().render(&view(&plain(&pairs), None));
+        assert!(plain_rows[1].starts_with("│ v0 "), "{plain_rows:?}");
+
+        let list = ParsedMenu {
+            name: Value::test_string("completion_menu"),
+            marker: Value::test_string(""),
+            only_buffer_difference: None,
+            input_mode: None,
+            output_mode: None,
+            style: Value::test_nothing(),
+            r#type: Value::test_record(nu_protocol::record! {
+                "layout" => Value::test_string("list"),
+            }),
+            source: None,
+        };
+        let config = Config {
+            menus: vec![list],
+            ..Config::default()
+        };
+        let mut configured = NuPanel::new(&Arc::new(config), Style::new());
+        let rows = configured.render(&view(&plain(&pairs[..3]), None));
+        assert!(rows[1].starts_with("│ 0 v0 "), "{rows:?}");
     }
 
     #[test]

@@ -338,18 +338,18 @@ impl Hinter for RecordingHinter {
     }
 }
 
-struct PtyChild {
+pub(crate) struct PtyChild {
     child: Child,
     master: File,
 }
 
 impl PtyChild {
-    fn write_keys(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_keys(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).expect("write PTY input");
         self.master.flush().expect("flush PTY input");
     }
 
-    fn wait_for(
+    pub(crate) fn wait_for(
         &mut self,
         expected: &str,
         wait_for_paint: bool,
@@ -431,7 +431,7 @@ impl PtyChild {
         }
     }
 
-    fn wait_success(&mut self) {
+    pub(crate) fn wait_success(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Some(status) = self.child.try_wait().expect("wait for PTY child") {
@@ -454,6 +454,12 @@ impl Drop for PtyChild {
 }
 
 fn spawn_pty_child(scenario: &str) -> PtyChild {
+    spawn_pty_test(TEST_FILTER, CHILD_SCENARIO, scenario)
+}
+
+/// Runs the test `filter` again in a child on a new terminal, with `key` set to `scenario` for
+/// it to read which part to play.
+pub(crate) fn spawn_pty_test(filter: &str, key: &str, scenario: &str) -> PtyChild {
     let mut master = -1;
     let mut slave = -1;
     let mut size = libc::winsize {
@@ -488,11 +494,11 @@ fn spawn_pty_child(scenario: &str) -> PtyChild {
     let mut command = Command::new(std::env::current_exe().expect("test executable path"));
     command
         .arg("--exact")
-        .arg(TEST_FILTER)
+        .arg(filter)
         .arg("--test-threads")
         .arg("1")
         .arg("--no-capture")
-        .env(CHILD_SCENARIO, scenario)
+        .env(key, scenario)
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(
             slave.try_clone().expect("clone PTY slave for stdin"),
