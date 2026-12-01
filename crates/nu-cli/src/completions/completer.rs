@@ -2401,6 +2401,43 @@ impl<'engine> CompletionEngine<'engine> {
             }
         }
 
+        // An extern a user's `export complete` spec also covers is answered by the spec first;
+        // the extern's own completers answer only what the spec leaves.
+        if declaration.is_known_external() {
+            let (atoms, hole, typed_in_hole) = nu_parser::cursor::native_atoms(
+                context.working_set,
+                call,
+                site.cursor,
+                context.offset,
+            );
+            let world = if context.delegation.is_some_and(Delegation::is_remote) {
+                nu_completion::World::Named("remote".into())
+            } else {
+                nu_completion::World::Local
+            };
+            if let Some((answer, true)) = declared::answer_atoms_in_world(
+                self.engine_state,
+                context.working_set,
+                context.stack,
+                context.buffer,
+                &world,
+                &atoms,
+                hole,
+                typed_in_hole,
+                &|typed, cand| {
+                    typed.is_empty()
+                        || cand
+                            .to_ascii_lowercase()
+                            .starts_with(&typed.to_ascii_lowercase())
+                },
+            ) && let Some(declared_found) =
+                declared::suggestions_from_answer(&answer, context, declaration.name(), hole)
+                    .filter(|found| !found.is_empty())
+            {
+                return declared_found;
+            }
+        }
+
         let signature = declaration.signature();
 
         // If this native/custom command carries `@complete spec "..."`, let the declarative

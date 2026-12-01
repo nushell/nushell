@@ -113,3 +113,18 @@ fn a_list_item_with_a_space_requotes_the_word() {
         ["'bug,help wanted'"]
     );
 }
+
+/// An extern with a completer of its own is answered by the spec that covers it, and its
+/// completer answers only what the spec leaves.
+#[test]
+fn an_extern_completer_falls_back_beside_the_spec() {
+    let source = r#"
+        def "tool any" [] { [from-extern] }
+        export extern tool [target?: string@"tool any", --mode: string@"tool any"]
+        export complete [tool] [
+            target: words [from-spec]
+        ]
+    "#;
+    assert_eq!(offered(source, "tool "), ["from-spec"]);
+    assert_eq!(offered(source, "tool --mode "), ["from-extern"]);
+}
