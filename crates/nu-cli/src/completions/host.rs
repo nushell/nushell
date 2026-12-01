@@ -134,6 +134,35 @@ impl<Req> Drop for WorkerLane<Req> {
     }
 }
 
+/// How long a script that asks for completions waits for an evaluation, where the line editor
+/// waits only `budget`: a script asked for the answer and takes it whenever it comes, so what it
+/// gets doesn't depend on how loaded the machine is.
+const PATIENT_BUDGET: Duration = Duration::from_secs(10);
+
+thread_local! {
+    static PATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with evaluations on this thread waiting [`PATIENT_BUDGET`] rather than their own.
+pub(crate) fn patiently<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PATIENT.with(|patient| patient.set(self.0));
+        }
+    }
+    let _restore = Restore(PATIENT.with(|patient| patient.replace(true)));
+    f()
+}
+
+/// How long an evaluation whose own limit is `budget` is waited for on this thread.
+pub(crate) fn budget(budget: Duration) -> Duration {
+    match PATIENT.with(std::cell::Cell::get) {
+        true => budget.max(PATIENT_BUDGET),
+        false => budget,
+    }
+}
+
 /// Run a one-shot closure on a 32 MiB-stack thread with a hard wait timeout.
 ///
 /// Used when a call needs a fresh thread (e.g. arbitrary `FnOnce` capturing non-reusable state)

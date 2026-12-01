@@ -175,6 +175,18 @@ fn commandline_test_complete_no_input() -> TestResult {
 }
 
 #[test]
+fn commandline_test_complete_waits_for_a_slow_provider() -> TestResult {
+    // The editor gives up on a provider after 300 ms; a script asking waits for it.
+    run_test(
+        "@non-destructive\n\
+        def 'slow tags' [] { sleep 600ms; [late] }\n\
+        export complete [slow] [tag: by 'slow tags']\n\
+        'slow ' | commandline complete | to nuon",
+        "[late]",
+    )
+}
+
+#[test]
 fn commandline_test_complete_flags() -> TestResult {
     run_test(
         "def cmd [ --flag: string, --switch(-s) ] {}\n\

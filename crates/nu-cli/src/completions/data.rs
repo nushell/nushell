@@ -28,7 +28,7 @@
 use super::{
     Candidates, Context, Origin, SemanticSuggestion, Trace,
     cache::{CacheView, Read},
-    host::run_with_timeout,
+    host::{self, run_with_timeout},
     quote::{Quote, Spelling, quote},
     to_reedline_span,
     trace::{Lookup, Outcome, Role},
@@ -284,7 +284,7 @@ fn read_text(
         },
         Read::TimedOut => {
             if let Some(trace) = trace {
-                trace.note(format!("it ran past {BUDGET:?}"));
+                trace.note(format!("it ran past {:?}", host::budget(BUDGET)));
             }
             Verdict {
                 outcome: Outcome::TimedOut,
@@ -319,7 +319,7 @@ fn run(engine_state: &EngineState, delta: StateDelta, stack: Stack, block: Arc<B
     let interrupt = Arc::new(AtomicBool::new(false));
     state.set_signals(Signals::new(Arc::clone(&interrupt)));
 
-    match run_with_timeout("completion-evaluation", BUDGET, move || {
+    match run_with_timeout("completion-evaluation", host::budget(BUDGET), move || {
         // The count is held until this thread ends, not until the reader gives up.
         let _running = running;
         give(&state, stack, &block)

@@ -127,105 +127,108 @@ completions, which is the supported way to develop and test a completer from ins
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let call_span = call.span();
-        let head_span = call.head;
-        let source_span = input.span().unwrap_or(head_span);
+        // A script asked for the answer, so it waits for slow providers the editor gives up on.
+        crate::completions::host::patiently(|| {
+            let call_span = call.span();
+            let head_span = call.head;
+            let source_span = input.span().unwrap_or(head_span);
 
-        let (buffer, cursor_position) =
-            extract_input_buffer(&input, engine_state, head_span, source_span)?;
+            let (buffer, cursor_position) =
+                extract_input_buffer(&input, engine_state, head_span, source_span)?;
 
-        let is_detailed = call.has_flag(engine_state, stack, "detailed")?;
-        let is_explained = call.has_flag(engine_state, stack, "explain")?;
-        if is_detailed && is_explained {
-            let flag_span = |name| call.get_flag_span(stack, name).unwrap_or(head_span);
-            return Err(ShellError::IncompatibleParameters {
-                left_message: "cannot be used with --explain".into(),
-                left_span: flag_span("detailed"),
-                right_message: "--explain returns its own records".into(),
-                right_span: flag_span("explain"),
-            });
-        }
-
-        // --input returns the completer's input record, not completions; reject the flags that
-        // shape output.
-        if call.has_flag(engine_state, stack, "input")? {
-            for conflicting in ["detailed", "explain", "type"] {
-                if let Some(span) = call.get_flag_span(stack, conflicting) {
-                    return Err(ShellError::IncompatibleParameters {
-                        left_message: "cannot be used with --input".into(),
-                        left_span: span,
-                        right_message: "--input returns the completer's input record".into(),
-                        right_span: call.get_flag_span(stack, "input").unwrap_or(head_span),
-                    });
-                }
+            let is_detailed = call.has_flag(engine_state, stack, "detailed")?;
+            let is_explained = call.has_flag(engine_state, stack, "explain")?;
+            if is_detailed && is_explained {
+                let flag_span = |name| call.get_flag_span(stack, name).unwrap_or(head_span);
+                return Err(ShellError::IncompatibleParameters {
+                    left_message: "cannot be used with --explain".into(),
+                    left_span: flag_span("detailed"),
+                    right_message: "--explain returns its own records".into(),
+                    right_span: flag_span("explain"),
+                });
             }
 
-            return Ok(CompletionEngine::new(engine_state, stack)
-                .completer_input_at(&buffer, cursor_position, DeclaredInputs::all())
-                .into_pipeline_data());
-        }
-
-        let completion_type = match call.get_flag::<Value>(engine_state, stack, "type")? {
-            Some(v) => {
-                let type_str = v
-                    .as_str()
-                    .map(nu_utils::escape_quote_string)
-                    .unwrap_or_default();
-
-                Some(CompletionType::from_value(v.clone()).map_err(|_| {
-                    ShellError::InvalidValue {
-                        valid: format!("one of {}", CompletionType::NAMES.join(", ")),
-                        actual: type_str,
-                        span: v.span(),
+            // --input returns the completer's input record, not completions; reject the flags that
+            // shape output.
+            if call.has_flag(engine_state, stack, "input")? {
+                for conflicting in ["detailed", "explain", "type"] {
+                    if let Some(span) = call.get_flag_span(stack, conflicting) {
+                        return Err(ShellError::IncompatibleParameters {
+                            left_message: "cannot be used with --input".into(),
+                            left_span: span,
+                            right_message: "--input returns the completer's input record".into(),
+                            right_span: call.get_flag_span(stack, "input").unwrap_or(head_span),
+                        });
                     }
-                })?)
-            }
-            None => None,
-        };
+                }
 
-        // Interactive completers require the line editor's terminal.
-        if completion_type.is_none()
-            && !engine_state.is_interactive
-            && CompletionEngine::new(engine_state, stack)
-                .interactive_completer_at(&buffer, cursor_position)
-        {
-            return Err(ShellError::Generic(
-                GenericError::new(
-                    "An `@interactive` completer cannot run here",
-                    "this position completes with a terminal picker, which needs the terminal",
-                    call_span,
-                )
-                .with_help(
-                    "`@interactive` completers are run by the line editor, which is the only \
+                return Ok(CompletionEngine::new(engine_state, stack)
+                    .completer_input_at(&buffer, cursor_position, DeclaredInputs::all())
+                    .into_pipeline_data());
+            }
+
+            let completion_type = match call.get_flag::<Value>(engine_state, stack, "type")? {
+                Some(v) => {
+                    let type_str = v
+                        .as_str()
+                        .map(nu_utils::escape_quote_string)
+                        .unwrap_or_default();
+
+                    Some(CompletionType::from_value(v.clone()).map_err(|_| {
+                        ShellError::InvalidValue {
+                            valid: format!("one of {}", CompletionType::NAMES.join(", ")),
+                            actual: type_str,
+                            span: v.span(),
+                        }
+                    })?)
+                }
+                None => None,
+            };
+
+            // Interactive completers require the line editor's terminal.
+            if completion_type.is_none()
+                && !engine_state.is_interactive
+                && CompletionEngine::new(engine_state, stack)
+                    .interactive_completer_at(&buffer, cursor_position)
+            {
+                return Err(ShellError::Generic(
+                    GenericError::new(
+                        "An `@interactive` completer cannot run here",
+                        "this position completes with a terminal picker, which needs the terminal",
+                        call_span,
+                    )
+                    .with_help(
+                        "`@interactive` completers are run by the line editor, which is the only \
                      thing that can hand one the terminal. \
                      To inspect this completer from a script instead, \
                      `commandline complete --input` returns the record it would receive \
                      without running it.",
-                )
-                .with_code("nu::shell::interactive_completer_needs_a_terminal"),
-            ));
-        }
+                    )
+                    .with_code("nu::shell::interactive_completer_needs_a_terminal"),
+                ));
+            }
 
-        let completions = fetch_completions(
-            engine_state,
-            stack,
-            completion_type,
-            &buffer,
-            cursor_position,
-        );
+            let completions = fetch_completions(
+                engine_state,
+                stack,
+                completion_type,
+                &buffer,
+                cursor_position,
+            );
 
-        flush_completion_warnings(engine_state, stack);
+            flush_completion_warnings(engine_state, stack);
 
-        let result_values: Vec<Value> = completions
-            .into_iter()
-            .map(|suggestion| match (is_explained, is_detailed) {
-                (true, _) => suggestion.explain(call_span),
-                (_, true) => suggestion.into_value(call_span),
-                _ => Value::string(suggestion.suggestion.value, call_span),
-            })
-            .collect();
+            let result_values: Vec<Value> = completions
+                .into_iter()
+                .map(|suggestion| match (is_explained, is_detailed) {
+                    (true, _) => suggestion.explain(call_span),
+                    (_, true) => suggestion.into_value(call_span),
+                    _ => Value::string(suggestion.suggestion.value, call_span),
+                })
+                .collect();
 
-        Ok(Value::list(result_values, call_span).into_pipeline_data())
+            Ok(Value::list(result_values, call_span).into_pipeline_data())
+        })
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

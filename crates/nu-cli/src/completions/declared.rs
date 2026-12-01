@@ -194,6 +194,9 @@ pub(crate) fn has_shipped_spec(program: &str) -> bool {
 
 /// Cap concurrent dynamic provider evaluations so non-cooperative providers cannot stack threads.
 const PROVIDER_LIMIT: usize = 32;
+/// How long the line editor waits for a provider; a script asking waits longer, see
+/// [`crate::completions::host::patiently`].
+const PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
 static PROVIDER_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct ProviderSlot;
@@ -362,7 +365,7 @@ impl Catalog for NuCatalog<'_> {
         }
         let result = crate::completions::host::run_with_timeout(
             "completion-provider",
-            std::time::Duration::from_millis(300),
+            crate::completions::host::budget(PROVIDER_BUDGET),
             move || {
                 let _keep = guard;
                 crate::completions::catch_completion_panic(|| {
