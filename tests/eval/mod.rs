@@ -186,37 +186,59 @@ fn other_in_reads_still_collect(#[case] code: &str) -> Result {
         .expect_error_code_eq("nu::shell::division_by_zero")
 }
 
-/// An external's output that passes through `$in` loses its last newline when it's collected, as
-/// when `$in` collected it into a string: just the one, and only from output that is text.
-/// Commands that pass the output on as it arrives get every byte, as they do without `$in`.
+/// A `$in` that passes an external's output on leaves it as it is, so the commands after it get
+/// what they get with no `$in`. Collecting the output as bytes keeps its last newline; collecting
+/// it into a string drops just that one, both as without `$in`.
 #[rstest]
-#[case::bytes("0x[61 62 63 0a] | relay | do { $in | into binary | bytes length }", 3)]
+#[case::bytes(
+    "0x[61 62 63 0a] | relay | do { $in | into binary | bytes length }",
+    "0x[61 62 63 0a] | relay | do { into binary | bytes length }",
+    4
+)]
 #[case::crlf(
     "0x[61 62 63 0d 0a] | relay | do { $in | into binary | bytes length }",
-    3
+    "0x[61 62 63 0d 0a] | relay | do { into binary | bytes length }",
+    5
 )]
-#[case::only_the_last("0x[61 62 63 0a 0a] | relay | do { $in | str length }", 4)]
-#[case::binary_keeps_it("0x[ff 0a] | relay | do { $in | into binary | bytes length }", 2)]
-#[case::lines_as_it_arrives(
+#[case::hash(
+    "0x[61 62 63 0a] | relay | do { $in | hash md5 }",
+    "0x[61 62 63 0a] | relay | do { hash md5 }",
+    "0bee89b07a248e27c83fc3d5951213c1"
+)]
+#[case::string(
+    "0x[61 62 63 0a 0a] | relay | do { $in | str length }",
+    "0x[61 62 63 0a 0a] | relay | do { str length }",
+    4
+)]
+#[case::lines(
     "0x[61 0a 0a 62 0a 0a] | relay | do { $in | lines }",
+    "0x[61 0a 0a 62 0a 0a] | relay | do { lines }",
     test_value!(["a", "", "b", ""])
 )]
-#[case::to_an_external_as_it_arrives(
+#[case::to_an_external(
     "0x[61 62 63 0a] | relay | do { $in | relay } | into binary | bytes length",
+    "0x[61 62 63 0a] | relay | do { relay } | into binary | bytes length",
     4
 )]
-#[case::two_ins(
-    "def g [] { $in | into binary | bytes length }; 0x[61 62 63 0a 0a] | relay | do { $in | g }",
+#[case::block_result(
+    "0x[61 62 63 0a] | relay | do { $in } | into binary | bytes length",
+    "0x[61 62 63 0a] | relay | into binary | bytes length",
     4
 )]
-#[case::do_capture_errors("0x[61 62 63 0a 0a] | relay | do -c { $in } | str length", 4)]
+#[case::do_capture_errors(
+    "0x[61 62 63 0a] | relay | do -c { $in } | into binary | bytes length",
+    "0x[61 62 63 0a] | relay | into binary | bytes length",
+    4
+)]
 #[nu_test_support::test]
 #[deps(TESTBIN_RELAY)]
-fn in_at_head_trims_an_externals_last_newline(
-    #[case] code: &str,
-    #[case] expected: impl IntoValue,
+fn in_at_head_passes_an_externals_output_as_is(
+    #[case] with_in: &str,
+    #[case] without_in: &str,
+    #[case] expected: impl IntoValue + Clone,
 ) -> Result {
-    test().run(code).expect_value_eq(expected)
+    test().run(without_in).expect_value_eq(expected.clone())?;
+    test().run(with_in).expect_value_eq(expected)
 }
 
 /// A block that uses `$in` gives its input to the first statement that uses `$in`. The statements

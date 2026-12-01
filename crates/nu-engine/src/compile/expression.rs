@@ -132,11 +132,9 @@ pub(crate) fn compile_expression(
         }
         Expr::Var(var_id) if builder.stream_input_vars.contains(var_id) => {
             // The one read of a `$in` that wasn't collected: the input goes on as it is. It takes
-            // the span of `$in`, as loading the variable would, so errors still point there. An
-            // external's output collected later loses its last newline, as collecting `$in` did.
+            // the span of `$in`, as loading the variable would, so errors still point there.
             move_in_reg_to_out_reg(builder)?;
-            builder.push(Instruction::Span { src_dst: out_reg }.into_spanned(expr.span))?;
-            builder.push(Instruction::TrimEndNewline { src_dst: out_reg }.into_spanned(expr.span))
+            builder.push(Instruction::Span { src_dst: out_reg }.into_spanned(expr.span))
         }
         Expr::Var(var_id) => {
             // Special case: $in should load from input register if available.

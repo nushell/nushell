@@ -224,7 +224,6 @@ impl BlockBuilder {
             Instruction::Collect { src_dst } => allocate(&[*src_dst], &[*src_dst]),
             Instruction::TryCollect { src_dst } => allocate(&[*src_dst], &[*src_dst]),
             Instruction::Span { src_dst } => allocate(&[*src_dst], &[*src_dst]),
-            Instruction::TrimEndNewline { src_dst } => allocate(&[*src_dst], &[*src_dst]),
             Instruction::Drop { src } => allocate(&[*src], &[]),
             Instruction::Drain { src } => allocate(&[*src], &[]),
             Instruction::DrainIfEnd { src } => allocate(&[*src], &[]),
