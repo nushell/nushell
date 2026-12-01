@@ -16,7 +16,7 @@ pub mod spec;
 pub use grammar::{Alphabet, Captured, Completion as GrammarCompletion, Grammar, Input, Pool};
 pub use pack::{Change, Generated, Route};
 pub use router::{
-    Admission, Answer, Atom, Catalog, Deferred, Found, Inventory, Note, Offer, Owner, Part,
+    Admission, Answer, Asked, Atom, Catalog, Deferred, Found, Inventory, Note, Offer, Owner, Part,
     Published, Relation, RelationError, Router, Section, Unpublished, Verdict, Witness, World,
 };
 pub use rules::{Claim, Standing};

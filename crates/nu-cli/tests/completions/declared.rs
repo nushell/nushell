@@ -41,3 +41,35 @@ fn providers_see_switches_and_inputs_by_name() {
         ["staged-false.source-HEAD"]
     );
 }
+
+/// A provider that declares `token`, `place` or `buffer` is handed what is typed and the call it
+/// is typed in, as a custom completer is, so it can match as it likes and read earlier words.
+#[test]
+fn providers_are_handed_the_token_and_the_line() {
+    let source = r#"
+        @non-destructive
+        def "tool words" [token: record, place: record, buffer: string] {
+            let words = $place.command | str join '.'
+            [$"($token.text)-($words)-($buffer | str length)"]
+        }
+        export complete [tool] [
+            ...words: by "tool words"
+        ]
+    "#;
+    assert_eq!(offered(source, "tool a b"), ["b-tool.a.b-8"]);
+}
+
+/// A provider handed the token narrows its answer itself, here by substring.
+#[test]
+fn a_provider_handed_the_token_matches_as_it_likes() {
+    let source = r#"
+        @non-destructive
+        def "tool fruit" [token: record] {
+            [apple banana cherry] | where $it =~ $token.text
+        }
+        export complete [tool] [
+            fruit: by "tool fruit"
+        ]
+    "#;
+    assert_eq!(offered(source, "tool an"), ["banana"]);
+}

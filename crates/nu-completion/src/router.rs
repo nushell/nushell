@@ -210,18 +210,52 @@ pub trait Catalog {
     fn family(&self, head: &str) -> Vec<&Spec>;
     fn relation(&self, world: &World, name: &str) -> Found<'_>;
     fn world(&self, destination: &str) -> Admission;
-    /// Evaluate a dynamic Nushell provider (`by command`) in the local world.
+    /// Evaluate a dynamic Nushell provider (`by command`) in the local world, with the inputs the
+    /// call gives and what it is `asked`.
     fn provide(
         &self,
         _command: &str,
         _inputs: &[(String, String)],
+        _asked: &Asked<'_>,
     ) -> Option<Vec<(String, Option<String>)>> {
         None
+    }
+    /// Whether the provider `command` narrows what it offers against the typed text itself, as
+    /// one that is handed it may: substring or fuzzy, rather than the router's prefix match.
+    fn narrows(&self, _command: &str) -> bool {
+        false
     }
     /// Supply built-in host system values (`users`, `groups`, `processes`, `pids`, `signals`,
     /// `env`, `env-assign`, `hosts`) without adding OS dependencies to `nu-completion`.
     fn system(&self, _kind: &str, _world: &World) -> Option<Vec<(String, Option<String>)>> {
         None
+    }
+}
+
+/// What a provider is asked besides its inputs: what is typed and the call it is typed in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked<'a> {
+    /// The text typed before the cursor in the part of the word being completed.
+    pub typed: &'a str,
+    /// The words of the call up to the cursor, the last one the word being completed as typed
+    /// so far.
+    pub words: Vec<&'a str>,
+    /// Where the part of the word being completed is in the line.
+    pub span: Range<usize>,
+}
+
+impl<'a> Asked<'a> {
+    /// What is asked at `hole`, where `typed` is typed in `range` of the word.
+    fn at(atoms: &[Atom<'a>], hole: usize, range: Range<usize>, typed: &'a str) -> Self {
+        let mut words: Vec<&'a str> = atoms[..hole].iter().map(|a| a.text.unwrap_or("")).collect();
+        let word = atoms[hole].text.unwrap_or("");
+        let end = (range.start + typed.len()).min(word.len());
+        words.push(word.get(..word.floor_char_boundary(end)).unwrap_or(""));
+        Self {
+            typed,
+            words,
+            span: sub_range(&atoms[hole], range),
+        }
     }
 }
 
@@ -1219,7 +1253,12 @@ impl<'a> Router<'a> {
             return;
         }
         let inputs = given_slot_inputs(spec, words, scan, &provider.inputs, hole);
-        let Some(items) = self.catalog.provide(&provider.command, &inputs) else {
+        let value = words[hole].unwrap_or("");
+        let typed = value
+            .get(range.start..value.floor_char_boundary(at.clamp(range.start, range.end)))
+            .unwrap_or("");
+        let asked = Asked::at(atoms, hole, range.clone(), typed);
+        let Some(items) = self.catalog.provide(&provider.command, &inputs, &asked) else {
             section.verdict = Verdict::Opaque(format!("provider-unavailable:{}", provider.command));
             return;
         };
@@ -1236,8 +1275,9 @@ impl<'a> Router<'a> {
                 .get(range.start..at.clamp(range.start, range.end))
                 .unwrap_or("");
             let part = section.owner.part.clone();
+            let narrowed = self.catalog.narrows(&provider.command);
             for (cand, desc) in items {
-                if !skip.contains(cand.as_str()) && fits(typed, &cand) {
+                if !skip.contains(cand.as_str()) && (narrowed || fits(typed, &cand)) {
                     push_offer(section, &atoms[hole], range, &cand, desc, part.clone());
                 }
             }
@@ -1284,7 +1324,11 @@ impl<'a> Router<'a> {
         let captured = grammar.captures(text).unwrap_or_default();
         let vals = match mount {
             Mount::Available(ledger) => Some(available_ledger(ledger, spec, words, scan, hole)),
-            _ => self.eval_mount(mount, text, cursor, &captured),
+            _ => {
+                let typed = text.get(..text.floor_char_boundary(cursor)).unwrap_or("");
+                let asked = Asked::at(atoms, hole, range.clone(), typed);
+                self.eval_mount(mount, text, cursor, &captured, &asked)
+            }
         };
         let Some(vals) = vals else {
             section.owner.part = Part::Capture(role.clone());
@@ -1304,6 +1348,7 @@ impl<'a> Router<'a> {
         text: &str,
         cursor: usize,
         captured: &[crate::grammar::Captured<'_>],
+        asked: &Asked<'_>,
     ) -> Option<Vec<String>> {
         let key_cap = |by: &str, next: bool| -> Option<&str> {
             let mut iter = captured.iter().filter(|c| c.name == by);
@@ -1324,7 +1369,7 @@ impl<'a> Router<'a> {
                     return None;
                 }
                 self.catalog
-                    .provide(cmd, &[])
+                    .provide(cmd, &[], asked)
                     .map(|items| items.into_iter().map(|(v, _)| v).collect())
             }
             Mount::System(kind) => self
@@ -1358,7 +1403,7 @@ impl<'a> Router<'a> {
             Mount::Meet(ms) => {
                 let mut acc: Option<Vec<String>> = None;
                 for m in ms {
-                    let vs = self.eval_mount(m, text, cursor, captured)?;
+                    let vs = self.eval_mount(m, text, cursor, captured, asked)?;
                     acc = Some(match acc {
                         None => vs,
                         Some(prev) => prev.into_iter().filter(|v| vs.contains(v)).collect(),
@@ -1996,6 +2041,7 @@ mod tests {
             &self,
             _command: &str,
             inputs: &[(String, String)],
+            _asked: &Asked<'_>,
         ) -> Option<Vec<(String, Option<String>)>> {
             let given = inputs
                 .iter()

@@ -7,7 +7,8 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use nu_completion::{
-    Admission, Answer, Atom, Catalog, Found, Grammar, Inventory, Relation, Router, Spec, World,
+    Admission, Answer, Asked, Atom, Catalog, Found, Grammar, Inventory, Relation, Router, Spec,
+    World,
 };
 use nu_engine::eval_ir_call;
 use nu_parser::cursor::{self, Wants};
@@ -211,6 +212,8 @@ pub(crate) struct NuCatalog<'a> {
     specs: Vec<Arc<Spec>>,
     user_commands: HashSet<String>,
     published: nu_completion::Published,
+    /// The commandline up to the cursor, which a provider that declares `buffer` is handed.
+    buffer: &'a str,
 }
 
 impl<'a> NuCatalog<'a> {
@@ -243,7 +246,14 @@ impl<'a> NuCatalog<'a> {
             specs,
             user_commands,
             published,
+            buffer: "",
         }
+    }
+
+    /// The catalog, handing providers that declare `buffer` the commandline up to the cursor.
+    pub(crate) fn with_buffer(mut self, buffer: &'a str) -> Self {
+        self.buffer = buffer;
+        self
     }
 
     pub(crate) fn override_spec(&mut self, spec: Arc<Spec>) {
@@ -314,6 +324,7 @@ impl Catalog for NuCatalog<'_> {
         &self,
         command: &str,
         inputs: &[(String, String)],
+        asked: &Asked<'_>,
     ) -> Option<Vec<(String, Option<String>)>> {
         let decl_id = self.working_set.find_decl(command.as_bytes())?;
         let decl = self.working_set.get_decl(decl_id);
@@ -331,6 +342,7 @@ impl Catalog for NuCatalog<'_> {
         let guard = ProviderSlot;
         let signature = decl.signature();
         let inputs = inputs.to_vec();
+        let asked = asked_inputs(asked, self.buffer);
         let mut engine = self.engine_state.clone();
         let _ = engine.merge_delta(self.working_set.delta.clone());
         let interrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -344,7 +356,7 @@ impl Catalog for NuCatalog<'_> {
                 crate::completions::catch_completion_panic(|| {
                     let span = Span::unknown();
                     let mut call = ir::Call::build(decl_id, span);
-                    bind_inputs(&mut call, &mut stack, &signature, &inputs, span);
+                    bind_inputs(&mut call, &mut stack, &signature, &inputs, &asked, span);
                     eval_ir_call(&engine, &mut stack, call, PipelineData::empty())
                 })
                 .ok()
@@ -362,6 +374,18 @@ impl Catalog for NuCatalog<'_> {
         }
     }
 
+    /// A provider handed the token, by declaring `token`, narrows its answer itself.
+    fn narrows(&self, command: &str) -> bool {
+        self.working_set
+            .find_decl(command.as_bytes())
+            .map(|decl_id| self.working_set.get_decl(decl_id).signature())
+            .is_some_and(|signature| {
+                (signature.required_positional.iter())
+                    .chain(&signature.optional_positional)
+                    .any(|positional| positional.name == "token")
+            })
+    }
+
     fn system(&self, kind: &str, world: &World) -> Option<Vec<(String, Option<String>)>> {
         if *world != World::Local {
             return None;
@@ -370,14 +394,62 @@ impl Catalog for NuCatalog<'_> {
     }
 }
 
+/// What a provider is asked, as a custom completer is handed it, for the parameters `token`,
+/// `place` and `buffer`: the text typed, the words of the call up to the cursor, and the line.
+fn asked_inputs(asked: &Asked<'_>, buffer: &str) -> Vec<(&'static str, Value)> {
+    let span = Span::unknown();
+    let target = Value::record(
+        nu_protocol::record! {
+            "start" => Value::int(asked.span.start as i64, span),
+            "end" => Value::int(asked.span.end as i64, span),
+        },
+        span,
+    );
+    let kind = if asked.typed.starts_with('-') {
+        "flag"
+    } else {
+        "value"
+    };
+    let words = (asked.words.iter())
+        .map(|word| Value::string(*word, span))
+        .collect();
+    vec![
+        (
+            "token",
+            Value::record(
+                nu_protocol::record! {
+                    "text" => Value::string(asked.typed, span),
+                    "kind" => Value::string(kind, span),
+                    "span" => target.clone(),
+                },
+                span,
+            ),
+        ),
+        (
+            "place",
+            Value::record(
+                nu_protocol::record! {
+                    "command" => Value::list(words, span),
+                    "cursor" => Value::int(buffer.len() as i64, span),
+                    "target" => target,
+                },
+                span,
+            ),
+        ),
+        ("buffer", Value::string(buffer, span)),
+    ]
+}
+
 /// Hand a provider the inputs the call gives, each to the parameter of its name: a positional,
-/// or a flag, which a switch input (`true`) sets. A provider whose parameters name none of them
-/// takes them in order, as positionals.
+/// or a flag, which a switch input (`true`) sets. What it is `asked` goes to the parameters
+/// `token`, `place` and `buffer` it declares. A provider whose parameters name none of these
+/// takes the inputs in order, as positionals.
 fn bind_inputs(
     call: &mut ir::CallBuilder,
     stack: &mut Stack,
     signature: &nu_protocol::Signature,
     inputs: &[(String, String)],
+    asked: &[(&'static str, Value)],
     span: Span,
 ) {
     let positionals: Vec<&nu_protocol::PositionalArg> = (signature.required_positional.iter())
@@ -390,24 +462,30 @@ fn bind_inputs(
     let named = |key: &str| {
         positionals.iter().any(|p| p.name == key) || signature.named.iter().any(|f| f.long == key)
     };
-    if !inputs.iter().any(|(key, _)| named(key)) {
+    let is_asked = |name: &str| asked.iter().any(|(key, _)| *key == name);
+    if !inputs.iter().any(|(key, _)| named(key)) && !positionals.iter().any(|p| is_asked(&p.name)) {
         for (_, val) in inputs {
             call.add_positional(stack, span, Value::string(val, span));
         }
         return;
     }
-    let given = |name: &str| inputs.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    let given = |positional: &nu_protocol::PositionalArg| {
+        let input = inputs.iter().find(|(key, _)| *key == positional.name);
+        match input {
+            Some((_, val)) => Some(value_for(&positional.shape, val)),
+            None => (asked.iter())
+                .find(|(key, _)| *key == positional.name)
+                .map(|(_, val)| val.clone()),
+        }
+    };
     // A missing input before a given one is `null`; none is passed after the last given one.
-    let last = positionals.iter().rposition(|p| given(&p.name).is_some());
+    let last = positionals.iter().rposition(|p| given(p).is_some());
     for positional in positionals.iter().take(last.map_or(0, |last| last + 1)) {
-        let val = match given(&positional.name) {
-            Some(val) => value_for(&positional.shape, val),
-            None => Value::nothing(span),
-        };
+        let val = given(positional).unwrap_or_else(|| Value::nothing(span));
         call.add_positional(stack, span, val);
     }
     for flag in &signature.named {
-        let Some(val) = given(&flag.long) else {
+        let Some((_, val)) = inputs.iter().find(|(key, _)| *key == flag.long) else {
             continue;
         };
         let short = flag.short.map(String::from).unwrap_or_default();
@@ -462,7 +540,8 @@ pub(crate) fn answer_line(
     let file_span = Span::new(base, base + line.len());
     let site = cursor::analyze(&working_set, &block, file_span, base + cursor_pos);
 
-    let mut catalog = NuCatalog::new(engine_state, &working_set, stack);
+    let mut catalog =
+        NuCatalog::new(engine_state, &working_set, stack).with_buffer(&line[..cursor_pos]);
     let fits = |typed: &str, cand: &str| {
         typed.is_empty()
             || cand
@@ -518,6 +597,7 @@ pub(crate) fn answer_atoms_in_world(
     engine_state: &EngineState,
     working_set: &StateWorkingSet,
     stack: &Stack,
+    buffer: &str,
     world: &World,
     atoms: &[Atom<'_>],
     hole: usize,
@@ -525,7 +605,7 @@ pub(crate) fn answer_atoms_in_world(
     fits: &dyn Fn(&str, &str) -> bool,
 ) -> Option<(Answer, bool)> {
     let head_name = atoms.first().and_then(|a| a.text)?;
-    let catalog = NuCatalog::new(engine_state, working_set, stack);
+    let catalog = NuCatalog::new(engine_state, working_set, stack).with_buffer(buffer);
     if !catalog.has_command(head_name) {
         return None;
     }
@@ -554,6 +634,7 @@ pub(crate) fn answer_native_spec(
     engine_state: &EngineState,
     working_set: &StateWorkingSet,
     stack: &Stack,
+    buffer: &str,
     sig: &nu_protocol::Signature,
     atoms: &[Atom<'_>],
     hole: usize,
@@ -564,7 +645,7 @@ pub(crate) fn answer_native_spec(
     let grammars = visible_grammars_map(working_set);
     let lookup = |name: &str| grammars.get(name).cloned();
     let spec = nu_parser::native::spec_of(sig, &lookup);
-    let mut catalog = NuCatalog::new(engine_state, working_set, stack);
+    let mut catalog = NuCatalog::new(engine_state, working_set, stack).with_buffer(buffer);
     catalog.override_spec(Arc::new(spec));
     Some(
         Router {
