@@ -952,26 +952,30 @@ impl<'a> Router<'a> {
                 });
                 continue;
             }
-            // Match either long (`--foo`) or short (`-f`), preferring long when typing `--` or `-` alone.
+            // Match either long (`--foo`) or short (`-f`): a lone `-` starts either, so both are
+            // offered; past it, the first spelling that fits, long before short.
             let spellings = [Some(slot.name.as_str()), slot.short.as_deref()];
-            let chosen = spellings.into_iter().flatten().find(|s| {
+            let mut fitting = spellings.into_iter().flatten().filter(|s| {
                 if typed.starts_with("--") {
                     s.starts_with("--") && fits(typed, s)
-                } else if typed == "-" {
-                    s.starts_with("--") || slot.short.is_none() || slot.short.as_deref() == Some(*s)
                 } else {
-                    fits(typed, s)
+                    typed == "-" || fits(typed, s)
                 }
             });
-            let Some(spelling) = chosen else { continue };
-            offered_any = true;
-            section.offers.push(Offer {
-                value: spelling.to_owned(),
-                insert: spelling.to_owned(),
-                replace: replace.clone(),
-                description: slot.description.clone(),
-                kind: Part::OptionName,
-            });
+            let chosen: Vec<&str> = match typed {
+                "-" => fitting.collect(),
+                _ => fitting.next().into_iter().collect(),
+            };
+            for spelling in chosen {
+                offered_any = true;
+                section.offers.push(Offer {
+                    value: spelling.to_owned(),
+                    insert: spelling.to_owned(),
+                    replace: replace.clone(),
+                    description: slot.description.clone(),
+                    kind: Part::OptionName,
+                });
+            }
         }
         if !offered_any && section.notes.is_empty() {
             section.verdict = Verdict::Empty("no-match");
@@ -2177,6 +2181,34 @@ mod tests {
             ["v1.0"]
         );
         assert_eq!(offered(&["git", "config", "-f", "x.cfg", "g"]), ["get"]);
+    }
+
+    /// A lone `-` starts a long or a short option, so both spellings are offered.
+    #[test]
+    fn a_lone_dash_offers_long_and_short_options() {
+        let none = |_: &str| -> Option<Arc<Grammar>> { None };
+        let spec = Spec::parse(
+            "export complete [gh pr view] [--web(-w) # Open in the browser\n--comments]",
+            &none,
+        )
+        .expect("spec");
+        let shelf = Shelf {
+            specs: vec![spec],
+            inventory: Inventory::default(),
+        };
+        let atoms = [
+            Atom::bare("gh", 0..2),
+            Atom::bare("pr", 3..5),
+            Atom::bare("view", 6..10),
+            Atom::bare("-", 11..12),
+        ];
+        let ans = Router {
+            catalog: &shelf,
+            world: &World::Local,
+        }
+        .answer(&atoms, 3, 1, &|t, c| c.starts_with(t));
+        let vals: Vec<&str> = ans.offers().map(|(_, o)| o.value.as_str()).collect();
+        assert_eq!(vals, ["--web", "-w", "--comments"]);
     }
 
     #[test]
