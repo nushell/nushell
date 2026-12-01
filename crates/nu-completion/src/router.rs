@@ -1218,8 +1218,7 @@ impl<'a> Router<'a> {
             section.verdict = Verdict::Opaque("local-provider-in-remote-world".into());
             return;
         }
-        let inputs =
-            collect_slot_inputs(spec, words, scan, &provider.inputs, hole).unwrap_or_default();
+        let inputs = given_slot_inputs(spec, words, scan, &provider.inputs, hole);
         let Some(items) = self.catalog.provide(&provider.command, &inputs) else {
             section.verdict = Verdict::Opaque(format!("provider-unavailable:{}", provider.command));
             return;
@@ -1857,16 +1856,43 @@ fn collect_slot_inputs(
     inputs: &[(String, usize)],
     hole: usize,
 ) -> Option<Vec<(String, String)>> {
-    let _ = spec;
     inputs
         .iter()
-        .map(|(k, slot)| {
-            Some((
-                k.clone(),
-                bound_slot_value(words, scan, *slot, hole)?.to_owned(),
-            ))
-        })
+        .map(|(k, slot)| Some((k.clone(), slot_input(spec, words, scan, *slot, hole)?)))
         .collect()
+}
+
+/// The inputs of a provider that the call gives, leaving out the ones it does not: a provider
+/// reads what it is handed, and an input left out is one it was not.
+fn given_slot_inputs(
+    spec: &Spec,
+    words: &[Option<&str>],
+    scan: &Scan,
+    inputs: &[(String, usize)],
+    hole: usize,
+) -> Vec<(String, String)> {
+    inputs
+        .iter()
+        .filter_map(|(k, slot)| Some((k.clone(), slot_input(spec, words, scan, *slot, hole)?)))
+        .collect()
+}
+
+/// What the call gives `slot`: the value of an option or positional, or `true` for a switch that
+/// is written. A word under the cursor gives nothing, being unfinished.
+fn slot_input(
+    spec: &Spec,
+    words: &[Option<&str>],
+    scan: &Scan,
+    slot: usize,
+    hole: usize,
+) -> Option<String> {
+    if spec.slots().get(slot)?.takes_value() {
+        return bound_slot_value(words, scan, slot, hole).map(str::to_owned);
+    }
+    scan.events
+        .iter()
+        .any(|ev| ev.atom != hole && ev.kind == Kind::Option { slot })
+        .then(|| "true".to_owned())
 }
 
 /// Linear pad/label ledger across all grammar-mounted occurrences in a call (e.g. `ffmpeg` `[pad]`).
@@ -1948,6 +1974,79 @@ mod tests {
                 .cloned()
                 .unwrap_or(Admission::Unresolved)
         }
+    }
+
+    /// A catalog whose one provider answers with what it was given.
+    struct Echo(Spec);
+
+    impl Catalog for Echo {
+        fn family(&self, head: &str) -> Vec<&Spec> {
+            (self.0.route().first().map(String::as_str) == Some(head))
+                .then_some(&self.0)
+                .into_iter()
+                .collect()
+        }
+        fn relation(&self, _: &World, _: &str) -> Found<'_> {
+            Found::Missing
+        }
+        fn world(&self, _: &str) -> Admission {
+            Admission::Unresolved
+        }
+        fn provide(
+            &self,
+            _command: &str,
+            inputs: &[(String, String)],
+        ) -> Option<Vec<(String, Option<String>)>> {
+            let given = inputs
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>();
+            Some(vec![(given.join(","), None)])
+        }
+    }
+
+    fn echoed(spec: &str, line: &[&str]) -> Vec<String> {
+        let none = |_: &str| -> Option<Arc<Grammar>> { None };
+        let catalog = Echo(Spec::parse(spec, &none).expect("spec"));
+        let mut at = 0;
+        let atoms: Vec<Atom<'_>> = line
+            .iter()
+            .map(|word| {
+                let atom = Atom::bare(word, at..at + word.len());
+                at += word.len() + 1;
+                atom
+            })
+            .collect();
+        let hole = atoms.len() - 1;
+        Router {
+            catalog: &catalog,
+            world: &World::Local,
+        }
+        .answer(&atoms, hole, 0, &|_, _| true)
+        .offers()
+        .map(|(_, offer)| offer.value.clone())
+        .collect()
+    }
+
+    /// A provider sees the switches the call gives, and an input the call leaves out is left out
+    /// on its own: the others still reach the provider.
+    #[test]
+    fn providers_see_given_switches_and_lose_only_missing_inputs() {
+        let spec = "export complete [git restore] [
+            ...paths: by files [staged: --staged, source: --source]
+            --staged(-S)
+            --source(-s): text
+        ]";
+        assert_eq!(
+            echoed(spec, &["git", "restore", "--staged", ""]),
+            ["staged=true"]
+        );
+        assert_eq!(echoed(spec, &["git", "restore", "-S", ""]), ["staged=true"]);
+        assert_eq!(
+            echoed(spec, &["git", "restore", "-s", "HEAD", ""]),
+            ["source=HEAD"]
+        );
+        assert_eq!(echoed(spec, &["git", "restore", ""]), [""]);
     }
 
     #[test]

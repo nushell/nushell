@@ -329,7 +329,8 @@ impl Catalog for NuCatalog<'_> {
             return None;
         }
         let guard = ProviderSlot;
-        let values: Vec<String> = inputs.iter().map(|(_, val)| val.clone()).collect();
+        let signature = decl.signature();
+        let inputs = inputs.to_vec();
         let mut engine = self.engine_state.clone();
         let _ = engine.merge_delta(self.working_set.delta.clone());
         let interrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -343,9 +344,7 @@ impl Catalog for NuCatalog<'_> {
                 crate::completions::catch_completion_panic(|| {
                     let span = Span::unknown();
                     let mut call = ir::Call::build(decl_id, span);
-                    for val in values {
-                        call.add_positional(&mut stack, span, Value::string(val, span));
-                    }
+                    bind_inputs(&mut call, &mut stack, &signature, &inputs, span);
                     eval_ir_call(&engine, &mut stack, call, PipelineData::empty())
                 })
                 .ok()
@@ -368,6 +367,59 @@ impl Catalog for NuCatalog<'_> {
             return None;
         }
         crate::completions::system::list(kind, self.engine_state, self.stack)
+    }
+}
+
+/// Hand a provider the inputs the call gives, each to the parameter of its name: a positional,
+/// or a flag, which a switch input (`true`) sets. A provider whose parameters name none of them
+/// takes them in order, as positionals.
+fn bind_inputs(
+    call: &mut ir::CallBuilder,
+    stack: &mut Stack,
+    signature: &nu_protocol::Signature,
+    inputs: &[(String, String)],
+    span: Span,
+) {
+    let positionals: Vec<&nu_protocol::PositionalArg> = (signature.required_positional.iter())
+        .chain(&signature.optional_positional)
+        .collect();
+    let value_for = |shape: &nu_protocol::SyntaxShape, val: &str| match shape {
+        nu_protocol::SyntaxShape::Boolean => Value::bool(val == "true", span),
+        _ => Value::string(val, span),
+    };
+    let named = |key: &str| {
+        positionals.iter().any(|p| p.name == key) || signature.named.iter().any(|f| f.long == key)
+    };
+    if !inputs.iter().any(|(key, _)| named(key)) {
+        for (_, val) in inputs {
+            call.add_positional(stack, span, Value::string(val, span));
+        }
+        return;
+    }
+    let given = |name: &str| inputs.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    // A missing input before a given one is `null`; none is passed after the last given one.
+    let last = positionals.iter().rposition(|p| given(&p.name).is_some());
+    for positional in positionals.iter().take(last.map_or(0, |last| last + 1)) {
+        let val = match given(&positional.name) {
+            Some(val) => value_for(&positional.shape, val),
+            None => Value::nothing(span),
+        };
+        call.add_positional(stack, span, val);
+    }
+    for flag in &signature.named {
+        let Some(val) = given(&flag.long) else {
+            continue;
+        };
+        let short = flag.short.map(String::from).unwrap_or_default();
+        match &flag.arg {
+            None if val == "true" => {
+                call.add_flag(stack, &flag.long, &short, span);
+            }
+            None => {}
+            Some(shape) => {
+                call.add_named(stack, &flag.long, &short, span, value_for(shape, val));
+            }
+        }
     }
 }
 

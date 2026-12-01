@@ -1,5 +1,6 @@
 mod answers;
 mod closure_values;
+mod declared;
 mod delegation;
 mod git_scripts;
 mod harness;
