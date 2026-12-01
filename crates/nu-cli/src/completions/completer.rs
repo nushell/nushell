@@ -2149,7 +2149,9 @@ impl<'engine> CompletionEngine<'engine> {
             || program.is_empty()
             || declared::has_shipped_spec(program)
             || context.working_set.find_decl(program.as_bytes()).is_some()
-            || (executable_files(context).iter()).any(|(name, _)| name == program);
+            || (executable_files(context).iter()).any(|(name, _)| name == program)
+            // A program on `PATH` is never a slip, whatever the cache holds.
+            || crate::repl::editor_is_resolved(self.engine_state, context.stack, program);
         if known || head.span.start >= head.span.end {
             return None;
         }
@@ -4273,6 +4275,28 @@ mod completer_tests {
             .iter()
             .map(|suggestion| suggestion.value.clone())
             .collect()
+    }
+
+    /// A program on `PATH` is never taken for a slip of a command, here `make` for `take`, even
+    /// when `PATH` is still the string the environment gave it.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_on_path_is_not_corrected() {
+        use nu_protocol::Value;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let program = dir.path().join("make");
+        std::fs::write(&program, "#!/bin/sh\n").expect("the program is written");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the program is executable");
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "PATH".into(),
+            Value::string(dir.path().to_string_lossy(), Span::unknown()),
+        );
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(stack));
+        assert!(!values(&mut completer, "make ").contains(&"take".to_owned()));
     }
 
     /// What a custom completer returned is kept, and narrowing the token ranks it again.

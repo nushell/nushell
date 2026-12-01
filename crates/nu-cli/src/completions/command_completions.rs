@@ -75,15 +75,12 @@ fn command_suggestion(
 /// The entries of the directories of `PATH`, as the cache has them: read again only when a
 /// directory changed, not for each token typed.
 pub(crate) fn executable_files(context: &Context) -> Arc<PathEntries> {
-    let directories: Vec<PathBuf> = context
-        .working_set
-        .permanent_state
-        .get_env_var("path")
-        .and_then(|path_value| path_value.as_list().ok())
-        .into_iter()
-        .flatten()
-        .map(|path_value| PathBuf::from(path_value.coerce_str().unwrap_or_default().as_ref()))
-        .collect();
+    // `PATH` as the stack has it, a list or, before the environment is converted, a string.
+    let engine_state = context.working_set.permanent_state;
+    let directories: Vec<PathBuf> =
+        nu_engine::env::path_str(engine_state, context.stack, Span::unknown())
+            .map(|path| std::env::split_paths(&path).collect())
+            .unwrap_or_default();
     context.cache.path_entries(&directories, context.trace)
 }
 
