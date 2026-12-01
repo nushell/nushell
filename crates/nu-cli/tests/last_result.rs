@@ -456,6 +456,48 @@ fn preserves_pipeline_metadata_for_ls_path_columns() -> Result {
 }
 
 #[test]
+fn ans_last_ls_table_falls_back_cleanly_after_cd(playground: Playground) -> Result {
+    playground.dir("dir_a/item")?;
+    playground.empty_file("dir_b/item")?;
+
+    let mut session = Interactive::new();
+    let dir_a = playground.path().join("dir_a");
+    let dir_b = playground.path().join("dir_b");
+
+    assert_eq!(session.run(&format!("cd '{}'", dir_a.display())), 0);
+    assert_eq!(
+        session.run(
+            "$env.config.use_ansi_coloring = true; $env.config.shell_integration.osc8 = false"
+        ),
+        0
+    );
+    assert_eq!(session.run("ls"), 0);
+    let ls_meta = session
+        .stack
+        .last_result_metadata()
+        .expect("ls should attach metadata to $ans.last");
+    assert!(ls_meta.path_metadata_cache.is_active());
+
+    assert_eq!(
+        session.run(&format!(
+            "cd '{}'; $ans.last | table --width 120",
+            dir_b.display()
+        )),
+        0
+    );
+
+    let rendered = session.last_payload()?;
+    let rendered = rendered.as_str()?;
+    // In `dir_b`, `item` is a file, not a directory; stale `dir_a` cache must not color it as a dir.
+    assert!(
+        !rendered.contains("\x1b[38;5;81mitem"),
+        "expected cwd mismatch fallback after cd, got: {rendered:?}"
+    );
+    assert!(rendered.contains("item"));
+    Ok(())
+}
+
+#[test]
 fn truncation_warning_fires_across_repl_parent_child_stacks() -> Result {
     // REPL uses Stack::with_parent each iteration; warn flags must be shared via Arc.
     let budget = std::mem::size_of::<Value>() + 16;

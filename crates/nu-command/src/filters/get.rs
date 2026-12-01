@@ -265,6 +265,7 @@ fn action(
         follow_cell_path_into_stream(input, signals, cell_path.members, span).map(|data| {
             if !cell_path_is_index && let Some(metadata) = &mut metadata {
                 metadata.path_columns.clear();
+                metadata.path_metadata_cache.clear();
             }
             data.set_metadata(metadata)
         })
@@ -281,6 +282,7 @@ fn action(
 
         if !any_cell_path_is_index && let Some(metadata) = &mut metadata {
             metadata.path_columns.clear();
+            metadata.path_metadata_cache.clear();
         }
 
         Ok(output

@@ -246,14 +246,20 @@ impl DateTime {
         )
     }
 
-    /// A file or clock time, shown in the system time zone, or `None` past the ends of jiff's
+    /// A file or clock time, shown in `time_zone`, or `None` past the ends of jiff's
     /// range, such as an NTFS file time after year 9999.
-    pub fn from_system_time(time: SystemTime) -> Option<Self> {
+    pub fn from_system_time_in_time_zone(time: SystemTime, time_zone: &TimeZone) -> Option<Self> {
         let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
             Ok(after) => i128::try_from(after.as_nanos()).ok()?,
             Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
         };
-        Some(Self::from_unix_nanos(nanos, Offset::UTC)?.to_local())
+        Some(Self::from_unix_nanos(nanos, Offset::UTC)?.to_time_zone(time_zone))
+    }
+
+    /// A file or clock time, shown in the system time zone, or `None` past the ends of jiff's
+    /// range, such as an NTFS file time after year 9999.
+    pub fn from_system_time(time: SystemTime) -> Option<Self> {
+        Self::from_system_time_in_time_zone(time, &TimeZone::system())
     }
 
     /// The instant as a jiff timestamp.
