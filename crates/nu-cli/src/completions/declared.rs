@@ -539,6 +539,12 @@ fn bind_inputs(
 fn extract_items(val: Value) -> Vec<(String, Option<String>)> {
     match val {
         Value::List { vals, .. } => vals.into_iter().filter_map(extract_one).collect(),
+        // A custom completer's answer, `{options: ..., completions: [...]}`.
+        Value::Record { val, .. } if val.contains("completions") && !val.contains("value") => val
+            .into_owned()
+            .remove("completions")
+            .map(extract_items)
+            .unwrap_or_default(),
         other => extract_one(other).into_iter().collect(),
     }
 }

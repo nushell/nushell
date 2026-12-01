@@ -139,3 +139,16 @@ fn a_program_with_a_spec_is_not_corrected() {
     ";
     assert_eq!(offered(source, "lenght m"), ["main"]);
 }
+
+/// A provider may answer as a custom completer does, with its completions in a record.
+#[test]
+fn a_provider_answers_as_a_custom_completer_does() {
+    let source = r#"
+        @non-destructive
+        def "tool refs" [] { {options: {sort: false}, completions: [main {value: other}]} }
+        export complete [tool] [
+            target: by "tool refs"
+        ]
+    "#;
+    assert_eq!(offered(source, "tool "), ["main", "other"]);
+}
