@@ -19,6 +19,8 @@ use std::{
 pub const MAX_ROWS: usize = 4096;
 pub const MAX_VALUES: usize = 1024;
 pub const MAX_WORD: usize = 256;
+/// The most options a typed name may mean for their values to be offered with it.
+const MAX_JOINED_OPTIONS: usize = 3;
 const MAX_DEPTH: usize = 8;
 
 // --- Relations, Worlds & Inventory ---
@@ -929,6 +931,8 @@ impl<'a> Router<'a> {
         };
 
         let mut offered_any = false;
+        // The options offered that take a value, which a bare name may be written with.
+        let mut valued: Vec<(usize, &str)> = Vec::new();
         for (idx, slot) in spec.slots().iter().enumerate() {
             if slot.kind != SlotKind::Option {
                 continue;
@@ -967,6 +971,9 @@ impl<'a> Router<'a> {
                 _ => fitting.next().into_iter().collect(),
             };
             for spelling in chosen {
+                if slot.takes_value() {
+                    valued.push((idx, spelling));
+                }
                 offered_any = true;
                 section.offers.push(Offer {
                     value: spelling.to_owned(),
@@ -977,10 +984,66 @@ impl<'a> Router<'a> {
                 });
             }
         }
+        // A name typed far enough to say which option is meant offers its values written with
+        // it (`--pre` → `--pretty=oneline`, `-X` → `-Xtheirs`), as long as few options are meant.
+        let lexing = &spec.profile().lexing;
+        let joined: Vec<(usize, &str, &str)> = (valued.into_iter())
+            .filter_map(|(idx, spelling)| match spelling.starts_with("--") {
+                true => (lexing.long_equals && typed.len() > 2).then_some((idx, spelling, "=")),
+                false => (lexing.clusters && spelling == typed).then_some((idx, spelling, "")),
+            })
+            .collect();
+        if joined.len() <= MAX_JOINED_OPTIONS {
+            for (idx, spelling, joiner) in joined {
+                let described = spec.slots()[idx].description.clone();
+                for (value, description) in self.option_values(spec, atoms, scan, idx, hole) {
+                    let form = format!("{spelling}{joiner}{value}");
+                    if fits(typed, &form) {
+                        let description = description.or_else(|| described.clone());
+                        push_offer(
+                            &mut section,
+                            &atoms[hole],
+                            &(0..name_end),
+                            &form,
+                            description,
+                            Part::OptionName,
+                        );
+                        offered_any = true;
+                    }
+                }
+            }
+        }
         if !offered_any && section.notes.is_empty() {
             section.verdict = Verdict::Empty("no-match");
         }
         sections.push(section);
+    }
+
+    /// The values option `slot` takes, where they are known without what is typed: a list of
+    /// words, a provider or system values. Others, such as paths, are left to the value itself.
+    fn option_values(
+        &self,
+        spec: &Spec,
+        atoms: &[Atom<'_>],
+        scan: &Scan,
+        slot: usize,
+        hole: usize,
+    ) -> Vec<(String, Option<String>)> {
+        match spec.domain(slot) {
+            Some(Domain::Words(items)) => (items.iter())
+                .map(|item| (item.value.clone(), item.description.clone()))
+                .collect(),
+            Some(Domain::Provider(provider)) if *self.world == World::Local => {
+                let words: Vec<Option<&str>> = atoms.iter().map(|a| a.text).collect();
+                let inputs = given_slot_inputs(spec, &words, scan, &provider.inputs, hole);
+                let asked = Asked::at(atoms, hole, 0..0, "");
+                (self.catalog)
+                    .provide(&provider.command, &inputs, &asked)
+                    .unwrap_or_default()
+            }
+            Some(Domain::System(kind)) => self.catalog.system(kind, self.world).unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2220,6 +2283,39 @@ mod tests {
         .answer(&atoms, 3, 1, &|t, c| c.starts_with(t));
         let vals: Vec<&str> = ans.offers().map(|(_, o)| o.value.as_str()).collect();
         assert_eq!(vals, ["--web", "-w", "--comments"]);
+    }
+
+    #[test]
+    fn a_flag_typed_bare_offers_its_values() {
+        let none = |_: &str| -> Option<Arc<Grammar>> { None };
+        let spec = Spec::parse(
+            "export complete [git log] [--pretty: words [oneline short] --untracked-files(-u): words [no all]]",
+            &none,
+        )
+        .expect("spec");
+        let shelf = Shelf {
+            specs: vec![spec],
+            inventory: Inventory::default(),
+        };
+        let offered = |word: &'static str| -> Vec<String> {
+            let atoms = [
+                Atom::bare("git", 0..3),
+                Atom::bare("log", 4..7),
+                Atom::bare(word, 8..8 + word.len()),
+            ];
+            let ans = Router {
+                catalog: &shelf,
+                world: &World::Local,
+            }
+            .answer(&atoms, 2, word.len(), &|t, c| c.starts_with(t));
+            ans.offers().map(|(_, o)| o.value.clone()).collect()
+        };
+        assert_eq!(
+            offered("--pre"),
+            ["--pretty", "--pretty=oneline", "--pretty=short"]
+        );
+        assert_eq!(offered("-u"), ["-u", "-uno", "-uall"]);
+        assert_eq!(offered("--"), ["--pretty", "--untracked-files"]);
     }
 
     #[test]
