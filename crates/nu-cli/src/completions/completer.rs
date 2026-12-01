@@ -2148,6 +2148,7 @@ impl<'engine> CompletionEngine<'engine> {
             || program.contains(std::path::is_separator)
             || program.is_empty()
             || declared::has_shipped_spec(program)
+            || declared::has_user_spec(context.working_set, program)
             || context.working_set.find_decl(program.as_bytes()).is_some()
             || (executable_files(context).iter()).any(|(name, _)| name == program)
             // A program on `PATH` is never a slip, whatever the cache holds.

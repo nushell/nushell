@@ -192,6 +192,19 @@ pub(crate) fn has_shipped_spec(program: &str) -> bool {
         .any(|s| s.route().first().is_some_and(|r| r == stem))
 }
 
+/// True if an `export complete` spec in scope covers `program`.
+pub(crate) fn has_user_spec(working_set: &StateWorkingSet, program: &str) -> bool {
+    let stem = head_stem(program);
+    working_set
+        .all_completion_exports()
+        .into_iter()
+        .any(|(_, id)| {
+            (working_set.get_completion_export(id).as_spec())
+                .and_then(|spec| spec.route().first().cloned())
+                .is_some_and(|first| first == program || first == stem)
+        })
+}
+
 /// Cap concurrent dynamic provider evaluations so non-cooperative providers cannot stack threads.
 const PROVIDER_LIMIT: usize = 32;
 /// How long the line editor waits for a provider; a script asking waits longer, see

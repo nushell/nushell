@@ -128,3 +128,14 @@ fn an_extern_completer_falls_back_beside_the_spec() {
     assert_eq!(offered(source, "tool "), ["from-spec"]);
     assert_eq!(offered(source, "tool --mode "), ["from-extern"]);
 }
+
+/// A program a spec covers is meant as written, even when its name is close to a command's.
+#[test]
+fn a_program_with_a_spec_is_not_corrected() {
+    let source = "
+        export complete [lenght] [
+            target: words [main]
+        ]
+    ";
+    assert_eq!(offered(source, "lenght m"), ["main"]);
+}
