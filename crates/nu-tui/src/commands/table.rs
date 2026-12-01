@@ -60,7 +60,7 @@ impl Command for TuiTable {
                 .named(
                     "path-columns",
                     SyntaxShape::List(Box::new(SyntaxShape::String)),
-                    "Columns to color and icon as paths (directories blue, executables green, images yellow, …; `$env.config.tui.file_styles`), as `metadata set --path-columns` marks them: for a column of bare names beside the data's own `name`.",
+                    "Columns to color and icon as paths (`LS_COLORS`, under the rules of `$env.config.tui.file_styles`), as `metadata set --path-columns` marks them: for a column of bare names beside the data's own `name`.",
                     None,
                 ),
         )

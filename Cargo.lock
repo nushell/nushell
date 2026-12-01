@@ -5423,6 +5423,7 @@ dependencies = [
  "crossterm",
  "devicons",
  "image",
+ "lscolors",
  "mime_guess",
  "nix 0.31.3",
  "nu-ansi-term",

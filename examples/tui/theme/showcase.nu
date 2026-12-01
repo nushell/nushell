@@ -35,7 +35,8 @@
 #   button             `tui button`
 #   file_styles        path cells: `ls`'s `name` beside `type`, a
 #                      `tui table --path-columns`, and tree nodes. A list
-#                      of rules, the first a file matches winning; see below
+#                      of rules, the first a file matches winning over
+#                      `LS_COLORS`; see below
 #
 # A color is what `$env.config.color_config` takes: a color name, `#rrggbb`,
 # or `{fg, bg, attr}` where `attr` is letters: `b` bold, `d` dim,
@@ -47,7 +48,8 @@
 #   ext                an extension, or a list, ignoring case: `nu`
 #   mode               a glob on what `ls -l` shows, or a list: `??x*`
 # and looks like `fg`, `bg`, `attr`, and, under `--icons`, `icon`, which
-# replaces the file's glyph. A file no rule matches is plain text.
+# replaces the file's glyph. A file no rule matches, or whose rule sets
+# no color, follows `LS_COLORS` as `ls` does.
 #
 # Glyph slots, strings rather than colors. The caps are `{open, close}`,
 # one cell each, drawn in the text's fill color, so with powerline's

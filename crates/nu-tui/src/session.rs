@@ -14,10 +14,13 @@ use crate::widget::{Effect, Size, Widget, WidgetKind, WidgetState};
 use crate::widgets::label::Slot;
 use crate::widgets::split::{SplitDir, SplitWidget};
 use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+use lscolors::LsColors;
 use nu_color_config::StyleComputer;
 use nu_engine::get_columns;
+use nu_explore::style::create_lscolors;
 use nu_protocol::engine::{Closure, EngineState, Stack};
 use nu_protocol::{Config, Record, Span, Value};
+use nu_utils::get_ls_colors;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use std::cell::RefCell;
@@ -232,6 +235,10 @@ pub struct Session {
     data_from_hook: bool,
     pub dialog: Option<DialogFrame>,
     pub theme: Theme,
+    /// `LS_COLORS`, for the path cells no `file_styles` rule colors.
+    pub ls_colors: LsColors,
+    /// `$env.config.ls.use_ls_colors`.
+    pub use_ls_colors: bool,
     /// Last failure from a hook or source closure; shown on the status bar.
     pub error: Option<String>,
     /// The graphics protocol previews encode images with. `None` until
@@ -280,9 +287,13 @@ impl Session {
             })
             .collect();
         let paths = app.paths();
-        let theme = match &engine {
-            Some((engine_state, stack)) => Theme::from_config(engine_state, stack, &app.theme),
-            None => Theme::default(),
+        let (theme, ls_colors, use_ls_colors) = match &engine {
+            Some((engine_state, stack)) => (
+                Theme::from_config(engine_state, stack, &app.theme),
+                create_lscolors(engine_state, stack),
+                stack.get_config(engine_state).ls.use_ls_colors,
+            ),
+            None => (Theme::default(), get_ls_colors(None), true),
         };
         let mut session = Self {
             app,
@@ -306,6 +317,8 @@ impl Session {
             suspend: None,
             laid_out: Rect::default(),
             theme,
+            ls_colors,
+            use_ls_colors,
             error: None,
             images: None,
             rows_cache: RefCell::new(HashMap::new()),
@@ -1998,10 +2011,28 @@ impl Session {
         }
     }
 
-    /// The `file_styles` rule for the file a path cell stands for.
+    /// The `file_styles` rule for the file a path cell stands for. With
+    /// no rules, the file is not looked at.
     fn file_style(&self, row: &Value, path: &str) -> Option<&FileStyle> {
+        if !self.theme.has_file_styles() {
+            return None;
+        }
         let disk = self.disk_path(row, path);
         self.theme.file_style(&self.file_facts(row, &disk))
+    }
+
+    /// Style of a path cell: its `file_styles` rule's, else `LS_COLORS`'
+    /// (unless `$env.config.ls.use_ls_colors` is off), else plain text.
+    fn path_style(&self, row: &Value, path: &str) -> Style {
+        match self.file_style(row, path).filter(|rule| rule.is_styled()) {
+            Some(rule) => self.theme.rule_cell(rule),
+            None if self.use_ls_colors => {
+                let disk = self.disk_path(row, path);
+                self.theme
+                    .path_cell(&disk.to_string_lossy(), &self.cwd, &self.ls_colors)
+            }
+            None => self.theme.text(),
+        }
     }
 
     pub fn format_value(&self, value: &Value) -> String {
@@ -2037,7 +2068,7 @@ impl Session {
         if self.is_path_column(column, row, path_columns)
             && let Some(path) = value.as_str().ok()
         {
-            return (text, self.theme.path_cell(self.file_style(row, path)));
+            return (text, self.path_style(row, path));
         }
         let style = match computer {
             Some(computer) => self.theme.value_cell(&value, computer),
@@ -2076,14 +2107,14 @@ impl Session {
         Some(span)
     }
 
-    /// Style of a tree node or list item: the file palette for paths, else
+    /// Style of a tree node or list item: a path's colors for paths, else
     /// the value's type color. `computer` comes from
     /// [`Session::style_computer`], built once per frame rather than per row.
     pub fn row_style(&self, row: &Value, computer: Option<&StyleComputer>) -> Style {
         if self.is_path_column("name", row, &[])
             && let Some(path) = crate::widgets::preview::row_path(row)
         {
-            return self.theme.path_cell(self.file_style(row, &path));
+            return self.path_style(row, &path);
         }
         match computer {
             Some(computer) => self.theme.value_cell(row, computer),
@@ -3889,5 +3920,35 @@ mod tests {
         // New data under the source's highlight is another row.
         session.replace_data(rows(&["other", "second"]));
         assert_eq!(checks(&session), 0);
+    }
+
+    #[test]
+    fn path_cells_follow_ls_colors_under_file_styles_rules() {
+        use nu_protocol::{UseAnsiColoring, record};
+        use ratatui::style::Color;
+        let mut engine_state = EngineState::new();
+        // No terminal here; the test is about the colors, not `auto`.
+        engine_state.set_config(Config {
+            use_ansi_coloring: UseAnsiColoring::True,
+            ..Config::default()
+        });
+        let mut stack = Stack::new();
+        stack.add_env_var("LS_COLORS".into(), Value::test_string("di=31"));
+        let s = Value::test_string;
+        let row = Value::test_record(record! { "name" => s("."), "type" => s("dir") });
+        let fg = |rules: Vec<Value>| {
+            let mut app = table_app();
+            app.theme
+                .insert("file_styles".into(), Value::test_list(rules));
+            let engine = Some((engine_state.clone(), stack.clone()));
+            let session = Session::with_engine(app, std::env::temp_dir(), engine);
+            session.styled_cell(&row, "name", None, &[]).1.fg
+        };
+        assert_eq!(fg(Vec::new()), Some(Color::Red));
+        // A rule's color wins; one that only sets an icon leaves the color.
+        let blue = record! { "kind" => s("dir"), "fg" => s("blue") };
+        assert_eq!(fg(vec![Value::test_record(blue)]), Some(Color::Blue));
+        let icon = record! { "kind" => s("dir"), "icon" => s("x") };
+        assert_eq!(fg(vec![Value::test_record(icon)]), Some(Color::Red));
     }
 }

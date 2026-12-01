@@ -4,14 +4,17 @@
 //! or `{fg, bg, attr}`); see `default_tui` in nu-protocol for the defaults.
 //! `border_type` names the `table --theme` whose outline borders draw.
 //! Table cells follow `color_config` per value type, through the converters
-//! shared with `explore`. Path cells follow `file_styles`, an ordered list of
-//! rules on the kind of file, its mime type, extension, and mode, not
-//! `LS_COLORS`, whose default theme paints some names on a background.
+//! shared with `explore`. Path cells follow `LS_COLORS`, as `ls` does, under
+//! `file_styles`: an ordered list of rules on the kind of file, its mime
+//! type, extension, and mode, which is empty by default.
 
+use lscolors::LsColors;
 use nu_color_config::{
     StyleComputer, color_record_to_nustyle, get_color_map, lookup_ansi_color_style,
 };
-use nu_explore::style::{nu_ansi_color_to_tui_color, nu_style_to_tui, text_style_to_tui_style};
+use nu_explore::style::{
+    get_path_style, nu_ansi_color_to_tui_color, nu_style_to_tui, text_style_to_tui_style,
+};
 use nu_glob::Pattern;
 use nu_protocol::{
     Config, ShellError, TableMode, Value,
@@ -22,6 +25,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use unicode_width::UnicodeWidthStr;
 
@@ -373,7 +377,8 @@ pub struct Theme {
     tab_inactive: Style,
     progress: Style,
     button: Style,
-    /// `file_styles`: how path cells look, the first matching rule winning.
+    /// `file_styles`: how path cells look, the first matching rule winning
+    /// over `LS_COLORS`.
     /// Shared, since the theme is cloned for every frame.
     file_styles: Arc<[FileStyle]>,
     /// `$env.config.tui.border_type`: the border of widgets without their
@@ -513,6 +518,12 @@ impl FileStyle {
             && glob(&self.modes, file.mode.as_deref())
             && (self.exts.is_empty()
                 || file.ext.as_ref().is_some_and(|ext| self.exts.contains(ext)))
+    }
+
+    /// Whether the rule sets a color or attribute. One that only sets an
+    /// `icon` leaves the colors to `LS_COLORS`.
+    pub fn is_styled(&self) -> bool {
+        self.style != Style::default()
     }
 
     /// The glyph that replaces `devicons`' under `--icons`.
@@ -774,16 +785,34 @@ impl Theme {
         self.on_surface(text_style_to_tui_style(computer.style_primitive(value)))
     }
 
+    /// Whether there are `file_styles` rules to match files against.
+    pub fn has_file_styles(&self) -> bool {
+        !self.file_styles.is_empty()
+    }
+
     /// The first `file_styles` rule the file matches.
     pub fn file_style(&self, file: &FileFacts) -> Option<&FileStyle> {
         self.file_styles.iter().find(|rule| rule.matches(file))
     }
 
-    /// Style a path cell by its rule. A file no rule matches is plain text.
-    pub fn path_cell(&self, rule: Option<&FileStyle>) -> Style {
-        match rule {
-            Some(rule) if self.colored => self.on_surface(rule.style),
-            _ => self.text(),
+    /// Style a path cell by its rule.
+    pub fn rule_cell(&self, rule: &FileStyle) -> Style {
+        if self.colored {
+            self.on_surface(rule.style)
+        } else {
+            self.text()
+        }
+    }
+
+    /// Style a filesystem path with `LS_COLORS`. Regular files with `fi=0`
+    /// get no foreground, the same rule `table` and `explore` use.
+    pub fn path_cell(&self, path: &str, cwd: &Path, ls_colors: &LsColors) -> Style {
+        if !self.colored {
+            return self.text();
+        }
+        match get_path_style(path, &cwd.to_string_lossy(), ls_colors) {
+            Some(style) => self.on_surface(nu_style_to_tui(style)),
+            None => self.text(),
         }
     }
 
@@ -844,64 +873,39 @@ mod tests {
         }
     }
 
-    /// The `fg` of the rule the default list picks.
-    fn default_fg(file: &FileFacts) -> Option<Color> {
-        let theme = Theme::default();
-        theme.path_cell(theme.file_style(file)).fg
-    }
-
     fn rules(nuon: &[Value]) -> Vec<FileStyle> {
         parse_file_styles(&Value::test_list(nuon.to_vec())).expect("valid rules")
     }
 
     #[test]
-    fn default_rules_by_kind_mode_and_mime() {
+    fn regular_file_with_fi_0_has_no_forced_foreground() {
+        let ls = nu_utils::get_ls_colors(Some("fi=0:di=0;38;5;81:ex=1;38;5;203".into()));
         let theme = Theme::default();
-        let of = |kind| FileFacts {
-            kind,
-            mime: None,
-            ext: None,
-            mode: None,
-        };
-        assert_eq!(default_fg(&of(FileKind::Dir)), Some(Color::Blue));
-        assert_eq!(default_fg(&of(FileKind::Symlink)), Some(Color::Cyan));
+        let style = theme.path_cell("no-such-file-for-style.txt", Path::new("/tmp"), &ls);
+        assert_eq!(style.fg, None);
+    }
+
+    #[test]
+    fn no_rules_by_default_and_a_rule_colors_over_the_surface() {
+        use nu_protocol::record;
+        let theme = Theme::default();
+        // `LS_COLORS` colors every path until a rule is set.
+        assert!(!theme.has_file_styles());
+        let s = Value::test_string;
+        let list = rules(&[
+            Value::test_record(record! { "kind" => s("dir"), "fg" => s("blue") }),
+            Value::test_record(record! { "icon" => s("x") }),
+        ]);
+        let style = theme.rule_cell(&list[0]);
         assert_eq!(
-            theme.path_cell(theme.file_style(&of(FileKind::Orphan))).bg,
-            Some(Color::Red)
-        );
-        let exec = FileFacts {
-            mode: Some("rwxr-xr-x".into()),
-            ..file("image/png")
-        };
-        assert_eq!(default_fg(&exec), Some(Color::Green));
-        // No rule: plain text on the surface.
-        assert_eq!(default_fg(&file("text/plain")), None);
-        assert_eq!(
-            theme.path_cell(theme.file_style(&file("text/plain"))).bg,
-            Some(theme.surface)
+            (style.fg, style.bg),
+            (Some(Color::Blue), Some(theme.surface))
         );
         // A plain theme has no colors, whatever the rule.
-        let plain = Theme::plain();
-        assert_eq!(
-            plain.path_cell(plain.file_style(&of(FileKind::Dir))).fg,
-            None
-        );
-        for (mime, fg) in [
-            ("image/png", Some(Color::Yellow)),
-            ("audio/mpeg", Some(Color::Magenta)),
-            ("video/mp4", Some(Color::Magenta)),
-            ("application/zip", Some(Color::Red)),
-            ("application/x-tar", Some(Color::Red)),
-            ("application/x-7z-compressed", Some(Color::Red)),
-            ("application/vnd.rar", Some(Color::Red)),
-            ("application/gzip", Some(Color::Red)),
-            ("application/pdf", Some(Color::Cyan)),
-            ("application/msword", Some(Color::Cyan)),
-            ("application/json", None),
-            ("text/plain", None),
-        ] {
-            assert_eq!(default_fg(&file(mime)), fg, "{mime}");
-        }
+        assert_eq!(Theme::plain().rule_cell(&list[0]).fg, None);
+        // A rule that only sets an icon leaves the colors alone.
+        assert!(list[0].is_styled());
+        assert!(!list[1].is_styled());
     }
 
     #[test]
@@ -998,16 +1002,13 @@ mod tests {
             ext: None,
             mode: None,
         };
-        assert_eq!(theme.path_cell(theme.file_style(&dir)).fg, Some(Color::Red));
+        let rule = theme.file_style(&dir).expect("the override's rule");
+        assert_eq!(theme.rule_cell(rule).fg, Some(Color::Red));
         assert_eq!(theme.selected().bg, Some(Color::White));
-        // The list replaces the config's: its other rules are gone.
-        assert_eq!(theme.file_style(&file("image/png")).map(|_| ()), None);
         // Untouched slots keep the config's value.
         let config = Theme::from_config(&engine_state, &stack, &HashMap::new());
-        assert_eq!(
-            config.path_cell(config.file_style(&dir)).fg,
-            Some(Color::Blue)
-        );
+        assert!(!config.has_file_styles());
+        assert_eq!(config.selected(), Theme::default().selected());
     }
 
     #[test]

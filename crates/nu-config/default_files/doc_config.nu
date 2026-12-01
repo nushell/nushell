@@ -1736,9 +1736,10 @@ $env.config.tui.backdrop = { bg: default }
 # Default: "auto"
 $env.config.tui.image_protocol = "auto"
 
-# tui.file_styles (list): How path cells look: `ls`'s `name` beside `type`, `tui table
-# --path-columns`, and tree nodes. The first rule a file matches wins, and a file no rule matches is plain
-# text. `tui theme` replaces the whole list. A rule can ask for any of these, all of which must hold:
+# tui.file_styles (list): Rules for how path cells look: `ls`'s `name` beside `type`, `tui table
+# --path-columns`, and tree nodes. The first rule a file matches wins. A file no rule matches,
+# or whose rule sets no color, follows `LS_COLORS` as `ls` does (`ls.use_ls_colors`). `tui theme`
+# replaces the whole list. A rule can ask for any of these, all of which must hold:
 #   kind: "dir", "file", "symlink" (not followed, so a link to a directory is a symlink), or
 #         "orphan" (a symlink whose target is gone)
 #   mime_type: a glob, or a list of them. From the row's `type` (`ls --mime-type`), else guessed
@@ -1748,26 +1749,9 @@ $env.config.tui.image_protocol = "auto"
 #         symlink's is its target's. Never matches on Windows.
 # It then looks like `fg`, `bg`, and `attr`, as a color does. Under `--icons`, `icon` replaces the
 # file's glyph, drawn in `fg` or else the glyph's usual color.
-$env.config.tui.file_styles = [
-    { kind: dir, fg: blue }
-    { kind: orphan, bg: red }
-    { kind: symlink, fg: cyan }
-    { kind: file, mode: "??x*", fg: green }
-    { mime_type: "image/*", fg: yellow }
-    { mime_type: ["audio/*", "video/*"], fg: magenta }
-    {
-        mime_type: [
-            "application/*zip*", "application/*rar*", "application/x-7z*", "application/*tar",
-            "application/x-xz", "application/*zstd", "application/x-lzma", "application/x-compress*",
-            "application/x-cpio", "application/x-arj", "application/x-xar", "application/vnd.ms-cab*"
-        ]
-        fg: red
-    }
-    {
-        mime_type: ["application/pdf", "application/msword", "application/rtf", "application/*wordprocessingml*"]
-        fg: cyan
-    }
-]
+# Example: [{ kind: dir, fg: blue } { mime_type: ["audio/*", "video/*"], fg: magenta, icon: "♪" }]
+# Default: [], so `LS_COLORS` colors every path
+$env.config.tui.file_styles = []
 
 # tui.title_caps / tui.status_caps / tui.tab_caps / tui.selected_caps (record): `{ open, close }`
 # glyphs of one cell each, or empty, drawn in the text's fill color at the ends of the title bar's

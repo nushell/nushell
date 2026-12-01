@@ -35,6 +35,9 @@ base64 = { workspace = true }
 crossterm = { workspace = true }
 devicons = { workspace = true }
 image = { workspace = true }
+lscolors = { workspace = true, default-features = false, features = [
+    "nu-ansi-term",
+] }
 mime_guess = { workspace = true }
 nucleo-matcher = { workspace = true }
 ratatui = { workspace = true }
