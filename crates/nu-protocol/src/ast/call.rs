@@ -161,22 +161,6 @@ impl Call {
         })
     }
 
-    pub fn named_iter_mut(
-        &mut self,
-    ) -> impl Iterator<Item = &mut (Spanned<String>, Option<Spanned<String>>, Option<Expression>)>
-    {
-        self.arguments.iter_mut().filter_map(|arg| match arg {
-            Argument::Named(named) => Some(named),
-            Argument::Positional(_) => None,
-            Argument::Unknown(_) => None,
-            Argument::Spread(_) => None,
-        })
-    }
-
-    pub fn named_len(&self) -> usize {
-        self.named_iter().count()
-    }
-
     pub fn add_named(
         &mut self,
         named: (Spanned<String>, Option<Spanned<String>>, Option<Expression>),
@@ -211,24 +195,6 @@ impl Call {
             })
     }
 
-    /// Returns every argument to the rest parameter, as well as whether each argument
-    /// is spread or a normal positional argument (true for spread, false for normal)
-    pub fn rest_iter(&self, start: usize) -> impl Iterator<Item = (&Expression, bool)> {
-        // todo maybe rewrite to be more elegant or something
-        let args = self
-            .arguments
-            .iter()
-            .filter_map(|arg| match arg {
-                Argument::Named(_) => None,
-                Argument::Positional(positional) => Some((positional, false)),
-                Argument::Unknown(unknown) => Some((unknown, false)),
-                Argument::Spread(args) => Some((args, true)),
-            })
-            .collect::<Vec<_>>();
-        let spread_start = args.iter().position(|(_, spread)| *spread).unwrap_or(start);
-        args.into_iter().skip(start.min(spread_start))
-    }
-
     pub fn get_parser_info(&self, name: &str) -> Option<&Expression> {
         self.parser_info.get(name)
     }
@@ -239,16 +205,6 @@ impl Call {
 
     pub fn set_kth_argument(&mut self, k: usize, arg: Argument) -> bool {
         self.arguments.get_mut(k).map(|a| *a = arg).is_some()
-    }
-
-    pub fn get_flag_expr(&self, flag_name: &str) -> Option<&Expression> {
-        for name in self.named_iter().rev() {
-            if flag_name == name.0.item {
-                return name.2.as_ref();
-            }
-        }
-
-        None
     }
 
     pub fn get_named_arg(&self, flag_name: &str) -> Option<Spanned<String>> {

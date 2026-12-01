@@ -1576,14 +1576,6 @@ impl EngineState {
         SpanId::new(self.num_spans() - 1)
     }
 
-    /// Find ID of a span (should be avoided if possible)
-    pub fn find_span_id(&self, span: Span) -> Option<SpanId> {
-        self.spans
-            .iter()
-            .position(|sp| sp == &span)
-            .map(SpanId::new)
-    }
-
     // Determines whether the current state is being held by a background job
     pub fn is_background_job(&self) -> bool {
         self.current_job.background_thread_job.is_some()
