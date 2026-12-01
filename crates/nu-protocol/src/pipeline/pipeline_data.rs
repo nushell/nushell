@@ -747,7 +747,7 @@ impl PipelineData {
                         self.write_all_and_flush(engine_state, no_newline, to_stderr)
                     } else {
                         let call = ir::Call::build(decl_id, Span::new(0, 0)).finish();
-                        let table = command.run(engine_state, stack, &(&call).into(), self)?;
+                        let table = command.run(engine_state, stack, &call, self)?;
                         table.write_all_and_flush(engine_state, no_newline, to_stderr)
                     }
                 } else {

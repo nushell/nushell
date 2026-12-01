@@ -338,7 +338,7 @@ fn get_table_view(args: &CLIArgs) -> TableView {
     }
 }
 
-fn get_cli_args(call: &Call<'_>, state: &EngineState, stack: &mut Stack) -> ShellResult<CLIArgs> {
+fn get_cli_args(call: &Call, state: &EngineState, stack: &mut Stack) -> ShellResult<CLIArgs> {
     let width: Option<i64> = call.get_flag(state, stack, "width")?;
     let expand: bool = call.has_flag(state, stack, "expand")?;
     let expand_limit: Option<usize> = call.get_flag(state, stack, "expand-deep")?;
@@ -439,7 +439,7 @@ fn get_theme_flag(
 struct CmdInput<'a> {
     engine_state: &'a EngineState,
     stack: &'a mut Stack,
-    call: &'a Call<'a>,
+    call: &'a Call,
     data: PipelineData,
     cfg: TableConfig,
     cwd: Option<NuPathBuf>,
@@ -449,7 +449,7 @@ impl<'a> CmdInput<'a> {
     fn parse(
         engine_state: &'a EngineState,
         stack: &'a mut Stack,
-        call: &'a Call<'a>,
+        call: &'a Call,
         data: PipelineData,
     ) -> ShellResult<Self> {
         let cfg = parse_table_config(call, engine_state, stack)?;

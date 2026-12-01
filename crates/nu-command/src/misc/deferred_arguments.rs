@@ -9,7 +9,7 @@ use nu_engine::command_prelude::*;
 use nu_protocol::{
     Flag, ParseError, did_you_mean,
     engine::{
-        self, CallImpl,
+        self,
         named_flags::{can_rest_spread, find_signature_flag, list_spread_before_required_error},
     },
 };
@@ -72,10 +72,7 @@ pub(crate) trait ArgumentTarget {
 
 /// The arguments of `call`, as the IR evaluator passed them to the command.
 pub(crate) fn call_arguments(stack: &Stack, call: &Call) -> Vec<engine::Argument> {
-    match &call.inner {
-        CallImpl::IrRef(call) => call.arguments(stack).to_vec(),
-        CallImpl::IrBox(call) => call.arguments(stack).to_vec(),
-    }
+    call.arguments(stack).to_vec()
 }
 
 /// Split off the callee's arguments: the ones after the first positional argument, which is the

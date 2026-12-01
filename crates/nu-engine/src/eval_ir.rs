@@ -1943,7 +1943,7 @@ fn eval_call_frame<D: DebugContext>(
             v.inject_signals(engine_state);
         }
         // Run the call
-        decl.run(engine_state, caller_stack, &(&call).into(), input)
+        decl.run(engine_state, caller_stack, &call, input)
     }
 }
 

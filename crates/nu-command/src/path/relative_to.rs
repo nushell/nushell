@@ -93,7 +93,7 @@ names are compared with exact case, even on Windows and macOS."
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let args = Arguments {
-            path: call.req_const(working_set, stack, 0)?,
+            path: call.req_const(stack, 0)?,
             walk_up: call.has_flag_const(working_set, stack, "walk-up")?,
         };
 

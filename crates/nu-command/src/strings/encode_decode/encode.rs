@@ -92,7 +92,7 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let encoding: Spanned<String> = call.req_const(working_set, stack, 0)?;
+        let encoding: Spanned<String> = call.req_const(stack, 0)?;
         let ignore_errors = call.has_flag_const(working_set, stack, "ignore-errors")?;
         run(call, input, encoding, ignore_errors)
     }

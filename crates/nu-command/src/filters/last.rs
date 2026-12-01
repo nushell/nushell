@@ -110,7 +110,7 @@ impl Command for Last {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let rows_val: Option<Value> = call.opt_const(working_set, stack, 0)?;
+        let rows_val: Option<Value> = call.opt_const(stack, 0)?;
         let strict_mode = call.has_flag_const(working_set, stack, "strict")?;
         last_helper(
             rows_val,

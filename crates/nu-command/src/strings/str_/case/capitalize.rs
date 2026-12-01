@@ -58,7 +58,7 @@ impl Command for StrCapitalize {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let column_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let column_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         operate(working_set.permanent(), call, input, column_paths)
     }
 

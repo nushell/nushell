@@ -80,7 +80,7 @@ impl Command for MathStddev {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let sample = call.has_flag_const(working_set, stack, "sample")?;
         let mf = compute_stddev(sample);
         if cell_paths.is_empty() {

@@ -69,7 +69,7 @@ pub struct PluginExecutionCommandContext<'a> {
     identity: Arc<PluginIdentity>,
     engine_state: Cow<'a, EngineState>,
     stack: MutableCow<'a, Stack>,
-    call: Call<'a>,
+    call: Call,
 }
 
 impl<'a> PluginExecutionCommandContext<'a> {
@@ -77,7 +77,7 @@ impl<'a> PluginExecutionCommandContext<'a> {
         identity: Arc<PluginIdentity>,
         engine_state: &'a EngineState,
         stack: &'a mut Stack,
-        call: &'a Call<'a>,
+        call: &'a Call,
     ) -> PluginExecutionCommandContext<'a> {
         PluginExecutionCommandContext {
             identity,
@@ -89,6 +89,8 @@ impl<'a> PluginExecutionCommandContext<'a> {
 }
 
 impl PluginExecutionContext for PluginExecutionCommandContext<'_> {
+    // The command's name, which the trait asks for, not the whole call (`self.call.span`).
+    #[allow(clippy::misnamed_getters)]
     fn span(&self) -> Span {
         self.call.head
     }
@@ -276,7 +278,7 @@ impl PluginExecutionContext for PluginExecutionCommandContext<'_> {
             identity: self.identity.clone(),
             engine_state: Cow::Owned(self.engine_state.clone().into_owned()),
             stack: self.stack.owned(),
-            call: self.call.to_owned(),
+            call: self.call.clone(),
         })
     }
 }

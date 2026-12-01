@@ -56,7 +56,7 @@ impl Command for StrJoin {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let separator: Option<String> = call.opt_const(working_set, stack, 0)?;
+        let separator: Option<String> = call.opt_const(stack, 0)?;
         run(working_set.permanent(), call, input, separator)
     }
 

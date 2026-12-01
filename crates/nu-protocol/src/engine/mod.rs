@@ -2,7 +2,6 @@
 mod argument;
 mod bracket_table;
 mod cached_file;
-mod call;
 mod closure;
 mod command;
 mod description;
@@ -26,8 +25,10 @@ mod variable;
 pub use bracket_table::BracketTable;
 pub use cached_file::CachedFile;
 
+/// The call that [`Command::run`] gets. Commands are compiled, so it's the compiled
+/// [`ir::Call`](crate::ir::Call), and its arguments are on the [`Stack`].
+pub use crate::ir::Call;
 pub use argument::*;
-pub use call::*;
 pub use closure::*;
 pub use command::*;
 pub use engine_state::*;

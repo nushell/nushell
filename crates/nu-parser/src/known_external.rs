@@ -1,7 +1,7 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     CustomExample, OutDest,
-    engine::{self, CallImpl, Closure, CommandType, Redirection},
+    engine::{self, Closure, CommandType, Redirection},
     ir::{self, DataSlice},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
@@ -145,16 +145,8 @@ impl Command for KnownExternal {
             } else {
                 stack
             };
-            match &call.inner {
-                CallImpl::IrRef(call) => {
-                    let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
-                    command.run(engine_state, stack, &(&extern_call).into(), input)
-                }
-                CallImpl::IrBox(call) => {
-                    let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
-                    command.run(engine_state, stack, &(&extern_call).into(), input)
-                }
-            }
+            let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
+            command.run(engine_state, stack, &extern_call, input)
         }?;
 
         match structured {

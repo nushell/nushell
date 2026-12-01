@@ -79,9 +79,9 @@ impl Command for AttrExample {
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let description: Spanned<String> = call.req_const(working_set, stack, 0)?;
-        let result: Option<Value> = call.get_flag_const(working_set, stack, "result")?;
-        let example_arg: Value = call.req_const(working_set, stack, 1)?;
+        let description: Spanned<String> = call.req_const(stack, 0)?;
+        let result: Option<Value> = call.get_flag_const(stack, "result")?;
+        let example_arg: Value = call.req_const(stack, 1)?;
 
         let (example_content, example_span) =
             example_content_from_value(working_set, &example_arg)?;

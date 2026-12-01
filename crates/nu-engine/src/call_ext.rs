@@ -1,6 +1,6 @@
 use nu_protocol::{
     FromValue, ShellError, Span,
-    engine::{self, EngineState, Stack, StateWorkingSet, named_flags::call_has_flag},
+    engine::{EngineState, Stack, named_flags::call_has_flag},
     ir,
 };
 
@@ -35,13 +35,6 @@ pub trait CallExt {
         &self,
         engine_state: &EngineState,
         stack: &mut Stack,
-        pos: usize,
-    ) -> Result<Option<T>, ShellError>;
-
-    fn opt_const<T: FromValue>(
-        &self,
-        working_set: &StateWorkingSet,
-        stack: &Stack,
         pos: usize,
     ) -> Result<Option<T>, ShellError>;
 
@@ -112,20 +105,6 @@ impl CallExt for ir::Call {
             .transpose()
     }
 
-    fn opt_const<T: FromValue>(
-        &self,
-        _working_set: &StateWorkingSet,
-        stack: &Stack,
-        pos: usize,
-    ) -> Result<Option<T>, ShellError> {
-        self.positional_iter(stack)
-            .nth(pos)
-            .filter(|v| !v.is_nothing())
-            .cloned()
-            .map(T::from_value)
-            .transpose()
-    }
-
     fn req<T: FromValue>(
         &self,
         _engine_state: &EngineState,
@@ -149,76 +128,5 @@ impl CallExt for ir::Call {
 
     fn has_positional_args(&self, stack: &Stack, starting_pos: usize) -> bool {
         self.rest_iter(stack, starting_pos).next().is_some()
-    }
-}
-
-macro_rules! proxy {
-    ($self:ident . $method:ident ($($param:expr),*)) => (match &$self.inner {
-        engine::CallImpl::IrRef(call) => call.$method($($param),*),
-        engine::CallImpl::IrBox(call) => call.$method($($param),*),
-    })
-}
-
-impl CallExt for engine::Call<'_> {
-    fn has_flag(
-        &self,
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        flag_name: &str,
-    ) -> Result<bool, ShellError> {
-        proxy!(self.has_flag(engine_state, stack, flag_name))
-    }
-
-    fn get_flag<T: FromValue>(
-        &self,
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        name: &str,
-    ) -> Result<Option<T>, ShellError> {
-        proxy!(self.get_flag(engine_state, stack, name))
-    }
-
-    fn get_flag_span(&self, stack: &Stack, name: &str) -> Option<Span> {
-        proxy!(self.get_flag_span(stack, name))
-    }
-
-    fn rest<T: FromValue>(
-        &self,
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        starting_pos: usize,
-    ) -> Result<Vec<T>, ShellError> {
-        proxy!(self.rest(engine_state, stack, starting_pos))
-    }
-
-    fn opt<T: FromValue>(
-        &self,
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        pos: usize,
-    ) -> Result<Option<T>, ShellError> {
-        proxy!(self.opt(engine_state, stack, pos))
-    }
-
-    fn opt_const<T: FromValue>(
-        &self,
-        working_set: &StateWorkingSet,
-        stack: &Stack,
-        pos: usize,
-    ) -> Result<Option<T>, ShellError> {
-        proxy!(self.opt_const(working_set, stack, pos))
-    }
-
-    fn req<T: FromValue>(
-        &self,
-        engine_state: &EngineState,
-        stack: &mut Stack,
-        pos: usize,
-    ) -> Result<T, ShellError> {
-        proxy!(self.req(engine_state, stack, pos))
-    }
-
-    fn has_positional_args(&self, stack: &Stack, starting_pos: usize) -> bool {
-        proxy!(self.has_positional_args(stack, starting_pos))
     }
 }
