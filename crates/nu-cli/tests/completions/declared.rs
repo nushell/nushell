@@ -152,3 +152,22 @@ fn a_provider_answers_as_a_custom_completer_does() {
     "#;
     assert_eq!(offered(source, "tool "), ["main", "other"]);
 }
+
+/// A dashed word where a provider handed the token is next is answered by it too: it may know
+/// options the spec doesn't, as the flags of the command an alias stands for.
+#[test]
+fn a_provider_handed_the_token_answers_a_dashed_word() {
+    let source = r#"
+        @non-destructive
+        def "tool args" [token: record] {
+            [--ours --theirs] | where $it starts-with $token.text
+        }
+        export complete [tool] [
+            alias?: words [co]
+            --verbose
+            ...args: by "tool args"
+        ]
+    "#;
+    assert_eq!(offered(source, "tool co --ou"), ["--ours"]);
+    assert_eq!(offered(source, "tool --ve"), ["--verbose"]);
+}

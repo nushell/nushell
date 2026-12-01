@@ -863,9 +863,31 @@ impl<'a> Router<'a> {
             }
             Some((Kind::Option { .. } | Kind::Name, _)) => {
                 self.answer_options(spec, atoms, scan, hole, at, fits, sections);
+                self.answer_dashed_by_provider(
+                    spec,
+                    atoms,
+                    words,
+                    scan,
+                    hole,
+                    at,
+                    inherited_cwd,
+                    fits,
+                    sections,
+                );
             }
             Some((Kind::Unproved, _)) if is_dashed(value) => {
                 self.answer_options(spec, atoms, scan, hole, at, fits, sections);
+                self.answer_dashed_by_provider(
+                    spec,
+                    atoms,
+                    words,
+                    scan,
+                    hole,
+                    at,
+                    inherited_cwd,
+                    fits,
+                    sections,
+                );
             }
             Some((Kind::Unproved, _)) => {
                 sections.push(Section {
@@ -1043,6 +1065,56 @@ impl<'a> Router<'a> {
             }
             Some(Domain::System(kind)) => self.catalog.system(kind, self.world).unwrap_or_default(),
             _ => Vec::new(),
+        }
+    }
+
+    /// A dashed word where the next positional is answered by a provider handed the token: the
+    /// provider reads what is typed itself, so it may know options the spec doesn't (the flags
+    /// of the command an alias stands for), and answers beside the spec's own.
+    #[allow(clippy::too_many_arguments)]
+    fn answer_dashed_by_provider(
+        &self,
+        spec: &Spec,
+        atoms: &[Atom<'_>],
+        words: &[Option<&str>],
+        scan: &Scan,
+        hole: usize,
+        at: usize,
+        inherited_cwd: Option<&str>,
+        fits: &dyn Fn(&str, &str) -> bool,
+        sections: &mut Vec<Section>,
+    ) {
+        let positionals: Vec<usize> = spec.positionals().collect();
+        let taken = (scan.events.iter())
+            .filter(|event| event.atom < hole)
+            .filter(|event| matches!(event.kind, Kind::Positional { slot: Some(slot) } if spec.slots()[slot].kind != SlotKind::Rest))
+            .count();
+        let rest =
+            (positionals.last().copied()).filter(|&slot| spec.slots()[slot].kind == SlotKind::Rest);
+        let Some(slot) = positionals.get(taken).copied().or(rest) else {
+            return;
+        };
+        let narrows = matches!(
+            spec.domain(slot),
+            Some(Domain::Provider(provider)) if self.catalog.narrows(&provider.command)
+        );
+        if narrows {
+            let whole = 0..words[hole].map_or(0, str::len);
+            self.answer_value(
+                spec,
+                atoms,
+                words,
+                scan,
+                slot,
+                whole,
+                Part::Positional,
+                hole,
+                at,
+                &BTreeSet::new(),
+                inherited_cwd,
+                fits,
+                sections,
+            );
         }
     }
 
