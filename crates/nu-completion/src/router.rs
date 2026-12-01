@@ -596,39 +596,55 @@ impl<'a> Router<'a> {
                 .and_then(|(s, _)| bound_slot_value(&words, &root_scan, s, hole));
         }
 
-        // Match route words starting at `sub_start` (with `head` as word 0).
-        // `route[0] == head`; `route[1..]` matches `words[sub_start..]`.
-        let matched_len = |spec: &Spec| -> usize {
+        // Past the options a call of `route` gives before its next word, from `from`: a
+        // subcommand may follow its parent's options (`git config -f x.cfg get`).
+        let past_options = |route: &[String], from: usize| -> usize {
+            let Some(parent) = family.iter().find(|s| s.route() == route) else {
+                return from;
+            };
+            let mut next = from;
+            for ev in &Scan::of(parent, &words, &spreads, from, hole).events {
+                if ev.atom >= hole {
+                    break;
+                }
+                match ev.kind {
+                    Kind::Option { .. } | Kind::Attached { .. } | Kind::Operand { .. } => {
+                        next = next.max(ev.atom + 1);
+                    }
+                    _ => break,
+                }
+            }
+            next
+        };
+        // How many words of `spec`'s route the call gives before `hole` (with `head` as word 0),
+        // and where the next one would be.
+        let matched = |spec: &Spec| -> (usize, usize) {
             let r = spec.route();
             if r.is_empty() {
-                return 0;
+                return (0, sub_start);
             }
-            let mut m = 1;
+            let (mut m, mut next) = (1, sub_start);
             for (k, word) in r.iter().enumerate().skip(1) {
-                let idx = sub_start + (k - 1);
-                if idx < hole && words.get(idx).copied().flatten() == Some(word.as_str()) {
+                if next < hole && words.get(next).copied().flatten() == Some(word.as_str()) {
                     m += 1;
+                    next = past_options(&r[..=k], next + 1);
                 } else {
                     break;
                 }
             }
-            m
+            (m, next)
         };
 
         let hole_text = words[hole].unwrap_or("");
         let typed = &hole_text[..hole_text.floor_char_boundary(typed_in_hole.min(hole_text.len()))];
 
         // Subcommand selectors valid right at `hole`.
-        let sub_depth = if hole >= sub_start {
-            1 + (hole - sub_start)
-        } else {
-            0
-        };
         let mut selectors: BTreeSet<&str> = BTreeSet::new();
-        if sub_depth >= 1 {
+        if hole >= sub_start {
             for spec in &family {
-                if spec.route().len() > sub_depth && matched_len(spec) == sub_depth {
-                    selectors.insert(spec.route()[sub_depth].as_str());
+                let (m, next) = matched(spec);
+                if spec.route().len() > m && next == hole {
+                    selectors.insert(spec.route()[m].as_str());
                 }
             }
         }
@@ -669,14 +685,20 @@ impl<'a> Router<'a> {
         let committed = family
             .iter()
             .copied()
-            .filter(|s| matched_len(s) == s.route().len())
+            .filter(|s| matched(s).0 == s.route().len())
             .max_by_key(|s| s.route().len());
 
         if let Some(spec) = committed {
+            // Right after the last word of the route, which the parents' options may have moved.
             let scan_from = if spec.route().len() == 1 {
                 base + 1
             } else {
-                sub_start + (spec.route().len() - 1)
+                let route = spec.route();
+                let mut at = sub_start;
+                for k in 1..route.len() - 1 {
+                    at = past_options(&route[..=k], at + 1);
+                }
+                at + 1
             };
             let scan = Scan::of(spec, &words, &spreads, scan_from, hole);
             self.answer_site(
@@ -2108,6 +2130,53 @@ mod tests {
             ["source=HEAD"]
         );
         assert_eq!(echoed(spec, &["git", "restore", ""]), [""]);
+    }
+
+    /// A subcommand may follow its parent's options, which routing steps over.
+    #[test]
+    fn options_before_a_nested_subcommand_still_route() {
+        let none = |_: &str| -> Option<Arc<Grammar>> { None };
+        let parse = |src: &str| Spec::parse(src, &none).expect("spec");
+        let shelf = Shelf {
+            specs: vec![
+                parse("export complete [git] [command?: words [config notes]]"),
+                parse("export complete [git config] [--file(-f): path]"),
+                parse("export complete [git config get] [key: words [user.name user.email]]"),
+                parse("export complete [git notes] [--ref: text]"),
+                parse("export complete [git notes add] [rev?: words [v1.0]]"),
+            ],
+            inventory: Inventory::default(),
+        };
+        let offered = |line: &[&str]| -> Vec<String> {
+            let mut at = 0;
+            let atoms: Vec<Atom<'_>> = line
+                .iter()
+                .map(|word| {
+                    let atom = Atom::bare(word, at..at + word.len());
+                    at += word.len() + 1;
+                    atom
+                })
+                .collect();
+            let hole = atoms.len() - 1;
+            let typed = line[hole].len();
+            Router {
+                catalog: &shelf,
+                world: &World::Local,
+            }
+            .answer(&atoms, hole, typed, &|t, c| c.starts_with(t))
+            .offers()
+            .map(|(_, offer)| offer.value.clone())
+            .collect()
+        };
+        assert_eq!(
+            offered(&["git", "config", "-f", "x.cfg", "get", "user.n"]),
+            ["user.name"]
+        );
+        assert_eq!(
+            offered(&["git", "notes", "--ref", "foo", "add", ""]),
+            ["v1.0"]
+        );
+        assert_eq!(offered(&["git", "config", "-f", "x.cfg", "g"]), ["get"]);
     }
 
     #[test]
