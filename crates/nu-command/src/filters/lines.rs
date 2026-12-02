@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::Signals;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for Lines {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("lines")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Any, Type::List(Box::new(Type::String)))])
             .switch("skip-empty", "Skip empty lines.", Some('s'))
             .switch("strict", "Validate UTF-8 strictly.", None)
@@ -115,6 +117,16 @@ impl Command for Lines {
                     vec![Value::test_string("foo"), Value::test_string("bar")],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Join the lines of a string back together",
+                example: r#""a\nb\nc" | lines | str join ",""#,
+                result: Some(Value::test_string("a,b,c")),
+            },
+            Example {
+                description: "Validate UTF-8 strictly when reading the lines of a byte stream",
+                example: "^cat fixture.txt | lines --strict",
+                result: None,
             },
         ]
     }

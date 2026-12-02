@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::ops::Bound;
 
 use crate::{grapheme_flags, grapheme_flags_const};
@@ -28,6 +29,7 @@ impl Command for StrSubstring {
 
     fn signature(&self) -> Signature {
         Signature::build("str substring")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::List(Box::new(Type::String)), Type::List(Box::new(Type::String))),
@@ -172,6 +174,11 @@ impl Command for StrSubstring {
                     Value::test_string("good"),
                     Value::test_string("hell"),
                 ])),
+            },
+            Example {
+                description: "Get a substring using UTF-8 byte offsets.",
+                example: "'🇯🇵ほげ' | str substring --utf-8-bytes 0..7",
+                result: Some(Value::test_string("🇯🇵")),
             },
         ]
     }

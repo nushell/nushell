@@ -1,4 +1,5 @@
 use nu_engine::{column::get_columns, command_prelude::*};
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 use std::collections::HashMap;
 
@@ -21,6 +22,7 @@ impl Command for Transpose {
 
     fn signature(&self) -> Signature {
         Signature::build("transpose")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::table(), Type::Any),
                 (Type::record(), Type::table()),
@@ -125,6 +127,23 @@ impl Command for Transpose {
                 result: Some(Value::test_record(record! {
                     "c1" =>  Value::test_int(1),
                     "c2" =>  Value::test_int(2),
+                })),
+            },
+            Example {
+                description: "Use the first column as headers and keep the last value for repeated fields.",
+                example: "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-last",
+                result: Some(Value::test_record(record! {
+                    "1" => Value::test_string("y"),
+                })),
+            },
+            Example {
+                description: "Use the first column as headers and keep every value for repeated fields.",
+                example: "[[a b]; [1 x] [1 y]] | transpose --header-row --as-record --keep-all",
+                result: Some(Value::test_record(record! {
+                    "1" => Value::test_list(vec![
+                        Value::test_string("x"),
+                        Value::test_string("y"),
+                    ]),
                 })),
             },
         ]

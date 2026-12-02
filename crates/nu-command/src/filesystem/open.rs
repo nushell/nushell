@@ -1,5 +1,6 @@
 use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::is_windows_device_path;
+use nu_protocol::Effect;
 use nu_protocol::{
     DataSource, NuGlob, PipelineMetadata, Reader, ir,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -45,6 +46,8 @@ impl Command for Open {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
+            .effect(Effect::Reads)
+            .flag_output("raw", Type::String)
             .input_output_types(vec![
                 (Type::Nothing, Type::Any),
                 (Type::String, Type::Any),
@@ -52,10 +55,18 @@ impl Command for Open {
                 // which aren't caught by the parser. see https://github.com/nushell/nushell/pull/14922 for more details
                 (Type::Any, Type::Any),
             ])
-            .rest(
-                "files",
-                SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
-                "The file(s) to open.",
+            .param(
+                PositionalArg::new(
+                    "files",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The file(s) to open.")
+                .completion(Completion::Builtin(BuiltinCompletion::Path {
+                    exists: true,
+                    dirs: false,
+                    last_is_target: false,
+                }))
+                .rest(),
             )
             .switch("raw", "Open file as raw binary.", Some('r'))
             .category(Category::FileSystem)
@@ -465,7 +476,13 @@ fn detect_content_type(extension: &str) -> Option<String> {
 
 #[cfg(test)]
 mod test {
+    use super::*;
 
     #[test]
     fn test_content_type() {}
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Open)
+    }
 }

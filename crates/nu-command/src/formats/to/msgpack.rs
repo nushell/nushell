@@ -1,6 +1,7 @@
 // Credit to https://github.com/hulthe/nu_plugin_msgpack for the original idea, though the
 // implementation here is unique.
 
+use nu_protocol::Effect;
 use std::io;
 
 use byteorder::{BigEndian, WriteBytesExt};
@@ -23,6 +24,7 @@ impl Command for ToMsgpack {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_type(Type::Any, Type::Binary)
             .switch(
                 "serialize",
@@ -70,6 +72,11 @@ MessagePack: https://msgpack.org/
         ['Nushell first commit' 2019-05-10T09:59:12-07:00]
     ] | to msgpack",
                 result: Some(Value::test_binary(b"\x92\x82\xAA\x65\x76\x65\x6E\x74\x5F\x6E\x61\x6D\x65\xB1\x41\x70\x6F\x6C\x6C\x6F\x20\x31\x31\x20\x4C\x61\x6E\x64\x69\x6E\x67\xA4\x74\x69\x6D\x65\xC7\x0C\xFF\x00\x00\x00\x00\xFF\xFF\xFF\xFF\xFF\x2C\xAB\x5B\x82\xAA\x65\x76\x65\x6E\x74\x5F\x6E\x61\x6D\x65\xB4\x4E\x75\x73\x68\x65\x6C\x6C\x20\x66\x69\x72\x73\x74\x20\x63\x6F\x6D\x6D\x69\x74\xA4\x74\x69\x6D\x65\xD6\xFF\x5C\xD5\xAD\xE0")),
+            },
+            Example {
+                description: "Serialize a value that has no MessagePack equivalent, such as a closure.",
+                example: "{f: {|| 1 + 1}} | to msgpack --serialize | from msgpack | get f",
+                result: Some(Value::test_string("{|| 1 + 1}")),
             },
         ]
     }

@@ -1,6 +1,7 @@
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Follows};
 use nu_protocol::{Signals, shell_error::bridge::ShellErrorBridge};
 use std::io::Read;
 
@@ -14,6 +15,8 @@ impl Command for First {
 
     fn signature(&self) -> Signature {
         Signature::build("first")
+            .effect(Effect::Const)
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this
@@ -116,6 +119,11 @@ impl Command for First {
                 description: "Return the first 2 bytes of a binary value, using a filesize argument.",
                 example: "0x[01 23 45] | first 2b",
                 result: Some(Value::test_binary(vec![0x01, 0x23])),
+            },
+            Example {
+                description: "Error instead of returning null when the input is empty.",
+                example: "[] | first --strict",
+                result: None,
             },
         ]
     }

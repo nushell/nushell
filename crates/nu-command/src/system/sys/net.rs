@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use sysinfo::Networks;
 
 #[derive(Clone)]
@@ -12,9 +13,22 @@ impl Command for SysNet {
 
     fn signature(&self) -> Signature {
         Signature::build("sys net")
+            .effect(Effect::Reads)
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("mac", Type::String),
+                        ("ip", Type::table()),
+                        ("sent", Type::Filesize),
+                        ("recv", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -32,11 +46,23 @@ impl Command for SysNet {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system network",
-            example: "sys net",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system network",
+                example: "sys net",
+                result: None,
+            },
+            Example {
+                description: "Show the bytes sent and received per interface",
+                example: "sys net | select name sent recv",
+                result: None,
+            },
+            Example {
+                description: "List the network interface names",
+                example: "sys net | get name",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -77,4 +103,14 @@ fn net(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(networks, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysNet)
+    }
 }

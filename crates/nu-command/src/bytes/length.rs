@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct BytesLen;
@@ -11,6 +12,7 @@ impl Command for BytesLen {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes length")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Int),
                 (
@@ -63,6 +65,14 @@ impl Command for BytesLen {
                     vec![Value::test_int(4), Value::test_int(1)],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Return the length of binary data at specific cell paths.",
+                example: "{a: 0x[01 02], b: 0x[03]} | bytes length a b",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(2),
+                    "b" => Value::test_int(1),
+                })),
             },
         ]
     }

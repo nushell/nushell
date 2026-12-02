@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Follows};
 use nu_protocol::{ast::PathMember, casing::Casing, shell_error::generic::GenericError};
 use nu_utils::IgnoreCaseExt;
 use std::{cmp::Reverse, collections::HashSet};
@@ -13,6 +14,8 @@ impl Command for Reject {
 
     fn signature(&self) -> Signature {
         Signature::build("reject")
+            .effect(Effect::Const)
+            .follows(Follows::Reject)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
@@ -187,6 +190,21 @@ impl Command for Reject {
                 result: Some(Value::test_list(vec![
                     Value::test_int(1),
                     Value::test_int(3),
+                ])),
+            },
+            Example {
+                description: "Reject a column whose name differs only in case.",
+                example: "[[Name size]; [Cargo.toml 1kb]] | reject --ignore-case name",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "size" => Value::test_filesize(1000),
+                })])),
+            },
+            Example {
+                description: "Reject a column that only some rows have.",
+                example: "[{a: 1 b: 2} {b: 3}] | reject --optional a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "b" => Value::test_int(2) }),
+                    Value::test_record(record! { "b" => Value::test_int(3) }),
                 ])),
             },
         ]

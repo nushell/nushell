@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::bridge::ShellErrorBridge;
 use std::io::Read;
 
@@ -25,6 +26,7 @@ impl Command for BytesStartsWith {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes starts-with")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Bool),
                 (Type::table(), Type::table()),
@@ -87,17 +89,17 @@ impl Command for BytesStartsWith {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Checks if binary starts with `0x[1F FF AA]`.",
+                description: "Check that binary starts with a multi-byte pattern.",
                 example: "0x[1F FF AA AA] | bytes starts-with 0x[1F FF AA]",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Checks if binary starts with `0x[1F]`.",
+                description: "Check that binary starts with a single byte.",
                 example: "0x[1F FF AA AA] | bytes starts-with 0x[1F]",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Checks if binary starts with `0x[1F]`.",
+                description: "A pattern that is not at the start reports false.",
                 example: "0x[1F FF AA AA] | bytes starts-with 0x[11]",
                 result: Some(Value::test_bool(false)),
             },

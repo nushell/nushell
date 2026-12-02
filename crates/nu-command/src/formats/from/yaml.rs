@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::yaml::ParseOptions;
+use nu_protocol::Effect;
 use nu_protocol::{ast::PathMember, casing::Casing};
 
 #[derive(Clone)]
@@ -14,6 +15,7 @@ impl Command for FromYamlLike {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .category(Category::Formats)
             .param(
@@ -80,6 +82,61 @@ impl Command for FromYamlLike {
                         PathMember::test_string("def", false, Casing::Insensitive),
                     ],
                 })),
+            },
+            Example {
+                example: match self.name() {
+                    "from yaml" => "'enabled: yes' | from yaml --spec 1.1",
+                    "from yml" => "'enabled: yes' | from yml --spec 1.1",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                description: "Parse YAML 1.1 booleans instead of treating them as strings.",
+                result: Some(test_record! {
+                    "enabled" => true
+                }),
+            },
+            Example {
+                example: match self.name() {
+                    "from yaml" => {
+                        "'---
+a: 1
+---
+b: 2' | from yaml --multiple list"
+                    }
+                    "from yml" => {
+                        "'---
+a: 1
+---
+b: 2' | from yml --multiple list"
+                    }
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                description: "Parse a multi-document stream into a list of records.",
+                result: Some(Value::test_list(vec![
+                    test_record! { "a" => 1 },
+                    test_record! { "b" => 2 },
+                ])),
+            },
+            Example {
+                example: match self.name() {
+                    "from yaml" => "'value: !custom 5' | from yaml --ignore-tags",
+                    "from yml" => "'value: !custom 5' | from yml --ignore-tags",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                description: "Ignore unknown tags and keep the underlying value.",
+                result: Some(test_record! {
+                    "value" => 5
+                }),
+            },
+            Example {
+                example: match self.name() {
+                    "from yaml" => "'1: a' | from yaml --key-resolution verbatim",
+                    "from yml" => "'1: a' | from yml --key-resolution verbatim",
+                    _ => unreachable!("only implemented for `yaml` and `yml`"),
+                },
+                description: "Keep a plain scalar key that strict key resolution would reject.",
+                result: Some(test_record! {
+                    "1" => "a"
+                }),
             },
         ]
     }

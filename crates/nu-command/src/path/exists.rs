@@ -1,6 +1,7 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
 use nu_path::expand_path_with;
+use nu_protocol::Effect;
 use nu_protocol::{engine::StateWorkingSet, shell_error::io::IoError};
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,7 @@ impl Command for PathExists {
 
     fn signature(&self) -> Signature {
         Signature::build("path exists")
+            .effect(Effect::Reads)
             .input_output_types(vec![
                 (Type::String, Type::Bool),
                 (
@@ -106,6 +108,16 @@ Also note that if you don't have a permission to a directory of a path, false wi
                     Value::test_bool(false),
                 ])),
             },
+            Example {
+                description: "A path that does not exist reports false.",
+                example: "'/this/path/does/not/exist/nushell-example' | path exists",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Check for a path without following symbolic links.",
+                example: r"'C:\Users\joe\todo.txt' | path exists --no-symlink",
+                result: Some(Value::test_bool(false)),
+            },
         ]
     }
 
@@ -124,6 +136,16 @@ Also note that if you don't have a permission to a directory of a path, false wi
                     Value::test_bool(false),
                     Value::test_bool(false),
                 ])),
+            },
+            Example {
+                description: "A path that does not exist reports false.",
+                example: "'/this/path/does/not/exist/nushell-example' | path exists",
+                result: Some(Value::test_bool(false)),
+            },
+            Example {
+                description: "Check for a path without following symbolic links.",
+                example: "'/this/path/does/not/exist/nushell-example' | path exists --no-symlink",
+                result: Some(Value::test_bool(false)),
             },
         ]
     }

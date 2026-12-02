@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::{borrow::Cow, sync::OnceLock};
 
 use itertools::Itertools;
@@ -72,6 +73,7 @@ impl Command for Version {
 
     fn signature(&self) -> Signature {
         Signature::build("version")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::record())])
             .allow_variants_without_examples(true)
             .category(Category::Core)
@@ -106,11 +108,23 @@ impl Command for Version {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Display Nu version.",
-            example: "version",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Display Nu version.",
+                example: "version",
+                result: None,
+            },
+            Example {
+                description: "Check the major version in a script.",
+                example: "(version).major >= 0",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Select specific fields from the version record.",
+                example: "version | select version build_os | columns | length",
+                result: Some(Value::test_int(2)),
+            },
+        ]
     }
 }
 

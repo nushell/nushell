@@ -1,15 +1,16 @@
 use crate::completions::{
     ArgValueCompletion, AttributableCompletion, AttributeCompletion, CellPathCompletion,
-    CommandCompletion, CommandScope, Completer, CompletionOptions, DotNuCompletion,
-    EnvVarCompletion, FileCompletion, FlagCompletion, MatchAlgorithm, NuMatcher,
-    OperatorCompletion, OverlayCompletion, VariableCompletion,
+    ColumnCompletion, CommandCompletion, CommandScope, Completer, CompletionOptions,
+    DirectoryCompletion, DotNuCompletion, EnvVarCompletion, FileCompletion, FlagCompletion,
+    MatchAlgorithm, NuMatcher, OperatorCompletion, OverlayCompletion, ProcessCompletion,
+    VariableCompletion,
     base::{Fetched, SemanticSuggestion},
 };
 use lru::LruCache;
 use nu_parser::{parse, parse_shorter_head_reading};
 use nu_protocol::{
     BlockId, BuiltinCompletion, CommandWideCompleter, Completion, Config, DeclId, Flag, Record,
-    Signature, Span, SuggestionKind, SyntaxShape, Value,
+    Signature, Span, SuggestionKind, SyntaxShape, Type, Value,
     ast::{
         Argument, AttributeBlock, Block, Call, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, PipelineRedirection, RedirectionTarget, Traverse,
@@ -170,6 +171,37 @@ fn enclosing_elements<'a>(
     }
 
     chain
+}
+
+/// The type the parser gave the pipeline element before the one the cursor is in, at the
+/// innermost block the cursor is nested in.
+fn piped_into<'a>(
+    block: &'a Block,
+    working_set: &'a StateWorkingSet,
+    pos: usize,
+) -> Option<&'a Type> {
+    let mut block = block;
+    loop {
+        let touched = block.pipelines.iter().find_map(|pipeline| {
+            let at =
+                (pipeline.elements.iter()).position(|element| touches(element.expr.span, pos))?;
+            Some((pipeline, at))
+        });
+        // A trailing gap belongs to the last element, as for `element_at`.
+        let (pipeline, at) = touched.or_else(|| {
+            let pipeline = block.pipelines.last()?;
+            let last = pipeline.elements.len().checked_sub(1)?;
+            (pipeline.elements[last].expr.span.end <= pos).then_some((pipeline, last))
+        })?;
+        let element = &pipeline.elements[at].expr;
+        match descent_from(element, working_set, pos) {
+            Some((block_id, _)) => block = working_set.get_block(block_id),
+            None => {
+                let before = at.checked_sub(1)?;
+                return Some(&pipeline.elements[before].expr.ty);
+            }
+        }
+    }
 }
 
 /// The expression the cursor completes; a strictly inner chain element beats the search.
@@ -990,6 +1022,8 @@ pub(crate) struct CompletionSite<'a> {
     pub cursor: usize,
     /// Enclosing contexts, outermost first; empty until resolved.
     pub contexts: Vec<CompletionContext<'a>>,
+    /// The type of what the pipeline pipes into the element the cursor is in, if anything.
+    pub piped: Option<&'a Type>,
 }
 
 impl<'a> CompletionSite<'a> {
@@ -1008,6 +1042,7 @@ impl<'a> CompletionSite<'a> {
             typed_prefix: Cow::Borrowed(""),
             cursor: 0,
             contexts: Vec::new(),
+            piped: None,
         }
     }
 
@@ -1068,6 +1103,8 @@ pub(crate) struct Context<'a> {
     pub buffer: &'a str,
     /// The nesting levels the cursor lives in, read by a completer declaring `contexts`.
     pub contexts: &'a [CompletionContext<'a>],
+    /// The type of what flows into the element the cursor is in (`ls | uniq-by ⌶`).
+    pub piped: Option<&'a Type>,
 }
 
 impl<'a> Context<'a> {
@@ -1078,6 +1115,7 @@ impl<'a> Context<'a> {
     /// Attach a resolved site, read by a completer declaring a `contexts` parameter.
     fn at_site(mut self, site: &'a CompletionSite<'a>) -> Self {
         self.contexts = &site.contexts;
+        self.piped = site.piped;
         self
     }
 }
@@ -1718,6 +1756,7 @@ impl<'engine> CompletionEngine<'engine> {
         site = promote_row_condition_file(site, &chain, working_set, absolute_position);
 
         site.contexts = Self::contexts_of(&chain, working_set, absolute_position, &site);
+        site.piped = piped_into(block, working_set, absolute_position);
         Self::finalize_site(site, buffer, contents)
     }
 
@@ -2236,9 +2275,9 @@ impl<'engine> CompletionEngine<'engine> {
         context: &Context,
     ) -> Fetched {
         match kind {
-            BuiltinCompletion::NuFile { std_virtual_path } => {
-                DotNuCompletion { std_virtual_path }.fetch(context)
-            }
+            BuiltinCompletion::NuFile {
+                std_virtual_path, ..
+            } => DotNuCompletion { std_virtual_path }.fetch(context),
             BuiltinCompletion::ModuleExports => {
                 arg_value.complete_module_exports(context, context.working_set)
             }
@@ -2300,6 +2339,13 @@ impl<'engine> CompletionEngine<'engine> {
                 };
                 CommandCompletion::quoted(scope).fetch(context)
             }
+            BuiltinCompletion::Path { dirs: true, .. } => DirectoryCompletion.fetch(context),
+            BuiltinCompletion::Path { dirs: false, .. } => FileCompletion.fetch(context),
+            BuiltinCompletion::Column => ColumnCompletion {
+                input: context.piped.cloned(),
+            }
+            .fetch(context),
+            BuiltinCompletion::Process => ProcessCompletion.fetch(context),
         }
     }
 
@@ -2431,6 +2477,7 @@ impl<'engine> CompletionEngine<'engine> {
             buffer: buffer.text,
             // No site resolved yet; `Context::at_site` fills the chain in.
             contexts: &[],
+            piped: None,
         }
     }
 }

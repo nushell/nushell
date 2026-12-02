@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{ByteStream, PipelineMetadata, format_duration, shell_error::io::IoError};
 use nu_utils::{ObviousFloat, consts::LINE_SEPARATOR_STR};
 use std::io::Write;
@@ -15,6 +16,7 @@ impl Command for ToTextLike {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "no-newline",
@@ -148,22 +150,39 @@ impl Command for ToTextLike {
                 result: Some(Value::test_string("1")),
             },
             Example {
-                description: "Outputs external data as simple text.",
+                description: "Render each table row as a line of comma-separated key-value pairs.",
                 example: match command {
-                    "to text" => "git help -a | lines | find -r '^ ' | to text",
-                    "to txt" => "git help -a | lines | find -r '^ ' | to txt",
+                    "to text" => "[[name score]; [amy 10] [bob 7]] | to text",
+                    "to txt" => "[[name score]; [amy 10] [bob 7]] | to txt",
                     _ => unreachable!("only implemented for `text` and `txt`"),
                 },
-                result: None,
+                result: Some(Value::test_string(format!(
+                    "name: amy, score: 10{sep}name: bob, score: 7{sep}",
+                    sep = LINE_SEPARATOR_STR
+                ))),
             },
             Example {
-                description: "Outputs records as simple text.",
+                description: "Render a list of values one per line.",
                 example: match command {
-                    "to text" => "ls | to text",
-                    "to txt" => "ls | to txt",
+                    "to text" => "[alpha beta gamma] | to text",
+                    "to txt" => "[alpha beta gamma] | to txt",
                     _ => unreachable!("only implemented for `text` and `txt`"),
                 },
-                result: None,
+                result: Some(Value::test_string(format!(
+                    "alpha{sep}beta{sep}gamma{sep}",
+                    sep = LINE_SEPARATOR_STR
+                ))),
+            },
+            Example {
+                description: "Serialize a closure instead of printing its internal id.",
+                example: match command {
+                    "to text" => "{f: {|| 1 + 1}} | to text --serialize",
+                    "to txt" => "{f: {|| 1 + 1}} | to txt --serialize",
+                    _ => unreachable!("only implemented for `text` and `txt`"),
+                },
+                result: Some(Value::test_string(format!(
+                    "f: {{|| 1 + 1}}{LINE_SEPARATOR_STR}"
+                ))),
             },
         ]
     }

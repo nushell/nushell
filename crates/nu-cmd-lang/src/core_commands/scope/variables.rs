@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, scope::ScopeData};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct ScopeVariables;
@@ -10,6 +11,7 @@ impl Command for ScopeVariables {
 
     fn signature(&self) -> Signature {
         Signature::build("scope variables")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Core)
@@ -58,11 +60,23 @@ Adding a reference to `$a` in the closure body captures it so it appears:
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the variables in the current scope.",
-            example: "scope variables",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the variables in the current scope.",
+                example: "scope variables",
+                result: None,
+            },
+            Example {
+                description: "Read the value of a variable from the scope.",
+                example: r#"let x = 1; scope variables | where name == "$x" | get value.0"#,
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Check whether a variable is mutable.",
+                example: r#"mut y = 2; scope variables | where name == "$y" | get is_const | first"#,
+                result: Some(Value::test_bool(false)),
+            },
+        ]
     }
 }
 

@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct FromSsv;
@@ -13,6 +14,7 @@ impl Command for FromSsv {
 
     fn signature(&self) -> Signature {
         Signature::build("from ssv")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::table())])
             .switch(
                 "noheaders",
@@ -58,6 +60,25 @@ impl Command for FromSsv {
                         "column1" => Value::test_string("2"),
                     }),
                 ])),
+            },
+            Example {
+                example: "'FOO   BAR   BAZ
+1     2     3' | from ssv --minimum-spaces 3",
+                description: "Require at least three spaces between columns.",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "FOO" => Value::test_string("1"),
+                    "BAR" => Value::test_string("2"),
+                    "BAZ" => Value::test_string("3"),
+                })])),
+            },
+            Example {
+                example: "'FOO        BAR
+a    b     c' | from ssv --aligned-columns",
+                description: "Use the header positions to keep runs of spaces inside a value instead of splitting on them.",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "FOO" => Value::test_string("a    b"),
+                    "BAR" => Value::test_string("c"),
+                })])),
             },
         ]
     }

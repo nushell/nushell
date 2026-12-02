@@ -3,6 +3,7 @@ use crate::math::{
     utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct MathSum;
@@ -14,6 +15,7 @@ impl Command for MathSum {
 
     fn signature(&self) -> Signature {
         Signature::build("math sum")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Number)), Type::Number),
                 (Type::List(Box::new(Type::Duration)), Type::Duration),
@@ -76,14 +78,14 @@ impl Command for MathSum {
                 result: Some(Value::test_int(0)),
             },
             Example {
-                description: "Get the disk usage for the current directory.",
+                description: "Get the total size of the current directory's entries.",
                 example: "ls | get size | math sum",
                 result: None,
             },
             Example {
-                description: "Get the disk usage as a record with a `size` column.",
-                example: "ls | math sum size",
-                result: None,
+                description: "Sum a list of durations.",
+                example: "[1hr 30min 45sec] | math sum",
+                result: Some(Value::test_duration(5_445_000_000_000)),
             },
             Example {
                 description: "Compute the sum of each column in a table.",

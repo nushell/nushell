@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use sysinfo::{CpuRefreshKind, MINIMUM_CPU_UPDATE_INTERVAL, System};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for SysCpu {
 
     fn signature(&self) -> Signature {
         Signature::build("sys cpu")
+            .effect(Effect::Reads)
             .filter()
             .switch(
                 "long",
@@ -19,7 +21,19 @@ impl Command for SysCpu {
                 Some('l'),
             )
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("brand", Type::String),
+                        ("vendor_id", Type::String),
+                        ("freq", Type::Int),
+                        ("load_average", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -38,11 +52,28 @@ impl Command for SysCpu {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system CPUs",
-            example: "sys cpu",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system CPUs",
+                example: "sys cpu",
+                result: None,
+            },
+            Example {
+                description: "Show the brand and frequency of each CPU",
+                example: "sys cpu | select brand freq",
+                result: None,
+            },
+            Example {
+                description: "Show how loaded each CPU is",
+                example: "sys cpu | select name load_average",
+                result: None,
+            },
+            Example {
+                description: "Show every available column, including CPU usage",
+                example: "sys cpu --long | select name cpu_usage",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -90,4 +121,14 @@ fn cpu(long: bool, span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(cpus, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysCpu)
+    }
 }

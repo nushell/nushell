@@ -1,5 +1,6 @@
 use crate::math::utils::run_with_elementwise;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct MathAbs;
@@ -11,6 +12,7 @@ impl Command for MathAbs {
 
     fn signature(&self) -> Signature {
         Signature::build("math abs")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Number, Type::Number),
                 (Type::Duration, Type::Duration),

@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use toml::value::{Datetime, Offset};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for FromToml {
 
     fn signature(&self) -> Signature {
         Signature::build("from toml")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::record())])
             .category(Category::Formats)
     }
@@ -37,7 +39,7 @@ impl Command for FromToml {
         vec![
             Example {
                 example: "'a = 1' | from toml",
-                description: "Converts toml formatted string to record.",
+                description: "Convert a TOML table into a record.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                 })),
@@ -45,12 +47,24 @@ impl Command for FromToml {
             Example {
                 example: "'a = 1
 b = [1, 2]' | from toml",
-                description: "Converts toml formatted string to record.",
+                description: "Parse a TOML array into a list.",
                 result: Some(Value::test_record(record! {
                     "a" =>  Value::test_int(1),
                     "b" =>  Value::test_list(vec![
                         Value::test_int(1),
                         Value::test_int(2)],),
+                })),
+            },
+            Example {
+                example: "'[server]
+host = \"localhost\"
+port = 8080' | from toml",
+                description: "Nested TOML tables become nested records.",
+                result: Some(Value::test_record(record! {
+                    "server" => Value::test_record(record! {
+                        "host" => Value::test_string("localhost"),
+                        "port" => Value::test_int(8080),
+                    }),
                 })),
             },
         ]

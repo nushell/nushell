@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_path::expand_path_with;
+use nu_protocol::Effect;
 use nu_protocol::{
     engine::StateWorkingSet,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -15,6 +16,7 @@ impl Command for PathSelf {
 
     fn signature(&self) -> Signature {
         Signature::build("path self")
+            .effect(Effect::Reads)
             .input_output_type(Type::Nothing, Type::String)
             .allow_variants_without_examples(true)
             .optional(
@@ -98,6 +100,7 @@ impl Command for PathSelf {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
+                // The value is the file being parsed, so it cannot be asserted here.
                 description: "Get the path of the current file.",
                 example: "const current_file = path self",
                 result: None,

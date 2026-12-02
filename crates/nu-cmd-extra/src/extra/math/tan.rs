@@ -69,6 +69,14 @@ impl Command for MathTan {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "The tangent of 0 radians is 0",
+                example: "[0 0.785398] | math tan | math round --precision 4",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(0f64),
+                    Value::test_float(1f64),
+                ])),
+            },
         ]
     }
 }

@@ -50,6 +50,26 @@ impl Command for RunInternal {
             )
     }
 
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Run a built-in string command by name.",
+                example: "'hello' | run-internal 'str upcase'",
+                result: Some(Value::test_string("HELLO")),
+            },
+            Example {
+                description: "Run a built-in math command by name.",
+                example: "[1 2 3] | run-internal 'math sum'",
+                result: Some(Value::test_int(6)),
+            },
+            Example {
+                description: "Ask a built-in command to describe the pipeline input.",
+                example: "1 | run-internal 'describe'",
+                result: Some(Value::test_string("int")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -201,5 +221,15 @@ impl ArgumentTarget for BuiltinArguments<'_> {
             None => self.builder.add_flag(self.stack, &flag.long, short, span),
         };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(RunInternal)
     }
 }

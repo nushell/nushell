@@ -72,6 +72,11 @@ fixed with `plugin add`.
                 description: "Remove the installed signatures for the `polars` plugin from the \"polars.msgpackz\" plugin registry file.",
                 result: None,
             },
+            Example {
+                example: "plugin rm --force inc",
+                description: "Remove the `inc` plugin without an error if it isn't in the registry file.",
+                result: None,
+            },
         ]
     }
 

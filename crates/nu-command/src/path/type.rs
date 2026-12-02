@@ -1,6 +1,7 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
 use nu_path::AbsolutePathBuf;
+use nu_protocol::Effect;
 use nu_protocol::{engine::StateWorkingSet, shell_error::io::IoError};
 use std::{io, path::Path};
 
@@ -20,6 +21,7 @@ impl Command for PathType {
 
     fn signature(&self) -> Signature {
         Signature::build("path type")
+            .effect(Effect::Reads)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
@@ -91,19 +93,19 @@ If the path does not exist, null will be returned."
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Show type of a filepath.",
+                description: "Show the type of a directory that exists.",
                 example: "'.' | path type",
                 result: Some(Value::test_string("dir")),
             },
             Example {
-                description: "Empty string is not a path.",
-                example: "'' | path type | is-empty",
+                description: "A path that does not exist has no type.",
+                example: "'/this/path/does/not/exist/nushell-example' | path type | is-empty",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Show type of filepaths in a list.",
-                example: "ls | get name | path type",
-                result: None,
+                description: "Show the type of each filepath in a list.",
+                example: "['.' '.' '/this/path/does/not/exist' ''] | path type | to nuon",
+                result: Some(Value::test_string("[dir, dir, null, null]")),
             },
         ]
     }

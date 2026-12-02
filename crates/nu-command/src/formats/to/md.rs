@@ -1,5 +1,6 @@
 use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{Config, ast::PathMember};
 use std::collections::HashSet;
 use unicode_width::UnicodeWidthStr;
@@ -59,6 +60,7 @@ impl Command for ToMd {
 
     fn signature(&self) -> Signature {
         Signature::build("to md")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "pretty",
@@ -154,6 +156,13 @@ impl Command for ToMd {
                 example: r#"[ {a: p, b: "<p>Welcome to nushell</p>"}] | to md --escape-html"#,
                 result: Some(Value::test_string(
                     "| a | b |\n| --- | --- |\n| p | &lt;p&gt;Welcome to nushell&lt;&#x2f;p&gt; |",
+                )),
+            },
+            Example {
+                description: "Escape both Markdown and HTML special characters.",
+                example: r#"[ {a: "_1_", b: "<b>"}] | to md --escape-all"#,
+                result: Some(Value::test_string(
+                    "| a | b |\n| --- | --- |\n| \\_1\\_ | &lt;b&gt; |",
                 )),
             },
             Example {

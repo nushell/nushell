@@ -22,6 +22,26 @@ impl Command for Term {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "See the terminal subcommands.",
+                example: r#"term | str contains "term size""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Show the type of the record returned by `term size`.",
+                example: "term size | describe",
+                result: Some(Value::test_string("record<columns: int, rows: int>")),
+            },
+            Example {
+                description: "Ask how wide the terminal is in cells.",
+                example: "(term size).columns",
+                result: None,
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -34,5 +54,15 @@ impl Command for Term {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Term)
     }
 }

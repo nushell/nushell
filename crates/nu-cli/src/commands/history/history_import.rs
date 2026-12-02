@@ -48,17 +48,17 @@ Note that history item IDs are ignored when importing from file."
         vec![
             Example {
                 example: "history import",
-                description: "Append all items from history in the other format to the current history",
+                description: "Copy the history from the other history format into the current one, backing up the current file first.",
                 result: None,
             },
             Example {
-                example: "echo foo | history import",
-                description: "Append `foo` to the current history",
+                example: "'git status' | history import",
+                description: "Append a command line to your history.",
                 result: None,
             },
             Example {
-                example: "[[ command cwd ]; [ foo /home ]] | history import",
-                description: "Append `foo` ran from `/home` to the current history",
+                example: r#"[[command cwd]; ["cargo test" /home/phil]] | history import"#,
+                description: "Append a command with the directory it ran in.",
                 result: None,
             },
         ]
@@ -442,5 +442,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bak_path = backup(&dir.path().join("history.dat"), Span::test_data()).unwrap();
         assert!(bak_path.is_none());
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(HistoryImport)
     }
 }

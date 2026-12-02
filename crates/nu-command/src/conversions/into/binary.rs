@@ -1,6 +1,7 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::endian::Endian;
+use nu_protocol::Effect;
 
 struct Arguments {
     cell_paths: Option<Vec<CellPath>>,
@@ -24,6 +25,7 @@ impl Command for IntoBinary {
 
     fn signature(&self) -> Signature {
         Signature::build("into binary")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (Type::Int, Type::Binary),
@@ -115,14 +117,14 @@ impl Command for IntoBinary {
                 )),
             },
             Example {
-                description: "convert a filesize to a nushell binary primitive.",
-                example: "ls | where name == LICENSE | get size | into binary",
-                result: None,
+                description: "Convert a filesize to a nushell binary primitive (8 bytes for an int).",
+                example: "2KB | into binary | bytes length",
+                result: Some(Value::test_int(8)),
             },
             Example {
-                description: "convert a filepath to a nushell binary primitive.",
-                example: "ls | where name == LICENSE | get name | path expand | into binary",
-                result: None,
+                description: "Round-trip an int through its binary representation.",
+                example: "7 | into binary | into int",
+                result: Some(Value::test_int(7)),
             },
             Example {
                 description: "convert a float to a nushell binary primitive.",

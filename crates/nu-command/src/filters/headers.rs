@@ -1,5 +1,6 @@
 use crate::formats::dedupe_headers;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{Config, shell_error::generic::GenericError};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for Headers {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::table(), Type::table())])
             .category(Category::Filters)
     }
@@ -55,6 +57,11 @@ impl Command for Headers {
                     "x_1" => Value::test_int(2),
                     "x_2" => Value::test_int(3),
                 })])),
+            },
+            Example {
+                description: "Read a cell by its new column name after replacing the headers",
+                example: r#""name age|alice 30" | split row "|" | split column " " | headers | get 0.age"#,
+                result: Some(Value::test_string("30")),
             },
         ]
     }

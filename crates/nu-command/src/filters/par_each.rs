@@ -1,5 +1,6 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{Effect, Follows, Handed};
 use nu_protocol::{Signals, engine::Closure, shell_error::generic::GenericError};
 use rayon::prelude::*;
 use std::{
@@ -122,6 +123,9 @@ impl Command for ParEach {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("par-each")
+            .effect(Effect::Const)
+            .follows(Follows::Each)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),
@@ -188,6 +192,15 @@ impl Command for ParEach {
                 example: r#"[1 2 3] | enumerate | par-each { |e| if $e.item == 2 { $"found 2 at ($e.index)!"} }"#,
                 description: "Iterate over each element, producing a list showing indexes of any 2s.",
                 result: Some(Value::test_list(vec![Value::test_string("found 2 at 1!")])),
+            },
+            Example {
+                example: "[1 2 3] | par-each --threads 2 {|e| $e * 2 } | sort",
+                description: "Run the closure with two worker threads, then sort to restore the original order.",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(2),
+                    Value::test_int(4),
+                    Value::test_int(6),
+                ])),
             },
         ]
     }

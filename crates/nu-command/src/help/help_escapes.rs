@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct HelpEscapes;
@@ -14,9 +15,33 @@ impl Command for HelpEscapes {
 
     fn signature(&self) -> Signature {
         Signature::build("help escapes")
+            .effect(Effect::Reads)
             .category(Category::Core)
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .allow_variants_without_examples(true)
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Find out what the newline escape sequence produces.",
+                example: "help escapes | where sequence == '\\n' | get output.0",
+                result: Some(Value::test_string("newline (line feed)")),
+            },
+            Example {
+                description: "Find out what the tab escape sequence produces.",
+                example: "help escapes | where sequence == '\\t' | get output.0",
+                result: Some(Value::test_string("tab")),
+            },
+            Example {
+                description: "List the columns of the escapes table.",
+                example: "help escapes | columns",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("sequence"),
+                    Value::test_string("output"),
+                ])),
+            },
+        ]
     }
 
     fn run(

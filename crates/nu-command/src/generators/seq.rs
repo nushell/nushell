@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{ListStream, shell_error::generic::GenericError};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for Seq {
 
     fn signature(&self) -> Signature {
         Signature::build("seq")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::Number)))])
             .rest("rest", SyntaxShape::Number, "Sequence values.")
             .category(Category::Generators)
@@ -72,9 +74,9 @@ impl Command for Seq {
                 )),
             },
             Example {
-                description: "sequence 1 to 5, then convert to a string with a pipe separator",
+                description: "Sequence 1 to 5, then join the numbers with a pipe.",
                 example: "seq 1 5 | str join '|'",
-                result: None,
+                result: Some(Value::test_string("1|2|3|4|5")),
             },
         ]
     }

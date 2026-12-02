@@ -36,6 +36,11 @@ impl Command for IdxFiles {
                 example: "idx files main",
                 result: None,
             },
+            Example {
+                description: "Filter indexed files by extension.",
+                example: "idx init . --wait; idx files | where ext == rs",
+                result: None,
+            },
         ]
     }
 
@@ -51,5 +56,15 @@ impl Command for IdxFiles {
             call.head,
             engine_state.signals(),
         )
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IdxFiles)
     }
 }

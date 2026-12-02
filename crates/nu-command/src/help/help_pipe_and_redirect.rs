@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct HelpPipeAndRedirect;
@@ -19,9 +20,30 @@ https://www.nushell.sh/lang-guide/chapters/pipelines.html"
 
     fn signature(&self) -> Signature {
         Signature::build("help pipe-and-redirect")
+            .effect(Effect::Reads)
             .category(Category::Core)
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .allow_variants_without_examples(true)
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "See how a plain pipe is written.",
+                example: "help pipe-and-redirect | where symbol == '|' | get example.0",
+                result: Some(Value::test_string("^cmd1 | ^cmd2")),
+            },
+            Example {
+                description: "Find the name of the stderr pipe symbol.",
+                example: "help pipe-and-redirect | where symbol == 'e>|' | get name.0",
+                result: Some(Value::test_string("stderr pipe")),
+            },
+            Example {
+                description: "See how to redirect stdout to a file.",
+                example: "help pipe-and-redirect | where symbol == 'o>' | get example.0",
+                result: Some(Value::test_string("^cmd1 o> file.txt")),
+            },
+        ]
     }
 
     fn run(

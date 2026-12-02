@@ -1,6 +1,7 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::Closure;
+use nu_protocol::{Effect, Follows, Handed};
 
 #[derive(Clone)]
 pub struct Items;
@@ -12,6 +13,9 @@ impl Command for Items {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
+            .follows(Follows::Each)
+            .handed(Handed::Item)
             .input_output_types(vec![(Type::record(), Type::Any)])
             .required(
                 "closure",
@@ -96,17 +100,35 @@ impl Command for Items {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "{ new: york, san: francisco } | items {|key, value| echo $'($key) ($value)' }",
-            description: "Iterate over each key-value pair of a record",
-            result: Some(Value::list(
-                vec![
-                    Value::test_string("new york"),
-                    Value::test_string("san francisco"),
-                ],
-                Span::test_data(),
-            )),
-        }]
+        vec![
+            Example {
+                example: "{ new: york, san: francisco } | items {|key, value| echo $'($key) ($value)' }",
+                description: "Iterate over each key-value pair of a record",
+                result: Some(Value::list(
+                    vec![
+                        Value::test_string("new york"),
+                        Value::test_string("san francisco"),
+                    ],
+                    Span::test_data(),
+                )),
+            },
+            Example {
+                example: "{ a: 1, b: 2 } | items {|_, value| $value * 10 }",
+                description: "Transform the values of a record",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(10),
+                    Value::test_int(20),
+                ])),
+            },
+            Example {
+                example: "{ name: nushell, version: 1 } | items {|key, _| $key }",
+                description: "Collect the keys of a record",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("name"),
+                    Value::test_string("version"),
+                ])),
+            },
+        ]
     }
 }
 

@@ -3,6 +3,7 @@ use crate::math::{
     utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct MathMin;
@@ -14,6 +15,7 @@ impl Command for MathMin {
 
     fn signature(&self) -> Signature {
         Signature::build("math min")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Number)), Type::Number),
                 (Type::List(Box::new(Type::Duration)), Type::Duration),
@@ -80,9 +82,9 @@ impl Command for MathMin {
                 })),
             },
             Example {
-                description: "Find the minimum of a list of arbitrary values (Warning: Weird).",
-                example: "[-50 'hello' true] | math min",
-                result: Some(Value::test_bool(true)),
+                description: "Find the shortest duration in a list.",
+                example: "[2sec 1min 30sec] | math min",
+                result: Some(Value::test_duration(2_000_000_000)),
             },
             Example {
                 description: "Compute the minimum of list-valued columns in a record.",

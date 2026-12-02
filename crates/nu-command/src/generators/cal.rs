@@ -1,5 +1,6 @@
 use nu_color_config::StyleComputer;
 use nu_engine::{command_prelude::*, eval_ir_call};
+use nu_protocol::Effect;
 use nu_protocol::ir;
 
 use std::collections::VecDeque;
@@ -26,6 +27,7 @@ impl Command for Cal {
 
     fn signature(&self) -> Signature {
         Signature::build("cal")
+            .effect(Effect::Reads)
             .switch("year", "Display the year column.", Some('y'))
             .switch("quarter", "Display the quarter column.", Some('q'))
             .switch("month", "Display the month column.", Some('m'))
@@ -74,9 +76,9 @@ impl Command for Cal {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "This month's calendar",
-                example: "cal",
-                result: None,
+                description: "This month's calendar has the days of the week as its columns.",
+                example: "cal --as-table | first 1 | columns | to nuon",
+                result: Some(Value::test_string("[su, mo, tu, we, th, fr, sa]")),
             },
             Example {
                 description: "The calendar for all of 2012",
@@ -91,7 +93,14 @@ impl Command for Cal {
             Example {
                 description: "How many 'Friday the Thirteenths' occurred in 2015?",
                 example: "cal --as-table --full-year 2015 | where fr == 13 | length",
-                result: None,
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "The first week of 2012 with year, quarter, month number, and month name columns.",
+                example: "cal --full-year 2012 --year --quarter --month --month-names --as-table | first 1 | to nuon",
+                result: Some(Value::test_string(
+                    "[[year, quarter, month, month_name, su, mo, tu, we, th, fr, sa]; [2012, 1, 1, january, 1, 2, 3, 4, 5, 6, 7]]",
+                )),
             },
         ]
     }

@@ -1,4 +1,5 @@
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{Effect, Follows, Handed};
 
 use crate::Comparator;
 
@@ -12,6 +13,9 @@ impl Command for SortBy {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort-by")
+            .effect(Effect::Const)
+            .follows(Follows::Input)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),
@@ -116,6 +120,15 @@ impl Command for SortBy {
                     Value::test_int(4),
                     Value::test_int(7),
                     Value::test_int(8),
+                ])),
+            },
+            Example {
+                description: "Sort names naturally, so that file2 comes before file10.",
+                example: "[[name]; [file1] [file10] [file2]] | sort-by --natural name | get name",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("file1"),
+                    Value::test_string("file2"),
+                    Value::test_string("file10"),
                 ])),
             },
         ]

@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Follows};
 
 #[derive(Clone)]
 pub struct Wrap;
@@ -14,6 +15,8 @@ impl Command for Wrap {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("wrap")
+            .effect(Effect::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::table()),
                 (Type::Range, Type::table()),
@@ -94,6 +97,13 @@ impl Command for Wrap {
                         "num" => Value::test_int(6),
                     }),
                 ])),
+            },
+            Example {
+                description: "Wrap a single value into a record with a given column name.",
+                example: "1 | wrap one",
+                result: Some(Value::test_record(record! {
+                    "one" => Value::test_int(1),
+                })),
             },
         ]
     }

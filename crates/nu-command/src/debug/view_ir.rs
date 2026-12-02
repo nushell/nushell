@@ -177,4 +177,51 @@ the declaration may not be in scope.
 
         Ok(Value::string(formatted, call.head).into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example {
+                description: "Dump the IR of a simple closure.",
+                example: "view ir {|| 1 + 1 }",
+                result: None,
+            },
+            Example {
+                description: "Read the summary line of a closure's IR dump.",
+                example: "view ir {|| 1 + 1 } | lines | first",
+                result: Some(Value::test_string(
+                    "# 2 registers, 5 instructions, 0 bytes of data",
+                )),
+            },
+            Example {
+                description: "Check whether a binary operation instruction was compiled.",
+                example: "view ir {|| 1 + 1 } | lines | any {|line| $line | str contains 'binary-op' }",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "View the IR of the last block registered in the engine.",
+                example: "view ir (view blocks | last | get block_id)",
+                result: None,
+            },
+            Example {
+                description: "Count the formatted instructions in the JSON dump.",
+                example: "view ir --json {|| 1 + 1 } | from json | get formatted_instructions | length",
+                result: Some(Value::test_int(5)),
+            },
+            Example {
+                description: "View the IR of a custom command by its declaration ID.",
+                example: "def spam [] { 'spam' }; view ir --decl-id (scope commands | where name == spam | get decl_id.0) | lines | first",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ViewIr)
+    }
 }

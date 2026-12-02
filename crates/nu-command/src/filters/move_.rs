@@ -1,3 +1,4 @@
+use nu_protocol::{Effect, Follows};
 use std::ops::Not;
 
 use nu_engine::command_prelude::*;
@@ -25,22 +26,29 @@ impl Command for Move {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("move")
+            .effect(Effect::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
             ])
-            .rest("columns", SyntaxShape::String, "The columns to move.")
-            .named(
-                "after",
-                SyntaxShape::String,
-                "The column that will precede the columns moved.",
-                None,
+            .param(
+                PositionalArg::new("columns", SyntaxShape::String)
+                    .desc("The columns to move.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column))
+                    .rest(),
             )
-            .named(
-                "before",
-                SyntaxShape::String,
-                "The column that will be the next after the columns moved.",
-                None,
+            .param(
+                Flag::new("after")
+                    .arg(SyntaxShape::String)
+                    .desc("The column that will precede the columns moved.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column)),
+            )
+            .param(
+                Flag::new("before")
+                    .arg(SyntaxShape::String)
+                    .desc("The column that will be the next after the columns moved.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column)),
             )
             .switch("first", "Makes the columns be the first ones.", None)
             .switch("last", "Makes the columns be the last ones.", None)
@@ -99,6 +107,38 @@ impl Command for Move {
                     "name" => Value::test_string("foo"),
                     "index" => Value::test_int(1),
                 })),
+            },
+            Example {
+                example: "[[name value index]; [foo a 1] [bar b 2]] | move index --first",
+                description: "Move a column to the front.",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "index" => Value::test_int(1),
+                        "name" => Value::test_string("foo"),
+                        "value" => Value::test_string("a"),
+                    }),
+                    Value::test_record(record! {
+                        "index" => Value::test_int(2),
+                        "name" => Value::test_string("bar"),
+                        "value" => Value::test_string("b"),
+                    }),
+                ])),
+            },
+            Example {
+                example: "[[name value index]; [foo a 1] [bar b 2]] | move name --last",
+                description: "Move a column to the back.",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "value" => Value::test_string("a"),
+                        "index" => Value::test_int(1),
+                        "name" => Value::test_string("foo"),
+                    }),
+                    Value::test_record(record! {
+                        "value" => Value::test_string("b"),
+                        "index" => Value::test_int(2),
+                        "name" => Value::test_string("bar"),
+                    }),
+                ])),
             },
         ]
     }

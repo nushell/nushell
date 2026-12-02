@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::Config;
+use nu_protocol::Effect;
 use url::Url;
 
 use super::query::query_string_to_table;
@@ -14,6 +15,7 @@ impl Command for UrlParse {
 
     fn signature(&self) -> Signature {
         Signature::build("url parse")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::record()),
                 (Type::table(), Type::table()),
@@ -97,6 +99,20 @@ impl Command for UrlParse {
                     "fragment" => Value::test_string(""),
                     "params" =>   Value::test_list(vec![]),
                 })),
+            },
+            Example {
+                description: "Extract the decoded query parameters of a parsed URL.",
+                example: "'https://example.com/search?q=nushell&page=2' | url parse | get params",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "key" => Value::test_string("q"),
+                        "value" => Value::test_string("nushell"),
+                    }),
+                    Value::test_record(record! {
+                        "key" => Value::test_string("page"),
+                        "value" => Value::test_string("2"),
+                    }),
+                ])),
             },
         ]
     }

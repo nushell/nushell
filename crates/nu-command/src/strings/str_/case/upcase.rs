@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{DeprecationEntry, DeprecationType, ReportMode};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for StrUpcase {
 
     fn signature(&self) -> Signature {
         Signature::build("str upcase")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
@@ -64,11 +66,28 @@ impl Command for StrUpcase {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Upcase contents.",
-            example: "'nu' | str upcase",
-            result: Some(Value::test_string("NU")),
-        }]
+        vec![
+            Example {
+                description: "Upcase contents.",
+                example: "'nu' | str upcase",
+                result: Some(Value::test_string("NU")),
+            },
+            Example {
+                description: "Upcase every string in a list.",
+                example: "['a' 'b'] | str upcase",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("A"),
+                    Value::test_string("B"),
+                ])),
+            },
+            Example {
+                description: "Upcase a field in a record using a cell path.",
+                example: "{name: 'nu'} | str upcase name",
+                result: Some(Value::test_record(record! {
+                    "name" => Value::test_string("NU"),
+                })),
+            },
+        ]
     }
 
     fn deprecation_info(&self) -> Vec<DeprecationEntry> {
@@ -92,6 +111,7 @@ impl Command for StrUppercase {
 
     fn signature(&self) -> Signature {
         Signature::build("str uppercase")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
@@ -145,11 +165,28 @@ impl Command for StrUppercase {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Uppercase contents.",
-            example: "'nu' | str uppercase",
-            result: Some(Value::test_string("NU")),
-        }]
+        vec![
+            Example {
+                description: "Uppercase contents.",
+                example: "'nu' | str uppercase",
+                result: Some(Value::test_string("NU")),
+            },
+            Example {
+                description: "Uppercase every string in a list.",
+                example: "['a' 'b'] | str uppercase",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("A"),
+                    Value::test_string("B"),
+                ])),
+            },
+            Example {
+                description: "Uppercase a field in a record using a cell path.",
+                example: "{name: 'nu'} | str uppercase name",
+                result: Some(Value::test_record(record! {
+                    "name" => Value::test_string("NU"),
+                })),
+            },
+        ]
     }
 }
 

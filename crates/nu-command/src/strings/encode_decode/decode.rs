@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use oem_cp::decode_string_complete_table;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -49,6 +50,7 @@ impl Command for Decode {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("decode")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Binary, Type::String)])
             .optional("encoding", SyntaxShape::String, "The text encoding to use.")
             .category(Category::Strings)
@@ -73,6 +75,11 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
                 description: "Decode an UTF-16 string into nushell UTF-8 string",
                 example: "0x[00 53 00 6F 00 6D 00 65 00 20 00 44 00 61 00 74 00 61] | decode utf-16be",
                 result: Some(Value::string("Some Data".to_owned(), Span::test_data())),
+            },
+            Example {
+                description: "Decode UTF-8 bytes containing non-ASCII characters",
+                example: "0x[E4 BD A0 E5 A5 BD] | decode utf-8",
+                result: Some(Value::string("你好".to_owned(), Span::test_data())),
             },
         ]
     }

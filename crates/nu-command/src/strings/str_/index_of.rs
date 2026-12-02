@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::ops::Bound;
 
 use crate::{grapheme_flags, grapheme_flags_const};
@@ -30,6 +31,7 @@ impl Command for StrIndexOf {
 
     fn signature(&self) -> Signature {
         Signature::build("str index-of")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::Int),
                 (Type::List(Box::new(Type::String)), Type::List(Box::new(Type::Int))),
@@ -157,6 +159,11 @@ impl Command for StrIndexOf {
                 description: "Returns index of string in input.",
                 example: " '/this/is/some/path/file.txt' | str index-of '/' -e",
                 result: Some(Value::test_int(18)),
+            },
+            Example {
+                description: "Return the index counted in UTF-8 bytes.",
+                example: "'🇯🇵ほげ' | str index-of --utf-8-bytes 'ほ'",
+                result: Some(Value::test_int(8)),
             },
         ]
     }

@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct BytesSplit;
@@ -10,6 +11,7 @@ impl Command for BytesSplit {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes split")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Binary, Type::list(Type::Binary))])
             .required(
                 "separator",
@@ -46,6 +48,14 @@ impl Command for BytesSplit {
                     Value::test_binary("a"),
                     Value::test_binary("b"),
                     Value::test_binary("c"),
+                ])),
+            },
+            Example {
+                example: "0x[68 69 21] | bytes split '!'",
+                description: "A trailing separator produces a final empty item.",
+                result: Some(Value::test_list(vec![
+                    Value::test_binary("hi"),
+                    Value::test_binary(""),
                 ])),
             },
         ]

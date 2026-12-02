@@ -1,5 +1,6 @@
 use itertools::Itertools;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone, Copy)]
 pub struct BytesCollect;
@@ -11,6 +12,7 @@ impl Command for BytesCollect {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes collect")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Binary)), Type::Binary),
                 (Type::table(), Type::Binary),
@@ -88,6 +90,11 @@ impl Command for BytesCollect {
                     vec![0x11, 0x01, 0x33, 0x01, 0x44],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Collecting an empty list produces empty binary data.",
+                example: "[] | bytes collect",
+                result: Some(Value::test_binary(vec![])),
             },
         ]
     }

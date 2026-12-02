@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 use uucore::{localized_help_template, translate};
 
@@ -16,6 +17,7 @@ impl Command for Whoami {
 
     fn signature(&self) -> Signature {
         Signature::build("whoami")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::String)])
             .allow_variants_without_examples(true)
             .category(Category::Platform)
@@ -50,11 +52,23 @@ impl Command for Whoami {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Get the current username.",
-            example: "whoami",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Get the current username.",
+                example: "whoami",
+                result: None,
+            },
+            Example {
+                description: "The username is always a string.",
+                example: "whoami | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example {
+                description: "A username is never empty.",
+                example: "whoami | is-empty",
+                result: Some(Value::test_bool(false)),
+            },
+        ]
     }
 }
 

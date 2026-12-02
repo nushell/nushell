@@ -129,6 +129,13 @@ impl Command for MatrixSetCol {
                 example: "matrix zeros 2 2 | matrix set-col 1 [4.0 5.0] | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[0.0, 4.0], [0.0, 5.0]]")),
             },
+            Example {
+                description: "Replace the last column of an identity matrix",
+                example: "matrix identity 3 | matrix set-col 2 [7 8 9] | matrix into-nu | to nuon",
+                result: Some(Value::test_string(
+                    "[[1.0, 0.0, 7.0], [0.0, 1.0, 8.0], [0.0, 0.0, 9.0]]",
+                )),
+            },
         ]
     }
 }

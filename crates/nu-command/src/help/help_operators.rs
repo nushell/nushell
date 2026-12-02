@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::ast::{Assignment, Bits, Boolean, Comparison, Math, NOT_PRECEDENCE, Operator};
 use strum::IntoEnumIterator;
 
@@ -16,9 +17,30 @@ impl Command for HelpOperators {
 
     fn signature(&self) -> Signature {
         Signature::build("help operators")
+            .effect(Effect::Reads)
             .category(Category::Core)
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .allow_variants_without_examples(true)
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Describe what the addition operator does.",
+                example: "help operators | where operator == '+' | get description.0",
+                result: Some(Value::test_string("Adds two values.")),
+            },
+            Example {
+                description: "Find the symbol used for equality comparison.",
+                example: "help operators | where name == 'Equal' | get operator.0",
+                result: Some(Value::test_string("==")),
+            },
+            Example {
+                description: "Check the precedence of the addition operator.",
+                example: "help operators | where operator == '+' | get precedence.0",
+                result: Some(Value::test_int(90)),
+            },
+        ]
     }
 
     fn run(

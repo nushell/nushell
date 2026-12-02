@@ -137,14 +137,14 @@ impl Command for MetadataSet {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Set the metadata of a table literal so the `name` column is treated as a path.",
-                example: "[[name color]; [Cargo.lock '#ff0000'] [Cargo.toml '#00ff00'] [README.md '#0000ff']] | metadata set --path-columns [name]",
-                result: None,
+                description: "Mark the `name` column of a table as holding paths.",
+                example: "[[name color]; [a.txt '#ff0000'] [b.txt '#00ff00']] | metadata set --path-columns [name] | metadata | get path_columns | to nuon",
+                result: Some(Value::test_string("[name]")),
             },
             Example {
-                description: "Set the metadata of a file path.",
-                example: "'crates' | metadata set --datasource-filepath $'(pwd)/crates'",
-                result: None,
+                description: "Attach a real file as the data source of a value.",
+                example: "let f = (mktemp); 'x' | save -f $f; let found = ('data' | metadata set --datasource-filepath $f | metadata | get source | path exists); rm $f; $found",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Set the content type metadata.",
@@ -154,7 +154,7 @@ impl Command for MetadataSet {
             Example {
                 description: "Merge custom metadata.",
                 example: r#""data" | metadata set {|| merge {custom_key: "value"}} | metadata | get custom_key"#,
-                result: None,
+                result: Some(Value::test_string("value")),
             },
             Example {
                 description: "Set metadata using a closure.",

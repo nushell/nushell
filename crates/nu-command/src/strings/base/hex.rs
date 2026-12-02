@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct DecodeHex;
@@ -10,6 +11,7 @@ impl Command for DecodeHex {
 
     fn signature(&self) -> Signature {
         Signature::build("decode hex")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .category(Category::Formats)
     }
@@ -29,6 +31,11 @@ impl Command for DecodeHex {
                 description: "Lowercase Hex is also accepted",
                 example: r#""09fd" | decode hex"#,
                 result: Some(Value::test_binary(vec![0x09, 0xFD])),
+            },
+            Example {
+                description: "Decode a hex string into readable binary data",
+                example: r#""48656C6C6F" | decode hex"#,
+                result: Some(Value::test_binary("Hello")),
             },
         ]
     }
@@ -68,6 +75,7 @@ impl Command for EncodeHex {
 
     fn signature(&self) -> Signature {
         Signature::build("encode hex")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::Binary, Type::String),

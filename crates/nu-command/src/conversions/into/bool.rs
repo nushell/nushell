@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct IntoBool;
@@ -11,6 +12,7 @@ impl Command for IntoBool {
 
     fn signature(&self) -> Signature {
         Signature::build("into bool")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Int, Type::Bool),
                 (Type::Number, Type::Bool),

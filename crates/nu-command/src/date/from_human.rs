@@ -3,6 +3,7 @@ use fancy_regex::Regex;
 use jiff::{ZonedDateTime, civil};
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Effect;
 use std::sync::LazyLock;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for DateFromHuman {
 
     fn signature(&self) -> Signature {
         Signature::build("date from-human")
+            .effect(Effect::Reads)
             .input_output_types(vec![
                 (Type::String, Type::Date),
                 (Type::Nothing, Type::table()),
@@ -74,28 +76,29 @@ impl Command for DateFromHuman {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Parsing human readable datetime.",
-                example: "'Today at 18:30' | date from-human",
-                result: None,
+                description: "Parse a time stated for today.",
+                example: "'Today at 18:30' | date from-human | format date '%H:%M'",
+                result: Some(Value::test_string("18:30")),
             },
             Example {
-                description: "Parsing human readable datetime.",
-                example: "'Last Friday at 19:45' | date from-human",
-                result: None,
+                description: "Parse a day relative to today with a time.",
+                example: "'Last Friday at 19:45' | date from-human | format date '%H:%M'",
+                result: Some(Value::test_string("19:45")),
             },
             Example {
-                description: "Parsing human readable datetime.",
-                example: "'In 5 minutes and 30 seconds' | date from-human",
-                result: None,
+                // Five minutes from now always humanizes to "in 5 minutes".
+                description: "Parse an offset from now.",
+                example: "'In 5 minutes and 30 seconds' | date from-human | date humanize",
+                result: Some(Value::test_string("in 5 minutes")),
             },
             Example {
-                description: "Show human-readable datetime parsing examples.",
+                description: "Parse every item of a list.",
+                example: r#"["Today at 18:30", "Tomorrow at 09:00"] | date from-human | format date '%H:%M' | to nuon"#,
+                result: Some(Value::test_string(r#"["18:30", "09:00"]"#)),
+            },
+            Example {
+                description: "Show the phrases this command understands.",
                 example: "date from-human --list",
-                result: None,
-            },
-            Example {
-                description: "Convert a list of human-readable datetime strings to datetimes.",
-                example: r#"["Today at 18:30", "Tomorrow at 09:00"] | date from-human"#,
                 result: None,
             },
         ]

@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for SeqChar {
 
     fn signature(&self) -> Signature {
         Signature::build("seq char")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])
             .required(
                 "start",
@@ -51,6 +53,11 @@ impl Command for SeqChar {
                 // TODO: it would be nice to test this example, but it currently breaks the input/output type tests
                 // result: Some(Value::test_string("a|b|c|d|e")),
                 result: None,
+            },
+            Example {
+                description: "Count the characters in a sequence",
+                example: "seq char a e | length",
+                result: Some(Value::test_int(5)),
             },
         ]
     }

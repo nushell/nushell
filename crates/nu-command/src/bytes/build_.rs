@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct BytesBuild;
@@ -18,6 +19,7 @@ impl Command for BytesBuild {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("bytes build")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::Binary)])
             .rest("rest", SyntaxShape::Any, "List of bytes.")
             .category(Category::Bytes)
@@ -37,6 +39,11 @@ impl Command for BytesBuild {
                 example: "bytes build 255 254 253 252",
                 description: "Builds binary data from byte numbers.",
                 result: Some(Value::test_binary(vec![0xff, 0xfe, 0xfd, 0xfc])),
+            },
+            Example {
+                example: "bytes build 72 105 | decode utf-8",
+                description: "Builds binary data from ASCII byte numbers and decodes it.",
+                result: Some(Value::test_string("Hi")),
             },
         ]
     }

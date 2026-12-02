@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{IntoValue, ast::PathMember, casing::Casing};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for SplitCellPath {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_types(vec![(
                 Type::CellPath,
                 Type::Table(
@@ -112,6 +114,15 @@ impl Command for SplitCellPath {
                         "optional" => Value::test_bool(false),
                         "insensitive" => Value::test_bool(false),
                     }),
+                ])),
+            },
+            Example {
+                description: "Extract just the values from a mixed cell-path.",
+                example: "$.a.b.0 | split cell-path | get value",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("a"),
+                    Value::test_string("b"),
+                    Value::test_int(0),
                 ])),
             },
         ]

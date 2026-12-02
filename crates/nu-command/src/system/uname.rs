@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{Value, record};
 use uucore::{localized_help_template, translate};
@@ -13,6 +14,7 @@ impl Command for UName {
 
     fn signature(&self) -> Signature {
         Signature::build("uname")
+            .effect(Effect::Reads)
             .input_output_types(vec![(
                 Type::Nothing,
                 Type::Record(
@@ -63,11 +65,30 @@ impl Command for UName {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Print all information",
-            example: "uname",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "List the fields that uname reports.",
+                example: "uname | columns | to nuon",
+                result: Some(Value::test_string(
+                    "[kernel-name, nodename, kernel-release, kernel-version, machine, operating-system]",
+                )),
+            },
+            Example {
+                description: "Print all information",
+                example: "uname",
+                result: None,
+            },
+            Example {
+                description: "Read just the kernel name",
+                example: "uname | get kernel-name",
+                result: None,
+            },
+            Example {
+                description: "Show the machine architecture and operating system",
+                example: "uname | select machine operating-system",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -129,4 +150,14 @@ fn run_uname(call: &Call) -> Result<PipelineData, ShellError> {
         ),
         None,
     ))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(UName)
+    }
 }

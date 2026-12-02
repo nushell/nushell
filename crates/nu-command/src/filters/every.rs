@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Every;
@@ -10,6 +11,7 @@ impl Command for Every {
 
     fn signature(&self) -> Signature {
         Signature::build("every")
+            .effect(Effect::Const)
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::Any)),
@@ -46,6 +48,14 @@ impl Command for Every {
                 description: "Skip every second row",
                 result: Some(Value::list(
                     vec![Value::test_int(2), Value::test_int(4)],
+                    Span::test_data(),
+                )),
+            },
+            Example {
+                example: "[1 2 3 4 5 6] | every 3",
+                description: "Get every third row",
+                result: Some(Value::list(
+                    vec![Value::test_int(1), Value::test_int(4)],
                     Span::test_data(),
                 )),
             },

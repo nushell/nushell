@@ -1,6 +1,7 @@
 use crate::formats::is_dotenv_key;
 use nu_engine::command_prelude::*;
 use nu_engine::env::env_to_string;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for ToDotenv {
 
     fn signature(&self) -> Signature {
         Signature::build("to dotenv")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::record(), Type::String)])
             .category(Category::Formats)
     }
@@ -113,9 +115,11 @@ single-quoted, or double-quoted with escapes when it holds a `'` or a line break
                 })),
             },
             Example {
-                description: "Save a record to a .env file.",
-                example: "{PORT: 8080, NAME: 'my app'} | save .env",
-                result: None,
+                description: "Escape values that contain line breaks or single quotes so they read back unchanged.",
+                example: "{MOTD: \"hello\nworld\", SQL: \"SELECT 'x'\"} | to dotenv",
+                result: Some(Value::test_string(
+                    "MOTD=\"hello\\nworld\"\nSQL=\"SELECT 'x'\"\n",
+                )),
             },
         ]
     }

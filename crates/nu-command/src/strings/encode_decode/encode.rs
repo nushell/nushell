@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Encode;
@@ -22,6 +23,7 @@ impl Command for Encode {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("encode")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .required("encoding", SyntaxShape::String, "The text encoding to use.")
             .switch(
@@ -65,6 +67,11 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
                     vec![0x26, 0x23, 0x31, 0x32, 0x37, 0x38, 0x38, 0x30, 0x3b],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Encode an ASCII string as UTF-8 bytes",
+                example: r#""hello" | encode utf-8"#,
+                result: Some(Value::binary("hello", Span::test_data())),
             },
         ]
     }

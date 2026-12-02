@@ -1,6 +1,7 @@
 use super::trim_cstyle_null;
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Effect;
 use sysinfo::System;
 
 #[derive(Clone)]
@@ -13,9 +14,25 @@ impl Command for SysHost {
 
     fn signature(&self) -> Signature {
         Signature::build("sys host")
+            .effect(Effect::Reads)
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::record())])
+            // A platform may lack some of these.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Record(
+                    [
+                        ("name", Type::String),
+                        ("os_version", Type::String),
+                        ("long_os_version", Type::String),
+                        ("kernel_version", Type::String),
+                        ("hostname", Type::String),
+                        ("uptime", Type::Duration),
+                        ("boot_time", Type::Date),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -47,11 +64,23 @@ impl Command for SysHost {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system host",
-            example: "sys host",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system host",
+                example: "sys host",
+                result: None,
+            },
+            Example {
+                description: "Show only the hostname",
+                example: "sys host | get hostname",
+                result: None,
+            },
+            Example {
+                description: "List the fields reported about the host",
+                example: "sys host | columns",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -104,4 +133,14 @@ fn boot_time() -> Option<DateTime> {
     // First, try to convert u64 to i64, and then try to create a `DateTime`.
     let secs = System::boot_time().ok()?.try_into().ok()?;
     DateTime::from_unix_seconds(secs, 0, jiff::tz::Offset::UTC).map(DateTime::to_local)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysHost)
+    }
 }

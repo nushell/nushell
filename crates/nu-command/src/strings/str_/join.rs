@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{Signals, shell_error::io::IoError};
 
 use std::io::Write;
@@ -13,6 +14,7 @@ impl Command for StrJoin {
 
     fn signature(&self) -> Signature {
         Signature::build("str join")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::String),
                 (Type::String, Type::String),
@@ -71,6 +73,11 @@ impl Command for StrJoin {
                 description: "Create a string from input with a separator.",
                 example: "['nu', 'shell'] | str join '-'",
                 result: Some(Value::test_string("nu-shell")),
+            },
+            Example {
+                description: "Join values that are not strings, converting each one to text.",
+                example: "[1 2 3] | str join ','",
+                result: Some(Value::test_string("1,2,3")),
             },
         ]
     }

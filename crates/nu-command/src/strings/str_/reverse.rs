@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct StrReverse;
@@ -11,6 +12,7 @@ impl Command for StrReverse {
 
     fn signature(&self) -> Signature {
         Signature::build("str reverse")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (
@@ -89,6 +91,13 @@ impl Command for StrReverse {
                     ],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Reverse a string inside a record using a cell path.",
+                example: "{name: 'abc'} | str reverse name",
+                result: Some(Value::test_record(record! {
+                    "name" => Value::test_string("cba"),
+                })),
             },
         ]
     }

@@ -3,6 +3,7 @@ use nu_engine::{command_prelude::*, glob_from};
 use nu_glob::MatchOptions;
 use nu_path::{expand_path_with, expand_to_real_path};
 use nu_protocol::DateTime;
+use nu_protocol::Effect;
 use nu_protocol::{
     NuGlob, PipelineMetadata, Signals,
     shell_error::{self, generic::GenericError, io::IoError},
@@ -157,10 +158,53 @@ impl Command for Ls {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("ls")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .effect(Effect::Reads)
+            .flag_output("long", Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("type", Type::String),
+                        ("target", Type::String),
+                        ("readonly", Type::Bool),
+                        ("mode", Type::String),
+                        ("num_links", Type::Int),
+                        ("inode", Type::Int),
+                        ("user", Type::String),
+                        ("group", Type::String),
+                        ("size", Type::Filesize),
+                        ("created", Type::Date),
+                        ("accessed", Type::Date),
+                        ("modified", Type::Date),
+                    ]
+                    .into(),
+                ))
+            // `--long` adds columns that depend on the platform.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("type", Type::String),
+                        ("size", Type::Filesize),
+                        ("modified", Type::Date),
+                    ]
+                    .into(),
+                ),
+            )])
             // LsGlobPattern is similar to string, it won't auto-expand
             // and we use it to track if the user input is quoted.
-            .rest("pattern", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "The glob pattern to use.")
+            .param(
+                PositionalArg::new(
+                    "pattern",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The glob pattern to use.")
+                .completion(Completion::Builtin(BuiltinCompletion::Path {
+                        exists: true,
+                        dirs: false,
+                        last_is_target: false,
+                    }))
+                .rest(),
+            )
             .switch("all", "Show hidden files.", Some('a'))
             .switch(
                 "long",
@@ -308,6 +352,26 @@ impl Command for Ls {
             Example {
                 description: "List given paths and show directories themselves.",
                 example: "['/path/to/directory' '/path/to/file'] | each {|| ls -D $in } | flatten",
+                result: None,
+            },
+            Example {
+                description: "Inspect the largest five entries in a directory, using the long form for sizes.",
+                example: "ls --long | sort-by size --reverse | first 5",
+                result: None,
+            },
+            Example {
+                description: "Collect just the names of the entries, for scripting.",
+                example: "ls --short-names | get name",
+                result: None,
+            },
+            Example {
+                description: "Show the disk usage and MIME type of each entry.",
+                example: "ls --du --mime-type | select name size type",
+                result: None,
+            },
+            Example {
+                description: "List using multiple threads (the output order is non-deterministic).",
+                example: "ls --threads",
                 result: None,
             },
         ]
@@ -1175,5 +1239,15 @@ mod tests {
             escape_filename_control_chars("\x01a\x02b"),
             "\\u{1}a\\u{2}b"
         );
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Ls)
     }
 }

@@ -26,11 +26,36 @@ impl Command for SchemaDb {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the schema of a SQLite database.",
-            example: "open foo.db | schema",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Count the columns of a table created in memory.",
+                example: "stor create -t schema_a -c {name: str, age: int}; stor open | schema | get tables.schema_a.columns | length",
+                result: Some(Value::test_int(2)),
+            },
+            Example {
+                description: "List the column names and SQLite types of an in-memory table.",
+                example: "stor create -t schema_b -c {id: int, label: str, active: bool}; stor open | schema | get tables.schema_b.columns | select name type",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "name" => Value::test_string("id"),
+                        "type" => Value::test_string("INTEGER"),
+                    }),
+                    Value::test_record(record! {
+                        "name" => Value::test_string("label"),
+                        "type" => Value::test_string("VARCHAR(255)"),
+                    }),
+                    Value::test_record(record! {
+                        "name" => Value::test_string("active"),
+                        "type" => Value::test_string("BOOLEAN"),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Read a single column name from the schema.",
+                example: "stor create -t schema_c -c {id: int}; stor open | schema | get tables.schema_c.columns.0.name",
+                result: Some(Value::test_string("id")),
+            },
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -208,4 +233,14 @@ fn get_table_indexes(
     }
 
     Ok(index_info)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SchemaDb)
+    }
 }

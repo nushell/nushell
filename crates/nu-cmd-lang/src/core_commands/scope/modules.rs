@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, scope::ScopeData};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct ScopeModules;
@@ -10,6 +11,7 @@ impl Command for ScopeModules {
 
     fn signature(&self) -> Signature {
         Signature::build("scope modules")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Core)
@@ -33,11 +35,23 @@ impl Command for ScopeModules {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the modules in the current scope.",
-            example: "scope modules",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the modules in the current scope.",
+                example: "scope modules",
+                result: None,
+            },
+            Example {
+                description: "Check that a module is in scope.",
+                example: "module spam {}; scope modules | where name == spam | length",
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Count several modules at once.",
+                example: "module spam {}; module eggs {}; scope modules | where name in [spam eggs] | length",
+                result: Some(Value::test_int(2)),
+            },
+        ]
     }
 }
 

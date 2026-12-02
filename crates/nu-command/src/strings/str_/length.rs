@@ -1,6 +1,7 @@
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -26,6 +27,7 @@ impl Command for StrLength {
 
     fn signature(&self) -> Signature {
         Signature::build("str length")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::Int),
                 (Type::List(Box::new(Type::String)), Type::List(Box::new(Type::Int))),
@@ -130,6 +132,11 @@ impl Command for StrLength {
                 description: "Return the lengths of a string in chars.",
                 example: "'hällo' | str length --chars",
                 result: Some(Value::test_int(5)),
+            },
+            Example {
+                description: "Return the length of a string in UTF-8 bytes.",
+                example: "'🇯🇵ほげ' | str length --utf-8-bytes",
+                result: Some(Value::test_int(14)),
             },
         ]
     }

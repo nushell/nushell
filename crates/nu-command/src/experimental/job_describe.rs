@@ -65,6 +65,21 @@ impl Command for JobDescribe {
                 description: "Remove the description of a job.",
                 result: None,
             },
+            Example {
+                example: "let id = job spawn -d abc { sleep 10sec }; job list | where description == abc",
+                description: "Find a job by the description given at spawn time.",
+                result: None,
+            },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(JobDescribe)
     }
 }

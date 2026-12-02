@@ -1,6 +1,7 @@
 use crate::semver::parse;
 use crate::semver::range::SemverRangeValue;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for IntoSemverRange {
 
     fn signature(&self) -> Signature {
         Signature::build("into semver-range")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::Custom("semver-range".into())),
                 (
@@ -55,19 +57,28 @@ impl Command for IntoSemverRange {
     fn examples(&self) -> Vec<Example<'static>> {
         vec![
             Example {
-                description: "Convert a string to a semver range",
-                example: "'>=1.0.0' | into semver-range",
-                result: None,
+                description: "Convert a comparison range to a semver range.",
+                example: "'>=1.0.0' | into semver-range | to text",
+                result: Some(Value::test_string(">=1.0.0")),
             },
             Example {
-                description: "Convert a complex range",
-                example: "'^1.2.3' | into semver-range",
-                result: None,
+                description: "Convert a caret range.",
+                example: "'^1.2.3' | into semver-range | to text",
+                result: Some(Value::test_string("^1.2.3")),
             },
             Example {
-                description: "Parse a range with a leading v on the version",
-                example: "'>=v1.0.0' | into semver-range --loose",
-                result: None,
+                description: "Parse a range with a leading v on the version.",
+                example: "'>=v1.0.0' | into semver-range --loose | to text",
+                result: Some(Value::test_string(">=1.0.0")),
+            },
+            Example {
+                description: "Convert every range in a list.",
+                example: "['^1.2.3' '~1.2.3' '1.2.*'] | each { into semver-range | to text }",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("^1.2.3"),
+                    Value::test_string("~1.2.3"),
+                    Value::test_string("1.2.*"),
+                ])),
             },
         ]
     }

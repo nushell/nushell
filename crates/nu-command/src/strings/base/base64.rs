@@ -1,4 +1,5 @@
 use data_encoding::Encoding;
+use nu_protocol::Effect;
 
 use nu_engine::command_prelude::*;
 
@@ -48,6 +49,7 @@ impl Command for DecodeBase64 {
 
     fn signature(&self) -> Signature {
         Signature::build("decode base64")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .allow_variants_without_examples(true)
             .switch("url", "Decode the URL-safe Base64 version.", None)
@@ -79,6 +81,11 @@ impl Command for DecodeBase64 {
                 description: "Decode a URL-safe Base64 string",
                 example: r#""_w==" | decode base64 --url"#,
                 result: Some(Value::test_binary(vec![0xFF])),
+            },
+            Example {
+                description: "Decode a Base64 string that is missing its padding",
+                example: r#""YWI" | decode base64 --nopad | decode"#,
+                result: Some(Value::test_string("ab")),
             },
         ]
     }
@@ -120,6 +127,7 @@ impl Command for EncodeBase64 {
 
     fn signature(&self) -> Signature {
         Signature::build("encode base64")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::Binary, Type::String),
@@ -153,6 +161,11 @@ impl Command for EncodeBase64 {
                 description: "Use a URL-safe alphabet",
                 example: "0x[BE EE FF] | encode base64 --url",
                 result: Some(Value::test_string("vu7_")),
+            },
+            Example {
+                description: "Encode without padding",
+                example: r#""Alphabet from A to Z" | encode base64 --nopad"#,
+                result: Some(Value::test_string("QWxwaGFiZXQgZnJvbSBBIHRvIFo")),
             },
         ]
     }

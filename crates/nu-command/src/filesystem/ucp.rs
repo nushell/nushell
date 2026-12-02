@@ -69,7 +69,19 @@ impl Command for UCp {
             )
             .switch("debug", "Explain how a file is copied. Implies -v.", None)
             .switch("all", "Let glob patterns match hidden names (those starting with '.') at any depth.", Some('a'))
-            .rest("paths", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "Copy SRC file/s to DEST.")
+            .param(
+                PositionalArg::new(
+                    "paths",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("Copy SRC file/s to DEST.")
+                .completion(Completion::Builtin(BuiltinCompletion::Path {
+                        exists: true,
+                        dirs: false,
+                        last_is_target: true,
+                    }))
+                .rest(),
+            )
             .allow_variants_without_examples(true)
             .category(Category::FileSystem)
     }
@@ -124,6 +136,41 @@ impl Command for UCp {
             Example {
                 description: "Copy file to a directory three levels above its current location.",
                 example: "cp myfile ....",
+                result: None,
+            },
+            Example {
+                description: "Copy a file to a new name and read the copy.",
+                example: "let d = (mktemp -d); let src = ($d | path join a.txt); 'hello' | save $src; cp $src ($d | path join b.txt); let copied = (open ($d | path join b.txt)); rm -r $d; $copied",
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Copy a file, overwriting an existing destination without asking.",
+                example: "cp --force myfile dir_b",
+                result: None,
+            },
+            Example {
+                description: "Copy a file, asking before overwriting an existing destination.",
+                example: "cp --interactive myfile dir_b",
+                result: None,
+            },
+            Example {
+                description: "Copy a file, showing a progress bar.",
+                example: "cp --progress myfile dir_b",
+                result: None,
+            },
+            Example {
+                description: "Copy a file only when the destination does not exist yet.",
+                example: "cp --no-clobber myfile dir_b",
+                result: None,
+            },
+            Example {
+                description: "Explain how each file is copied (implies --verbose).",
+                example: "cp --debug myfile dir_b",
+                result: None,
+            },
+            Example {
+                description: "Copy every file matched by a glob, including hidden names.",
+                example: "cp --all * dir_b",
                 result: None,
             },
         ]

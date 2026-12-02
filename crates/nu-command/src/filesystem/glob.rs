@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::{ListStream, Signals, shell_error::generic::GenericError};
 use wax::{
     Glob as WaxGlob, any, walk::DepthBehavior, walk::DepthMax, walk::Entry, walk::FileIterator,
@@ -15,6 +16,7 @@ impl Command for Glob {
 
     fn signature(&self) -> Signature {
         let signature = Signature::build("glob")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])
             .required(
                 "glob",
@@ -186,6 +188,11 @@ impl Command for Glob {
             Example {
                 description: "Search for files following symbolic links to their targets.",
                 example: r#"glob "**/*.txt" --follow-symlinks"#,
+                result: None,
+            },
+            Example {
+                description: "Search for files only, skipping directories.",
+                example: r#"glob "**/*" --no-dir"#,
                 result: None,
             },
         ]
@@ -1062,5 +1069,15 @@ mod tests {
     #[case(r"\\server\share", false)]
     fn allows_relative_paths_windows(#[case] path: &str, #[case] expected: bool) {
         assert_eq!(allows_relative_paths(path), expected);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Glob)
     }
 }

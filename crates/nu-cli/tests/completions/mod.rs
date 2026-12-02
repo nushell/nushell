@@ -5163,3 +5163,68 @@ fn external_completer_place_command_is_the_command_being_completed(#[case] input
     let suggestions = run_external_completion("{|place| $place.command}", input);
     match_suggestions(&vec!["cargo", "bld"], &suggestions);
 }
+
+#[test]
+fn declared_process_arguments_complete_running_processes() {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let line = "kill ";
+    let suggestions = completer.complete_blocking(line, line.len());
+    let own = std::process::id().to_string();
+    let found = suggestions.iter().find(|s| s.value == own);
+    assert!(found.is_some(), "own pid {own} not offered");
+    assert!(found.and_then(|s| s.description.as_ref()).is_some());
+    assert!(suggestions.iter().all(|s| s.value.parse::<u32>().is_ok()));
+}
+
+#[test]
+fn declared_process_arguments_find_a_process_by_name() {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let own = std::process::id().to_string();
+    let name = sysinfo::System::new()
+        .ok()
+        .and_then(|mut system| {
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            system
+                .process(sysinfo::Pid::from_u32(std::process::id()))
+                .map(|p| p.name().to_string_lossy().into_owned())
+        })
+        .expect("own process is listed");
+    let prefix: String = name.chars().take(4).collect();
+    let line = format!("kill {prefix}");
+    let suggestions = completer.complete_blocking(&line, line.len());
+    assert!(
+        suggestions.iter().any(|s| s.value == own),
+        "{suggestions:?}"
+    );
+}
+
+#[rstest]
+#[case::all("ls | uniq-by ", vec!["modified", "name", "size", "type"])]
+#[case::prefix("ls | uniq-by na", vec!["name"])]
+#[case::rename("ls | rename -c ", vec!["modified", "name", "size", "type"])]
+fn declared_column_arguments_complete_the_piped_columns(
+    #[case] line: &str,
+    #[case] expected: Vec<&str>,
+) {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let suggestions = completer.complete_blocking(line, line.len());
+    match_suggestions(&expected, &suggestions);
+}
+
+#[test]
+fn declared_column_arguments_without_piped_columns_fall_back() {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    // Nothing typed flows in, so the column slot keeps its previous completion.
+    let line = "uniq-by ";
+    let suggestions = completer.complete_blocking(line, line.len());
+    assert!(
+        suggestions
+            .iter()
+            .all(|s| s.description.as_deref() != Some("string")),
+        "{suggestions:?}"
+    );
+}

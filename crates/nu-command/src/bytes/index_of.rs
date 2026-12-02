@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 struct Arguments {
     pattern: Vec<u8>,
@@ -24,6 +25,7 @@ impl Command for BytesIndexOf {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes index-of")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Any),
                 // FIXME: this shouldn't be needed, cell paths should work with the two
@@ -87,17 +89,17 @@ impl Command for BytesIndexOf {
         vec![
             Example {
                 description: "Returns index of pattern in bytes.",
-                example: " 0x[33 44 55 10 01 13 44 55] | bytes index-of 0x[44 55]",
+                example: "0x[33 44 55 10 01 13 44 55] | bytes index-of 0x[44 55]",
                 result: Some(Value::test_int(1)),
             },
             Example {
                 description: "Returns index of pattern, search from end.",
-                example: " 0x[33 44 55 10 01 13 44 55] | bytes index-of --end 0x[44 55]",
+                example: "0x[33 44 55 10 01 13 44 55] | bytes index-of --end 0x[44 55]",
                 result: Some(Value::test_int(6)),
             },
             Example {
                 description: "Returns all matched index.",
-                example: " 0x[33 44 55 10 01 33 44 33 44] | bytes index-of --all 0x[33 44]",
+                example: "0x[33 44 55 10 01 33 44 33 44] | bytes index-of --all 0x[33 44]",
                 result: Some(Value::test_list(vec![
                     Value::test_int(0),
                     Value::test_int(5),
@@ -106,7 +108,7 @@ impl Command for BytesIndexOf {
             },
             Example {
                 description: "Returns all matched index, searching from end.",
-                example: " 0x[33 44 55 10 01 33 44 33 44] | bytes index-of --all --end 0x[33 44]",
+                example: "0x[33 44 55 10 01 33 44 33 44] | bytes index-of --all --end 0x[33 44]",
                 result: Some(Value::test_list(vec![
                     Value::test_int(7),
                     Value::test_int(5),
@@ -115,7 +117,7 @@ impl Command for BytesIndexOf {
             },
             Example {
                 description: "Returns index of pattern for specific column.",
-                example: " [[ColA ColB ColC]; [0x[11 12 13] 0x[14 15 16] 0x[17 18 19]]] | bytes index-of 0x[11] ColA ColC",
+                example: "[[ColA ColB ColC]; [0x[11 12 13] 0x[14 15 16] 0x[17 18 19]]] | bytes index-of 0x[11] ColA ColC",
                 result: Some(Value::test_list(vec![Value::test_record(record! {
                     "ColA" => Value::test_int(0),
                     "ColB" => Value::binary(vec![0x14, 0x15, 0x16], Span::test_data()),

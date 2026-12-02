@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, scope::ScopeData};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct ScopeAliases;
@@ -10,6 +11,7 @@ impl Command for ScopeAliases {
 
     fn signature(&self) -> Signature {
         Signature::build("scope aliases")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Core)
@@ -33,11 +35,23 @@ impl Command for ScopeAliases {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the aliases in the current scope.",
-            example: "scope aliases",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the aliases in the current scope.",
+                example: "scope aliases",
+                result: None,
+            },
+            Example {
+                description: "Look up the expansion of a specific alias.",
+                example: "alias ll = ls -l; scope aliases | where name == ll | get expansion | first",
+                result: Some(Value::test_string("ls -l")),
+            },
+            Example {
+                description: "Count the aliases defined so far.",
+                example: "alias ll = ls -l; alias gs = git status; scope aliases | length",
+                result: Some(Value::test_int(2)),
+            },
+        ]
     }
 }
 

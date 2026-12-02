@@ -32,11 +32,34 @@ impl Command for StorExport {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Export the in-memory sqlite database",
-            example: "stor export --file-name nudb.sqlite",
-            result: None,
-        }]
+        vec![
+            Example {
+                // Table names are unique so that examples running in parallel
+                // (the in-memory database is shared per process) cannot collide.
+                description: "Populate a table, export the database, and check that the file exists.",
+                example: "let d = (mktemp -d); let f = ($d | path join nudb.sqlite3); \
+                          stor create --table-name export_demo --columns {int1: int}; \
+                          stor insert --table-name export_demo --data-record {int1: 1}; \
+                          stor export --file-name $f; let ok = ($f | path exists); rm -r $d; $ok",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Export into a subdirectory created beforehand.",
+                example: "let d = (mktemp -d); let f = ($d | path join backups/nudb.sqlite3); \
+                          mkdir ($f | path dirname); stor create --table-name export_sub --columns {int1: int}; \
+                          stor export --file-name $f; let ok = ($f | path exists); rm -r $d; $ok",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Exporting refuses to overwrite an existing file.",
+                example: "let d = (mktemp -d); let f = ($d | path join nudb.sqlite3); \
+                          stor create --table-name export_twice --columns {id: int}; \
+                          stor export --file-name $f; \
+                          let refused = (try { stor export --file-name $f; false } catch { true }); \
+                          rm -r $d; $refused",
+                result: Some(Value::test_bool(true)),
+            },
+        ]
     }
 
     fn run(

@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::io::{BufRead, Cursor};
 
 use serde::de::DeserializeSeed;
@@ -23,6 +24,7 @@ impl Command for FromJson {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("from json")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .switch("objects", "Treat each line as a separate value.", Some('o'))
             .switch(
@@ -37,14 +39,14 @@ impl Command for FromJson {
         vec![
             Example {
                 example: r#"'{ "a": 1 }' | from json"#,
-                description: "Converts json formatted string to table.",
+                description: "Convert a JSON object into a record.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                 })),
             },
             Example {
                 example: r#"'{ "a": 1, "b": [1, 2] }' | from json"#,
-                description: "Converts json formatted string to table.",
+                description: "Convert nested JSON arrays into lists.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
@@ -52,7 +54,7 @@ impl Command for FromJson {
             },
             Example {
                 example: r#"'{ "a": 1, "b": 2 }' | from json -s"#,
-                description: "Parse json strictly which will error on comments and trailing commas.",
+                description: "Reject comments and trailing commas with strict parsing.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_int(2),

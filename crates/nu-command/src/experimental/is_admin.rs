@@ -34,11 +34,23 @@ impl Command for IsAdmin {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Return 'iamroot' if nushell is running with admin/root privileges, and 'iamnotroot' if not.",
-            example: r#"if (is-admin) { "iamroot" } else { "iamnotroot" }"#,
-            result: Some(Value::test_string("iamnotroot")),
-        }]
+        vec![
+            Example {
+                description: "Return 'iamroot' if nushell is running with admin/root privileges, and 'iamnotroot' if not.",
+                example: r#"if (is-admin) { "iamroot" } else { "iamnotroot" }"#,
+                result: Some(Value::test_string("iamnotroot")),
+            },
+            Example {
+                description: "Check the type of the privilege flag.",
+                example: "is-admin | describe",
+                result: Some(Value::test_string("bool")),
+            },
+            Example {
+                description: "Abort a script early unless it runs with elevated privileges.",
+                example: "if (is-admin) { 'continuing' } else { error make { msg: 'need root' } }",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -106,4 +118,14 @@ fn is_root_impl() -> bool {
 fn is_root_impl() -> bool {
     // in wasm we don't have a user system, so technically we are never root
     false
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IsAdmin)
+    }
 }

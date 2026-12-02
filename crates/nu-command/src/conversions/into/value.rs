@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct IntoValue;
@@ -10,6 +11,7 @@ impl Command for IntoValue {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .description(self.description())
             .extra_description(self.extra_description())
             .input_output_type(Type::Any, Type::Any)
@@ -31,7 +33,27 @@ impl Command for IntoValue {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![]
+        vec![
+            Example {
+                description: "Base values pass through unchanged.",
+                example: "42 | into value",
+                result: Some(Value::test_int(42)),
+            },
+            Example {
+                description: "Strings are already base values.",
+                example: "'hello' | into value",
+                result: Some(Value::test_string("hello")),
+            },
+            Example {
+                description: "Lists of base values pass through unchanged.",
+                example: "[1 2 3] | into value",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                    Value::test_int(3),
+                ])),
+            },
+        ]
     }
 
     fn run(
@@ -48,5 +70,15 @@ impl Command for IntoValue {
         }
 
         Ok(input)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(IntoValue)
     }
 }

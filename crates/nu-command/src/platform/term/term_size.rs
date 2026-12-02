@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_utils::terminal_size;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for TermSize {
 
     fn signature(&self) -> Signature {
         Signature::build("term size")
+            .effect(Effect::Reads)
             .category(Category::Platform)
             .input_output_types(vec![(
                 Type::Nothing,
@@ -27,17 +29,17 @@ impl Command for TermSize {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Return the columns (width) and rows (height) of the terminal.",
+                description: "Print the width and height of the terminal in cells.",
                 example: "term size",
                 result: None,
             },
             Example {
-                description: "Return the columns (width) of the terminal.",
+                description: "Get just the width, for example to lay out a fixed-width block.",
                 example: "(term size).columns",
                 result: None,
             },
             Example {
-                description: "Return the rows (height) of the terminal.",
+                description: "Get just the height, for example to page output a screen at a time.",
                 example: "(term size).rows",
                 result: None,
             },
@@ -63,5 +65,15 @@ impl Command for TermSize {
             head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TermSize)
     }
 }

@@ -1,5 +1,6 @@
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -13,6 +14,7 @@ impl Command for SplitChars {
 
     fn signature(&self) -> Signature {
         Signature::build("split chars")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::List(Box::new(Type::String))),
                 (
@@ -69,6 +71,14 @@ impl Command for SplitChars {
                     ],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Split on code points, which separates combined characters.",
+                example: "'🇯🇵' | split chars --code-points",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("🇯"),
+                    Value::test_string("🇵"),
+                ])),
             },
             Example {
                 description: "Split multiple strings into lists of characters.",

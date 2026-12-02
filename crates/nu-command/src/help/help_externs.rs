@@ -1,5 +1,6 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, get_full_help, scope::ScopeData};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct HelpExterns;
@@ -15,6 +16,7 @@ impl Command for HelpExterns {
 
     fn signature(&self) -> Signature {
         Signature::build("help externs")
+            .effect(Effect::Reads)
             .category(Category::Core)
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)
@@ -36,18 +38,18 @@ impl Command for HelpExterns {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Show all externs.",
-                example: "help externs",
-                result: None,
+                description: "Look up the name of an extern defined in this scope.",
+                example: "extern myapp []; help externs | where name == myapp | get name.0",
+                result: Some(Value::test_string("myapp")),
             },
             Example {
-                description: "Show help for single extern.",
-                example: "help externs smth",
-                result: None,
+                description: "Show the help page of one extern.",
+                example: "extern myapp []; help externs myapp | lines | first",
+                result: Some(Value::test_string("Usage:")),
             },
             Example {
-                description: "Search for string in extern names and descriptions.",
-                example: "help externs --find smth",
+                description: "Search extern names and descriptions for a string.",
+                example: "extern myapp []; help externs --find myapp",
                 result: None,
             },
         ]

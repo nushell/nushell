@@ -70,6 +70,11 @@ impl Command for ExportEnv {
                 example: "export-env { $env.SPAM = 'eggs' }; $env.SPAM",
                 result: Some(Value::test_string("eggs")),
             },
+            Example {
+                description: "Export several variables at once.",
+                example: "export-env { $env.APP_ENV = 'dev'; $env.APP_PORT = '8080' }; [$env.APP_ENV $env.APP_PORT] | to nuon",
+                result: Some(Value::test_string("[dev, \"8080\"]")),
+            },
         ]
     }
 }

@@ -68,10 +68,32 @@ impl Command for ViewSpan {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "View the source of a span. 1 and 2 are just example values. Use the return of debug --raw to get the actual values.",
-            example: "some | pipeline | or | variable | debug --raw; view span 1 2",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "View the span covering the whole file that is currently being evaluated.",
+                example: "let f = (view files | last); view span $f.start $f.end | str starts-with 'let f'",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "View the source of the most recently registered block.",
+                example: "let b = (view blocks | last); view span $b.start $b.end | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example {
+                description: "Confirm that a file's span contains the source of this example.",
+                example: "let files = (view files | last); view span $files.start $files.end | str contains 'view span'",
+                result: Some(Value::test_bool(true)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ViewSpan)
     }
 }

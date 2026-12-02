@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::engine::CommandType;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for Const {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("const")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
             .allow_variants_without_examples(true)
             .required(
@@ -83,6 +85,16 @@ impl Command for Const {
                 description: "Create a composite constant value.",
                 example: "const x = { a: 10, b: 20 }",
                 result: None,
+            },
+            Example {
+                description: "Use a constant in a calculation.",
+                example: "const x = 10; $x * 2",
+                result: Some(Value::test_int(20)),
+            },
+            Example {
+                description: "Interpolate a constant into a string.",
+                example: r#"const greeting = "hello"; $"($greeting) world""#,
+                result: Some(Value::test_string("hello world")),
             },
         ]
     }

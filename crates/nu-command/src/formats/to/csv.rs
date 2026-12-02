@@ -1,5 +1,6 @@
 use crate::formats::to::delimited::to_delimited_data;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 use super::delimited::{ToDelimitedDataArgs, parse_single_char_flag};
 
@@ -13,6 +14,7 @@ impl Command for ToCsv {
 
     fn signature(&self) -> Signature {
         Signature::build("to csv")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::record(), Type::String),
                 (Type::table(), Type::String),
@@ -52,22 +54,22 @@ impl Command for ToCsv {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Outputs a CSV string representing the contents of this table.",
+                description: "Output a CSV string representing the contents of this table.",
                 example: "[[foo bar]; [1 2]] | to csv",
                 result: Some(Value::test_string("foo,bar\n1,2\n")),
             },
             Example {
-                description: "Outputs a CSV string representing the contents of this table.",
+                description: "Use a semicolon instead of a comma as the field separator.",
                 example: "[[foo bar]; [1 2]] | to csv --separator ';' ",
                 result: Some(Value::test_string("foo;bar\n1;2\n")),
             },
             Example {
-                description: "Outputs a CSV string representing the contents of this record.",
+                description: "Output a CSV string representing the contents of this record.",
                 example: "{a: 1 b: 2} | to csv",
                 result: Some(Value::test_string("a,b\n1,2\n")),
             },
             Example {
-                description: "Outputs a CSV stream with column names pre-determined.",
+                description: "Output only the chosen columns, in the chosen order.",
                 example: "[[foo bar baz]; [1 2 3]] | to csv --columns [baz foo]",
                 result: Some(Value::test_string("baz,foo\n3,1\n")),
             },
@@ -80,6 +82,11 @@ impl Command for ToCsv {
                 description: "Outputs a CSV string, escaping quotes in fields with a custom character instead of doubling them.",
                 example: r#"[[foo]; ['say "hi"']] | to csv --escape '\'"#,
                 result: Some(Value::test_string("foo\n\"say \\\"hi\\\"\"\n")),
+            },
+            Example {
+                description: "Omit the column names from the first row.",
+                example: "[[foo bar]; [1 2]] | to csv --noheaders",
+                result: Some(Value::test_string("1,2\n")),
             },
         ]
     }

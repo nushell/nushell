@@ -1,5 +1,6 @@
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use std::collections::HashMap;
 
 use super::split;
@@ -14,6 +15,7 @@ impl Command for SplitColumn {
 
     fn signature(&self) -> Signature {
         Signature::build("split column")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::table()),
                 (

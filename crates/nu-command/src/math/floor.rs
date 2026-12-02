@@ -1,5 +1,6 @@
 use crate::math::utils::run_with_elementwise;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct MathFloor;
@@ -11,6 +12,7 @@ impl Command for MathFloor {
 
     fn signature(&self) -> Signature {
         Signature::build("math floor")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Number, Type::Int),
                 (Type::Duration, Type::Duration),

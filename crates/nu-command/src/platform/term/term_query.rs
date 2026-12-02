@@ -84,6 +84,11 @@ The `prefix` is not included in the output."
                 example: "term query $'(ansi osc)52;c;?(ansi st)' --prefix $'(ansi osc)52;c;' --terminator (ansi st)",
                 result: None,
             },
+            Example {
+                description: "Get cursor position and keep the prefix and terminator in the output.",
+                example: "term query (ansi cursor_position) --prefix (ansi csi) --terminator 'R' --keep",
+                result: None,
+            },
         ]
     }
 
@@ -175,5 +180,15 @@ The `prefix` is not included in the output."
         };
 
         Ok(Value::binary(buf, call.head).into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TermQuery)
     }
 }

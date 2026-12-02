@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, scope::ScopeData};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct ScopeExterns;
@@ -10,6 +11,7 @@ impl Command for ScopeExterns {
 
     fn signature(&self) -> Signature {
         Signature::build("scope externs")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Core)
@@ -33,11 +35,23 @@ impl Command for ScopeExterns {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the known externals in the current scope.",
-            example: "scope externs",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the known externals in the current scope.",
+                example: "scope externs",
+                result: None,
+            },
+            Example {
+                description: "Look up a declared external by name.",
+                example: "extern grep [pattern: string]; scope externs | where name == grep | get name | first",
+                result: Some(Value::test_string("grep")),
+            },
+            Example {
+                description: "Find an external signature that contains a space.",
+                example: r#"extern "git status" [--short(-s)]; scope externs | where name == "git status" | get name | first"#,
+                result: Some(Value::test_string("git status")),
+            },
+        ]
     }
 }
 

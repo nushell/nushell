@@ -1,5 +1,6 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::engine::StateWorkingSet;
 use std::path::{Component, Path};
 
@@ -17,6 +18,7 @@ impl Command for PathSplit {
 
     fn signature(&self) -> Signature {
         Signature::build("path split")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::String, Type::List(Box::new(Type::String))),
                 (
@@ -112,6 +114,11 @@ impl Command for PathSplit {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Split a path and join it back together.",
+                example: r"'C:\Users\viking\spam.txt' | path split | path join",
+                result: Some(Value::test_string(r"C:\Users\viking\spam.txt")),
+            },
         ]
     }
 
@@ -151,6 +158,11 @@ impl Command for PathSplit {
                     ],
                     Span::test_data(),
                 )),
+            },
+            Example {
+                description: "Split a path and join it back together.",
+                example: "'/home/viking/spam.txt' | path split | path join",
+                result: Some(Value::test_string("/home/viking/spam.txt")),
             },
         ]
     }

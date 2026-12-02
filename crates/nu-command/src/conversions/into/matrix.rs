@@ -1,5 +1,6 @@
 use crate::matrix::MatrixValue;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct IntoMatrix;
@@ -11,6 +12,7 @@ impl Command for IntoMatrix {
 
     fn signature(&self) -> Signature {
         Signature::build("into matrix")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::table(), Type::Custom("matrix".into())),
                 (
@@ -52,6 +54,11 @@ impl Command for IntoMatrix {
                 description: "Convert a list of records to a matrix",
                 example: "[{a: 1 b: 2} {a: 3 b: 4}] | into matrix | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0], [3.0, 4.0]]")),
+            },
+            Example {
+                description: "Report the type of the matrix value",
+                example: "[[1 2] [3 4]] | into matrix | describe",
+                result: Some(Value::test_string("matrix")),
             },
         ]
     }

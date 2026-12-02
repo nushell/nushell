@@ -1,5 +1,6 @@
 use crate::help::{help_aliases, help_commands, help_modules};
 use nu_engine::{HELP_DECL_ID_PARSER_INFO, command_prelude::*, find_builtin_decl, get_full_help};
+use nu_protocol::Effect;
 use nu_protocol::{DeclId, ir::ParserInfo};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for Help {
 
     fn signature(&self) -> Signature {
         Signature::build("help")
+            .effect(Effect::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)
@@ -142,17 +144,17 @@ You can also learn more at https://www.nushell.sh/book/"#;
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "show help for single command, alias, or module.",
+                description: "Show the help page for a command.",
                 example: "help match",
                 result: None,
             },
             Example {
-                description: "show help for single sub-command, alias, or module.",
+                description: "Show the help page for a subcommand.",
                 example: "help str join",
                 result: None,
             },
             Example {
-                description: "search for string in command names, descriptions, and search terms.",
+                description: "Find commands whose names, descriptions, or search terms mention chars.",
                 example: "help --find char",
                 result: None,
             },
@@ -190,4 +192,14 @@ fn builtin_help_lookup_name(rest: &[Spanned<String>]) -> Option<String> {
     }
 
     Some(name)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Help)
+    }
 }

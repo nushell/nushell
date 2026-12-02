@@ -1,3 +1,4 @@
+use nu_protocol::Effect;
 use std::io::Write;
 
 use nu_engine::command_prelude::*;
@@ -19,6 +20,7 @@ impl Command for ToMsgpackz {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .effect(Effect::Const)
             .input_output_type(Type::Any, Type::Binary)
             .named(
                 "quality",
@@ -46,6 +48,44 @@ impl Command for ToMsgpackz {
 
     fn extra_description(&self) -> &str {
         "This is the format used by the plugin registry file ($nu.plugin-path)."
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Encode a record as brotli-compressed MessagePack binary data.",
+                example: "{a: 1} | to msgpackz | describe",
+                result: Some(Value::test_string("binary")),
+            },
+            Example {
+                description: "Round-trip a record through `to msgpackz` and `from msgpackz`.",
+                example: "{a: 1} | to msgpackz | from msgpackz",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                })),
+            },
+            Example {
+                description: "Encode a list using a fast compression quality level.",
+                example: "[1 2 3] | to msgpackz --quality 1 | from msgpackz",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(1),
+                    Value::test_int(2),
+                    Value::test_int(3),
+                ])),
+            },
+            Example {
+                description: "Encode with a larger compression window for better ratios on big values.",
+                example: "{a: 1} | to msgpackz --window-size 22 | from msgpackz",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                })),
+            },
+            Example {
+                description: "Serialize a value that has no MessagePack equivalent, such as a closure.",
+                example: "{f: {|| 1 + 1}} | to msgpackz --serialize | from msgpackz | get f",
+                result: Some(Value::test_string("{|| 1 + 1}")),
+            },
+        ]
     }
 
     fn run(
@@ -99,5 +139,15 @@ impl Command for ToMsgpackz {
         drop(out);
 
         Ok(Value::binary(out_buf, call.head).into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ToMsgpackz)
     }
 }

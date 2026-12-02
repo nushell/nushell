@@ -77,6 +77,11 @@ the most recent `error make`."
                 result: None,
             },
             Example {
+                description: "Create an error without any labels attached to the source.",
+                example: "error make --unspanned {msg: 'my error message'}",
+                result: None,
+            },
+            Example {
                 description: "Create a simple error from an `error_struct` record.",
                 example: "error make {msg: 'my error message'}",
                 result: None,
@@ -266,5 +271,15 @@ impl ErrorInfo {
             // Error error with a raw error value somewhere
             ErrorInfo { raw: Some(v), .. } => ShellError::from_value(v).unwrap_or_else(|e| e),
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(ErrorMake)
     }
 }

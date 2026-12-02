@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Echo;
@@ -14,6 +15,7 @@ impl Command for Echo {
 
     fn signature(&self) -> Signature {
         Signature::build("echo")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .rest("rest", SyntaxShape::Any, "The values to echo.")
             .category(Category::Core)
@@ -67,6 +69,18 @@ little reason to use this over just writing the values as-is."
                 description: "Returns the piped-in value, by using the special $in variable to obtain it.",
                 example: "echo $in",
                 result: None,
+            },
+            Example {
+                description: "Evaluate an expression and put the result in the pipeline.",
+                example: "echo (1 + 2)",
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Put a record in the pipeline.",
+                example: "echo {a: 1}",
+                result: Some(Value::test_record(record! {
+                    "a" => Value::test_int(1),
+                })),
             },
         ]
     }

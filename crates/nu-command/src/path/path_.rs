@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Path;
@@ -10,6 +11,7 @@ impl Command for Path {
 
     fn signature(&self) -> Signature {
         Signature::build("path")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Nothing, Type::String)])
             .category(Category::Path)
     }
@@ -35,6 +37,26 @@ join' subcommand can be used to join the structured path or path parts back into
 the path literal."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Append a filename to a directory path.",
+                example: "'/home/user' | path join file.txt",
+                result: Some(Value::test_string("/home/user/file.txt")),
+            },
+            Example {
+                description: "Get the last component of a path.",
+                example: "'/home/user/file.txt' | path basename",
+                result: Some(Value::test_string("file.txt")),
+            },
+            Example {
+                description: "Get the directory component of a path.",
+                example: "'a/b/c' | path dirname",
+                result: Some(Value::test_string("a/b")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -47,5 +69,15 @@ the path literal."
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Path)
     }
 }

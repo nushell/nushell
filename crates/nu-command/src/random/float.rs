@@ -41,23 +41,23 @@ impl Command for RandomFloat {
         vec![
             Example {
                 description: "Generate a default float value between 0 and 1.",
-                example: "random float",
-                result: None,
+                example: "random float | $in < 1.0",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Generate a random float less than or equal to 500.",
-                example: "random float ..500",
-                result: None,
+                example: "random float ..500 | $in <= 500.0",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Generate a random float greater than or equal to 100000.",
-                example: "random float 100000..",
-                result: None,
+                example: "random float 100000.. | $in >= 100000.0",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Generate a random float between 1.0 and 1.1.",
-                example: "random float 1.0..1.1",
-                result: None,
+                description: "Generate a random float between 1.0 (inclusive) and 1.1 (exclusive).",
+                example: "random float 1.0..1.1 | $in >= 1.0 and $in < 1.1",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }

@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct ToNuon;
@@ -10,6 +11,7 @@ impl Command for ToNuon {
 
     fn signature(&self) -> Signature {
         Signature::build("to nuon")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "raw",
@@ -186,6 +188,11 @@ impl Command for ToNuon {
                 result: Some(Value::test_string(
                     "[\n  [name,  age];\n  [Alice, 30],\n  [Bob,   25]\n]",
                 )),
+            },
+            Example {
+                description: "Indent with tabs and serialize a value that has no NUON literal, such as a closure.",
+                example: "{f: {|| 1 + 1}} | to nuon --tabs 1 --serialize",
+                result: Some(Value::test_string("{\n\tf: \"{|| 1 + 1}\"\n}")),
             },
         ]
     }

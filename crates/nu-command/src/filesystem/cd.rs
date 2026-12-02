@@ -25,7 +25,16 @@ impl Command for Cd {
         Signature::build("cd")
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
             .switch("physical", "Use the physical directory structure; resolve symbolic links before processing instances of ..", Some('P'))
-            .optional("path", SyntaxShape::Directory, "The path to change to.")
+            .param(
+                PositionalArg::new("path", SyntaxShape::Directory)
+                    .desc("The path to change to.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Path {
+                        exists: true,
+                        dirs: true,
+                        last_is_target: false,
+                    }))
+                    .optional(),
+            )
             .allow_variants_without_examples(true)
             .category(Category::FileSystem)
     }
@@ -154,6 +163,11 @@ impl Command for Cd {
                 result: None,
             },
             Example {
+                description: "Change to the parent directory, resolving symbolic links to their physical location first.",
+                example: "cd --physical ..",
+                result: None,
+            },
+            Example {
                 description: "Changing directory with a custom command requires 'def --env'.",
                 example: "def --env gohome [] { cd ~ }",
                 result: None,
@@ -174,5 +188,15 @@ impl Command for Cd {
                 result: None,
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Cd)
     }
 }

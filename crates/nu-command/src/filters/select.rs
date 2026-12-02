@@ -1,6 +1,7 @@
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Effect, Follows};
 use nu_protocol::{
     PipelineIterator, ast::PathMember, casing::Casing, shell_error::generic::GenericError,
 };
@@ -17,6 +18,8 @@ impl Command for Select {
     // FIXME: also add support for --skip
     fn signature(&self) -> Signature {
         Signature::build("select")
+            .effect(Effect::Const)
+            .follows(Follows::Select)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
@@ -197,6 +200,14 @@ produce a table, a list will produce a list, and a record will produce a record.
                         "name" => Value::test_string("Cargo.lock"),
                         "type" => Value::test_string("toml")
                     }),
+                ])),
+            },
+            Example {
+                description: "Select a column whose name differs only in case.",
+                example: "[{A: a0} {A: a1}] | select --ignore-case a",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! { "a" => Value::test_string("a0") }),
+                    Value::test_record(record! { "a" => Value::test_string("a1") }),
                 ])),
             },
         ]

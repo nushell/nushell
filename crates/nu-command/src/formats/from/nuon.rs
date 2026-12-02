@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for FromNuon {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("from nuon")
+            .effect(Effect::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .category(Category::Formats)
     }
@@ -23,14 +25,14 @@ impl Command for FromNuon {
         vec![
             Example {
                 example: "'{ a:1 }' | from nuon",
-                description: "Converts nuon formatted string to table.",
+                description: "Convert NUON text into a record.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                 })),
             },
             Example {
                 example: "'{ a:1, b: [1, 2] }' | from nuon",
-                description: "Converts nuon formatted string to table.",
+                description: "Parse a NUON record that contains a list.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
@@ -38,7 +40,7 @@ impl Command for FromNuon {
             },
             Example {
                 example: "'{a:1,b:[1,2]}' | from nuon",
-                description: "Converts raw nuon formatted string to table.",
+                description: "Parse compact NUON without spaces after the separators.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),

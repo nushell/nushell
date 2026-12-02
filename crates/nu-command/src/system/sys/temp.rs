@@ -1,5 +1,6 @@
 use super::sysinfo_error;
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use sysinfo::Components;
 
 #[derive(Clone)]
@@ -12,9 +13,21 @@ impl Command for SysTemp {
 
     fn signature(&self) -> Signature {
         Signature::build("sys temp")
+            .effect(Effect::Reads)
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            // `critical` is there for the components that report one.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("unit", Type::String),
+                        ("temp", Type::Float),
+                        ("high", Type::Float),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -36,11 +49,23 @@ impl Command for SysTemp {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the system temperatures",
-            example: "sys temp",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show the system temperatures",
+                example: "sys temp",
+                result: None,
+            },
+            Example {
+                description: "Show the unit and value of each sensor",
+                example: "sys temp | select unit temp",
+                result: None,
+            },
+            Example {
+                description: "Show sensors that also report a high threshold",
+                example: "sys temp | where high != null",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -64,4 +89,14 @@ fn temp(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(components, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysTemp)
+    }
 }

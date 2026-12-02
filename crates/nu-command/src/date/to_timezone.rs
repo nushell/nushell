@@ -3,6 +3,7 @@ use crate::date::TIME_ZONE_NAMES;
 use crate::date::utils::parse_date_from_string;
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct DateToTimezone;
@@ -14,6 +15,7 @@ impl Command for DateToTimezone {
 
     fn signature(&self) -> Signature {
         Signature::build("date to-timezone")
+            .effect(Effect::Const)
             .input_output_types(vec![
                 (Type::Date, Type::Date),
                 (Type::String, Type::Date),
@@ -100,18 +102,18 @@ impl Command for DateToTimezone {
         vec![
             Example {
                 description: "Get the current date in UTC+05:00.",
-                example: "date now | date to-timezone '+0500'",
-                result: None,
+                example: "date now | date to-timezone '+0500' | format date '%z'",
+                result: Some(Value::test_string("+0500")),
             },
             Example {
-                description: "Get the current date in the local time zone.",
-                example: "date now | date to-timezone local",
-                result: None,
+                description: "Convert to the local time zone and back to UTC.",
+                example: "date now | date to-timezone local | date to-timezone UTC | format date '%z'",
+                result: Some(Value::test_string("+0000")),
             },
             Example {
-                description: "Get the current date in Hawaii.",
-                example: "date now | date to-timezone US/Hawaii",
-                result: None,
+                description: "Get the current date in Hawaii, which has no daylight saving time.",
+                example: "date now | date to-timezone US/Hawaii | format date '%z'",
+                result: Some(Value::test_string("-1000")),
             },
             Example {
                 description: "Get a date in a different time zone, from a string.",

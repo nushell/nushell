@@ -53,11 +53,23 @@ impl Command for KeybindingsListen {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Type and see key event codes",
-            example: "keybindings listen",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "See how Nushell receives each key combination; press Esc to stop.",
+                example: "keybindings listen",
+                result: None,
+            },
+            Example {
+                description: "Turn on the kitty keyboard protocol first to see the extra details it reports.",
+                example: "$env.config.use_kitty_protocol = true; keybindings listen",
+                result: None,
+            },
+            Example {
+                description: "Keep a script working when no terminal is attached to listen on.",
+                example: r#"try { keybindings listen } catch { "terminal unavailable" }"#,
+                result: None,
+            },
+        ]
     }
 }
 
@@ -186,5 +198,15 @@ fn print_events_helper(event: Event, span: Span) -> Result<Value, ShellError> {
     } else {
         let record = record! { "event" => Value::string(format!("{event:?}"), span) };
         Ok(Value::record(record, span))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(KeybindingsListen)
     }
 }

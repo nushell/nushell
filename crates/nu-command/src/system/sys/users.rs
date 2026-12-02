@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Effect;
 use sysinfo::Users;
 
 #[derive(Clone)]
@@ -12,8 +13,27 @@ impl Command for SysUsers {
 
     fn signature(&self) -> Signature {
         Signature::build("sys users")
+            .effect(Effect::Reads)
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        // Windows identifies a user by a string.
+                        (
+                            "id",
+                            if cfg!(windows) {
+                                Type::String
+                            } else {
+                                Type::Int
+                            },
+                        ),
+                        ("name", Type::String),
+                        ("groups", Type::list(Type::String)),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -31,11 +51,23 @@ impl Command for SysUsers {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system users",
-            example: "sys users",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system users",
+                example: "sys users",
+                result: None,
+            },
+            Example {
+                description: "Show the name and groups of each user",
+                example: "sys users | select name groups",
+                result: None,
+            },
+            Example {
+                description: "Count the users known to the system",
+                example: "sys users | length",
+                result: None,
+            },
+        ]
     }
 }
 
@@ -72,4 +104,14 @@ fn users(span: Span) -> Result<Value, ShellError> {
         .collect();
 
     Ok(Value::list(users, span))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(SysUsers)
+    }
 }

@@ -45,24 +45,29 @@ impl Command for Mktemp {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Make a temporary file with the given suffix in the system temp directory.",
-                example: "mktemp --suffix .txt",
-                result: Some(Value::test_string("/tmp/tmp.lekjbhelyx.txt")),
+                description: "Make a temporary file with the given suffix and read its extension.",
+                example: "let f = (mktemp --suffix .txt); let ext = ($f | path parse | get extension); rm $f; $ext",
+                result: Some(Value::test_string("txt")),
             },
             Example {
-                description: "Make a temporary file named testfile.XXX with the 'X's as random characters in the current working directory.",
-                example: "mktemp testfile.XXX",
-                result: Some(Value::test_string("<WORKING_DIR>/testfile.4kh")),
+                description: "Make a temporary directory and confirm that it exists.",
+                example: "let d = (mktemp -d); let exists = ($d | path exists); rm -r $d; $exists",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Make a temporary file with a template in the system temp directory.",
-                example: "mktemp -t testfile.XXX",
-                result: Some(Value::test_string("/tmp/testfile.4kh")),
+                description: "Predict the stem of a temporary file name in the system temp directory without creating it.",
+                example: "mktemp --dry -t testfile.XXX | path parse | get stem",
+                result: Some(Value::test_string("testfile")),
             },
             Example {
-                description: "Make a temporary directory with randomly generated name in the temporary directory.",
-                example: "mktemp -d",
-                result: Some(Value::test_string("/tmp/tmp.NMw9fJr8K0")),
+                description: "Make a temporary file from a template in the current directory and confirm it exists.",
+                example: "let f = (mktemp testfile.XXX); let ok = ($f | path exists); rm $f; $ok",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Create a temporary file inside a specific directory.",
+                example: "let d = (mktemp -d); let f = (mktemp --tmpdir-path $d); let inside = (($f | path dirname) == $d); rm -r $d; $inside",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }
@@ -123,5 +128,15 @@ impl Command for Mktemp {
             }
         };
         Ok(PipelineData::value(Value::string(res, span), None))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Mktemp)
     }
 }

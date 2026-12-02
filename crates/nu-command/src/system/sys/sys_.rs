@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Sys;
@@ -10,6 +11,7 @@ impl Command for Sys {
 
     fn signature(&self) -> Signature {
         Signature::build("sys")
+            .effect(Effect::Reads)
             .filter()
             .category(Category::System)
             .input_output_types(vec![(Type::Nothing, Type::record())])
@@ -38,10 +40,32 @@ impl Command for Sys {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system",
-            example: "sys",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Show info about the system",
+                example: "sys",
+                result: None,
+            },
+            Example {
+                description: "Show only the host information",
+                example: "sys host",
+                result: None,
+            },
+            Example {
+                description: "Show total and free memory",
+                example: "sys mem | select total free",
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Sys)
     }
 }

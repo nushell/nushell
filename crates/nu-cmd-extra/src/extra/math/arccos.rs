@@ -63,6 +63,14 @@ impl Command for MathArcCos {
                 example: "-1 | math arccos --degrees",
                 result: Some(Value::test_float(180.0)),
             },
+            Example {
+                description: "Get the arccosine of a list of values in degrees",
+                example: "[0 1] | math arccos --degrees",
+                result: Some(Value::test_list(vec![
+                    Value::test_float(90.0),
+                    Value::test_float(0.0),
+                ])),
+            },
         ]
     }
 }

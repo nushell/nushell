@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Effect;
 
 #[derive(Clone)]
 pub struct Date;
@@ -10,6 +11,7 @@ impl Command for Date {
 
     fn signature(&self) -> Signature {
         Signature::build("date")
+            .effect(Effect::Const)
             .category(Category::Date)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }
@@ -35,6 +37,26 @@ impl Command for Date {
         ]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Describe the current time relative to now.",
+                example: "date now | date humanize",
+                result: Some(Value::test_string("now")),
+            },
+            Example {
+                description: "Convert a UTC timestamp to another time zone and format it.",
+                example: "'2024-01-01T00:00:00+00:00' | into datetime | date to-timezone 'Asia/Tokyo' | format date '%Y-%m-%d %H:%M'",
+                result: Some(Value::test_string("2024-01-01 09:00")),
+            },
+            Example {
+                description: "Look up the fixed offset for a time zone.",
+                example: "date list-timezone | where timezone == 'UTC' | get offset.0",
+                result: Some(Value::test_string("+00:00")),
+            },
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -47,5 +69,15 @@ impl Command for Date {
             call.head,
         )
         .into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Date)
     }
 }
