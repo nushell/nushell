@@ -894,7 +894,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 2.0.117",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -4841,7 +4841,7 @@ dependencies = [
  "oem_cp",
  "open",
  "os_pipe",
- "parse_datetime",
+ "parse_datetime 0.18.0",
  "pathdiff",
  "percent-encoding",
  "pretty_assertions",
@@ -6050,6 +6050,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb51967a779ef73b125a243688e53e4bb2474f91cae72734ee5051e857fb2645"
 dependencies = [
  "jiff 0.2.23",
+ "num-traits",
+ "winnow 1.0.4",
+]
+
+[[package]]
+name = "parse_datetime"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b8df45e76bfb0c4f1882f3129c468b0c1d53123ebd1b42eb5b9755fc30bdd5e"
+dependencies = [
+ "jiff 1.0.0",
  "num-traits",
  "winnow 1.0.4",
 ]
@@ -9747,7 +9758,7 @@ dependencies = [
  "fluent",
  "jiff 0.2.23",
  "libc",
- "parse_datetime",
+ "parse_datetime 0.17.0",
  "rustix 1.1.6",
  "thiserror 2.0.20",
  "uucore",
