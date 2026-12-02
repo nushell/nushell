@@ -29,6 +29,7 @@ use crate::{
     ast::{Bits, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     did_you_mean,
     engine::{Closure, EngineState},
+    shell_error::generic::GenericError,
 };
 use nu_utils::{ObviousFloat, SharedCow, contains_emoji};
 pub use semver::Version as SemVerVersion;
@@ -4152,16 +4153,17 @@ impl Value {
         match (self, rhs) {
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
                 let regex = engine_state.compile_regex(rhs, rhs_span)?;
-                let is_match = regex.is_match(lhs);
+                // Matching can fail partway, such as on fancy-regex's backtrack limit. That
+                // answers neither `=~` nor `!~`, so it's an error.
+                let is_match = regex.is_match(lhs).map_err(|err| {
+                    ShellError::Generic(GenericError::new(
+                        "Error executing regular expression",
+                        err.to_string(),
+                        rhs_span,
+                    ))
+                })?;
 
-                Ok(Value::bool(
-                    if invert {
-                        !is_match.unwrap_or(false)
-                    } else {
-                        is_match.unwrap_or(true)
-                    },
-                    span,
-                ))
+                Ok(Value::bool(is_match != invert, span))
             }
             (Value::Custom { val: lhs, .. }, rhs) => lhs.operation(
                 span,

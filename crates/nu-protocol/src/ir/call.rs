@@ -232,19 +232,21 @@ impl Call {
         call_has_flag(self, stack, working_set.get_decl(self.decl_id), flag_name)
     }
 
-    /// Get a typed named argument at const-eval time.
+    /// Get a typed named argument. `CallExt::get_flag` uses this at runtime too.
     pub fn get_flag_const<T: FromValue>(
         &self,
         stack: &Stack,
         name: &str,
     ) -> Result<Option<T>, ShellError> {
+        // Null flags that are not type-accepted are dropped in normalize_call_arguments.
+        // Remaining null values are intentional (flag type accepts nothing).
         self.get_named_arg(stack, name)
             .cloned()
             .map(T::from_value)
             .transpose()
     }
 
-    /// Get a required positional argument at const-eval time.
+    /// Get a required positional argument. `CallExt::req` uses this at runtime too.
     pub fn req_const<T: FromValue>(&self, stack: &Stack, pos: usize) -> Result<T, ShellError> {
         let val = self.positional_nth(stack, pos).cloned().ok_or_else(|| {
             match self.positional_len(stack).checked_sub(1) {
@@ -258,7 +260,8 @@ impl Call {
         T::from_value(val)
     }
 
-    /// Get an optional positional argument at const-eval time. A `null` counts as missing.
+    /// Get an optional positional argument; a `null` counts as missing. `CallExt::opt` uses this
+    /// at runtime too.
     pub fn opt_const<T: FromValue>(
         &self,
         stack: &Stack,
@@ -271,7 +274,8 @@ impl Call {
             .transpose()
     }
 
-    /// Get the rest of the positional arguments at const-eval time, with spreads flattened.
+    /// Get the rest of the positional arguments, with spreads flattened. `CallExt::rest` uses
+    /// this at runtime too.
     pub fn rest_const<T: FromValue>(
         &self,
         stack: &Stack,

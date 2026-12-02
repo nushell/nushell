@@ -71,6 +71,23 @@ fn invalid_not_regex_fails() -> TestResult {
     fail_test("'foo' !~ '['", "Invalid character class")
 }
 
+// fancy-regex gives up on this pattern, so neither `=~` nor `!~` has an answer.
+#[test]
+fn regex_backtrack_limit_fails() -> TestResult {
+    fail_test(
+        r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" =~ '^(?:(a*)*\1)*b'"#,
+        "Max limit for backtracking count exceeded",
+    )
+}
+
+#[test]
+fn not_regex_backtrack_limit_fails() -> TestResult {
+    fail_test(
+        r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" !~ '^(?:(a*)*\1)*b'"#,
+        "Max limit for backtracking count exceeded",
+    )
+}
+
 #[test]
 fn regex_on_int_fails() -> TestResult {
     fail_test("33 =~ foo", "nu::parser::operator_unsupported_type")

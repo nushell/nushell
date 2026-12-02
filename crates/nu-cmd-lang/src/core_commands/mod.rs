@@ -82,12 +82,14 @@ pub use while_::While;
 /// returns from [`Command::run`](nu_protocol::engine::Command::run).
 ///
 /// Compiled code never calls `run` for these keywords. Only an indirect call does, like a
-/// plugin's `call_decl`, and it passes values where the keyword needs the code written in its
-/// call.
+/// plugin's `call_decl`. Most of these keywords need the code written in their call, which an
+/// indirect call doesn't pass; `collect` would work from values, but it has no `run` of its own.
 fn indirect_keyword_call(name: &str, head: nu_protocol::Span) -> nu_protocol::ShellError {
     nu_protocol::shell_error::generic::GenericError::new(
         format!("Can't call `{name}` indirectly"),
-        format!("`{name}` only runs as written in the source, not from a value"),
+        format!(
+            "`{name}` runs only where it's written in the source, not through an indirect call"
+        ),
         head,
     )
     .into()

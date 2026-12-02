@@ -65,13 +65,7 @@ impl CallExt for ir::Call {
         stack: &mut Stack,
         name: &str,
     ) -> Result<Option<T>, ShellError> {
-        // Null flags that are not type-accepted are dropped in normalize_call_arguments.
-        // Remaining null values are intentional (flag type accepts nothing).
-        if let Some(val) = self.get_named_arg(stack, name) {
-            T::from_value(val.clone()).map(Some)
-        } else {
-            Ok(None)
-        }
+        self.get_flag_const(stack, name)
     }
 
     fn get_flag_span(&self, stack: &Stack, name: &str) -> Option<Span> {
@@ -85,10 +79,7 @@ impl CallExt for ir::Call {
         stack: &mut Stack,
         starting_pos: usize,
     ) -> Result<Vec<T>, ShellError> {
-        self.rest_iter_flattened(stack, starting_pos)?
-            .into_iter()
-            .map(T::from_value)
-            .collect()
+        self.rest_const(stack, starting_pos)
     }
 
     fn opt<T: FromValue>(
@@ -97,12 +88,7 @@ impl CallExt for ir::Call {
         stack: &mut Stack,
         pos: usize,
     ) -> Result<Option<T>, ShellError> {
-        self.positional_iter(stack)
-            .nth(pos)
-            .filter(|v| !v.is_nothing())
-            .cloned()
-            .map(T::from_value)
-            .transpose()
+        self.opt_const(stack, pos)
     }
 
     fn req<T: FromValue>(
@@ -111,19 +97,7 @@ impl CallExt for ir::Call {
         stack: &mut Stack,
         pos: usize,
     ) -> Result<T, ShellError> {
-        let maybe_val = self.positional_iter(stack).nth(pos).cloned();
-        let val = maybe_val.ok_or_else(|| {
-            let max_idx = self.positional_iter(stack).count().checked_sub(1);
-            match max_idx {
-                None => ShellError::AccessEmptyContent { span: self.head },
-                Some(max_idx) => ShellError::AccessBeyondEnd {
-                    max_idx,
-                    span: self.head,
-                },
-            }
-        })?;
-
-        T::from_value(val)
+        self.req_const(stack, pos)
     }
 
     fn has_positional_args(&self, stack: &Stack, starting_pos: usize) -> bool {

@@ -690,14 +690,11 @@ pub fn eval_constant(
             ))
         }
         Expr::UnaryNot(expr) => {
-            let lhs = eval_constant(working_set, expr)?;
-            match lhs {
-                Value::Bool { val, .. } => Ok(Value::bool(!val, expr_span)),
-                other => Err(ShellError::TypeMismatch {
-                    err_message: format!("expected bool, found {}", other.get_type()),
-                    span: expr_span,
-                }),
-            }
+            // `as_bool` gives the same error as the VM's `not` for a value that isn't a bool. The
+            // result's span differs: here it covers the whole `not x`, while the VM's `not` keeps
+            // the operand's span.
+            let value = eval_constant(working_set, expr)?;
+            Ok(Value::bool(!value.as_bool()?, expr_span))
         }
         Expr::UnaryMinus(operand) => {
             // Negation is multiplication by -1, as in the IR compiler.
@@ -831,9 +828,11 @@ fn eval_const_binary_op(
                     check_point_in_time(&rhs, expr_span)?;
                     lhs.newer_than(op_span, &rhs, expr_span)
                 }
-                // Const evaluation doesn't run regex matches.
-                Comparison::RegexMatch | Comparison::NotRegexMatch => {
-                    Err(ShellError::NotAConstant { span: expr_span })
+                Comparison::RegexMatch => {
+                    lhs.regex_match(working_set.permanent_state, op_span, &rhs, false, expr_span)
+                }
+                Comparison::NotRegexMatch => {
+                    lhs.regex_match(working_set.permanent_state, op_span, &rhs, true, expr_span)
                 }
             }
         }

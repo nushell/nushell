@@ -64,7 +64,7 @@ impl WrapCall<'_> {
         }
     }
 
-    pub fn has_flag<T: FromValue>(self, flag_name: &str) -> Result<(Self, bool), ShellError> {
+    pub fn has_flag(self, flag_name: &str) -> Result<(Self, bool), ShellError> {
         match self {
             WrapCall::Eval(engine_state, stack, call) => {
                 let val = call.has_flag(engine_state, stack, flag_name)?;
