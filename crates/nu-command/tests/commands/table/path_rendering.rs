@@ -1,7 +1,8 @@
 use nu_test_support::prelude::*;
 use std::path::Path;
 
-/// Runs a `nu` snippet with ANSI coloring enabled and configurable OSC 8 clickable links.
+/// Runs a `nu` snippet with ANSI coloring enabled, fixed datetime formatting (to avoid
+/// relative-time rollovers between back-to-back runs), and configurable OSC 8 clickable links.
 fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
     let code = format!(
         "
@@ -9,6 +10,8 @@ fn run_table_ansi(cwd: &Path, osc8: bool, pipeline: &str) -> Result<String> {
             $env.config.ls.use_ls_colors = true
             $env.config.ls.clickable_links = true
             $env.config.shell_integration.osc8 = {osc8}
+            $env.config.datetime_format.table = '%Y-%m-%d %H:%M:%S'
+            $env.config.datetime_format.normal = '%Y-%m-%d %H:%M:%S'
             {pipeline}
         "
     );
@@ -32,23 +35,26 @@ fn cached_ls_matches_uncached_table_for_files_dirs_symlinks_unicode_and_flags(
     std::fs::remove_file(playground.path().join("dangling_target.txt"))?;
 
     let cwd = playground.path();
+    let subdir = cwd.join("subdir");
 
     // `metadata set --path-columns [name]` clears the `PathMetadataCache`, forcing the
     // uncached `symlink_metadata` fallback path. Cached and uncached outputs must match
     // byte-for-byte for every listing variant, with OSC 8 both enabled and disabled.
     for osc8 in [false, true] {
-        for cmd in [
-            "ls",
-            "ls -l",
-            "ls -m",
-            "ls -D .",
-            "ls -D ..",
-            "ls | sort-by size",
-            "ls | select name",
+        for (dir, cmd) in [
+            (cwd, "ls"),
+            (cwd, "ls -l"),
+            (cwd, "ls -m"),
+            (cwd, "ls -D ."),
+            // Run `ls -D ..` from `subdir` so `..` resolves to this test's isolated playground
+            // rather than the shared parent directory mutated by parallel tests.
+            (subdir.as_path(), "ls -D .."),
+            (cwd, "ls | sort-by size"),
+            (cwd, "ls | select name"),
         ] {
-            let cached = run_table_ansi(cwd, osc8, &format!("{cmd} | table --width 120"))?;
+            let cached = run_table_ansi(dir, osc8, &format!("{cmd} | table --width 120"))?;
             let uncached = run_table_ansi(
-                cwd,
+                dir,
                 osc8,
                 &format!("{cmd} | metadata set --path-columns [name] | table --width 120"),
             )?;
@@ -123,6 +129,7 @@ fn fi_zero_preserves_default_color_over_string_color_config(playground: Playgrou
         $env.config.use_ansi_coloring = true
         $env.config.ls.use_ls_colors = true
         $env.config.shell_integration.osc8 = false
+        $env.config.datetime_format.table = '%Y-%m-%d %H:%M:%S'
         ls | table --width 120
     ";
     let rendered: String = test().cwd(playground.path()).run(code)?;
@@ -224,7 +231,7 @@ fn mutated_ls_tables_fall_back_to_disk_metadata_accurately(playground: Playgroun
 
     let pipelines = [
         // Appending a synthetic entry not seen by `ls` (cache miss -> fallback).
-        r#"ls | append {name: "extra.rs", type: "file", size: 0b, modified: (date now)} | table --width 120"#,
+        r#"ls | append {name: "extra.rs", type: "file", size: 0b, modified: 2025-01-01T00:00:00Z} | table --width 120"#,
         // Mutating row via `each` claiming a real directory has `type: "file"`.
         r#"ls | each {|r| {name: "subdir", type: "file", size: $r.size, modified: $r.modified}} | table --width 120"#,
         // Renaming via `str replace`.
@@ -293,6 +300,7 @@ fn table_icons_with_and_without_ansi_coloring_respects_nu_cwd(playground: Playgr
                 $env.config.use_ansi_coloring = {use_ansi}
                 $env.config.ls.use_ls_colors = true
                 $env.config.shell_integration.osc8 = false
+                $env.config.datetime_format.table = '%Y-%m-%d %H:%M:%S'
                 ls | table --icons --width 120
             "
         );
