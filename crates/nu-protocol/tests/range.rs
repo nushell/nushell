@@ -1,4 +1,4 @@
-use nu_protocol::Range;
+use nu_protocol::{Range, Signals, Span};
 use nu_test_support::prelude::*;
 use rstest::rstest;
 use std::ops::Bound;
@@ -91,4 +91,30 @@ fn error_on_overflow_parse(#[case] input: &str) -> Result {
 fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> Result {
     let mut tester = test();
     tester.run(input).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::ascending(0.0, 0.25, Bound::Included(1.0), &[0.0, 0.25, 0.5, 0.75, 1.0])]
+#[case::descending(0.75, 0.5, Bound::Included(0.25), &[0.75, 0.5, 0.25])]
+#[case::offset(0.125, 0.625, Bound::Excluded(1.125), &[0.125, 0.625])]
+#[case::large_offset(
+    140_737_488_355_328.0,
+    140_737_488_355_328.25,
+    Bound::Included(140_737_488_355_328.5),
+    &[140_737_488_355_328.0, 140_737_488_355_328.25, 140_737_488_355_328.5],
+)]
+#[case::decimal_cleanup(0.1, 0.2, Bound::Included(0.3), &[0.1, 0.2, 0.3])]
+fn float_range_preserves_fractional_steps(
+    #[case] start: f64,
+    #[case] next: f64,
+    #[case] end: Bound<f64>,
+    #[case] expected: &[f64],
+) {
+    let range = Range::new_float(start, next, end);
+    let values: Vec<_> = range
+        .into_range_iter(Span::test_data(), Signals::empty())
+        .map(|value| value.as_float().unwrap())
+        .collect();
+
+    assert_eq!(values.as_slice(), expected);
 }

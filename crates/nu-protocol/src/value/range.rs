@@ -468,14 +468,21 @@ mod float_range {
         }
 
         pub fn into_range_iter(self, signals: Signals) -> Iter {
-            // Determine rounding factor from the step's decimal precision.
-            // Only applies when step < 1.0 (fractional steps) to clean up
-            // floating-point artifacts like 0.30000000000000004.
+            // Choose a decimal scale from the step's magnitude. The iterator uses it
+            // to clean up floating-point artifacts like 0.30000000000000004.
             let round_factor = if self.step.abs() >= 1.0 || self.step == 0.0 {
                 0.0 // sentinel: no rounding
             } else {
                 let precision = (-self.step.abs().log10()).max(0.0).ceil() as i32;
-                10.0_f64.powi(precision)
+                let factor = 10.0_f64.powi(precision);
+                let scaled_step = self.step * factor;
+                // A scale that cannot represent the step would change the spacing of the range.
+                let tolerance = scaled_step.abs() * (2.0 * f64::EPSILON);
+                if (scaled_step - scaled_step.round()).abs() <= tolerance {
+                    factor
+                } else {
+                    0.0
+                }
             };
             Iter {
                 start: self.start,
@@ -618,10 +625,16 @@ mod float_range {
                     current
                 };
 
-                // Round to step's decimal precision if applicable, to avoid
-                // displaying artifacts like 0.30000000000000004.
                 let value = if self.round_factor > 0.0 {
-                    (value * self.round_factor).round() / self.round_factor
+                    let rounded = (value * self.round_factor).round() / self.round_factor;
+                    // A start value can be off the decimal grid even when the step fits it.
+                    // Allow only a roundoff-sized adjustment to the calculated value.
+                    let tolerance = value.abs() * (2.0 * f64::EPSILON);
+                    if (rounded - value).abs() <= tolerance {
+                        rounded
+                    } else {
+                        value
+                    }
                 } else {
                     value
                 };
