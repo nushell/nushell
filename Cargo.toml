@@ -203,7 +203,7 @@ mockito = { version = "1.7.2", default-features = false }
 multipart-rs = "0.2.3"
 native-tls = "0.2.18"
 # Same minor version as uucore and ctrlc, so only one nix gets built. Bump them together.
-nix = { version = "0.31.3", default-features = false }
+nix = { version = "0.32.0", default-features = false }
 # Not used directly. fff-search 0.11.0 pulls in fff-notify-debouncer-full 0.9.4, whose
 # `notify = "9.0.0-rc.4"` also matches later release candidates, and it fails to compile
 # against rc.9. This exact pin keeps builds without `--locked` on rc.4. Drop it once
@@ -221,7 +221,7 @@ os_pipe = { version = "1.2.3", features = ["io_safety"] }
 # Same minor version as crossterm and arboard, so only one parking_lot gets built.
 # Bump them together.
 parking_lot = "0.12.5"
-parse_datetime = "0.17.0"
+parse_datetime = "0.18.0"
 pastey = "0.2.3"
 pathdiff = "0.2"
 percent-encoding = "2"
@@ -251,7 +251,7 @@ regex = "1.13.1"
 rmp = "0.8.15"
 rmp-serde = "1.3.1"
 roxmltree = "0.21.1"
-rstest = { version = "0.28.0", default-features = false }
+rstest = { version = "0.29.0", default-features = false }
 rstest_reuse = "0.7"
 rusqlite = "0.43.0"
 rustc-hash = "2.1.2"
