@@ -894,7 +894,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 2.0.117",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -4038,6 +4038,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4654,7 +4663,7 @@ dependencies = [
  "jiff 1.0.0",
  "libc",
  "log",
- "lru",
+ "lru 0.19.2",
  "lscolors",
  "miette 7.6.0",
  "nu-ansi-term",
@@ -5226,7 +5235,7 @@ dependencies = [
  "itertools 0.15.0",
  "jiff 1.0.0",
  "log",
- "lru",
+ "lru 0.19.2",
  "miette 7.6.0",
  "nix 0.31.3",
  "nu-config",
@@ -7451,7 +7460,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "itertools 0.14.0",
  "kasuari",
- "lru",
+ "lru 0.18.5",
  "palette",
  "serde",
  "strum",

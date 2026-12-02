@@ -187,7 +187,7 @@ libc = "0.2.189"
 libproc = "0.15.0"
 log = "0.4.34"
 # Same minor version as ratatui-core, so only one lru gets built. Bump them together.
-lru = "0.18.5"
+lru = "0.19.2"
 lscolors = { version = "0.21", default-features = false }
 lsp-server = "0.10.0"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
