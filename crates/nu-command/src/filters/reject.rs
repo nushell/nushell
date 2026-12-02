@@ -241,6 +241,9 @@ fn reject(
                     _ => false,
                 })
         });
+        if metadata.path_columns.is_empty() {
+            metadata.path_metadata_cache.clear();
+        }
     }
 
     new_rows.sort_unstable_by_key(|k| {
