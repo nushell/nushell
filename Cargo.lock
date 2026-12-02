@@ -894,7 +894,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7621,7 +7621,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.53.0"
-source = "git+https://github.com/nushell/reedline?branch=main#5004447cbc728b4de325e89aca298a5e528ec54d"
+source = "git+https://github.com/nushell/reedline?branch=main#6608dde5a6b8741f4fa568692401079419bcd9bf"
 dependencies = [
  "arboard",
  "crossterm",
