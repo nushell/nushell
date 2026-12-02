@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{engine::CommandType, shell_error::generic::GenericError};
+use nu_protocol::engine::CommandType;
 
 #[derive(Clone)]
 pub struct Let;
@@ -50,15 +50,7 @@ impl Command for Let {
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        // The IR compiler turns a direct `let` call into instructions (`compile_let`). This only
-        // runs for an indirect call, like `%($name)` or a plugin's `call_decl`, which passes
-        // values rather than a variable to bind.
-        Err(GenericError::new(
-            "Can't call `let` indirectly",
-            "`let` creates the variable written in its call, like `let x = 1`",
-            call.head,
-        )
-        .into())
+        Err(super::indirect_keyword_call(self.name(), call.head))
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

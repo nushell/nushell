@@ -42,7 +42,7 @@ fn call_custom_command() -> Result {
 }
 
 // These keywords compile into instructions, so only an indirect call like `call_decl` reaches
-// their `run`. It used to panic.
+// their `run`.
 #[rstest]
 #[case::break_("break")]
 #[case::collect("collect")]
@@ -50,6 +50,7 @@ fn call_custom_command() -> Result {
 #[case::continue_("continue")]
 #[case::for_("for")]
 #[case::if_("if")]
+#[case::let_("let")]
 #[case::loop_("loop")]
 #[case::match_("match")]
 #[case::mut_("mut")]
