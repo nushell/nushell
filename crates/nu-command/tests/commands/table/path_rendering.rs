@@ -251,31 +251,6 @@ fn mutated_ls_tables_fall_back_to_disk_metadata_accurately(playground: Playgroun
 }
 
 #[test]
-fn cwd_mismatch_after_cd_falls_back_cleanly(playground: Playground) -> Result {
-    playground.dir("dir_a/item")?;
-    playground.empty_file("dir_b/item")?;
-
-    let code = "
-        $env.config.use_ansi_coloring = true
-        $env.config.ls.use_ls_colors = true
-        $env.config.shell_integration.osc8 = false
-        cd dir_a
-        let rows = ls
-        cd ../dir_b
-        $rows | table --width 120
-    ";
-    let rendered: String = test().cwd(playground.path()).run(code)?;
-    // In `dir_b`, `item` is a regular file (NOT a directory), so `cwd` mismatch must bypass
-    // `dir_a`'s cache (where `item` was a dir with color 38;5;81).
-    assert!(
-        !rendered.contains("\x1b[38;5;81mitem"),
-        "stale dir_a cache must not color dir_b's file as a dir: {rendered:?}"
-    );
-
-    Ok(())
-}
-
-#[test]
 fn non_ls_metadata_set_uses_disk_stat_and_cannot_forge_cache(playground: Playground) -> Result {
     playground.dir("src")?;
 

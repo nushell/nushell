@@ -457,8 +457,8 @@ fn preserves_pipeline_metadata_for_ls_path_columns() -> Result {
 
 #[test]
 fn ans_last_ls_table_falls_back_cleanly_after_cd(playground: Playground) -> Result {
-    playground.dir("dir_a/item")?;
-    playground.empty_file("dir_b/item")?;
+    playground.dir("dir_a/item.rs")?;
+    playground.empty_file("dir_b/item.rs")?;
 
     let mut session = Interactive::new();
     let dir_a = playground.path().join("dir_a");
@@ -477,6 +477,13 @@ fn ans_last_ls_table_falls_back_cleanly_after_cd(playground: Playground) -> Resu
         .last_result_metadata()
         .expect("ls should attach metadata to $ans.last");
     assert!(ls_meta.path_metadata_cache.is_active());
+    assert_eq!(
+        ls_meta
+            .path_metadata_cache
+            .get("item.rs")
+            .map(|m| m.file_type),
+        Some(nu_protocol::PathFileType::Dir)
+    );
 
     assert_eq!(
         session.run(&format!(
@@ -488,12 +495,16 @@ fn ans_last_ls_table_falls_back_cleanly_after_cd(playground: Playground) -> Resu
 
     let rendered = session.last_payload()?;
     let rendered = rendered.as_str()?;
-    // In `dir_b`, `item` is a file, not a directory; stale `dir_a` cache must not color it as a dir.
+    // In `dir_b`, `item.rs` is a regular `.rs` file, not a directory; stale `dir_a` cache
+    // must not color it as a dir (`38;5;81`), and disk fallback must color it as `.rs` (`38;5;48`).
     assert!(
-        !rendered.contains("\x1b[38;5;81mitem"),
+        !rendered.contains("\x1b[38;5;81mitem.rs"),
         "expected cwd mismatch fallback after cd, got: {rendered:?}"
     );
-    assert!(rendered.contains("item"));
+    assert!(
+        rendered.contains("\x1b[38;5;48mitem.rs\x1b[0m"),
+        "expected .rs file color via disk fallback in dir_b, got: {rendered:?}"
+    );
     Ok(())
 }
 

@@ -129,117 +129,53 @@ impl LsEntry {
 
 /// Per-`ls` cache for Unix `uid` -> username and `gid` -> group name lookups when `--long` is set.
 #[cfg(unix)]
-struct UserGroupMaps {
-    users: HashMap<u32, Option<String>>,
-    groups: HashMap<u32, Option<String>>,
+#[derive(Default)]
+struct UserGroupCache {
+    users: Mutex<HashMap<u32, Option<String>>>,
+    groups: Mutex<HashMap<u32, Option<String>>>,
 }
 
 #[cfg(unix)]
-impl UserGroupMaps {
-    fn new() -> Self {
-        Self {
-            users: HashMap::new(),
-            groups: HashMap::new(),
-        }
-    }
-
-    fn user_name(&mut self, uid: u32) -> Option<&str> {
-        self.users
-            .entry(uid)
-            .or_insert_with(|| {
-                nu_utils::filesystem::users::get_user_by_uid(uid.into()).map(|u| u.name)
-            })
-            .as_deref()
-    }
-
-    fn group_name(&mut self, gid: u32) -> Option<&str> {
-        self.groups
-            .entry(gid)
-            .or_insert_with(|| {
-                nu_utils::filesystem::users::get_group_by_gid(gid.into()).map(|g| g.name)
-            })
-            .as_deref()
-    }
-}
-
-#[cfg(unix)]
-enum UserGroupLookup<'a> {
-    Local(&'a mut UserGroupMaps),
-    Shared(&'a Mutex<UserGroupMaps>),
-}
-
-#[cfg(unix)]
-impl UserGroupLookup<'_> {
-    fn user_value(&mut self, uid: u32, span: Span) -> Value {
-        match self {
-            Self::Local(maps) => match maps.user_name(uid) {
-                Some(name) => Value::string(name, span),
-                None => Value::int(uid.into(), span),
-            },
-            Self::Shared(maps) => {
-                {
-                    let guard = maps.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(cached) = guard.users.get(&uid) {
-                        return match cached {
-                            Some(name) => Value::string(name, span),
-                            None => Value::int(uid.into(), span),
-                        };
-                    }
-                }
-                let looked_up =
-                    nu_utils::filesystem::users::get_user_by_uid(uid.into()).map(|u| u.name);
-                let val = match &looked_up {
+impl UserGroupCache {
+    /// Looks up `id` in `cache`, invoking `fetch` outside the lock on a miss.
+    fn lookup_value(
+        cache: &Mutex<HashMap<u32, Option<String>>>,
+        id: u32,
+        span: Span,
+        fetch: impl FnOnce(u32) -> Option<String>,
+    ) -> Value {
+        {
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.get(&id) {
+                return match cached {
                     Some(name) => Value::string(name, span),
-                    None => Value::int(uid.into(), span),
+                    None => Value::int(id.into(), span),
                 };
-                maps.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .users
-                    .insert(uid, looked_up);
-                val
             }
         }
+        // Release the lock before calling into libc NSS (`getpwuid_r`/`getgrgid_r`).
+        let looked_up = fetch(id);
+        let val = match &looked_up {
+            Some(name) => Value::string(name, span),
+            None => Value::int(id.into(), span),
+        };
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, looked_up);
+        val
     }
 
-    fn group_value(&mut self, gid: u32, span: Span) -> Value {
-        match self {
-            Self::Local(maps) => match maps.group_name(gid) {
-                Some(name) => Value::string(name, span),
-                None => Value::int(gid.into(), span),
-            },
-            Self::Shared(maps) => {
-                {
-                    let guard = maps.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(cached) = guard.groups.get(&gid) {
-                        return match cached {
-                            Some(name) => Value::string(name, span),
-                            None => Value::int(gid.into(), span),
-                        };
-                    }
-                }
-                let looked_up =
-                    nu_utils::filesystem::users::get_group_by_gid(gid.into()).map(|g| g.name);
-                let val = match &looked_up {
-                    Some(name) => Value::string(name, span),
-                    None => Value::int(gid.into(), span),
-                };
-                maps.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .groups
-                    .insert(gid, looked_up);
-                val
-            }
-        }
+    fn user_value(&self, uid: u32, span: Span) -> Value {
+        Self::lookup_value(&self.users, uid, span, |id| {
+            nu_utils::filesystem::users::get_user_by_uid(id.into()).map(|u| u.name)
+        })
     }
-}
 
-#[cfg(not(unix))]
-struct UserGroupLookup<'a>(std::marker::PhantomData<&'a ()>);
-
-#[cfg(not(unix))]
-impl UserGroupLookup<'_> {
-    fn empty() -> Self {
-        Self(std::marker::PhantomData)
+    fn group_value(&self, gid: u32, span: Span) -> Value {
+        Self::lookup_value(&self.groups, gid, span, |id| {
+            nu_utils::filesystem::users::get_group_by_gid(id.into()).map(|g| g.name)
+        })
     }
 }
 
@@ -489,6 +425,8 @@ struct EntryContext {
     signals: Signals,
     local_tz: jiff::tz::TimeZone,
     path_metadata_cache: PathMetadataCache,
+    #[cfg(unix)]
+    user_group: UserGroupCache,
 }
 
 impl EntryContext {
@@ -557,7 +495,7 @@ impl EntryContext {
     ///
     /// Callers must finish any hidden-entry checks (`is_hidden` / `is_dir`) before invoking
     /// this method because `take_metadata()` moves cached Windows metadata out of `entry`.
-    fn process_entry(&self, mut entry: LsEntry, user_group: &mut UserGroupLookup<'_>) -> Value {
+    fn process_entry(&self, mut entry: LsEntry) -> Value {
         let Args {
             long,
             full_paths,
@@ -597,7 +535,8 @@ impl EntryContext {
             full_paths,
             &self.local_tz,
             &self.path_metadata_cache,
-            user_group,
+            #[cfg(unix)]
+            &self.user_group,
         ) {
             Ok(value) => value,
             Err(err) => Value::error(err, call_span),
@@ -605,6 +544,8 @@ impl EntryContext {
     }
 }
 
+/// Returns `true` if `entry` is hidden or descends from a previously skipped hidden directory,
+/// recording newly encountered hidden directories in `hidden_dirs`.
 fn should_skip_hidden(entry: &LsEntry, hidden_dirs: &mut Vec<PathBuf>) -> bool {
     if path_contains_hidden_folder(&entry.path, hidden_dirs) {
         return true;
@@ -864,12 +805,12 @@ fn ls_for_one_pattern(
         signals: signals.clone(),
         local_tz,
         path_metadata_cache,
+        #[cfg(unix)]
+        user_group: UserGroupCache::default(),
     };
 
     if !use_threads {
         let mut hidden_dirs = Vec::new();
-        #[cfg(unix)]
-        let mut user_group_maps = UserGroupMaps::new();
 
         let iter = paths_peek.filter_map(move |x| match x {
             Ok(entry) => {
@@ -880,12 +821,8 @@ fn ls_for_one_pattern(
                         .err()
                         .map(|err| Value::error(err, call_span));
                 }
-                #[cfg(unix)]
-                let mut user_group = UserGroupLookup::Local(&mut user_group_maps);
-                #[cfg(not(unix))]
-                let mut user_group = UserGroupLookup::empty();
 
-                Some(ctx.process_entry(entry, &mut user_group))
+                Some(ctx.process_entry(entry))
             }
             Err(err) => Some(Value::error(err, call_span)),
         });
@@ -906,8 +843,6 @@ fn ls_for_one_pattern(
     let pool = create_pool(count, call_span)?;
     let (tx, rx) = mpsc::channel();
     let hidden_dirs = Arc::new(Mutex::new(Vec::new()));
-    #[cfg(unix)]
-    let user_group_maps = Arc::new(Mutex::new(UserGroupMaps::new()));
 
     pool.install(|| {
         rayon::spawn(move || {
@@ -926,12 +861,7 @@ fn ls_for_one_pattern(
                             }
                         }
 
-                        #[cfg(unix)]
-                        let mut user_group = UserGroupLookup::Shared(&user_group_maps);
-                        #[cfg(not(unix))]
-                        let mut user_group = UserGroupLookup::empty();
-
-                        Some(ctx.process_entry(entry, &mut user_group))
+                        Some(ctx.process_entry(entry))
                     }
                     Err(err) => Some(Value::error(err, call_span)),
                 })
@@ -988,6 +918,8 @@ fn path_contains_hidden_folder(path: &Path, folders: &[PathBuf]) -> bool {
     folders.iter().any(|p| path.starts_with(p.as_path()))
 }
 
+/// Packs `std::fs::Metadata` into a platform-agnostic [`PackedPathMeta`] for
+/// downstream `table` `LS_COLORS` rendering without a second `symlink_metadata` call.
 fn packed_meta_from_metadata(md: &Metadata) -> PackedPathMeta {
     let ft = md.file_type();
     let file_type = if ft.is_dir() {
@@ -1097,7 +1029,7 @@ fn dir_entry_dict(
     full_symlink_target: bool,
     local_tz: &jiff::tz::TimeZone,
     path_metadata_cache: &PathMetadataCache,
-    #[allow(unused_variables)] user_group: &mut UserGroupLookup<'_>,
+    #[cfg(unix)] user_group: &UserGroupCache,
 ) -> Result<Value, ShellError> {
     #[cfg(windows)]
     if metadata.is_none() {
@@ -1577,9 +1509,51 @@ mod tests {
             signals: Signals::empty(),
             local_tz: jiff::tz::TimeZone::UTC,
             path_metadata_cache: PathMetadataCache::default(),
+            #[cfg(unix)]
+            user_group: UserGroupCache::default(),
         };
 
         assert_eq!(ctx.display_name(&cwd).unwrap(), ".");
         assert_eq!(ctx.display_name(&cwd.join("foo.rs")).unwrap(), "foo.rs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_group_cache_memoizes_hits_and_misses() {
+        let cache = UserGroupCache::default();
+        let mut calls = 0;
+
+        let first_hit = UserGroupCache::lookup_value(&cache.users, 1000, Span::test_data(), |id| {
+            calls += 1;
+            assert_eq!(id, 1000);
+            Some("alice".into())
+        });
+        assert_eq!(first_hit, Value::test_string("alice"));
+        assert_eq!(calls, 1);
+
+        let second_hit =
+            UserGroupCache::lookup_value(&cache.users, 1000, Span::test_data(), |_| {
+                calls += 1;
+                Some("should_not_run".into())
+            });
+        assert_eq!(second_hit, Value::test_string("alice"));
+        assert_eq!(calls, 1);
+
+        let first_miss =
+            UserGroupCache::lookup_value(&cache.groups, 9999, Span::test_data(), |id| {
+                calls += 1;
+                assert_eq!(id, 9999);
+                None
+            });
+        assert_eq!(first_miss, Value::test_int(9999));
+        assert_eq!(calls, 2);
+
+        let second_miss =
+            UserGroupCache::lookup_value(&cache.groups, 9999, Span::test_data(), |_| {
+                calls += 1;
+                Some("should_not_run".into())
+            });
+        assert_eq!(second_miss, Value::test_int(9999));
+        assert_eq!(calls, 2);
     }
 }

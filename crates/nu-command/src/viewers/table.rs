@@ -2,14 +2,6 @@
 //        overall reduce the redundant calls to StyleComputer etc.
 //        the goal is to configure it once...
 
-#[cfg(any(
-    unix,
-    windows,
-    target_os = "redox",
-    target_os = "wasi",
-    target_os = "hermit"
-))]
-use std::path::PathBuf;
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
@@ -25,14 +17,6 @@ use devicons::icon_for_file;
 use lscolors::{Indicator, LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
 use nu_utils::time::Instant;
-#[cfg(any(
-    unix,
-    windows,
-    target_os = "redox",
-    target_os = "wasi",
-    target_os = "hermit"
-))]
-use url::Url;
 
 use nu_color_config::{StyleComputer, TextStyle, color_from_hex};
 use nu_engine::{command_prelude::*, env_to_string, eval_ir_call};
@@ -1186,14 +1170,7 @@ struct AnsiPathState {
     #[cfg(unix)]
     has_sticky: bool,
     icon_style_cache: HashMap<&'static str, nu_ansi_term::Style>,
-    #[cfg(any(
-        unix,
-        windows,
-        target_os = "redox",
-        target_os = "wasi",
-        target_os = "hermit"
-    ))]
-    clickable_links: ClickableLinkFormatter,
+    clickable_links: clickable_links::ClickableLinkFormatter,
 }
 
 impl AnsiPathState {
@@ -1273,8 +1250,6 @@ impl AnsiPathState {
     }
 }
 
-/// Formats `file://` URLs for OSC 8 clickable links with a 0-alloc fast path for
-/// plain filenames under a clean `cwd` and a 1-entry parent-directory URL cache.
 #[cfg(any(
     unix,
     windows,
@@ -1282,96 +1257,343 @@ impl AnsiPathState {
     target_os = "wasi",
     target_os = "hermit"
 ))]
-struct ClickableLinkFormatter {
-    enabled: bool,
-    cwd_is_clean: bool,
-    cwd_url: Option<String>,
-    last_parent: Option<PathBuf>,
-    last_parent_url: String,
+mod clickable_links {
+    use std::borrow::Cow;
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    use nu_protocol::Config;
+    use url::Url;
+
+    use super::{NuPath, join_with_cwd};
+
+    /// Formats `file://` URLs for OSC 8 clickable links with a 0-alloc fast path for
+    /// plain filenames under a clean `cwd` and a 1-entry parent-directory URL cache.
+    pub(super) struct ClickableLinkFormatter {
+        enabled: bool,
+        cwd_is_clean: bool,
+        cwd_url: Option<String>,
+        last_parent: Option<PathBuf>,
+        last_parent_url: String,
+    }
+
+    impl ClickableLinkFormatter {
+        pub(super) fn new(config: &Config, cwd: Option<&NuPath>) -> Self {
+            // Clickable links don't work in remote SSH sessions.
+            let in_ssh_session = std::env::var_os("SSH_CLIENT").is_some();
+            let enabled =
+                config.ls.clickable_links && config.shell_integration.osc8 && !in_ssh_session;
+            Self::with_enabled(enabled, cwd)
+        }
+
+        fn with_enabled(enabled: bool, cwd: Option<&NuPath>) -> Self {
+            let cwd_is_clean = cwd.is_some_and(|c| path_is_clean(c.as_std_path()));
+            let cwd_url = if enabled && cwd_is_clean {
+                cwd.and_then(|c| {
+                    Url::from_directory_path(c.as_std_path())
+                        .ok()
+                        .map(String::from)
+                })
+            } else {
+                None
+            };
+            Self {
+                enabled,
+                cwd_is_clean,
+                cwd_url,
+                last_parent: None,
+                last_parent_url: String::new(),
+            }
+        }
+
+        pub(super) fn is_enabled(&self) -> bool {
+            self.enabled
+        }
+
+        pub(super) fn estimated_url_len(&self, stripped_path: &str) -> usize {
+            self.cwd_url.as_ref().map_or(64, String::len) + stripped_path.len()
+        }
+
+        pub(super) fn write_url(
+            &mut self,
+            out: &mut String,
+            stripped_path: &str,
+            cwd: Option<&NuPath>,
+        ) {
+            // 0-alloc bare-`ls` fast path: single-component RFC 3986 unreserved ASCII filename
+            // directly inside a clean `cwd`.
+            if let Some(cwd_url) = &self.cwd_url
+                && is_unreserved_filename(stripped_path)
+            {
+                out.push_str(cwd_url);
+                out.push_str(stripped_path);
+                return;
+            }
+
+            let full_path =
+                resolve_absolute_path_for_url(Path::new(stripped_path), cwd, self.cwd_is_clean);
+
+            if let Some(parent) = full_path.parent()
+                && let Some(file_name) = full_path.file_name().and_then(|n| n.to_str())
+                && is_unreserved_filename(file_name)
+            {
+                if self.last_parent.as_deref() == Some(parent) {
+                    out.push_str(&self.last_parent_url);
+                    out.push_str(file_name);
+                    return;
+                }
+                // Only update the cache on `Ok` so un-convertible paths (e.g. Windows
+                // device paths `\\.\...`) never poison a valid cached parent.
+                if let Ok(parent_url) = Url::from_directory_path(parent) {
+                    self.last_parent = Some(parent.to_path_buf());
+                    self.last_parent_url = String::from(parent_url);
+                    out.push_str(&self.last_parent_url);
+                    out.push_str(file_name);
+                    return;
+                }
+            }
+
+            match Url::from_file_path(&*full_path) {
+                Ok(url) => out.push_str(url.as_str()),
+                Err(()) => {
+                    let _ = write!(out, "{}", full_path.display());
+                }
+            }
+        }
+    }
+
+    /// Returns `true` if `path` contains no `.` (`CurDir`) or `..` (`ParentDir`) components,
+    /// making lexical URL prefixing safe without canonicalization.
+    fn path_is_clean(path: &Path) -> bool {
+        !path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+    }
+
+    /// Returns `true` only for non-empty single-component filenames made solely of RFC 3986
+    /// unreserved ASCII bytes (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`), excluding `.`, `..`,
+    /// and on Windows trailing-dot names stripped by `GetFullPathNameW`.
+    ///
+    /// When this returns `true`, the filename can be appended directly to a directory `file://`
+    /// URL without percent-encoding or calling `std::path::absolute`.
+    fn is_unreserved_filename(s: &str) -> bool {
+        if s.is_empty() || s == "." || s == ".." {
+            return false;
+        }
+        // On Windows, `std::path::absolute` (`GetFullPathNameW`) strips trailing dots from
+        // non-verbatim paths, so fall back to `std::path::absolute` for trailing-dot names.
+        #[cfg(windows)]
+        if s.ends_with('.') {
+            return false;
+        }
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+    }
+
+    /// Resolves `stripped` to an absolute path for `file://` URL formatting, using zero-syscall
+    /// fast paths for clean absolute paths and normal relative paths under a clean `cwd` before
+    /// falling back to `std::path::absolute`.
+    fn resolve_absolute_path_for_url<'a>(
+        stripped: &'a Path,
+        cwd: Option<&NuPath>,
+        cwd_is_clean: bool,
+    ) -> Cow<'a, Path> {
+        #[cfg(windows)]
+        let has_win_trailing_dot_or_space = stripped
+            .as_os_str()
+            .as_encoded_bytes()
+            .last()
+            .is_some_and(|&b| b == b'.' || b == b' ');
+        #[cfg(not(windows))]
+        let has_win_trailing_dot_or_space = false;
+
+        if !has_win_trailing_dot_or_space && stripped.is_absolute() && path_is_clean(stripped) {
+            return Cow::Borrowed(stripped);
+        }
+
+        if !has_win_trailing_dot_or_space
+            && cwd_is_clean
+            && !stripped.as_os_str().is_empty()
+            && let Some(cwd) = cwd
+            && stripped
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Cow::Owned(cwd.as_std_path().join(stripped));
+        }
+
+        let joined = join_with_cwd(stripped, cwd);
+        match std::path::absolute(&*joined) {
+            Ok(abs) => Cow::Owned(abs),
+            Err(_) => joined,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::NuPathBuf;
+        use super::*;
+
+        fn expected_url_for(stripped: &str, cwd: Option<&NuPath>) -> String {
+            let joined = join_with_cwd(Path::new(stripped), cwd);
+            let abs = std::path::absolute(&*joined).unwrap_or_else(|_| joined.into_owned());
+            match Url::from_file_path(&abs) {
+                Ok(url) => url.to_string(),
+                Err(()) => abs.display().to_string(),
+            }
+        }
+
+        #[test]
+        fn clickable_link_url_matches_url_from_file_path_byte_for_byte() {
+            #[cfg(windows)]
+            let cwd_str = r"C:\Users\test\work dir";
+            #[cfg(not(windows))]
+            let cwd_str = "/tmp/test/work dir";
+
+            let cwd = NuPathBuf::try_from(cwd_str).unwrap();
+            let mut formatter = ClickableLinkFormatter::with_enabled(true, Some(&cwd));
+
+            let common_cases = [
+                "plain.txt",
+                "README-1_2.~md",
+                "file with spaces.txt",
+                "100%#query?name.txt",
+                "日本語_café.rs",
+                "subdir/child.rs",
+                "subdir/child2.rs",
+                ".",
+                "..",
+                "../sibling.txt",
+                "...",
+                "a/./b/../c.txt",
+            ];
+
+            for case in common_cases {
+                let mut actual = String::new();
+                formatter.write_url(&mut actual, case, Some(&cwd));
+                assert_eq!(
+                    actual,
+                    expected_url_for(case, Some(&cwd)),
+                    "URL mismatch for {case:?}"
+                );
+            }
+
+            #[cfg(not(windows))]
+            {
+                for case in ["/", "/etc/hosts", "/etc/passwd", "/tmp/a b/c%d#e?f"] {
+                    let mut actual = String::new();
+                    formatter.write_url(&mut actual, case, Some(&cwd));
+                    assert_eq!(
+                        actual,
+                        expected_url_for(case, Some(&cwd)),
+                        "Unix URL mismatch for {case:?}"
+                    );
+                }
+            }
+
+            #[cfg(windows)]
+            {
+                // Verify Windows root, root-relative, drive-relative, and device path non-poisoning.
+                assert_eq!(
+                    &*join_with_cwd(Path::new("C:"), Some(&cwd)),
+                    Path::new(r"C:\Users\test\work dir")
+                );
+                assert_eq!(
+                    &*join_with_cwd(Path::new("c:sub\\file.txt"), Some(&cwd)),
+                    Path::new(r"C:\Users\test\work dir\sub\file.txt")
+                );
+                assert_eq!(
+                    &*join_with_cwd(Path::new(r"\Windows\System32"), Some(&cwd)),
+                    Path::new(r"C:\Windows\System32")
+                );
+                assert_eq!(
+                    &*join_with_cwd(Path::new("D:other.txt"), Some(&cwd)),
+                    Path::new("D:other.txt")
+                );
+
+                // Populate parent cache with a valid directory first.
+                let mut before_device = String::new();
+                formatter.write_url(
+                    &mut before_device,
+                    r"C:\Windows\System32\cmd.exe",
+                    Some(&cwd),
+                );
+                assert_eq!(
+                    before_device,
+                    expected_url_for(r"C:\Windows\System32\cmd.exe", Some(&cwd))
+                );
+                let cached_parent_before = formatter.last_parent.clone();
+                let cached_url_before = formatter.last_parent_url.clone();
+                assert!(cached_parent_before.is_some());
+
+                // Windows device path (`\\.\...`) cannot be converted to a `file://` URL and
+                // must NOT poison the existing cached parent entry.
+                let mut device_out = String::new();
+                formatter.write_url(&mut device_out, r"\\.\NUL", Some(&cwd));
+                assert_eq!(device_out, r"\\.\NUL");
+                assert_eq!(formatter.last_parent, cached_parent_before);
+                assert_eq!(formatter.last_parent_url, cached_url_before);
+
+                for case in [
+                    r"C:\",
+                    r"C:\Windows\System32\notepad.exe",
+                    r"\Windows\System32\cmd.exe",
+                    "C:",
+                    "C:sub\\nested.rs",
+                    "c:plain.txt",
+                    "trailing ",
+                    r"sub\trailing ",
+                    "trailing.",
+                ] {
+                    let mut actual = String::new();
+                    formatter.write_url(&mut actual, case, Some(&cwd));
+                    assert_eq!(
+                        actual,
+                        expected_url_for(case, Some(&cwd)),
+                        "Windows URL mismatch for {case:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
-#[cfg(any(
+#[cfg(not(any(
     unix,
     windows,
     target_os = "redox",
     target_os = "wasi",
     target_os = "hermit"
-))]
-impl ClickableLinkFormatter {
-    fn new(config: &Config, cwd: Option<&NuPath>) -> Self {
-        // Clickable links don't work in remote SSH sessions.
-        let in_ssh_session = std::env::var_os("SSH_CLIENT").is_some();
-        let enabled = config.ls.clickable_links && config.shell_integration.osc8 && !in_ssh_session;
-        Self::with_enabled(enabled, cwd)
-    }
+)))]
+mod clickable_links {
+    use super::NuPath;
+    use nu_protocol::Config;
 
-    fn with_enabled(enabled: bool, cwd: Option<&NuPath>) -> Self {
-        let cwd_is_clean = cwd.is_some_and(|c| path_is_clean(c.as_std_path()));
-        let cwd_url = if enabled && cwd_is_clean {
-            cwd.and_then(|c| {
-                Url::from_directory_path(c.as_std_path())
-                    .ok()
-                    .map(String::from)
-            })
-        } else {
-            None
-        };
-        Self {
-            enabled,
-            cwd_is_clean,
-            cwd_url,
-            last_parent: None,
-            last_parent_url: String::new(),
-        }
-    }
+    /// No-op clickable link formatter for targets where `url::Url::from_file_path` is unavailable.
+    pub(super) struct ClickableLinkFormatter;
 
-    fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
-    fn estimated_url_len(&self, stripped_path: &str) -> usize {
-        self.cwd_url.as_ref().map_or(64, String::len) + stripped_path.len()
-    }
-
-    fn write_url(&mut self, out: &mut String, stripped_path: &str, cwd: Option<&NuPath>) {
-        // 0-alloc bare-`ls` fast path: single-component RFC 3986 unreserved ASCII filename
-        // directly inside a clean `cwd`.
-        if let Some(cwd_url) = &self.cwd_url
-            && is_unreserved_filename(stripped_path)
-        {
-            out.push_str(cwd_url);
-            out.push_str(stripped_path);
-            return;
+    impl ClickableLinkFormatter {
+        pub(super) fn new(_config: &Config, _cwd: Option<&NuPath>) -> Self {
+            Self
         }
 
-        let full_path =
-            resolve_absolute_path_for_url(Path::new(stripped_path), cwd, self.cwd_is_clean);
-
-        if let Some(parent) = full_path.parent()
-            && let Some(file_name) = full_path.file_name().and_then(|n| n.to_str())
-            && is_unreserved_filename(file_name)
-        {
-            if self.last_parent.as_deref() == Some(parent) {
-                out.push_str(&self.last_parent_url);
-                out.push_str(file_name);
-                return;
-            }
-            // Only update the cache on `Ok` so un-convertible paths (e.g. Windows
-            // device paths `\\.\...`) never poison a valid cached parent.
-            if let Ok(parent_url) = Url::from_directory_path(parent) {
-                self.last_parent = Some(parent.to_path_buf());
-                self.last_parent_url = String::from(parent_url);
-                out.push_str(&self.last_parent_url);
-                out.push_str(file_name);
-                return;
-            }
+        pub(super) const fn is_enabled(&self) -> bool {
+            false
         }
 
-        match Url::from_file_path(&*full_path) {
-            Ok(url) => out.push_str(url.as_str()),
-            Err(()) => {
-                let _ = write!(out, "{}", full_path.display());
-            }
+        pub(super) fn estimated_url_len(&self, _stripped_path: &str) -> usize {
+            0
+        }
+
+        pub(super) fn write_url(
+            &mut self,
+            _out: &mut String,
+            _stripped_path: &str,
+            _cwd: Option<&NuPath>,
+        ) {
         }
     }
 }
@@ -1428,14 +1650,8 @@ impl PathColumnRenderer {
                 ls_colors.has_explicit_style_for(Indicator::OtherWritable),
                 ls_colors.has_explicit_style_for(Indicator::Sticky),
             );
-            #[cfg(any(
-                unix,
-                windows,
-                target_os = "redox",
-                target_os = "wasi",
-                target_os = "hermit"
-            ))]
-            let clickable_links = ClickableLinkFormatter::new(config, cwd.as_deref());
+            let clickable_links =
+                clickable_links::ClickableLinkFormatter::new(config, cwd.as_deref());
 
             Some(AnsiPathState {
                 ls_colors,
@@ -1455,13 +1671,6 @@ impl PathColumnRenderer {
                 #[cfg(unix)]
                 has_sticky,
                 icon_style_cache: HashMap::new(),
-                #[cfg(any(
-                    unix,
-                    windows,
-                    target_os = "redox",
-                    target_os = "wasi",
-                    target_os = "hermit"
-                ))]
                 clickable_links,
             })
         } else {
@@ -1621,34 +1830,12 @@ impl PathColumnRenderer {
             (ansi_style, has_metadata, is_known_dir)
         };
 
-        #[cfg(any(
-            unix,
-            windows,
-            target_os = "redox",
-            target_os = "wasi",
-            target_os = "hermit"
-        ))]
         let show_clickable_links = has_metadata && ansi.clickable_links.is_enabled();
-        #[cfg(not(any(
-            unix,
-            windows,
-            target_os = "redox",
-            target_os = "wasi",
-            target_os = "hermit"
-        )))]
-        let _ = has_metadata;
 
         let mut capacity = path.len() + 24;
         if *icons {
             capacity += 32;
         }
-        #[cfg(any(
-            unix,
-            windows,
-            target_os = "redox",
-            target_os = "wasi",
-            target_os = "hermit"
-        ))]
         if show_clickable_links {
             capacity += 16
                 + ansi
@@ -1682,13 +1869,6 @@ impl PathColumnRenderer {
         let _ = write!(out, "{}", ansi_style.prefix());
 
         // URI format based on https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
-        #[cfg(any(
-            unix,
-            windows,
-            target_os = "redox",
-            target_os = "wasi",
-            target_os = "hermit"
-        ))]
         if show_clickable_links {
             out.push_str("\x1b]8;;");
             ansi.clickable_links
@@ -1700,20 +1880,13 @@ impl PathColumnRenderer {
             out.push_str(path);
         }
 
-        #[cfg(not(any(
-            unix,
-            windows,
-            target_os = "redox",
-            target_os = "wasi",
-            target_os = "hermit"
-        )))]
-        out.push_str(path);
-
         let _ = write!(out, "{}", ansi_style.suffix());
         out
     }
 }
 
+/// Resolves the devicon for a path entry, using a trailing `'/'` short-circuit for
+/// known directories (0 syscalls) and joining with `cwd` otherwise.
 fn icon_for_entry(
     icon_dir_buf: &mut String,
     stripped_path: &str,
@@ -1776,7 +1949,7 @@ fn join_with_cwd<'a>(stripped: &'a Path, cwd: Option<&NuPath>) -> Cow<'a, Path> 
                     && let Some(Component::Prefix(cwd_prefix)) =
                         cwd.as_std_path().components().next()
                 {
-                    let mut joined = PathBuf::from(cwd_prefix.as_os_str());
+                    let mut joined = std::path::PathBuf::from(cwd_prefix.as_os_str());
                     joined.push(stripped);
                     return Cow::Owned(joined);
                 }
@@ -1789,86 +1962,6 @@ fn join_with_cwd<'a>(stripped: &'a Path, cwd: Option<&NuPath>) -> Cow<'a, Path> 
     match cwd {
         Some(cwd) => Cow::Owned(cwd.as_std_path().join(stripped)),
         None => Cow::Borrowed(stripped),
-    }
-}
-
-#[cfg(any(
-    unix,
-    windows,
-    target_os = "redox",
-    target_os = "wasi",
-    target_os = "hermit"
-))]
-fn path_is_clean(path: &Path) -> bool {
-    !path.components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::CurDir | std::path::Component::ParentDir
-        )
-    })
-}
-
-#[cfg(any(
-    unix,
-    windows,
-    target_os = "redox",
-    target_os = "wasi",
-    target_os = "hermit"
-))]
-fn is_unreserved_filename(s: &str) -> bool {
-    if s.is_empty() || s == "." || s == ".." {
-        return false;
-    }
-    // On Windows, `std::path::absolute` (`GetFullPathNameW`) strips trailing dots from
-    // non-verbatim paths, so fall back to `std::path::absolute` for trailing-dot names.
-    #[cfg(windows)]
-    if s.ends_with('.') {
-        return false;
-    }
-    s.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
-}
-
-#[cfg(any(
-    unix,
-    windows,
-    target_os = "redox",
-    target_os = "wasi",
-    target_os = "hermit"
-))]
-fn resolve_absolute_path_for_url<'a>(
-    stripped: &'a Path,
-    cwd: Option<&NuPath>,
-    cwd_is_clean: bool,
-) -> Cow<'a, Path> {
-    #[cfg(windows)]
-    let has_win_trailing_dot_or_space = stripped
-        .as_os_str()
-        .as_encoded_bytes()
-        .last()
-        .is_some_and(|&b| b == b'.' || b == b' ');
-    #[cfg(not(windows))]
-    let has_win_trailing_dot_or_space = false;
-
-    if !has_win_trailing_dot_or_space && stripped.is_absolute() && path_is_clean(stripped) {
-        return Cow::Borrowed(stripped);
-    }
-
-    if !has_win_trailing_dot_or_space
-        && cwd_is_clean
-        && !stripped.as_os_str().is_empty()
-        && let Some(cwd) = cwd
-        && stripped
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
-        return Cow::Owned(cwd.as_std_path().join(stripped));
-    }
-
-    let joined = join_with_cwd(stripped, cwd);
-    match std::path::absolute(&*joined) {
-        Ok(abs) => Cow::Owned(abs),
-        Err(_) => joined,
     }
 }
 
@@ -2053,142 +2146,6 @@ fn get_hex_styles(engine_state: &EngineState, stack: &mut Stack) -> HexStyles {
 mod tests {
     use super::*;
 
-    #[cfg(any(
-        unix,
-        windows,
-        target_os = "redox",
-        target_os = "wasi",
-        target_os = "hermit"
-    ))]
-    fn expected_url_for(stripped: &str, cwd: Option<&NuPath>) -> String {
-        let joined = join_with_cwd(Path::new(stripped), cwd);
-        let abs = std::path::absolute(&*joined).unwrap_or_else(|_| joined.into_owned());
-        match Url::from_file_path(&abs) {
-            Ok(url) => url.to_string(),
-            Err(()) => abs.display().to_string(),
-        }
-    }
-
-    #[cfg(any(
-        unix,
-        windows,
-        target_os = "redox",
-        target_os = "wasi",
-        target_os = "hermit"
-    ))]
-    #[test]
-    fn clickable_link_url_matches_url_from_file_path_byte_for_byte() {
-        #[cfg(windows)]
-        let cwd_str = r"C:\Users\test\work dir";
-        #[cfg(not(windows))]
-        let cwd_str = "/tmp/test/work dir";
-
-        let cwd = NuPathBuf::try_from(cwd_str).unwrap();
-        let mut formatter = ClickableLinkFormatter::with_enabled(true, Some(&cwd));
-
-        let common_cases = [
-            "plain.txt",
-            "README-1_2.~md",
-            "file with spaces.txt",
-            "100%#query?name.txt",
-            "日本語_café.rs",
-            "subdir/child.rs",
-            "subdir/child2.rs",
-            ".",
-            "..",
-            "../sibling.txt",
-            "...",
-            "a/./b/../c.txt",
-        ];
-
-        for case in common_cases {
-            let mut actual = String::new();
-            formatter.write_url(&mut actual, case, Some(&cwd));
-            assert_eq!(
-                actual,
-                expected_url_for(case, Some(&cwd)),
-                "URL mismatch for {case:?}"
-            );
-        }
-
-        #[cfg(not(windows))]
-        {
-            for case in ["/", "/etc/hosts", "/etc/passwd", "/tmp/a b/c%d#e?f"] {
-                let mut actual = String::new();
-                formatter.write_url(&mut actual, case, Some(&cwd));
-                assert_eq!(
-                    actual,
-                    expected_url_for(case, Some(&cwd)),
-                    "Unix URL mismatch for {case:?}"
-                );
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            // Verify Windows root, root-relative, drive-relative, and device path non-poisoning.
-            assert_eq!(
-                &*join_with_cwd(Path::new("C:"), Some(&cwd)),
-                Path::new(r"C:\Users\test\work dir")
-            );
-            assert_eq!(
-                &*join_with_cwd(Path::new("c:sub\\file.txt"), Some(&cwd)),
-                Path::new(r"C:\Users\test\work dir\sub\file.txt")
-            );
-            assert_eq!(
-                &*join_with_cwd(Path::new(r"\Windows\System32"), Some(&cwd)),
-                Path::new(r"C:\Windows\System32")
-            );
-            assert_eq!(
-                &*join_with_cwd(Path::new("D:other.txt"), Some(&cwd)),
-                Path::new("D:other.txt")
-            );
-
-            // Populate parent cache with a valid directory first.
-            let mut before_device = String::new();
-            formatter.write_url(
-                &mut before_device,
-                r"C:\Windows\System32\cmd.exe",
-                Some(&cwd),
-            );
-            assert_eq!(
-                before_device,
-                expected_url_for(r"C:\Windows\System32\cmd.exe", Some(&cwd))
-            );
-            let cached_parent_before = formatter.last_parent.clone();
-            let cached_url_before = formatter.last_parent_url.clone();
-            assert!(cached_parent_before.is_some());
-
-            // Windows device path (`\\.\...`) cannot be converted to a `file://` URL and
-            // must NOT poison the existing cached parent entry.
-            let mut device_out = String::new();
-            formatter.write_url(&mut device_out, r"\\.\NUL", Some(&cwd));
-            assert_eq!(device_out, r"\\.\NUL");
-            assert_eq!(formatter.last_parent, cached_parent_before);
-            assert_eq!(formatter.last_parent_url, cached_url_before);
-
-            for case in [
-                r"C:\",
-                r"C:\Windows\System32\notepad.exe",
-                r"\Windows\System32\cmd.exe",
-                "C:",
-                "C:sub\\nested.rs",
-                "c:plain.txt",
-                "trailing ",
-                r"sub\trailing ",
-                "trailing.",
-            ] {
-                let mut actual = String::new();
-                formatter.write_url(&mut actual, case, Some(&cwd));
-                assert_eq!(
-                    actual,
-                    expected_url_for(case, Some(&cwd)),
-                    "Windows URL mismatch for {case:?}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn join_with_cwd_preserves_ndots_literally() {
         #[cfg(windows)]
@@ -2300,5 +2257,76 @@ mod tests {
             disabled_renderer.lookup_cached("code.rs", Some(&Value::test_string("file"))),
             None
         );
+    }
+
+    #[test]
+    fn path_column_renderer_disables_cache_on_cwd_mismatch() {
+        #[cfg(windows)]
+        let (dir_a, dir_b) = (
+            NuPathBuf::try_from(r"C:\tmp\dir_a").unwrap(),
+            NuPathBuf::try_from(r"C:\tmp\dir_b").unwrap(),
+        );
+        #[cfg(not(windows))]
+        let (dir_a, dir_b) = (
+            NuPathBuf::try_from("/tmp/dir_a").unwrap(),
+            NuPathBuf::try_from("/tmp/dir_b").unwrap(),
+        );
+
+        let dir_meta = PackedPathMeta {
+            file_type: PathFileType::Dir,
+            mode: 0o040755,
+            has_multiple_links: false,
+        };
+        let cache = PathMetadataCache::new(dir_a.as_std_path().to_path_buf(), true);
+        cache.insert("item.rs", dir_meta);
+
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        let config = Config::default();
+
+        let matching = PathColumnRenderer::new(
+            vec!["name".into()],
+            cache.clone(),
+            &config,
+            &engine_state,
+            &mut stack,
+            Some(dir_a),
+            true,
+            false,
+        )
+        .unwrap()
+        .expect("matching cwd should build renderer");
+        assert!(matching.use_cache);
+        assert_eq!(matching.lookup_cached("item.rs", None), Some(dir_meta));
+
+        let mismatched = PathColumnRenderer::new(
+            vec!["name".into()],
+            cache.clone(),
+            &config,
+            &engine_state,
+            &mut stack,
+            Some(dir_b),
+            true,
+            false,
+        )
+        .unwrap()
+        .expect("mismatched cwd should build renderer");
+        assert!(!mismatched.use_cache);
+        assert_eq!(mismatched.lookup_cached("item.rs", None), None);
+
+        let no_cwd = PathColumnRenderer::new(
+            vec!["name".into()],
+            cache,
+            &config,
+            &engine_state,
+            &mut stack,
+            None,
+            true,
+            false,
+        )
+        .unwrap()
+        .expect("missing cwd should build renderer");
+        assert!(!no_cwd.use_cache);
+        assert_eq!(no_cwd.lookup_cached("item.rs", None), None);
     }
 }
