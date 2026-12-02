@@ -2021,17 +2021,20 @@ impl Session {
         self.theme.file_style(&self.file_facts(row, &disk))
     }
 
-    /// Style of a path cell: its `file_styles` rule's, else `LS_COLORS`'
-    /// (unless `$env.config.ls.use_ls_colors` is off), else plain text.
-    fn path_style(&self, row: &Value, path: &str) -> Style {
-        match self.file_style(row, path).filter(|rule| rule.is_styled()) {
-            Some(rule) => self.theme.rule_cell(rule),
-            None if self.use_ls_colors => {
-                let disk = self.disk_path(row, path);
-                self.theme
-                    .path_cell(&disk.to_string_lossy(), &self.cwd, &self.ls_colors)
-            }
-            None => self.theme.text(),
+    /// Style of a path cell: `LS_COLORS`', or `value_style`, the one its
+    /// value has anywhere else, when `$env.config.ls.use_ls_colors` is off.
+    /// What the file's `file_styles` rule sets goes over that.
+    fn path_style(&self, row: &Value, path: &str, value_style: Style) -> Style {
+        let base = if self.use_ls_colors {
+            let disk = self.disk_path(row, path);
+            self.theme
+                .path_cell(&disk.to_string_lossy(), &self.cwd, &self.ls_colors)
+        } else {
+            value_style
+        };
+        match self.file_style(row, path) {
+            Some(rule) => self.theme.rule_cell(rule, base),
+            None => base,
         }
     }
 
@@ -2065,15 +2068,15 @@ impl Session {
             other => other.clone(),
         };
         let text = self.format_value(&value);
-        if self.is_path_column(column, row, path_columns)
-            && let Some(path) = value.as_str().ok()
-        {
-            return (text, self.path_style(row, path));
-        }
         let style = match computer {
             Some(computer) => self.theme.value_cell(&value, computer),
             None => self.theme.text(),
         };
+        if self.is_path_column(column, row, path_columns)
+            && let Some(path) = value.as_str().ok()
+        {
+            return (text, self.path_style(row, path, style));
+        }
         (text, style)
     }
 
@@ -2111,15 +2114,16 @@ impl Session {
     /// the value's type color. `computer` comes from
     /// [`Session::style_computer`], built once per frame rather than per row.
     pub fn row_style(&self, row: &Value, computer: Option<&StyleComputer>) -> Style {
+        let style = match computer {
+            Some(computer) => self.theme.value_cell(row, computer),
+            None => self.theme.text(),
+        };
         if self.is_path_column("name", row, &[])
             && let Some(path) = crate::widgets::preview::row_path(row)
         {
-            return self.path_style(row, &path);
+            return self.path_style(row, &path, style);
         }
-        match computer {
-            Some(computer) => self.theme.value_cell(row, computer),
-            None => self.theme.text(),
-        }
+        style
     }
 
     // ----- results ------------------------------------------------------
@@ -3922,36 +3926,85 @@ mod tests {
         assert_eq!(checks(&session), 0);
     }
 
-    #[test]
-    fn path_cells_follow_ls_colors_under_file_styles_rules() {
-        use nu_protocol::{UseAnsiColoring, record};
-        use ratatui::style::Color;
+    /// An engine that colors without a terminal, with `ls_colors` set.
+    fn colored_engine(config: Config, ls_colors: &str) -> (EngineState, Stack) {
+        use nu_protocol::UseAnsiColoring;
         let mut engine_state = EngineState::new();
-        // No terminal here; the test is about the colors, not `auto`.
+        // No terminal here; the tests are about the colors, not `auto`.
         engine_state.set_config(Config {
             use_ansi_coloring: UseAnsiColoring::True,
-            ..Config::default()
+            ..config
         });
         let mut stack = Stack::new();
-        // The temp directory is sticky and world-writable on Linux, which
-        // `LS_COLORS` colors by `tw`, `ow` or `st` rather than `di`.
-        let ls_colors = Value::test_string("di=31:tw=31:ow=31:st=31");
-        stack.add_env_var("LS_COLORS".into(), ls_colors);
+        stack.add_env_var("LS_COLORS".into(), Value::test_string(ls_colors));
+        (engine_state, stack)
+    }
+
+    #[test]
+    fn path_cells_follow_ls_colors_under_file_styles_rules() {
+        use nu_protocol::record;
+        use ratatui::style::{Color, Modifier};
         let s = Value::test_string;
         let row = Value::test_record(record! { "name" => s("."), "type" => s("dir") });
-        let fg = |rules: Vec<Value>| {
+        let cell = |config: Config, rules: Vec<Value>| {
             let mut app = table_app();
             app.theme
                 .insert("file_styles".into(), Value::test_list(rules));
-            let engine = Some((engine_state.clone(), stack.clone()));
-            let session = Session::with_engine(app, std::env::temp_dir(), engine);
-            session.styled_cell(&row, "name", None, &[]).1.fg
+            // The temp directory is sticky and world-writable on Linux, which
+            // `LS_COLORS` colors by `tw`, `ow` or `st` rather than `di`.
+            let engine = colored_engine(config, "di=31:tw=31:ow=31:st=31");
+            let session = Session::with_engine(app, std::env::temp_dir(), Some(engine));
+            let computer = session.style_computer();
+            session.styled_cell(&row, "name", computer.as_ref(), &[]).1
         };
-        assert_eq!(fg(Vec::new()), Some(Color::Red));
-        // A rule's color wins; one that only sets an icon leaves the color.
-        let blue = record! { "kind" => s("dir"), "fg" => s("blue") };
-        assert_eq!(fg(vec![Value::test_record(blue)]), Some(Color::Blue));
-        let icon = record! { "kind" => s("dir"), "icon" => s("x") };
-        assert_eq!(fg(vec![Value::test_record(icon)]), Some(Color::Red));
+        let rule = |rule| vec![Value::test_record(rule)];
+        assert_eq!(cell(Config::default(), Vec::new()).fg, Some(Color::Red));
+        // A rule changes only what it sets.
+        let blue = rule(record! { "kind" => s("dir"), "fg" => s("blue") });
+        assert_eq!(cell(Config::default(), blue).fg, Some(Color::Blue));
+        let icon = rule(record! { "kind" => s("dir"), "icon" => s("x") });
+        assert_eq!(cell(Config::default(), icon).fg, Some(Color::Red));
+        let underline = rule(record! { "kind" => s("dir"), "attr" => s("u") });
+        let style = cell(Config::default(), underline);
+        assert_eq!(
+            (style.fg, style.add_modifier),
+            (Some(Color::Red), Modifier::UNDERLINED)
+        );
+        // Without `LS_COLORS`, a path is a string like any other.
+        let mut config = Config::default();
+        config.ls.use_ls_colors = false;
+        config.color_config.insert("string".into(), s("purple"));
+        assert_eq!(cell(config, Vec::new()).fg, Some(Color::Magenta));
+    }
+
+    #[test]
+    fn highlighted_row_keeps_the_path_cells_attributes_to_itself() {
+        use nu_protocol::record;
+        use ratatui::style::{Color, Modifier};
+        use ratatui::{Terminal, backend::TestBackend};
+        let s = Value::test_string;
+        let row = record! { "name" => s("."), "type" => s("dir"), "tag" => s("tag") };
+        let app = app(
+            vec![table("table-0", &["name", "tag"])],
+            Value::test_list(vec![Value::test_record(row)]),
+        );
+        let engine = colored_engine(Config::default(), "di=4;31:tw=4;31:ow=4;31:st=4;31");
+        let mut session = Session::with_engine(app, std::env::temp_dir(), Some(engine));
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).expect("terminal");
+        terminal
+            .draw(|f| crate::render::render(f, &mut session))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        // Below the frame and the header.
+        let cell = |symbol: &str| {
+            (0..buffer.area.width)
+                .filter_map(|x| buffer.cell((x, 2)))
+                .find(|cell| cell.symbol() == symbol)
+                .expect("drawn")
+        };
+        let (name, tag) = (cell("."), cell("t"));
+        assert_eq!((name.fg, tag.fg), (Color::Red, Color::Red));
+        assert!(name.modifier.contains(Modifier::UNDERLINED));
+        assert!(!tag.modifier.contains(Modifier::UNDERLINED));
     }
 }

@@ -1737,9 +1737,10 @@ $env.config.tui.backdrop = { bg: default }
 $env.config.tui.image_protocol = "auto"
 
 # tui.file_styles (list): Rules for how path cells look: `ls`'s `name` beside `type`, `tui table
-# --path-columns`, and tree nodes. The first rule a file matches wins. A file no rule matches,
-# or whose rule sets no color, follows `LS_COLORS` as `ls` does (`ls.use_ls_colors`). `tui theme`
-# replaces the whole list. A rule can ask for any of these, all of which must hold:
+# --path-columns`, and tree nodes. The first rule a file matches wins, and changes only what it
+# sets: the rest, and a file no rule matches, follows `LS_COLORS` as `ls` does
+# (`ls.use_ls_colors`). `tui theme` replaces the whole list. A rule can ask for any of these, all
+# of which must hold:
 #   kind: "dir", "file", "symlink" (not followed, so a link to a directory is a symlink), or
 #         "orphan" (a symlink whose target is gone)
 #   mime_type: a glob, or a list of them. From the row's `type` (`ls --mime-type`), else guessed

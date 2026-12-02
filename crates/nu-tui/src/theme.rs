@@ -520,12 +520,6 @@ impl FileStyle {
                 || file.ext.as_ref().is_some_and(|ext| self.exts.contains(ext)))
     }
 
-    /// Whether the rule sets a color or attribute. One that only sets an
-    /// `icon` leaves the colors to `LS_COLORS`.
-    pub fn is_styled(&self) -> bool {
-        self.style != Style::default()
-    }
-
     /// The glyph that replaces `devicons`' under `--icons`.
     pub fn icon(&self) -> Option<&str> {
         self.icon.as_deref()
@@ -795,12 +789,13 @@ impl Theme {
         self.file_styles.iter().find(|rule| rule.matches(file))
     }
 
-    /// Style a path cell by its rule.
-    pub fn rule_cell(&self, rule: &FileStyle) -> Style {
+    /// Style a path cell by its rule: what the rule sets, over `base`, the
+    /// style the cell has without it.
+    pub fn rule_cell(&self, rule: &FileStyle, base: Style) -> Style {
         if self.colored {
-            self.on_surface(rule.style)
+            base.patch(rule.style)
         } else {
-            self.text()
+            base
         }
     }
 
@@ -896,16 +891,18 @@ mod tests {
             Value::test_record(record! { "kind" => s("dir"), "fg" => s("blue") }),
             Value::test_record(record! { "icon" => s("x") }),
         ]);
-        let style = theme.rule_cell(&list[0]);
+        // A rule changes only what it sets.
+        let base = theme.text().fg(Color::Red).add_modifier(Modifier::BOLD);
+        let style = theme.rule_cell(&list[0], base);
         assert_eq!(
-            (style.fg, style.bg),
-            (Some(Color::Blue), Some(theme.surface))
+            (style.fg, style.bg, style.add_modifier),
+            (Some(Color::Blue), Some(theme.surface), Modifier::BOLD)
         );
+        // A rule that only sets an icon leaves the style alone.
+        assert_eq!(theme.rule_cell(&list[1], base), base);
         // A plain theme has no colors, whatever the rule.
-        assert_eq!(Theme::plain().rule_cell(&list[0]).fg, None);
-        // A rule that only sets an icon leaves the colors alone.
-        assert!(list[0].is_styled());
-        assert!(!list[1].is_styled());
+        let plain = Theme::plain();
+        assert_eq!(plain.rule_cell(&list[0], plain.text()).fg, None);
     }
 
     #[test]
@@ -1003,7 +1000,7 @@ mod tests {
             mode: None,
         };
         let rule = theme.file_style(&dir).expect("the override's rule");
-        assert_eq!(theme.rule_cell(rule).fg, Some(Color::Red));
+        assert_eq!(theme.rule_cell(rule, theme.text()).fg, Some(Color::Red));
         assert_eq!(theme.selected().bg, Some(Color::White));
         // Untouched slots keep the config's value.
         let config = Theme::from_config(&engine_state, &stack, &HashMap::new());

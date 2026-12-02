@@ -352,16 +352,22 @@ impl TuiWidget for TableWidget {
                     .map_or(Constraint::Fill(1), |s| s.to_constraint())
             });
         }
-        // The style the highlighted row shows: its path cell's, else plain.
+        // The colors the highlighted row shows: its path cell's, else plain.
+        // The cell's attributes, as an archive's underline, stay on the cell.
         let path_columns = &self.path_columns;
         let base_style = |row: &Value| {
             columns
                 .iter()
                 .find(|c| session.is_path_column(c, row, path_columns))
                 .map_or(theme.text(), |col| {
-                    session
+                    let style = session
                         .styled_cell(row, col, computer.as_ref(), path_columns)
-                        .1
+                        .1;
+                    Style {
+                        fg: style.fg,
+                        bg: style.bg,
+                        ..Style::default()
+                    }
                 })
         };
         let rows: Vec<Row> = rows_data
@@ -372,7 +378,7 @@ impl TuiWidget for TableWidget {
             .map(|(i, row)| {
                 // The highlighted row is one color, as yazi draws its hovered
                 // line: every cell, the icon included, takes the path cell's
-                // style, and `selected` (reversed by default) goes over it all.
+                // colors, and `selected` (reversed by default) goes over it all.
                 let row_style = (highlight == Some(i)).then(|| base_style(row));
                 let mut cells: Vec<Cell> = Vec::new();
                 if self.multi {
@@ -395,7 +401,14 @@ impl TuiWidget for TableWidget {
                         });
                     }
                     line.push_span(text);
-                    cells.push(Cell::from(line).style(row_style.unwrap_or(style)));
+                    let style = match row_style {
+                        Some(row_style) if session.is_path_column(col, row, path_columns) => {
+                            row_style.add_modifier(style.add_modifier)
+                        }
+                        Some(row_style) => row_style,
+                        None => style,
+                    };
+                    cells.push(Cell::from(line).style(style));
                 }
                 // The row's style also fills the gaps between the columns.
                 Row::new(cells)
