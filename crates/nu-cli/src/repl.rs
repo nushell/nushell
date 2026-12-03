@@ -355,8 +355,8 @@ fn get_line_editor(engine_state: &mut EngineState, use_color: bool) -> Result<Re
     let mut start_time = Instant::now();
     let mut line_editor = Reedline::create();
 
-    // Only switch the frame painter on, never off: with the option disabled reedline keeps
-    // its own default, which `REEDLINE_FRAME_PAINTER` can still override.
+    // The frame painter is off in reedline unless a host asks for it, and this is the only
+    // place nushell does.
     if nu_experimental::FRAME_PAINTER.get() {
         line_editor = line_editor.with_frame_painter(true);
     }
