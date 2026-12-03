@@ -253,7 +253,7 @@ pub fn run_with_function_with_cell_paths_const(
     input: PipelineData,
     mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError> + Send + Sync + 'static,
 ) -> Result<PipelineData, ShellError> {
-    let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+    let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
     run_with_function_and_cell_paths(
         call,
         input,

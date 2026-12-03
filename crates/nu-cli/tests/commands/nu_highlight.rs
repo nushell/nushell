@@ -22,6 +22,7 @@ use nu_test_support::prelude::*;
 )]
 // https://github.com/nushell/nushell/issues/18369
 #[case::leading_pipe("| ls", "garbage")]
+#[case::wrong_keyword("try {} foo", "garbage")]
 fn nu_highlight_color_detection(#[case] cmd: &str, #[case] shape: &str) -> Result {
     let mut tester = test();
     let () = tester.run_with_data("let color = $in", "#112233")?;

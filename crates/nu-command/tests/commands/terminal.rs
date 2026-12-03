@@ -7,7 +7,7 @@
 use nu_command::IsRedirected;
 use nu_protocol::{
     DeclId, OutDest, PipelineData, Span, Value,
-    engine::{Call, Command, EngineState, Stack},
+    engine::{Command, EngineState, Stack},
     ir,
 };
 use nu_test_support::prelude::*;
@@ -104,12 +104,7 @@ fn run_is_redirected(stack: &mut Stack) -> bool {
     let engine_state = EngineState::new();
     let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
     let result = IsRedirected
-        .run(
-            &engine_state,
-            stack,
-            &Call::from(&call),
-            PipelineData::empty(),
-        )
+        .run(&engine_state, stack, &call, PipelineData::empty())
         .expect("is-redirected should succeed");
     match result.into_value(Span::test_data()).expect("bool value") {
         Value::Bool { val, .. } => val,

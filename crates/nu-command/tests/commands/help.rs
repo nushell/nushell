@@ -620,3 +620,26 @@ fn help_has_no_trailing_newline() -> Result {
         .run(r#"help drop column | str ends-with "\n""#)
         .expect_value_eq(false)
 }
+
+#[test]
+fn help_example_results_show_dates_as_timestamps() -> Result {
+    let code = "
+        @example 'dates' { stamps } --result [2025-03-29T12:33:00.5-04:00 {at: 2000-01-01T00:00:00Z}]
+        def stamps [] {}
+        help stamps | ansi strip
+    ";
+
+    let outcome: String = test().run(code)?;
+    assert_contains("2025-03-29T12:33:00.500-04:00", &outcome);
+    assert_contains("2000-01-01T00:00:00+00:00", &outcome);
+    assert_contains_not("ago", &outcome);
+    Ok(())
+}
+
+#[test]
+fn table_still_shows_relative_dates() -> Result {
+    let outcome: String = test().run("[2025-03-29T12:33:00-04:00] | table | ansi strip")?;
+    assert_contains("ago", &outcome);
+    assert_contains_not("2025", &outcome);
+    Ok(())
+}

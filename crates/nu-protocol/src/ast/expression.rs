@@ -1,6 +1,6 @@
 use crate::{
     BlockId, GetSpan, IN_VARIABLE_ID, Signature, Span, SpanId, Type, VarId,
-    ast::{Argument, Block, Expr, ExternalArgument, ImportPattern, MatchArm, RecordItem},
+    ast::{Argument, Block, Expr, ExternalArgument, MatchArm, RecordItem},
     engine::{StateWorkingSet, UNKNOWN_SPAN_ID},
 };
 use serde::{Deserialize, Serialize};
@@ -39,13 +39,6 @@ impl Expression {
         match self.expr {
             Expr::Block(block_id) => Some(block_id),
             Expr::Closure(block_id) => Some(block_id),
-            _ => None,
-        }
-    }
-
-    pub fn as_row_condition_block(&self) -> Option<BlockId> {
-        match self.expr {
-            Expr::RowCondition(block_id) => Some(block_id),
             _ => None,
         }
     }
@@ -104,20 +97,6 @@ impl Expression {
     pub fn as_string(&self) -> Option<String> {
         match &self.expr {
             Expr::String(string) => Some(string.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn as_filepath(&self) -> Option<(String, bool)> {
-        match &self.expr {
-            Expr::Filepath(string, quoted) => Some((string.clone(), *quoted)),
-            _ => None,
-        }
-    }
-
-    pub fn as_import_pattern(&self) -> Option<ImportPattern> {
-        match &self.expr {
-            Expr::ImportPattern(pattern) => Some(*pattern.clone()),
             _ => None,
         }
     }
@@ -604,15 +583,6 @@ impl Expression {
 
     pub fn new(working_set: &mut StateWorkingSet, expr: Expr, span: Span, ty: Type) -> Expression {
         let span_id = working_set.add_span(span);
-        Expression {
-            expr,
-            span,
-            span_id,
-            ty,
-        }
-    }
-
-    pub fn new_existing(expr: Expr, span: Span, span_id: SpanId, ty: Type) -> Expression {
         Expression {
             expr,
             span,

@@ -1597,3 +1597,39 @@ fn prepare_plugin_call_custom_value_op() {
         }
     }
 }
+
+#[test]
+fn interface_writes_date_zones_only_to_a_plugin_that_reads_them() -> Result<(), ShellError> {
+    use nu_plugin_core::interface_test_util::JsonCapture;
+    use nu_plugin_protocol::Feature;
+
+    let date = nu_protocol::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+        .expect("date");
+    for (features, zones) in [
+        (vec![Feature::DateTimeZones], true),
+        (vec![Feature::Unknown], false),
+        (vec![], false),
+    ] {
+        let writer = JsonCapture::default();
+        let mut manager = PluginInterfaceManager::new(
+            PluginSource::new_fake("test").into(),
+            None,
+            writer.clone(),
+        );
+        manager.consume(PluginOutput::Hello(ProtocolInfo {
+            features,
+            ..ProtocolInfo::default()
+        }))?;
+        manager.get_interface().write(PluginInput::Data(
+            0,
+            StreamData::List(Value::test_date(date)),
+        ))?;
+        assert_eq!(
+            writer.text().contains("[America/New_York]"),
+            zones,
+            "{}",
+            writer.text()
+        );
+    }
+    Ok(())
+}

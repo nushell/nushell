@@ -290,6 +290,34 @@ fn pickled_blocks_find_their_own_commands(playground: Playground) -> Result {
         .expect_value_eq(test_value!([[1, 1], 1, 1]))
 }
 
+// Dates in constants and literals keep their IANA time zone.
+#[test]
+#[deps(NU)]
+fn pickled_dates_keep_their_time_zone(playground: Playground) -> Result {
+    playground.file(
+        "script.nu",
+        "
+            const zoned = 2025-03-08T12:00[America/New_York]
+            def main [] { print ([$zoned 2025-11-02T01:30-05:00[America/New_York]] | to nuon) }
+        ",
+    )?;
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n -c 'pickle script.nu' | complete")?;
+    assert_eq!(result.stderr, "");
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n script.nupkl | complete")?;
+    assert_eq!(result.stderr, "");
+    assert_eq!(
+        result.stdout,
+        "[2025-03-08T12:00:00-05:00[America/New_York], \
+         2025-11-02T01:30:00-05:00[America/New_York]]\n"
+    );
+    Ok(())
+}
+
 #[test]
 fn run_loads_a_pickle_of_any_size(playground: Playground) -> Result {
     // Hashed counters in a comment, which LZ4 can't shrink much, make the pickle larger than

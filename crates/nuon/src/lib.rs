@@ -177,6 +177,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn to_nuon_datetime_with_a_zone() {
+        let text = "2025-03-29T12:33:00.500-04:00[America/New_York]";
+        let date = DateTime::parse_rfc9557(text).expect("date");
+        nuon_end_to_end(text, Some(Value::test_date(date)));
+        let value = from_nuon(&format!("{{at: {text}}}"), None).expect("nuon parses");
+        let Value::Date { val, .. } = value.get_data_by_key("at").expect("at") else {
+            panic!("not a date: {value:?}");
+        };
+        assert_eq!(val.time_zone_name(), Some("America/New_York"));
+        // A local-mean-time offset is written exactly, so the wall clock and instant survive.
+        nuon_end_to_end("1850-06-01T07:03:58-04:56:02[America/New_York]", None);
+    }
+
+    /// Dates without a zone are written exactly as before: RFC 3339, the offset rounded to the
+    /// minute and the wall clock moved with it.
+    #[test]
+    fn to_nuon_datetime_without_a_zone_is_unchanged() {
+        let engine_state = EngineState::new();
+        for (date, expected) in [
+            (
+                "2001-02-03T04:05:06.1+05:30",
+                "2001-02-03T04:05:06.100+05:30",
+            ),
+            ("2001-02-03T04:05:06Z", "2001-02-03T04:05:06+00:00"),
+            ("1850-06-01T07:03:58-04:56:02", "1850-06-01T07:04:00-04:56"),
+            ("1968-06-01T11:15:30-00:44:30", "1968-06-01T11:15:00-00:45"),
+        ] {
+            let date = DateTime::parse_rfc3339(date).expect("date");
+            assert_eq!(
+                to_nuon(
+                    &engine_state,
+                    &Value::test_date(date),
+                    ToNuonConfig::default()
+                )
+                .expect("to nuon"),
+                expected
+            );
+        }
+    }
+
     /// Times without the colon or the minutes, which ISO 8601 allows, stay strings.
     #[test]
     fn compact_times_are_strings() {

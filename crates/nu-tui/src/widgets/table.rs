@@ -345,6 +345,9 @@ impl TuiWidget for TableWidget {
                 }
                 for col in &columns {
                     let (text, style) = session.styled_cell(row, col, computer.as_ref());
+                    // ANSI colors in a cell (`ansi`, `nu-highlight`) draw over
+                    // its own style; with colors off they are dropped.
+                    let text = super::colored_text(&text, style, theme.colored);
                     cells.push(Cell::from(text).style(style));
                 }
                 Row::new(cells).height(1)
@@ -378,6 +381,7 @@ impl TuiWidget for TableWidget {
         let mut table_state = TableState::default();
         table_state.select(highlight.map(|pos| pos.saturating_sub(scroll)));
         frame.render_stateful_widget(table, area, &mut table_state);
+        super::scrollbar(frame, area, 1, scroll, count, height, theme.border(focused));
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {

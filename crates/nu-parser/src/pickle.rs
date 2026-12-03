@@ -1240,8 +1240,10 @@ fn load_error(msg: impl Into<String>) -> ShellError {
     LabeledError::new(format!("Can't load pickled program: {}", msg.into())).into()
 }
 
+/// Encodes `value` with postcard. Dates keep their time zone, which serde drops by default.
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, ShellError> {
-    postcard::to_stdvec(value).map_err(|err| save_error(err.to_string()))
+    nu_protocol::with_zone_annotations(true, || postcard::to_stdvec(value))
+        .map_err(|err| save_error(err.to_string()))
 }
 
 fn decode_error(err: postcard::Error) -> ShellError {

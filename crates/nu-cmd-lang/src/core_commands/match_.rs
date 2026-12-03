@@ -38,15 +38,10 @@ impl Command for Match {
         &self,
         _engine_state: &EngineState,
         _stack: &mut Stack,
-        _call: &Call,
+        call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        // This is compiled specially by the IR compiler. The code here is never used when
-        // running in IR mode.
-        eprintln!(
-            "Tried to execute 'run' for the 'match' command: this code path should never be reached in IR mode"
-        );
-        unreachable!()
+        Err(super::indirect_keyword_call(self.name(), call.head))
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

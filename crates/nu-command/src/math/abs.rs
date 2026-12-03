@@ -77,7 +77,7 @@ impl Command for MathAbs {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let head = call.head;
         run_with_elementwise(
             input,

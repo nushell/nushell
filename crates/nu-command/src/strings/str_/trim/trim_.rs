@@ -104,8 +104,8 @@ impl Command for StrTrim {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let character = call.get_flag_const::<Spanned<String>>(working_set, stack, "char")?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let character = call.get_flag_const::<Spanned<String>>(stack, "char")?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let left = call.has_flag_const(working_set, stack, "left")?;
         let right = call.has_flag_const(working_set, stack, "right")?;
         run(
