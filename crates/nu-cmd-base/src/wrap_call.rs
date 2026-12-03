@@ -34,7 +34,7 @@ use nu_protocol::{
 /// # use nu_engine::command_prelude::*;
 /// # use nu_cmd_base::WrapCall;
 /// # let ir_call = nu_protocol::ir::Call::build(nu_protocol::DeclId::new(0), Span::unknown()).finish();
-/// # let call = WrapCall::Eval(&EngineState::new(), &mut Stack::new(), &Call::from(&ir_call));
+/// # let call = WrapCall::Eval(&EngineState::new(), &mut Stack::new(), &ir_call);
 /// # fn do_command_logic(call: WrapCall) -> Result<(), ShellError> {
 /// let (call, required): (_, String) = call.req(0)?;
 /// let (call, flag): (_, Option<i64>) = call.get_flag("number")?;
@@ -45,24 +45,8 @@ use nu_protocol::{
 /// A new `WrapCall` instance has to be returned after each function to ensure
 /// that there is only ever one copy of mutable [`Stack`] reference.
 pub enum WrapCall<'a> {
-    Eval(&'a EngineState, &'a mut Stack, &'a Call<'a>),
-    ConstEval(&'a StateWorkingSet<'a>, &'a mut Stack, &'a Call<'a>),
-}
-
-/// Macro to choose between the non-const and const versions of each [`Call`]/[`CallExt`] function
-macro_rules! proxy {
-    ($self:ident , $eval:ident , $const:ident , $( $args:expr ),*) => {
-        match $self {
-            WrapCall::Eval(engine_state, stack, call) => {
-                Call::$eval(call, engine_state, stack, $( $args ),*)
-                .map(|val| (WrapCall::Eval(engine_state, stack, call), val))
-            },
-            WrapCall::ConstEval(working_set, stack, call) => {
-                Call::$const(call, working_set, stack, $( $args ),*)
-                .map(|val| (WrapCall::ConstEval(working_set, stack, call), val))
-            },
-        }
-    };
+    Eval(&'a EngineState, &'a mut Stack, &'a Call),
+    ConstEval(&'a StateWorkingSet<'a>, &'a mut Stack, &'a Call),
 }
 
 impl WrapCall<'_> {
@@ -80,23 +64,68 @@ impl WrapCall<'_> {
         }
     }
 
-    pub fn has_flag<T: FromValue>(self, flag_name: &str) -> Result<(Self, bool), ShellError> {
-        proxy!(self, has_flag, has_flag_const, flag_name)
+    pub fn has_flag(self, flag_name: &str) -> Result<(Self, bool), ShellError> {
+        match self {
+            WrapCall::Eval(engine_state, stack, call) => {
+                let val = call.has_flag(engine_state, stack, flag_name)?;
+                Ok((WrapCall::Eval(engine_state, stack, call), val))
+            }
+            WrapCall::ConstEval(working_set, stack, call) => {
+                let val = call.has_flag_const(working_set, stack, flag_name)?;
+                Ok((WrapCall::ConstEval(working_set, stack, call), val))
+            }
+        }
     }
 
     pub fn get_flag<T: FromValue>(self, name: &str) -> Result<(Self, Option<T>), ShellError> {
-        proxy!(self, get_flag, get_flag_const, name)
+        match self {
+            WrapCall::Eval(engine_state, stack, call) => {
+                let val = call.get_flag(engine_state, stack, name)?;
+                Ok((WrapCall::Eval(engine_state, stack, call), val))
+            }
+            WrapCall::ConstEval(working_set, stack, call) => {
+                let val = call.get_flag_const(stack, name)?;
+                Ok((WrapCall::ConstEval(working_set, stack, call), val))
+            }
+        }
     }
 
     pub fn req<T: FromValue>(self, pos: usize) -> Result<(Self, T), ShellError> {
-        proxy!(self, req, req_const, pos)
+        match self {
+            WrapCall::Eval(engine_state, stack, call) => {
+                let val = call.req(engine_state, stack, pos)?;
+                Ok((WrapCall::Eval(engine_state, stack, call), val))
+            }
+            WrapCall::ConstEval(working_set, stack, call) => {
+                let val = call.req_const(stack, pos)?;
+                Ok((WrapCall::ConstEval(working_set, stack, call), val))
+            }
+        }
     }
 
     pub fn rest<T: FromValue>(self, pos: usize) -> Result<(Self, Vec<T>), ShellError> {
-        proxy!(self, rest, rest_const, pos)
+        match self {
+            WrapCall::Eval(engine_state, stack, call) => {
+                let val = call.rest(engine_state, stack, pos)?;
+                Ok((WrapCall::Eval(engine_state, stack, call), val))
+            }
+            WrapCall::ConstEval(working_set, stack, call) => {
+                let val = call.rest_const(stack, pos)?;
+                Ok((WrapCall::ConstEval(working_set, stack, call), val))
+            }
+        }
     }
 
     pub fn opt<T: FromValue>(self, pos: usize) -> Result<(Self, Option<T>), ShellError> {
-        proxy!(self, opt, opt_const, pos)
+        match self {
+            WrapCall::Eval(engine_state, stack, call) => {
+                let val = call.opt(engine_state, stack, pos)?;
+                Ok((WrapCall::Eval(engine_state, stack, call), val))
+            }
+            WrapCall::ConstEval(working_set, stack, call) => {
+                let val = call.opt_const(stack, pos)?;
+                Ok((WrapCall::ConstEval(working_set, stack, call), val))
+            }
+        }
     }
 }

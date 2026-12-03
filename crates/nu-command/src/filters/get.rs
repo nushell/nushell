@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use nu_engine::command_prelude::*;
-use nu_protocol::{Signals, ast::PathMember, engine::CallImpl};
+use nu_protocol::{Signals, ast::PathMember};
 
 #[derive(Clone)]
 pub struct Get;
@@ -176,7 +176,7 @@ Strings in a spread are single column names: `...[a.b]` looks for a column named
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths = call.rest_const(working_set, stack, 0)?;
+        let cell_paths = call.rest_const(stack, 0)?;
         let has_spread = has_spread_argument(call, stack);
         let optional = call.has_flag_const(working_set, stack, "optional")?;
         let ignore_case = call.has_flag_const(working_set, stack, "ignore-case")?;
@@ -219,10 +219,7 @@ Strings in a spread are single column names: `...[a.b]` looks for a column named
 /// A spread's length is only known at runtime, so `get` always returns a list for it
 /// rather than letting a one-element spread collapse to a single value.
 fn has_spread_argument(call: &Call, stack: &Stack) -> bool {
-    match &call.inner {
-        CallImpl::IrRef(call) => call.rest_iter(stack, 0).any(|(_, spread)| spread),
-        CallImpl::IrBox(call) => call.rest_iter(stack, 0).any(|(_, spread)| spread),
-    }
+    call.rest_iter(stack, 0).any(|(_, spread)| spread)
 }
 
 /// Follows `cell_paths` into `input`.

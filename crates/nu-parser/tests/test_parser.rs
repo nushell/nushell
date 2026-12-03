@@ -3156,12 +3156,12 @@ mod mock {
 
         fn run_const(
             &self,
-            working_set: &StateWorkingSet,
+            _working_set: &StateWorkingSet,
             stack: &mut Stack,
             call: &Call,
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
-            let value: Value = call.req_const(working_set, stack, 0)?;
+            let value: Value = call.req_const(stack, 0)?;
             Ok(value.into_pipeline_data())
         }
     }

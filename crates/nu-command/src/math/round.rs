@@ -91,8 +91,8 @@ impl Command for MathRound {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let precision_param: Option<i64> = call.get_flag_const(working_set, stack, "precision")?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let precision_param: Option<i64> = call.get_flag_const(stack, "precision")?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let head = call.head;
         run_with_elementwise(
             input,

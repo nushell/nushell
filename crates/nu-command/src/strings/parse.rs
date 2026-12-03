@@ -140,10 +140,10 @@ impl Command for Parse {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let pattern: Spanned<String> = call.req_const(working_set, stack, 0)?;
+        let pattern: Spanned<String> = call.req_const(stack, 0)?;
         let regex: bool = call.has_flag_const(working_set, stack, "regex")?;
         let backtrack_limit: usize = call
-            .get_flag_const(working_set, stack, "backtrack")?
+            .get_flag_const(stack, "backtrack")?
             .unwrap_or(1_000_000);
         operate(
             working_set.permanent(),
