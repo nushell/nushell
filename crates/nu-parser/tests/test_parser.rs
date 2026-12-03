@@ -4843,6 +4843,36 @@ fn flatten_includes_a_match_guard() {
     assert_eq!(shapes, expected);
 }
 
+/// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
+/// as garbage. It used to get a second `shape_keyword` entry with the same span.
+#[rstest]
+#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
+#[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
+fn flatten_keyword_missing_argument_has_one_shape(
+    #[case] source: &[u8],
+    #[case] expected: &[(&str, &str)],
+) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    let block = parse(&mut working_set, None, source, false);
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(text, shape)| (text.to_string(), shape.to_string()))
+        .collect();
+    assert_eq!(shapes, expected);
+}
+
 #[test]
 fn math_expression_collapses_precedence_before_if_and_match() {
     let mut engine_state = EngineState::new();

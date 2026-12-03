@@ -610,7 +610,12 @@ fn flatten_expression_into(
             }
         }
         Expr::Keyword(kw) => {
-            output.push((kw.span, FlatShape::Keyword));
+            // A keyword with no argument (`if 1 {} else`, or a wrong word like `try {} foo`) gets
+            // a placeholder garbage expression that reuses the keyword's span. Flatten that span
+            // once, as garbage, so the highlighter still marks the incomplete call.
+            if !(matches!(kw.expr.expr, Expr::Garbage) && kw.expr.span == kw.span) {
+                output.push((kw.span, FlatShape::Keyword));
+            }
             flatten_expression_into(working_set, &kw.expr, output);
         }
         Expr::Operator(_) => output.push((expr.span, FlatShape::Operator)),
