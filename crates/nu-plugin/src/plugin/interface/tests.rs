@@ -2254,3 +2254,35 @@ fn interface_prepare_pipeline_data_embeds_serialization_errors_in_streams() -> R
 
     Ok(())
 }
+
+#[test]
+fn interface_writes_date_zones_only_to_an_engine_that_reads_them() -> Result<(), ShellError> {
+    use nu_plugin_core::interface_test_util::JsonCapture;
+    use nu_plugin_protocol::Feature;
+
+    let date = nu_protocol::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+        .expect("date");
+    for (features, zones) in [
+        (vec![Feature::DateTimeZones], true),
+        (vec![Feature::Unknown], false),
+        (vec![], false),
+    ] {
+        let writer = JsonCapture::default();
+        let mut manager = EngineInterfaceManager::new(writer.clone());
+        manager.consume(PluginInput::Hello(ProtocolInfo {
+            features,
+            ..ProtocolInfo::default()
+        }))?;
+        manager.get_interface().write(PluginOutput::Data(
+            0,
+            StreamData::List(Value::test_date(date)),
+        ))?;
+        assert_eq!(
+            writer.text().contains("[America/New_York]"),
+            zones,
+            "{}",
+            writer.text()
+        );
+    }
+    Ok(())
+}

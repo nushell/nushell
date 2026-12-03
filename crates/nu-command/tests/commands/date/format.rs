@@ -126,3 +126,22 @@ fn format_date_list_of_datetimes() -> Result {
     let code = "[2021-10-22T20:00:12+01:00, 2021-10-23T20:00:12+01:00] | format date \"%Y-%m-%d\" | str join \",\"";
     test().run(code).expect_value_eq("2021-10-22,2021-10-23")
 }
+
+#[test]
+fn format_date_without_a_zone_prints_offsets() -> Result {
+    test()
+        .run("2025-03-29T12:33:00+05:30 | format date '%Z|%:Q|%Q'")
+        .expect_value_eq("+05:30|+05:30|123300")
+}
+
+#[test]
+fn format_date_with_a_zone_prints_its_abbreviation_and_name() -> Result {
+    let code = "
+        {year: 2025, month: 3, day: 29, hour: 12, minute: 33, timezone: 'America/New_York'}
+        | into datetime
+        | format date '%Z|%:Q|%Q|%z'
+    ";
+    test()
+        .run(code)
+        .expect_value_eq("EDT|America/New_York|123300|-0400")
+}

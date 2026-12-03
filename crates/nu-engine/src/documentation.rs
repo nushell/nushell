@@ -595,7 +595,7 @@ fn get_command_documentation(
                     engine_state,
                     stack,
                     table_call,
-                    PipelineData::value(result.clone(), None),
+                    PipelineData::value(dates_as_timestamps(result.clone()), None),
                 )
                 .ok()
             });
@@ -617,6 +617,20 @@ fn get_command_documentation(
     if long_desc.ends_with('\n') {
         long_desc.pop();
     }
+}
+
+/// `value` with every date, at any depth, replaced by its RFC 9557 text, so an example's result
+/// shows the exact timestamp it holds and its time zone, if it has one. `table` shows dates in
+/// lists and records as relative text ("2 years ago"), and a date on its own without its
+/// fraction or zone.
+fn dates_as_timestamps(mut value: Value) -> Value {
+    let Ok(()) = value.recurse_mut::<std::convert::Infallible>(&mut |item| {
+        if let Value::Date { val, .. } = item {
+            *item = Value::string(val.to_rfc9557(), item.span());
+        }
+        Ok(())
+    });
+    value
 }
 
 fn update_ansi_from_config(

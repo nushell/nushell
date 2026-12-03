@@ -7,9 +7,11 @@
 //! and nushell's own `%J` and `%Q` are `%Y%m%d` and `%H%M%S`. As with chrono, `%z`, `%:z`,
 //! `%::z` and `%#z` read an offset with or without colons (`+0530`, `+05:30`, `+05`), and a
 //! `Z` that ends the text reads as the offset `+00:00`. `%Z` reads an offset, or `UTC` or `GMT`
-//! in any case. Other zone names are an error, unless an offset specifier reads the offset: then
-//! `%Z` skips the name, as chrono did, so `%z %Z` reads `+0900 JST` and `date '+%F %T %z %Z'`
-//! output. `UTC` or `GMT` beside an offset other than zero is an error.
+//! in any case, or one of the system time zone's abbreviations at that date and time (`CST` and
+//! `CDT` in America/Chicago), as Python's `strptime` does, so `format date '%Z'` output of
+//! `date now` reads back. Other zone names are an error, unless an offset specifier reads the
+//! offset: then `%Z` skips the name, as chrono did, so `%z %Z` reads `+0900 JST` and
+//! `date '+%F %T %z %Z'` output. `UTC` or `GMT` beside an offset other than zero is an error.
 //!
 //! The rest is jiff's reading: second 60 is second 59, a field read twice keeps the last value,
 //! `%s` wins over a date and time, two-digit years are 1969 to 2068, and `%f` reads fraction
@@ -17,7 +19,11 @@
 //! [`DateTime::parse_rfc3339`].
 
 use super::{DateParseError, DateTime, parse::at_most_a_day};
-use jiff::{Timestamp, civil, fmt::strtime::BrokenDownTime, tz::Offset};
+use jiff::{
+    Timestamp, civil,
+    fmt::strtime::BrokenDownTime,
+    tz::{AmbiguousOffset, Offset, TimeZone},
+};
 
 /// The fields a text has in a `strftime`-style format.
 #[derive(Debug)]
@@ -70,7 +76,7 @@ impl ParsedDate {
                             continue;
                         }
                     };
-                    if let Some(name) = fields.iana_time_zone() {
+                    if let Some(name) = fields.iana_time_zone().map(str::to_owned) {
                         let utc = ["UTC", "GMT"]
                             .iter()
                             .any(|utc| name.eq_ignore_ascii_case(utc));
@@ -80,7 +86,10 @@ impl ParsedDate {
                             }
                             Some(_) => {}
                             None if utc => fields.set_offset(Some(Offset::UTC)),
-                            None => continue,
+                            None => match system_abbreviation_offset(&fields, &name) {
+                                Some(offset) => fields.set_offset(Some(offset)),
+                                None => continue,
+                            },
                         }
                         fields.set_iana_time_zone(None);
                     }
@@ -154,17 +163,49 @@ impl ParsedDate {
         Ok(self.fields.to_time()?)
     }
 
-    /// Whether the text names a date, or part of one: a time of day alone, perhaps with a
-    /// weekday, is no date.
+    /// Whether the text names a date, or part of one; see [`has_date`].
     fn has_date(&self) -> bool {
-        let fields = &self.fields;
-        fields.year().is_some()
-            || fields.month().is_some()
-            || fields.day().is_some()
-            || fields.day_of_year().is_some()
-            || fields.iso_week_year().is_some()
-            || fields.iso_week().is_some()
+        has_date(&self.fields)
     }
+}
+
+/// Whether `fields` name a date, or part of one: a time of day alone, perhaps with a weekday, is
+/// no date.
+fn has_date(fields: &BrokenDownTime) -> bool {
+    fields.year().is_some()
+        || fields.month().is_some()
+        || fields.day().is_some()
+        || fields.day_of_year().is_some()
+        || fields.iso_week_year().is_some()
+        || fields.iso_week().is_some()
+}
+
+/// The offset `name` stands for when it is the system time zone's abbreviation at the date and
+/// time `fields` hold, as `CST` or `CDT` is in America/Chicago. `date now` has the system zone, so
+/// `format date '%Z'` writes these, and Python's `strptime` reads `%Z` the same way. On the day
+/// clocks go back, the abbreviation picks one of the two times the zone repeats. A time alone is
+/// today in the system zone, as `into datetime` reads it. `None` for any other name, or when
+/// `fields` has part of a date but not a whole one.
+fn system_abbreviation_offset(fields: &BrokenDownTime, name: &str) -> Option<Offset> {
+    let zone = TimeZone::system();
+    let datetime = if has_date(fields) {
+        fields.to_datetime().ok()?
+    } else {
+        let today = Timestamp::now().to_zoned_datetime(zone.clone()).date();
+        today.to_datetime(fields.to_time().ok()?)
+    };
+    let (first, second) = match zone.to_ambiguous_timestamp(datetime).offset() {
+        AmbiguousOffset::Unambiguous { offset } => (offset, offset),
+        AmbiguousOffset::Gap { before, after } | AmbiguousOffset::Fold { before, after } => {
+            (before, after)
+        }
+    };
+    [first, second].into_iter().find(|&offset| {
+        offset.to_timestamp(datetime).is_ok_and(|timestamp| {
+            let info = zone.to_offset_info(timestamp);
+            info.offset() == offset && info.abbreviation().eq_ignore_ascii_case(name)
+        })
+    })
 }
 
 /// `format` with the specifiers jiff doesn't read spelled in ones it does, its offset

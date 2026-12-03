@@ -1098,17 +1098,7 @@ impl Value {
             Value::Duration { val, .. } => format_duration(*val, config.duration_max_unit),
             Value::Date { val, .. } => match &config.datetime_format.normal {
                 Some(format) => self.format_datetime(val, format),
-                None => {
-                    format!(
-                        "{} ({})",
-                        if (0..=9999).contains(&val.year()) {
-                            val.to_rfc2822()
-                        } else {
-                            val.to_rfc3339()
-                        },
-                        human_time_from_now(val),
-                    )
-                }
+                None => format_date_with_age(val, human_time_from_now(val)),
             },
             Value::Range { val, .. } => val.to_string(),
             Value::String { val, .. } => val.clone(),
@@ -4563,6 +4553,21 @@ fn operator_type_error(
 /// How far `val` is from now, rounded to the second, as text like `2 hours ago`.
 pub fn human_time_from_now(val: &DateTime) -> HumanTime {
     HumanTime::from_now(*val)
+}
+
+/// A date as nushell shows it on its own, without a `datetime_format`: RFC 2822, or RFC 3339 for
+/// a year outside 0 to 9999, then the time zone's name in brackets when the date has one, then
+/// `age` in parentheses: `Sat, 29 Mar 2025 12:33:00 -0400 [America/New_York] (2 years ago)`.
+pub fn format_date_with_age(date: &DateTime, age: impl Display) -> String {
+    let text = if (0..=9999).contains(&date.year()) {
+        date.to_rfc2822()
+    } else {
+        date.to_rfc3339()
+    };
+    match date.time_zone_name() {
+        Some(zone) => format!("{text} [{zone}] ({age})"),
+        None => format!("{text} ({age})"),
+    }
 }
 
 #[cfg(test)]

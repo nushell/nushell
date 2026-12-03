@@ -6,7 +6,7 @@ use nu_plugin_core::{
     util::{Waitable, WaitableMut, with_custom_values_in},
 };
 use nu_plugin_protocol::{
-    CallInfo, CustomValueOp, EngineCall, EngineCallId, EngineCallResponse, EvaluatedCall,
+    CallInfo, CustomValueOp, EngineCall, EngineCallId, EngineCallResponse, EvaluatedCall, Feature,
     GetCompletionInfo, Ordering, PluginCall, PluginCallId, PluginCallResponse, PluginCustomValue,
     PluginInput, PluginOption, PluginOutput, ProtocolInfo, StreamId, StreamMessage,
 };
@@ -19,7 +19,11 @@ use nu_utils::SharedCow;
 use std::{
     collections::{BTreeMap, btree_map},
     path::Path,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
+        mpsc,
+    },
 };
 
 use crate::{
@@ -70,6 +74,9 @@ struct PluginInterfaceState {
     process: Option<PluginProcess>,
     /// Protocol version info, set after `Hello` received
     protocol_info: Waitable<Arc<ProtocolInfo>>,
+    /// Whether the plugin's `Hello` announced [`Feature::DateTimeZones`], so dates written to it
+    /// may carry their time zone. Set before `protocol_info`.
+    date_time_zones: AtomicBool,
     /// Sequence for generating plugin call ids
     plugin_call_id_sequence: Sequence,
     /// Sequence for generating stream ids
@@ -169,6 +176,7 @@ impl PluginInterfaceManager {
                 source,
                 process: pid.map(PluginProcess::new),
                 protocol_info: protocol_info_mut.reader(),
+                date_time_zones: AtomicBool::new(false),
                 plugin_call_id_sequence: Sequence::default(),
                 stream_id_sequence: Sequence::default(),
                 plugin_call_subscription_sender: subscription_tx,
@@ -470,6 +478,10 @@ impl InterfaceManager for PluginInterfaceManager {
         match input {
             PluginOutput::Hello(info) => {
                 let info = Arc::new(info);
+                self.state.date_time_zones.store(
+                    info.supports_feature(&Feature::DateTimeZones),
+                    AtomicOrdering::Release,
+                );
                 self.protocol_info_mut.set(info.clone())?;
 
                 let local_info = ProtocolInfo::default();
@@ -1161,12 +1173,16 @@ impl Interface for PluginInterface {
 
     fn write(&self, input: PluginInput) -> Result<(), ShellError> {
         log::trace!("to plugin: {input:?}");
-        self.state.writer.write(&input).map_err(|err| {
-            log::warn!("write() error: {err}");
-            // If there's an error in the state, return that instead because it's likely more
-            // descriptive
-            self.state.error.get().cloned().unwrap_or(err)
-        })
+        // Encoding happens inside this call, on this thread, so the setting covers every value in
+        // the message, including stream data written from other threads.
+        let date_time_zones = self.state.date_time_zones.load(AtomicOrdering::Acquire);
+        nu_protocol::with_zone_annotations(date_time_zones, || self.state.writer.write(&input))
+            .map_err(|err| {
+                log::warn!("write() error: {err}");
+                // If there's an error in the state, return that instead because it's likely more
+                // descriptive
+                self.state.error.get().cloned().unwrap_or(err)
+            })
     }
 
     fn flush(&self) -> Result<(), ShellError> {

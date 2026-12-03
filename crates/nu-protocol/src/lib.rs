@@ -50,7 +50,7 @@ pub use completion::*;
 pub use config::*;
 pub use datetime::{
     DateFormatError, DateParseError, DateTime, HumanTime, ParsedDate, SecondsFormat,
-    parse_utc_offset, parse_zone_offset, time_locale,
+    parse_utc_offset, parse_zone_offset, time_locale, time_zone_named, with_zone_annotations,
 };
 pub use deprecation::*;
 pub use did_you_mean::did_you_mean;

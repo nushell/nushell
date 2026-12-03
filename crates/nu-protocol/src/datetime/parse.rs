@@ -28,17 +28,34 @@
 
 //! Reading dates and UTC offsets from text.
 //!
-//! [`parse_rfc3339`] reads every date nushell takes as text without a format: date literals,
-//! `FromStr` and serde. It is jiff's RFC 3339 and ISO 8601 reader, so `2001-02-03T04:05Z`
+//! [`parse_rfc3339`] reads dates nushell takes as text without a format, such as date literals
+//! and `FromStr`. It is jiff's RFC 3339 and ISO 8601 reader, so `2001-02-03T04:05Z`
 //! (no seconds), `+0530` and `-08` offsets and a `,` before the fraction read too. The text
 //! needs an offset or `Z`. As jiff reads them, second 60 is second 59 and a fraction can have
 //! at most 9 digits.
 //!
+//! [`parse_rfc9557`] also reads an IANA time zone in brackets, which the date keeps:
+//!
+//! - `2025-03-29[America/New_York]` is midnight in the zone.
+//! - `2025-03-29T12:33[America/New_York]` is that wall-clock time in the zone. A time the zone
+//!   skips or repeats reads as jiff's `compatible` rule reads it.
+//! - `2025-03-29T12:33-04:00[America/New_York]` must have the zone's offset at that instant.
+//! - `2025-03-29T16:33Z[America/New_York]` is the instant, shown in the zone.
+//!
+//! A zone the time zone database doesn't have is an error. [`parse_rfc9557_lenient`], which
+//! serde uses, reads the same forms but never fails for the zone: it takes the instant from the
+//! offset and drops a zone it doesn't know. An offset in the brackets (`[+05:30]`) is a fixed
+//! zone in both, and the lenient reader uses it only when the text has no offset of its own.
+//!
 //! The offset readers follow chrono's, as `into datetime` (a record's `timezone`) and
 //! `date to-timezone` read offsets with chrono.
 
-use super::DateTime;
-use jiff::{civil, fmt::temporal::Pieces, tz::Offset};
+use super::{DateTime, time_zone_named};
+use jiff::{
+    civil,
+    fmt::temporal::{Pieces, PiecesOffset, TimeZoneAnnotation, TimeZoneAnnotationKind},
+    tz::{Offset, TimeZone},
+};
 use std::fmt;
 
 /// Text that isn't a date-time or offset in the form being read.
@@ -56,6 +73,11 @@ pub enum DateParseError {
     Impossible,
     /// jiff's reason the text isn't a date, such as `parsed date is not valid`.
     Jiff(String),
+    /// The time zone in brackets isn't one the time zone database has.
+    UnknownTimeZone(String),
+    /// The offset isn't the bracketed time zone's offset at that time, as in
+    /// `2025-03-29T12:33-05:00[America/New_York]`.
+    ZoneOffsetMismatch,
 }
 
 impl fmt::Display for DateParseError {
@@ -67,6 +89,8 @@ impl fmt::Display for DateParseError {
             Self::NotEnough => "input is not enough for unique date and time",
             Self::Impossible => "no possible date and time matching input",
             Self::Jiff(reason) => reason,
+            Self::UnknownTimeZone(name) => return write!(f, "unknown time zone `{name}`"),
+            Self::ZoneOffsetMismatch => "offset doesn't match the time zone",
         })
     }
 }
@@ -84,9 +108,68 @@ type ParseResult<T> = Result<T, DateParseError>;
 /// Reads RFC 3339 and the ISO 8601 forms jiff reads, with an offset or `Z`, ignoring spaces
 /// around it. A date alone is midnight. A signed year may have 4 or 5 digits, as chrono wrote
 /// them (`-0044-03-15T12:00:00+00:00`); jiff reads 6. A time zone in brackets
-/// (`...Z[America/Chicago]`) is an error, since this reader would drop it; `into datetime`
+/// (`...Z[America/Chicago]`) is an error, since this reader would drop it; [`parse_rfc9557`]
 /// reads such text with the zone.
 pub(super) fn parse_rfc3339(text: &str) -> ParseResult<DateTime> {
+    with_pieces(text, |pieces| {
+        if pieces.time_zone_annotation().is_some() {
+            return Err(DateParseError::Invalid);
+        }
+        at_offset(&pieces)
+    })
+}
+
+/// Reads what [`parse_rfc3339`] reads, and RFC 9557 text with a time zone in brackets, as the
+/// module documentation describes.
+pub(super) fn parse_rfc9557(text: &str) -> ParseResult<DateTime> {
+    with_pieces(text, |pieces| {
+        let Some(annotation) = pieces.time_zone_annotation() else {
+            return at_offset(&pieces);
+        };
+        let zone = annotation_zone(annotation)?;
+        match pieces.offset() {
+            Some(PiecesOffset::Numeric(offset)) if !is_zulu(offset) => {
+                let date = at_offset(&pieces)?;
+                let zoned = date.with_time_zone(&zone);
+                if zoned.offset() != date.offset() {
+                    return Err(DateParseError::ZoneOffsetMismatch);
+                }
+                Ok(zoned)
+            }
+            Some(_) => Ok(at_offset(&pieces)?.with_time_zone(&zone)),
+            None => DateTime::from_civil_in(civil(&pieces), &zone)
+                .map(|date| date.with_time_zone(&zone))
+                .ok_or(DateParseError::OutOfRange),
+        }
+    })
+}
+
+/// Reads what [`parse_rfc9557`] reads, but never fails for the time zone: the instant comes
+/// from the offset, and the date takes the zone at the zone's offset for that instant, even when
+/// the text's offset is a different one, as when the sender's time zone database differs. A
+/// zone this host doesn't know is dropped. Text with a zone and no offset is the wall-clock time
+/// in the zone. An offset in the brackets (`[+05:30]`) counts only when the text has none of its
+/// own, and gives a date at that offset, without a zone.
+pub(super) fn parse_rfc9557_lenient(text: &str) -> ParseResult<DateTime> {
+    with_pieces(text, |pieces| {
+        let zone = pieces
+            .time_zone_annotation()
+            .and_then(|annotation| annotation_zone(annotation).ok());
+        match (zone, pieces.offset()) {
+            (Some(zone), None) => DateTime::from_civil_in(civil(&pieces), &zone)
+                .map(|date| date.with_time_zone(&zone))
+                .ok_or(DateParseError::OutOfRange),
+            (Some(zone), Some(_)) if zone.iana_name().is_some() => {
+                Ok(at_offset(&pieces)?.with_time_zone(&zone))
+            }
+            _ => at_offset(&pieces),
+        }
+    })
+}
+
+/// Parses `text`, trimmed, as jiff's Temporal pieces and hands them to `read`. A signed year
+/// with 4 or 5 digits is widened to the 6 jiff reads first.
+fn with_pieces<T>(text: &str, read: impl FnOnce(Pieces<'_>) -> ParseResult<T>) -> ParseResult<T> {
     let text = text.trim();
     let digits = text.get(1..).map_or(0, |rest| {
         rest.bytes().take_while(u8::is_ascii_digit).count()
@@ -104,14 +187,36 @@ pub(super) fn parse_rfc3339(text: &str) -> ParseResult<DateTime> {
         }
         _ => text,
     };
-    let pieces = Pieces::parse(text)?;
-    if pieces.time_zone_annotation().is_some() {
-        return Err(DateParseError::Invalid);
-    }
+    read(Pieces::parse(text)?)
+}
+
+/// The wall clock the pieces name, with midnight for a date alone.
+fn civil(pieces: &Pieces<'_>) -> civil::DateTime {
+    let time = pieces.time().unwrap_or(civil::Time::midnight());
+    pieces.date().to_datetime(time)
+}
+
+/// The date the pieces name at their offset, which they must have, without a time zone.
+fn at_offset(pieces: &Pieces<'_>) -> ParseResult<DateTime> {
     let offset = pieces.to_numeric_offset().ok_or(DateParseError::TooShort)?;
     let offset = at_most_a_day(offset)?;
-    let time = pieces.time().unwrap_or(civil::Time::midnight());
-    DateTime::from_civil(pieces.date().to_datetime(time), offset).ok_or(DateParseError::OutOfRange)
+    DateTime::from_civil(civil(pieces), offset).ok_or(DateParseError::OutOfRange)
+}
+
+/// Whether a numeric offset is `-00:00`, which RFC 9557 reads as `Z`: the instant is known, the
+/// local offset isn't.
+fn is_zulu(offset: jiff::fmt::temporal::PiecesNumericOffset) -> bool {
+    offset.is_negative() && offset.offset() == Offset::UTC
+}
+
+/// The time zone an annotation names: an IANA name, or a fixed offset (`[+05:30]`).
+fn annotation_zone(annotation: &TimeZoneAnnotation<'_>) -> ParseResult<TimeZone> {
+    match annotation.kind() {
+        TimeZoneAnnotationKind::Named(name) => time_zone_named(name.as_str())
+            .ok_or_else(|| DateParseError::UnknownTimeZone(name.as_str().to_string())),
+        TimeZoneAnnotationKind::Offset(offset) => Ok(TimeZone::fixed(at_most_a_day(*offset)?)),
+        _ => Err(DateParseError::Invalid),
+    }
 }
 
 /// Reads exactly two ASCII digits from the start of `bytes` at `at`.

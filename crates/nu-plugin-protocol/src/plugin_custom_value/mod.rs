@@ -154,7 +154,9 @@ impl PluginCustomValue {
     ) -> Result<PluginCustomValue, ShellError> {
         let name = custom_value.type_name();
         let notify_on_drop = custom_value.notify_plugin_on_drop();
-        rmp_serde::to_vec(custom_value)
+        // Only the plugin that wrote the data reads it, so dates inside it can always keep their
+        // time zones, whatever the engine reads.
+        nu_protocol::with_zone_annotations(true, || rmp_serde::to_vec(custom_value))
             .map(|data| PluginCustomValue::new(name, data, notify_on_drop))
             .map_err(|err| ShellError::CustomValueFailedToEncode {
                 msg: err.to_string(),

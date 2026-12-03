@@ -242,6 +242,8 @@ fn value_to_string(
             msg_span: span,
             input_span: v.span(),
         }),
+        // A date with a time zone keeps it, as RFC 9557 (`...-04:00[America/New_York]`).
+        Value::Date { val, .. } if val.time_zone_name().is_some() => Ok(val.to_rfc9557()),
         Value::Date { val, .. } => Ok(val.to_rfc3339()),
         // FIXME: make durations use the shortest lossless representation.
         Value::Duration { val, .. } => Ok(format!("{}ns", *val)),
