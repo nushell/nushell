@@ -80,7 +80,8 @@ impl Command for Source {
         // to work like argv[0] in C, which is the name of the program being executed.
         // Since we're not executing a program, we don't need to set it.
 
-        let file_vars = SavedFileVars::save(engine_state, stack);
+        // Puts back the caller's file variables when the command returns
+        let mut stack = SavedFileVars::save(engine_state, stack);
 
         // Add env vars so they are available to the script
         stack.add_env_var(
@@ -93,12 +94,7 @@ impl Command for Source {
         );
 
         let eval_block_with_early_return = get_eval_block_with_early_return(engine_state);
-        let return_result =
-            eval_block_with_early_return(engine_state, stack, &block, input).map(|p| p.body);
-
-        file_vars.restore(engine_state, stack);
-
-        return_result
+        eval_block_with_early_return(engine_state, &mut stack, &block, input).map(|p| p.body)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

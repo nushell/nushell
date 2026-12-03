@@ -64,7 +64,8 @@ impl Command for SourceEnv {
         let filename: Spanned<String> = call.req(engine_state, caller_stack, 0)?;
         let file_path = sourced_file_path(engine_state, caller_stack, &path, filename.span)?;
 
-        let file_vars = SavedFileVars::save(engine_state, caller_stack);
+        // Puts back the caller's file variables when the command returns
+        let mut caller_stack = SavedFileVars::save(engine_state, caller_stack);
 
         // Set the currently evaluated directory (file-relative PWD)
         if let Some(parent) = file_path.parent() {
@@ -90,8 +91,7 @@ impl Command for SourceEnv {
             .map(|p| p.body);
 
         // Merge the block's environment to the current stack
-        redirect_env(engine_state, caller_stack, &callee_stack);
-        file_vars.restore(engine_state, caller_stack);
+        redirect_env(engine_state, &mut caller_stack, &callee_stack);
 
         result
     }

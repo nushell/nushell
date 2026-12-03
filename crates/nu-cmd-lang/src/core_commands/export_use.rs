@@ -136,10 +136,10 @@ impl Command for ExportUse {
                 let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
 
                 // Merge the block's environment to the current stack, apart from the file
-                // variables set above for the module
-                let file_vars = SavedFileVars::save(engine_state, caller_stack);
-                redirect_env(engine_state, caller_stack, &callee_stack);
-                file_vars.restore(engine_state, caller_stack);
+                // variables set above for the module. The guard puts those back when it's
+                // dropped at the end of this block.
+                let mut caller_stack = SavedFileVars::save(engine_state, caller_stack);
+                redirect_env(engine_state, &mut caller_stack, &callee_stack);
             }
         } else {
             return Err(ShellError::Generic(GenericError::new(

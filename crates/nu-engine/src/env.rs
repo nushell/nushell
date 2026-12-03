@@ -8,6 +8,8 @@ use nu_protocol::{
 };
 use std::{
     collections::HashMap,
+    mem,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -42,37 +44,63 @@ pub fn is_automatic_env_var(var: &str) -> bool {
 /// The automatic environment variables that name the file being evaluated.
 const FILE_VARS: [&str; 2] = ["FILE_PWD", "CURRENT_FILE"];
 
-/// The caller's `$env.FILE_PWD` and `$env.CURRENT_FILE`, saved before a command evaluates a file.
+/// The caller's `$env.FILE_PWD` and `$env.CURRENT_FILE`, saved before a command evaluates a file
+/// and put back when this guard is dropped.
 ///
 /// `source`, `source-env`, `run`, and the `export-env` block of `use`, `export use` and
 /// `overlay use` set both variables to the file they evaluate. Restoring the saved values
 /// afterwards keeps them from naming that file in the caller's environment.
-#[derive(Debug, Clone)]
-#[must_use = "the saved values only take effect once restored"]
-pub struct SavedFileVars {
+///
+/// The guard borrows the caller's stack and derefs to it, so the command works on the stack
+/// through the guard. The values are restored however the command leaves the guard's scope,
+/// an early return with an error included.
+#[must_use = "the saved values are restored as soon as this is dropped"]
+pub struct SavedFileVars<'a> {
+    engine_state: &'a EngineState,
+    stack: &'a mut Stack,
     /// The topmost overlay when the values were saved.
     overlay: String,
     values: [Option<Value>; 2],
 }
 
-impl SavedFileVars {
+impl<'a> SavedFileVars<'a> {
     /// Saves the values of `FILE_PWD` and `CURRENT_FILE` that `stack` sees.
-    pub fn save(engine_state: &EngineState, stack: &Stack) -> Self {
+    pub fn save(engine_state: &'a EngineState, stack: &'a mut Stack) -> Self {
         Self {
+            engine_state,
             // A stack always has an active overlay. If it had none, an empty name makes
-            // `restore` fall back to the topmost overlay.
+            // the restore fall back to the topmost overlay.
             overlay: stack.active_overlays.last().cloned().unwrap_or_default(),
             values: FILE_VARS.map(|name| stack.get_env_var(engine_state, name).cloned()),
+            stack,
         }
     }
+}
 
-    /// Puts the saved values back on `stack`, and removes a variable that had no value when saved.
+impl Deref for SavedFileVars<'_> {
+    type Target = Stack;
+
+    fn deref(&self) -> &Self::Target {
+        self.stack
+    }
+}
+
+impl DerefMut for SavedFileVars<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.stack
+    }
+}
+
+impl Drop for SavedFileVars<'_> {
+    /// Puts the saved values back on the stack, and removes a variable that had no value when
+    /// saved.
     ///
     /// The values go back into the overlay that was topmost when they were saved, and copies in
     /// overlays activated since then are removed. See [`Stack::restore_env_var`].
-    pub fn restore(self, engine_state: &EngineState, stack: &mut Stack) {
-        for (name, value) in FILE_VARS.into_iter().zip(self.values) {
-            stack.restore_env_var(engine_state, &self.overlay, name, value);
+    fn drop(&mut self) {
+        for (name, value) in FILE_VARS.into_iter().zip(mem::take(&mut self.values)) {
+            self.stack
+                .restore_env_var(self.engine_state, &self.overlay, name, value);
         }
     }
 }

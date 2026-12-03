@@ -173,17 +173,19 @@ This command is a parser keyword. For details, check:
                 let eval_block = get_eval_block(engine_state);
                 let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
 
-                let file_vars = SavedFileVars::save(engine_state, caller_stack);
+                // Saved before the overlay is activated, so the file variables go back into
+                // the overlay on top now. The guard puts them back when it's dropped at the
+                // end of this block.
+                let mut caller_stack = SavedFileVars::save(engine_state, caller_stack);
 
                 // The export-env block should see the env vars *before* activating this overlay
-                keep_cwd(engine_state, caller_stack, |stack| {
+                keep_cwd(engine_state, &mut caller_stack, |stack| {
                     stack.add_overlay(overlay_name)
                 });
 
                 // Merge the block's environment to the current stack, apart from the file
                 // variables set above for the module
-                redirect_env(engine_state, caller_stack, &callee_stack);
-                file_vars.restore(engine_state, caller_stack);
+                redirect_env(engine_state, &mut caller_stack, &callee_stack);
             } else {
                 keep_cwd(engine_state, caller_stack, |stack| {
                     stack.add_overlay(overlay_name)
