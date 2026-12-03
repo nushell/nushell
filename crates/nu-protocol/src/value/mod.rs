@@ -2362,6 +2362,29 @@ fn get_value_member<'a>(
                                 Value::Nothing { .. } if *optional => {
                                     Ok(Value::nothing(*origin_span))
                                 }
+                                // Check the list only after finding a non-record row. A list
+                                // containing records can still have a missing column.
+                                _ if !*optional
+                                    && vals.iter().all(|value| {
+                                        !matches!(
+                                            value,
+                                            Value::Record { .. }
+                                                | Value::List { .. }
+                                                | Value::Custom { .. }
+                                                | Value::Error { .. }
+                                        )
+                                    }) =>
+                                {
+                                    Err(ShellError::Generic(
+                                        GenericError::new(
+                                            "List indexes must be integers",
+                                            "this index is a string",
+                                            *origin_span,
+                                        )
+                                        .with_code("nu::shell::type_mismatch")
+                                        .with_help("Use `into int` to convert a numeric string."),
+                                    ))
+                                }
                                 _ => Err(ShellError::CantFindColumn {
                                     col_name: column_name.clone(),
                                     span: Some(*origin_span),

@@ -32,6 +32,37 @@ fn simple_get_list() -> Result {
         .expect_value_eq(["bar"])
 }
 
+#[rstest]
+#[case::list("let index = '1'; [1234 2345] | get $index")]
+#[case::nested(r#"{pids: [1234 2345]} | get pids."1""#)]
+fn string_index_on_scalar_list_requires_an_integer(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert_eq!(err.to_string(), "List indexes must be integers");
+    Ok(())
+}
+
+#[test]
+fn integer_index_on_scalar_list() -> Result {
+    test().run("[1234 2345] | get 1").expect_value_eq(2345)
+}
+
+#[test]
+fn numeric_string_column_on_table() -> Result {
+    test()
+        .run(r#"let column = '1'; [{"1": 2345}] | get $column"#)
+        .expect_value_eq([2345])
+}
+
+#[rstest]
+#[case::table("[[id]; [2345]] | get missing", "missing")]
+#[case::mixed_list("[1234 {id: 2345}] | get id", "id")]
+#[case::optional("let index = '1'; [1234 2345] | get -o $index", "1")]
+fn missing_column_keeps_its_diagnostic(#[case] code: &str, #[case] column: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert_matches!(err, ShellError::CantFindColumn { col_name, .. } if col_name == column);
+    Ok(())
+}
+
 #[test]
 fn fetches_a_row() -> Result {
     test()
