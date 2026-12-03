@@ -156,14 +156,13 @@ struct VarImport {
 /// What parsing and compiling a call relied on about the declaration it calls.
 ///
 /// The parser shaped the arguments after the signature (which ones are closures, which flags
-/// take values), and the compiler looked at the command type, whether the command wants the AST
-/// of its arguments and its default redirections. If any of those differ, the IR is wrong for
-/// the declaration even when the name is the same.
+/// take values), and the compiler looked at the command type and its default redirections. If
+/// any of those differ, the IR is wrong for the declaration even when the name is the same.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct DeclShape {
     command_type: CommandType,
     /// Hash of the signature without names, descriptions, variables, defaults and completions,
-    /// plus `requires_ast_for_arguments` and `pipe_redirection`.
+    /// plus `pipe_redirection`.
     hash: u64,
 }
 
