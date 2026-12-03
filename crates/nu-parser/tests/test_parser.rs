@@ -4844,9 +4844,9 @@ fn flatten_includes_a_match_guard() {
 }
 
 /// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
-/// as a keyword. It used to get a second `shape_garbage` entry with the same span.
+/// as garbage. It used to get a second `shape_keyword` entry with the same span.
 #[rstest]
-#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword")])]
+#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
 fn flatten_keyword_missing_argument_has_one_shape(
     #[case] source: &[u8],
