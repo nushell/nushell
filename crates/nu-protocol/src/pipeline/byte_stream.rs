@@ -1030,6 +1030,10 @@ impl Chunks {
     fn next_string(&mut self) -> Result<Option<String>, (Vec<u8>, ShellError)> {
         let span = self.span;
         let from_io_error = |err: std::io::Error| ShellErrorBridge::unpack(err, span);
+        let non_utf8_error = |pos: u64| ShellError::NonUtf8Custom {
+            msg: format!("invalid utf-8 sequence starting at index {pos}"),
+            span,
+        };
 
         let mut buf = std::mem::take(&mut self.pending);
 
@@ -1074,10 +1078,7 @@ impl Chunks {
                     // Keep pulling bytes until it completes, becomes invalid, or hits EOF.
                     match self.reader.fill_buf() {
                         Ok([]) => {
-                            let shell_error = ShellError::NonUtf8Custom {
-                                msg: format!("invalid utf-8 sequence starting at index {}", self.pos),
-                                span: self.span,
-                            };
+                            let shell_error = non_utf8_error(self.pos);
                             self.pos += bytes.len() as u64;
                             return Err((bytes, shell_error));
                         }
@@ -1092,10 +1093,7 @@ impl Chunks {
                 }
                 Err(err) => {
                     // There is an invalid UTF-8 sequence we cannot recover from.
-                    let shell_error = ShellError::NonUtf8Custom {
-                        msg: format!("invalid utf-8 sequence starting at index {}", self.pos),
-                        span: self.span,
-                    };
+                    let shell_error = non_utf8_error(self.pos);
                     let bytes = err.into_bytes();
                     self.pos += bytes.len() as u64;
                     return Err((bytes, shell_error));
@@ -1515,6 +1513,23 @@ mod tests {
         assert_eq!(
             values,
             vec![Value::test_string("Nushell"), Value::test_binary(b"\xe6")]
+        );
+    }
+
+    #[test]
+    fn chunks_read_unknown_split_single_byte_chunks() {
+        let chunks: Vec<&[u8]> = "😀ok".as_bytes().chunks(1).collect();
+        let values: Vec<Value> = test_chunks(chunks, ByteStreamType::Unknown)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("error");
+
+        assert_eq!(
+            values,
+            vec![
+                Value::test_string("😀"),
+                Value::test_string("o"),
+                Value::test_string("k"),
+            ]
         );
     }
 }
