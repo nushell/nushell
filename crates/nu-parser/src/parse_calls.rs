@@ -907,6 +907,9 @@ pub(crate) fn parse_oneof(
         working_set.delta.scope.extend(best_guess_scopes);
         best_guess.expect("best_guess should not be None here!")
     } else {
+        // The garbage covers only the first span. Each attempt moved `spans_idx` forward, so
+        // put it back, or the spans the last attempt consumed would get no argument at all.
+        *spans_idx = starting_spans_idx;
         working_set.error(ParseError::ExpectedWithStringMsg(
             format!("one of a list of accepted shapes: {possible_shapes:?}"),
             spans[starting_spans_idx],

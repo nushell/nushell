@@ -11,7 +11,7 @@ use std::ops::ControlFlow;
 
 use mock::{
     Alias, AttrEcho, Const, Def, Extern, IfMocked, Let, LsCustom, LsTest, MatchMocked, Mut,
-    ToCustom, Where,
+    ToCustom, TryMocked, Where,
 };
 
 fn test_int(
@@ -3435,6 +3435,55 @@ mod mock {
     }
 
     #[derive(Clone)]
+    pub struct TryMocked;
+
+    impl Command for TryMocked {
+        fn name(&self) -> &str {
+            "try"
+        }
+
+        fn description(&self) -> &str {
+            "Mock try command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            let clause = |name: &[u8]| {
+                SyntaxShape::Keyword(
+                    name.to_vec(),
+                    Box::new(SyntaxShape::OneOf(vec![
+                        SyntaxShape::Closure(None),
+                        SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
+                    ])),
+                )
+            };
+            let clauses = SyntaxShape::OneOf(vec![clause(b"catch"), clause(b"finally")]);
+            Signature::build("try")
+                .required("try_block", SyntaxShape::Block, "Block to run.")
+                .optional(
+                    "catch",
+                    clauses.clone(),
+                    "Closure to run if try block fails.",
+                )
+                .optional("finally", clauses, "Closure to run anyway.")
+                .category(Category::Core)
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+
+        fn command_type(&self) -> CommandType {
+            CommandType::Keyword
+        }
+    }
+
+    #[derive(Clone)]
     pub struct MatchMocked;
 
     impl Command for MatchMocked {
@@ -4848,6 +4897,9 @@ fn flatten_includes_a_match_guard() {
 #[rstest]
 #[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
+#[case(b"if else", &[("if", "shape_internalcall"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
+#[case(b"try 1 1 1 catch", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
+#[case(b"try {} catch", &[("try", "shape_internalcall"), ("catch", "shape_garbage")])]
 fn flatten_keyword_missing_argument_has_one_shape(
     #[case] source: &[u8],
     #[case] expected: &[(&str, &str)],
@@ -4855,6 +4907,7 @@ fn flatten_keyword_missing_argument_has_one_shape(
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(TryMocked));
     let block = parse(&mut working_set, None, source, false);
 
     let shapes: Vec<_> = flatten_block(&working_set, &block)

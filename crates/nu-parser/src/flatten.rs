@@ -211,6 +211,14 @@ fn flatten_positional_arg_into(
     shape: &SyntaxShape,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    // `if else` has no cond and no then block. The parser gives each a garbage placeholder with
+    // the same span, so skip a placeholder that repeats the entry just before it.
+    if matches!(positional.expr, Expr::Garbage)
+        && output.last() == Some(&(positional.span, FlatShape::Garbage))
+    {
+        return;
+    }
+
     if matches!(shape, SyntaxShape::ExternalArgument)
         && matches!(positional.expr, Expr::String(..) | Expr::GlobPattern(..))
     {
