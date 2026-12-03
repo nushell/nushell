@@ -24,6 +24,5 @@ impl ExperimentalOptionMarker for FramePainter {
     const DESCRIPTION: &'static str = "Draw the prompt with reedline's frame painter, which lays every cell out before writing it.";
     const STATUS: Status = Status::OptOut;
     const SINCE: Version = (0, 117, 1);
-    // TODO: point this at the tracking issue once there is one.
-    const ISSUE: u32 = 0;
+    const ISSUE: u32 = 19722;
 }
