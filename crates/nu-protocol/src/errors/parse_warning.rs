@@ -51,7 +51,8 @@ impl ParseWarning {
             .and_then(|label| label.label().map(str::to_string))
             .unwrap_or_default();
         let note = "Examples don't stop loading, but `nu-check` fails on them. A correct example \
-            can end up here if it uses a name the module gets later, like its parent's prefix.";
+            can end up here if it uses a name only the module's parent gives, like `mymod sub` \
+            in a submodule.";
         let help = match error.help() {
             Some(help) => format!("{help}\n{note}"),
             None => note.to_string(),

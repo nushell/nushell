@@ -61,11 +61,30 @@ pub struct StateWorkingSet<'a> {
     /// these names in scope, because an example calls a command by its public name. Commands
     /// from `export use` and `export alias` join the list when their line is parsed.
     pub module_example_decls: Vec<(Vec<u8>, DeclId)>,
+    /// The `@example`s of the module being parsed that had errors while some of its public names
+    /// were still unknown. The parser checks them again at the end of the module.
+    pub module_example_rechecks: Vec<ExampleRecheck>,
     /// The index in `delta.files` of the file the last span lookup found (see
     /// [`Self::get_span_contents`]).
     last_file_hit: FileHint,
     /// What [`Self::find_custom_type`] has learned from the declarations it already scanned.
     custom_types: CustomTypeNames,
+}
+
+/// An `@example` call to parse again once its module's public names are all known (see
+/// [`StateWorkingSet::module_example_rechecks`]). An example above an `export use` line can call
+/// a command that the module only gets from that line on.
+pub struct ExampleRecheck {
+    /// The `example` part of the attribute.
+    pub name_span: Span,
+    /// The attribute's arguments.
+    pub args: Vec<Span>,
+    /// The `attr example` command.
+    pub decl_id: DeclId,
+    /// The span of the example's code.
+    pub code: Span,
+    /// How many of the module's public names the parser knew when it parsed the example.
+    pub known_names: usize,
 }
 
 /// The custom value type names (such as `matrix` or `polars_dataframe`) that the built-in and
@@ -159,6 +178,7 @@ impl<'a> StateWorkingSet<'a> {
             bracket_tables: vec![],
             def_body_span: None,
             module_example_decls: vec![],
+            module_example_rechecks: vec![],
             last_file_hit: FileHint::default(),
             custom_types: CustomTypeNames::default(),
         }

@@ -13,7 +13,7 @@ use nu_protocol::{
     Span, Spanned, SyntaxShape, Type, TypeSet,
     ast::*,
     did_you_mean,
-    engine::{CommandType, StateWorkingSet, longest_decl_name},
+    engine::{CommandType, ExampleRecheck, StateWorkingSet, longest_decl_name},
 };
 use std::str;
 
@@ -2366,23 +2366,63 @@ pub fn parse_attribute(
         );
     }
 
-    // A module's example calls its commands by their public names (`mymod sub`), so parse it
-    // as if the module were imported. Otherwise those names resolve in the scope of the caller
-    // of `use`, to an external call or to an unrelated command.
-    let module_scope =
-        (name == "example" && !working_set.module_example_decls.is_empty()).then(|| {
-            let index = working_set.delta.scope.len();
-            working_set.enter_scope();
-            working_set.use_decls(working_set.module_example_decls.clone());
-            index
-        });
+    let parsed_call = if name == "example" {
+        parse_example_call(working_set, name_span, &spans[cmd_end..], decl_id)
+    } else {
+        trace!("parsing: internal call");
+        parse_internal_call(
+            working_set,
+            name_span,
+            &spans[cmd_end..],
+            decl_id,
+            ArgumentParsingLevel::Full,
+            None,
+        )
+    };
+
+    (
+        Attribute {
+            expr: Expression::new(
+                working_set,
+                Expr::Call(parsed_call.call),
+                Span::concat(spans),
+                parsed_call.output,
+            ),
+        },
+        Some(name),
+    )
+}
+
+/// Parse the arguments of an `@example` attribute, the `attr example` command `decl_id`.
+///
+/// A module's example calls its commands by their public names (`mymod sub`), so it's parsed as
+/// if the module were imported. Otherwise those names resolve in the scope of the caller of
+/// `use`, to an external call or to an unrelated command.
+///
+/// An example is documentation, so an error in its code is a warning and the command still
+/// loads. Errors in the attribute itself, like a missing description, stay errors. So do the
+/// errors of code that the file's lexer already rejected (an unbalanced delimiter): loading fails
+/// on the lexer's error anyway.
+fn parse_example_call(
+    working_set: &mut StateWorkingSet,
+    name_span: Span,
+    args: &[Span],
+    decl_id: DeclId,
+) -> ParsedInternalCall {
+    let known_names = working_set.module_example_decls.len();
+    let module_scope = (known_names > 0).then(|| {
+        let index = working_set.delta.scope.len();
+        working_set.enter_scope();
+        working_set.use_decls(working_set.module_example_decls.clone());
+        index
+    });
 
     let error_count = working_set.parse_errors.len();
-    trace!("parsing: internal call");
+    trace!("parsing: example call");
     let parsed_call = parse_internal_call(
         working_set,
         name_span,
-        &spans[cmd_end..],
+        args,
         decl_id,
         ArgumentParsingLevel::Full,
         None,
@@ -2397,16 +2437,10 @@ pub fn parse_attribute(
         working_set.delta.scope.remove(index);
     }
 
-    // An example is documentation, so an error in its code is a warning and the command still
-    // loads. The parser can't always tell a wrong example from one that uses a name the module
-    // only gets later (see `ParseWarning::InvalidExample`). Errors in the attribute itself, like
-    // a missing description, stay errors. So do the errors of code that the file's lexer already
-    // rejected (an unbalanced delimiter): loading fails on the lexer's error anyway.
     // The parser only truncates errors to counts taken inside the call, but don't slice past
     // the end if that ever changes.
     let error_count = error_count.min(working_set.parse_errors.len());
-    if name == "example"
-        && let Some(code) = parsed_call.call.positional_iter().nth(1)
+    if let Some(code) = parsed_call.call.positional_iter().nth(1)
         && !working_set.parse_errors[..error_count]
             .iter()
             .any(|error| code.span.contains_span(error.span()))
@@ -2416,20 +2450,58 @@ pub fn parse_attribute(
             .drain(error_count..)
             .partition(|error| code.span.contains_span(error.span()));
         working_set.parse_errors.extend(others);
+
+        // The example may call a command that the module only gets further down, from an
+        // `export use` or `export alias` line. Check it again at the end of the module.
+        if module_scope.is_some() && !in_code.is_empty() {
+            working_set.module_example_rechecks.push(ExampleRecheck {
+                name_span,
+                args: args.to_vec(),
+                decl_id,
+                code: code.span,
+                known_names,
+            });
+        }
+
         for error in in_code {
             working_set.warning(ParseWarning::invalid_example(error));
         }
     }
 
-    (
-        Attribute {
-            expr: Expression::new(
-                working_set,
-                Expr::Call(parsed_call.call),
-                Span::concat(spans),
-                parsed_call.output,
-            ),
-        },
-        Some(name),
-    )
+    parsed_call
+}
+
+/// Parse again the `@example`s of the module being parsed that had errors while some of the
+/// module's public names were still unknown, now that all of them are known. The warnings of the
+/// second parse replace the ones of the first.
+pub(crate) fn recheck_module_examples(working_set: &mut StateWorkingSet) {
+    let known_names = working_set.module_example_decls.len();
+    for example in std::mem::take(&mut working_set.module_example_rechecks) {
+        if example.known_names == known_names {
+            continue;
+        }
+
+        working_set.parse_warnings.retain(|warning| {
+            !(matches!(warning, ParseWarning::InvalidExample { .. })
+                && example.code.contains_span(warning.span()))
+        });
+
+        let error_count = working_set.parse_errors.len();
+        let warning_count = working_set.parse_warnings.len();
+        parse_example_call(
+            working_set,
+            example.name_span,
+            &example.args,
+            example.decl_id,
+        );
+
+        // The first parse already reported the attribute's own errors and any other warnings.
+        working_set.parse_errors.truncate(error_count);
+        let warnings = working_set.parse_warnings.split_off(warning_count);
+        working_set.parse_warnings.extend(
+            warnings
+                .into_iter()
+                .filter(|warning| matches!(warning, ParseWarning::InvalidExample { .. })),
+        );
+    }
 }

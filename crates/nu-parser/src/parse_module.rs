@@ -3,6 +3,7 @@ use crate::{
     exportable::Exportable,
     lex_once::lex_file,
     lite_parser::{LiteCommand, lite_parse},
+    parse_calls::recheck_module_examples,
     parse_helpers::{garbage_pipeline, trim_quotes},
     parse_pipelines::redirecting_builtin_error,
     parser::{
@@ -528,6 +529,7 @@ pub fn parse_module_block(
     }
     let outer_example_decls =
         std::mem::replace(&mut working_set.module_example_decls, example_decls);
+    let outer_example_rechecks = std::mem::take(&mut working_set.module_example_rechecks);
 
     let mut module = Module::from_span(module_name.to_vec(), span);
 
@@ -557,7 +559,8 @@ pub fn parse_module_block(
 
                     // `export def` and `export extern` were predeclared above. A command that
                     // `export use` or `export alias` adds is known only from here on, so the
-                    // examples below this line see it under its public name.
+                    // examples below this line see it under its public name. The examples above
+                    // it that had errors are checked again at the end of the module.
                     let predeclared = command.command_parts().get(1).is_some_and(|keyword| {
                         matches!(working_set.get_span_contents(*keyword), b"def" | b"extern")
                     });
@@ -710,8 +713,11 @@ pub fn parse_module_block(
         }
     }
 
+    recheck_module_examples(working_set);
+
     working_set.bracket_tables.truncate(bracket_tables);
     working_set.module_example_decls = outer_example_decls;
+    working_set.module_example_rechecks = outer_example_rechecks;
     working_set.exit_scope();
 
     (block, module, module_comments)

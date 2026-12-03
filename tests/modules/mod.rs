@@ -1472,23 +1472,28 @@ fn use_resolves_example_to_module_commands(
     tester.run("mymod sub").expect_value_eq("sub")
 }
 
-// A command that `export use` brings in has its public name in the examples below that line.
+// A command that `export use` or `export alias` brings in has its public name in the module's
+// examples, below that line or above it.
 #[rstest]
 #[case::main_of_other_file("export use other.nu [ main ]", "mymod other", "other")]
 #[case::other_file_as_submodule("export use other.nu", "mymod other sub", "sub")]
 #[case::all_of_other_file("export use other.nu *", "mymod sub", "sub")]
+#[case::alias("export alias shout = str upcase", "'hi' | mymod shout", "HI")]
 fn use_resolves_example_to_reexported_commands(
     #[case] reexport: &str,
     #[case] example: &str,
     #[case] expected: &str,
+    #[values(true, false)] reexport_first: bool,
     #[ignore] playground: Playground,
 ) -> Result {
-    playground.file(
-        "mymod/mod.nu",
-        format!(
-            "{reexport}\n@example 'call it' {{ {example} }}\nexport def main [] {{ 'main' }}\n"
-        ),
-    )?;
+    let example_and_main =
+        format!("@example 'call it' {{ {example} }}\nexport def main [] {{ 'main' }}");
+    let module = if reexport_first {
+        format!("{reexport}\n{example_and_main}\n")
+    } else {
+        format!("{example_and_main}\n{reexport}\n")
+    };
+    playground.file("mymod/mod.nu", module)?;
     playground.file(
         "mymod/other.nu",
         "export def main [] { 'other' }\nexport def sub [] { 'sub' }\n",
@@ -1502,22 +1507,37 @@ fn use_resolves_example_to_reexported_commands(
     tester.run(example).expect_value_eq(expected)
 }
 
-// An example above the `export use` line can't see the command it brings in yet, so `nu-check`
-// fails on it. `use` still loads the module.
+// A wrong example above the `export use` line is checked again once the module knows the
+// command, and only that check's error is reported: the flag, not the extra positional argument
+// the first check found before `mymod other` existed. The file that `export use` loads has a
+// correct example above its own `export alias`. Each module checks its own examples again, with
+// its own names, so the outer example isn't checked with `other.nu`'s names and lost.
 #[test]
-fn example_above_reexport_fails_only_nu_check(playground: Playground) -> Result {
+#[deps(NU)]
+fn use_warns_about_wrong_example_above_reexport(playground: Playground) -> Result {
     playground.file(
         "mymod/mod.nu",
-        "@example 'call other' { mymod other }\nexport def main [] { 'main' }\nexport use other.nu [ main ]\n",
+        "@example 'call other' { mymod other --nope }\nexport def main [] { 'main' }\nexport use other.nu [ main ]\n",
     )?;
-    playground.file("mymod/other.nu", "export def main [] { 'other' }\n")?;
+    playground.file(
+        "mymod/other.nu",
+        "@example 'shout' { 'hi' | other shout }\nexport def main [] { 'other' }\nexport alias shout = str upcase\n",
+    )?;
 
     let mut tester = test().cwd(playground.path());
     tester
         .run("nu-check --as-module mymod")
         .expect_value_eq(false)?;
-    let () = tester.run("use mymod")?;
-    tester.run("mymod other").expect_value_eq("other")
+    let result: CompleteResult = tester.run("nu -n -c 'use mymod; mymod other' | complete")?;
+
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.stdout.trim(), "other");
+    assert_eq!(
+        result.stderr.matches("nu::parser::invalid_example").count(),
+        1
+    );
+    assert_contains("doesn't have flag `nope`", result.stderr);
+    Ok(())
 }
 
 // A submodule's example calls its command by the name its parent gives it, which the submodule
