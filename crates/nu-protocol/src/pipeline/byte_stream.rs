@@ -1006,6 +1006,8 @@ pub struct Chunks {
     span: Span,
     signals: Signals,
     type_: ByteStreamType,
+    /// Trailing incomplete UTF-8 bytes (at most 3) carried over from the previous chunk.
+    pending: Vec<u8>,
 }
 
 impl Chunks {
@@ -1017,6 +1019,7 @@ impl Chunks {
             span,
             signals,
             type_,
+            pending: Vec::new(),
         }
     }
 
@@ -1027,68 +1030,74 @@ impl Chunks {
     fn next_string(&mut self) -> Result<Option<String>, (Vec<u8>, ShellError)> {
         let span = self.span;
         let from_io_error = |err: std::io::Error| ShellErrorBridge::unpack(err, span);
+        let non_utf8_error = |pos: u64| ShellError::NonUtf8Custom {
+            msg: format!("invalid utf-8 sequence starting at index {pos}"),
+            span,
+        };
 
-        // Get some data from the reader
-        let buf = self
-            .reader
-            .fill_buf()
-            .map_err(from_io_error)
-            .map_err(|err| (vec![], err))?;
+        let mut buf = std::mem::take(&mut self.pending);
 
-        // If empty, this is EOF
+        // If we have no carried-over bytes, pull an initial chunk from the reader.
         if buf.is_empty() {
-            return Ok(None);
+            let bytes = self
+                .reader
+                .fill_buf()
+                .map_err(from_io_error)
+                .map_err(|err| (vec![], err))?;
+
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+
+            let len = bytes.len();
+            buf.extend_from_slice(bytes);
+            self.reader.consume(len);
         }
 
-        let mut buf = buf.to_vec();
-        let mut consumed = 0;
-
-        // If the buf length is under 4 bytes, it could be invalid, so try to get more
-        if buf.len() < 4 {
-            consumed += buf.len();
-            self.reader.consume(buf.len());
-            match self.reader.fill_buf() {
-                Ok(more_bytes) => buf.extend_from_slice(more_bytes),
-                Err(err) => return Err((buf, from_io_error(err))),
-            }
-        }
-
-        // Try to parse utf-8 and decide what to do
-        match String::from_utf8(buf) {
-            Ok(string) => {
-                self.reader.consume(string.len() - consumed);
-                self.pos += string.len() as u64;
-                Ok(Some(string))
-            }
-            Err(err) if err.utf8_error().error_len().is_none() => {
-                // There is some valid data at the beginning, and this is just incomplete, so just
-                // consume that and return it
-                let valid_up_to = err.utf8_error().valid_up_to();
-                if valid_up_to > consumed {
-                    self.reader.consume(valid_up_to - consumed);
+        loop {
+            match String::from_utf8(buf) {
+                Ok(string) => {
+                    self.pos += string.len() as u64;
+                    return Ok(Some(string));
                 }
-                let mut buf = err.into_bytes();
-                buf.truncate(valid_up_to);
-                buf.shrink_to_fit();
-                let string = String::from_utf8(buf)
-                    .expect("failed to parse utf-8 even after correcting error");
-                self.pos += string.len() as u64;
-                Ok(Some(string))
-            }
-            Err(err) => {
-                // There is an error at the beginning and we have no hope of parsing further.
-                let shell_error = ShellError::NonUtf8Custom {
-                    msg: format!("invalid utf-8 sequence starting at index {}", self.pos),
-                    span: self.span,
-                };
-                let buf = err.into_bytes();
-                // We are consuming the entire buf though, because we're returning it in case it
-                // will be cast to binary
-                if buf.len() > consumed {
-                    self.reader.consume(buf.len() - consumed);
+                Err(err) if err.utf8_error().error_len().is_none() => {
+                    let valid_up_to = err.utf8_error().valid_up_to();
+                    let mut bytes = err.into_bytes();
+
+                    if valid_up_to > 0 {
+                        // Emit the valid UTF-8 prefix and carry over the trailing incomplete
+                        // sequence (1..=3 bytes) for the next call.
+                        self.pending = bytes.split_off(valid_up_to);
+                        let string = String::from_utf8(bytes)
+                            .expect("failed to parse utf-8 even after correcting error");
+                        self.pos += string.len() as u64;
+                        return Ok(Some(string));
+                    }
+
+                    // The buffer begins with an incomplete UTF-8 sequence (1..=3 bytes).
+                    // Keep pulling bytes until it completes, becomes invalid, or hits EOF.
+                    match self.reader.fill_buf() {
+                        Ok([]) => {
+                            let shell_error = non_utf8_error(self.pos);
+                            self.pos += bytes.len() as u64;
+                            return Err((bytes, shell_error));
+                        }
+                        Ok(more_bytes) => {
+                            let len = more_bytes.len();
+                            bytes.extend_from_slice(more_bytes);
+                            self.reader.consume(len);
+                            buf = bytes;
+                        }
+                        Err(err) => return Err((bytes, from_io_error(err))),
+                    }
                 }
-                self.pos += buf.len() as u64;
-                Err((buf, shell_error))
+                Err(err) => {
+                    // There is an invalid UTF-8 sequence we cannot recover from.
+                    let shell_error = non_utf8_error(self.pos);
+                    let bytes = err.into_bytes();
+                    self.pos += bytes.len() as u64;
+                    return Err((bytes, shell_error));
+                }
             }
         }
     }
@@ -1434,5 +1443,93 @@ mod tests {
         assert_eq!(Value::test_binary(b"\x9c\x80\xe9abcd"), get());
         // Once it's in binary mode it won't go back
         assert_eq!(Value::test_binary(b"efgh"), get());
+    }
+
+    #[test]
+    fn chunks_read_string_split_single_byte_chunks() {
+        let real = "😀最高!";
+        let chunks: Vec<&[u8]> = real.as_bytes().chunks(1).collect();
+        let iter = test_chunks(chunks, ByteStreamType::String);
+
+        let mut string = String::new();
+        for value in iter {
+            let chunk_string = value.expect("error").into_string().expect("not a string");
+            assert!(!chunk_string.is_empty(), "unexpected empty string chunk");
+            string.push_str(&chunk_string);
+        }
+        assert_eq!(real, string);
+    }
+
+    #[test]
+    fn chunks_read_string_split_small_mixed_chunks() {
+        let cases: &[(&str, Vec<&[u8]>)] = &[
+            ("a中", vec![b"a\xe4", b"\xb8", b"\xad"]),
+            ("😀", vec![b"\xf0\x9f", b"\x98", b"\x80"]),
+        ];
+
+        for (expected, chunks) in cases {
+            let iter = test_chunks(chunks.clone(), ByteStreamType::String);
+            let mut string = String::new();
+            for value in iter {
+                let chunk_string = value.expect("error").into_string().expect("not a string");
+                assert!(!chunk_string.is_empty(), "unexpected empty string chunk");
+                string.push_str(&chunk_string);
+            }
+            assert_eq!(*expected, string);
+        }
+    }
+
+    #[test]
+    fn chunks_read_string_truncated_utf8_at_eof() {
+        let chunks = vec![&b"Nushell\xe6"[..]];
+        let iter = test_chunks(chunks, ByteStreamType::String);
+
+        let mut string = String::new();
+        let mut saw_error = false;
+        for value in iter {
+            match value {
+                Ok(value) => string.push_str(&value.into_string().expect("not a string")),
+                Err(err) => {
+                    assert!(matches!(err, ShellError::NonUtf8Custom { .. }));
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        assert_eq!("Nushell", string);
+        assert!(
+            saw_error,
+            "expected NonUtf8Custom error for truncated UTF-8 at EOF"
+        );
+    }
+
+    #[test]
+    fn chunks_read_unknown_truncated_utf8_at_eof() {
+        let chunks = vec![&b"Nushell\xe6"[..]];
+        let values: Vec<Value> = test_chunks(chunks, ByteStreamType::Unknown)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("error");
+
+        assert_eq!(
+            values,
+            vec![Value::test_string("Nushell"), Value::test_binary(b"\xe6")]
+        );
+    }
+
+    #[test]
+    fn chunks_read_unknown_split_single_byte_chunks() {
+        let chunks: Vec<&[u8]> = "😀ok".as_bytes().chunks(1).collect();
+        let values: Vec<Value> = test_chunks(chunks, ByteStreamType::Unknown)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("error");
+
+        assert_eq!(
+            values,
+            vec![
+                Value::test_string("😀"),
+                Value::test_string("o"),
+                Value::test_string("k"),
+            ]
+        );
     }
 }
