@@ -103,7 +103,32 @@ fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> R
     Bound::Included(140_737_488_355_328.5),
     &[140_737_488_355_328.0, 140_737_488_355_328.25, 140_737_488_355_328.5],
 )]
+#[case::very_large_offset(
+    281_474_976_710_656.0,
+    281_474_976_710_656.25,
+    Bound::Included(281_474_976_710_656.5),
+    &[281_474_976_710_656.0, 281_474_976_710_656.25, 281_474_976_710_656.5],
+)]
 #[case::decimal_cleanup(0.1, 0.2, Bound::Included(0.3), &[0.1, 0.2, 0.3])]
+#[case::nonzero_start(
+    1.0,
+    1.1,
+    Bound::Included(2.0),
+    &[1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0],
+)]
+#[case::larger_start(
+    30.0,
+    30.1,
+    Bound::Included(32.0),
+    &[
+        30.0, 30.1, 30.2, 30.3, 30.4, 30.5, 30.6, 30.7, 30.8, 30.9, 31.0, 31.1, 31.2, 31.3, 31.4,
+        31.5, 31.6, 31.7, 31.8, 31.9, 32.0,
+    ],
+)]
+#[case::crossing_zero(-1.0, -0.7, Bound::Included(1.0), &[-1.0, -0.7, -0.4, -0.1, 0.2, 0.5, 0.8])]
+#[case::crossing_zero_desc(0.7, 0.4, Bound::Included(-0.5), &[0.7, 0.4, 0.1, -0.2, -0.5])]
+#[case::two_decimal_step(0.0, 0.15, Bound::Included(0.6), &[0.0, 0.15, 0.3, 0.45, 0.6])]
+#[case::two_decimal_offset(0.05, 0.15, Bound::Included(0.45), &[0.05, 0.15, 0.25, 0.35, 0.45])]
 fn float_range_preserves_fractional_steps(
     #[case] start: f64,
     #[case] next: f64,

@@ -468,20 +468,20 @@ mod float_range {
         }
 
         pub fn into_range_iter(self, signals: Signals) -> Iter {
-            // Choose a decimal scale from the step's magnitude. The iterator uses it
-            // to clean up floating-point artifacts like 0.30000000000000004.
+            // Choose a decimal scale from `start` and `next` so fractional steps
+            // preserve exact decimals while cleaning up floating-point artifacts
+            // like 0.30000000000000004.
             let round_factor = if self.step.abs() >= 1.0 || self.step == 0.0 {
                 0.0 // sentinel: no rounding
             } else {
-                let precision = (-self.step.abs().log10()).max(0.0).ceil() as i32;
-                let factor = 10.0_f64.powi(precision);
-                let scaled_step = self.step * factor;
-                // A scale that cannot represent the step would change the spacing of the range.
-                let tolerance = scaled_step.abs() * (2.0 * f64::EPSILON);
-                if (scaled_step - scaled_step.round()).abs() <= tolerance {
-                    factor
-                } else {
-                    0.0
+                let next = self.start + self.step;
+                let tolerance = f64::EPSILON * self.start.abs().max(next.abs());
+                match (
+                    decimal_places(self.start, 0.0),
+                    decimal_places(next, tolerance),
+                ) {
+                    (Some(a), Some(b)) => 10.0_f64.powi(a.max(b)),
+                    _ => 0.0,
                 }
             };
             Iter {
@@ -493,6 +493,28 @@ mod float_range {
                 signals,
             }
         }
+    }
+
+    // At 2^52 and above every finite f64 is already an integer (no fractional bits left).
+    const MAX_FRACTIONAL_FLOAT: f64 = 4_503_599_627_370_496.0; // 2^52
+
+    /// The fewest decimal places, at most 15, that give back `x` within `tolerance`.
+    fn decimal_places(x: f64, tolerance: f64) -> Option<i32> {
+        (0..=15).find(|&places| {
+            let factor = 10.0_f64.powi(places);
+            let scaled = x * factor;
+            if scaled.abs() >= MAX_FRACTIONAL_FLOAT {
+                return false;
+            }
+            // Only apply roundoff tolerance when it is small relative to 1/factor, so a coarse
+            // ULP at large magnitudes cannot snap distinct binary fractions onto a decimal grid.
+            let tol = if tolerance * factor < 0.01 {
+                tolerance
+            } else {
+                0.0
+            };
+            (scaled.round() / factor - x).abs() <= tol
+        })
     }
 
     impl Ord for FloatRange {
@@ -625,16 +647,11 @@ mod float_range {
                     current
                 };
 
-                let value = if self.round_factor > 0.0 {
-                    let rounded = (value * self.round_factor).round() / self.round_factor;
-                    // A start value can be off the decimal grid even when the step fits it.
-                    // Allow only a roundoff-sized adjustment to the calculated value.
-                    let tolerance = value.abs() * (2.0 * f64::EPSILON);
-                    if (rounded - value).abs() <= tolerance {
-                        rounded
-                    } else {
-                        value
-                    }
+                // At 2^52 and above the scaled value has no fraction left to round.
+                let value = if self.round_factor > 0.0
+                    && (value * self.round_factor).abs() < MAX_FRACTIONAL_FLOAT
+                {
+                    (value * self.round_factor).round() / self.round_factor
                 } else {
                     value
                 };
