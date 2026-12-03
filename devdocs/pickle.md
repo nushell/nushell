@@ -330,7 +330,31 @@ this Nushell.
 
 ## Performance
 
-PERF_PLACEHOLDER
+Release build of this branch (0.117.1, format 10) on a Mac, `nu -n` under
+`env -i`, hyperfine without a shell, mean of 60 runs, each command started
+on an idle CPU. Startup alone (`nu -n -c 'print done'`) takes 9.4 ms.
+
+| script | source | parse and run | pickle and run | pickle size | making the pickle |
+| ------ | ------ | ------------- | -------------- | ----------- | ----------------- |
+| 1000 generated defs with closures, `if` and `match`, 5000 lines | 345 KB | 65.5 ms | 23.0 ms | 850 KB | 107 ms |
+| `use` of 15 std modules | 229 B | 18.9 ms | 12.2 ms | 179 KB | 27.1 ms |
+| a one-line `def main` | 47 B | 9.5 ms | 9.6 ms | 521 B | 11.4 ms |
+
+"Making the pickle" is `nu -n -c 'pickle script.nu'`, startup included. The
+std pickle carries the sources of the 15 modules it uses.
+
+After subtracting startup, the pickle does 76% less work than the source for
+the generated script (13.6 ms against 56.1 ms) and 71% less for the std one
+(2.7 ms against 9.5 ms). The one-line script gains nothing. Every pickle has
+a fixed part: an empty script pickles to 266 bytes of header, table sizes
+and empty body. Large scripts come out at about 2.5 times their source.
+
+Loading is mostly decoding. A profile of repeated `run` of the generated
+pickle puts about 80% of `load` in postcard decoding with relocation. That's
+roughly one allocation per AST node, instruction and value, plus the hooks
+on every id and span. LZ4 decompression takes about 6%. The body uses LZ4
+because loading is what has to be fast; brotli makes smaller files but
+decompresses several times slower.
 
 ## Known gaps
 
@@ -365,9 +389,9 @@ PERF_PLACEHOLDER
 
 ## Next steps
 
-1. **Load time.** Decoding is most of it. The hooks borrow a `RefCell` in a
-   thread-local on every id and span; a slot without the borrow needs
-   `unsafe`. `DeclShape::of` rebuilds and encodes the signature of every
+1. **Load time.** Decoding is about 80% of it. The hooks borrow a
+   `RefCell` in a thread-local on every id and span; a slot without the
+   borrow needs `unsafe`. `DeclShape::of` rebuilds and encodes the signature of every
    imported command on each load.
 2. **A cache policy**, such as a `script.nupkl` next to `script.nu` that
    source hashes invalidate, plus the version and commit in the header. The
