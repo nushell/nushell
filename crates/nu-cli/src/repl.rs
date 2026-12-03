@@ -355,12 +355,6 @@ fn get_line_editor(engine_state: &mut EngineState, use_color: bool) -> Result<Re
     let mut start_time = Instant::now();
     let mut line_editor = Reedline::create();
 
-    // The frame painter is off in reedline unless a host asks for it, and this is the only
-    // place nushell does.
-    if nu_experimental::FRAME_PAINTER.get() {
-        line_editor = line_editor.with_frame_painter(true);
-    }
-
     // The history session id is normally created (and stored in engine_state)
     // when the REPL started, before the startup config was evaluated;
     // setup_history creates a fresh one as a fallback when it wasn't.
@@ -1026,6 +1020,11 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
             report_shell_error(None, engine_state, &e);
             Reedline::create()
         });
+
+    // The frame painter is off in reedline unless a host asks for it, and this is the only
+    // place nushell does. Here and not where the editor is created, since the fallback above
+    // puts a new one in its place.
+    line_editor = line_editor.with_frame_painter(nu_experimental::FRAME_PAINTER.get());
 
     perf!("reedline adding menus", start_time, use_color);
 
