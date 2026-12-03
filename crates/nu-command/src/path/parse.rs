@@ -76,7 +76,7 @@ On Windows, an extra 'prefix' column is added."
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let args = Arguments {
-            extension: call.get_flag_const(working_set, stack, "extension")?,
+            extension: call.get_flag_const(stack, "extension")?,
         };
 
         // This doesn't match explicit nulls

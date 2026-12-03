@@ -77,8 +77,8 @@ impl Command for StrDistance {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let compare_string: String = call.req_const(working_set, stack, 0)?;
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 1)?;
+        let compare_string: String = call.req_const(stack, 0)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
         let args = Arguments {
             compare_string,

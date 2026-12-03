@@ -19,7 +19,7 @@ impl Command for TuiBind {
     fn extra_description(&self) -> &str {
         "The key is a chord string like `ctrl+s`, `alt+r`, `f5`, or `x`, or a reedline-style record `{modifier: control, keycode: char_s}` as in `$env.config.keybindings`.\n\
          \n\
-         The hook receives the state record (`{action, focused, selected, page, values, rows, live}`) as `$in` and as its first parameter. Return nothing to change nothing, a value to replace the data list, or `{action: submit, selected: ...}` / `{action: quit}` to end the TUI.\n\
+         The hook receives the state record (`{action, focused, selected, page, values, rows, live}`) as `$in` and as its first parameter. Return nothing to change nothing, a value to replace the data list, `{action: submit, selected: ...}` / `{action: quit}` to end the TUI, or `{action: select, id: ..., index: ...}` to move a table, tree, or select's highlight to that row (counted as `values.<id>.index` counts; add `data: [...]` to replace the rows first). Without `id` the focused list moves.\n\
          \n\
          Binds take precedence over the built-in keys, except Ctrl+C. A bind without a modifier does not fire while typing in a search or text box."
     }
@@ -57,6 +57,11 @@ impl Command for TuiBind {
             Example {
                 description: "Submit the highlighted row's name with s",
                 example: "ls | tui table | tui bind s {|state| {action: submit, selected: $state.selected.name} } | tui run",
+                result: None,
+            },
+            Example {
+                description: "Jump to the last row with g",
+                example: "[a b c] | tui table --id t | tui bind g {|state| {action: select, id: t, index: 2} } | tui debug --keys g | get values.t.row",
                 result: None,
             },
             Example {

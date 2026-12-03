@@ -2,6 +2,7 @@ mod call_decl;
 mod config;
 mod core_inc;
 mod custom_values;
+mod date_zones;
 mod env;
 mod formats;
 mod nu_plugin_nu_example;

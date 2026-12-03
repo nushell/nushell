@@ -11,7 +11,7 @@ use nu_protocol::{
     engine::{EngineState, Stack, StateWorkingSet},
 };
 use nu_utils::IgnoreCaseExt;
-use nu_utils::get_ls_colors;
+use nu_utils::get_ls_colors_cached;
 use reedline::Suggestion;
 use std::fmt::Write;
 use std::path::{Component, MAIN_SEPARATOR as SEP, Path, PathBuf, is_separator};
@@ -305,7 +305,7 @@ pub fn complete_item(
         let ls_colors_env_str = stack
             .get_env_var(engine_state, "LS_COLORS")
             .and_then(|v| env_to_string("LS_COLORS", v, engine_state, stack).ok());
-        get_ls_colors(ls_colors_env_str)
+        get_ls_colors_cached(ls_colors_env_str.as_deref())
     });
 
     let mut cwds = cwd_pathbufs.clone();

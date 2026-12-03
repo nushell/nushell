@@ -6,8 +6,11 @@
 //! - `%c`, `%x`, `%X` and `%r` expand from the locale's own formats, and `%E`/`%O` modifiers are
 //!   dropped, since no locale table here has an alternative representation.
 //! - `%a %A %b %B %h %p %P %v` use the locale's names, and `%.f %.3f %.6f %.9f` its decimal point.
-//! - `%f` is 9 digits, `%.f` the shortest of 0, 3, 6 or 9, `%Z` the offset, `%:::z` whole hours,
-//!   `%+` RFC 3339, and nushell's own `%J` and `%Q` are `%Y%m%d` and `%H%M%S`.
+//! - `%f` is 9 digits, `%.f` the shortest of 0, 3, 6 or 9, `%:::z` whole hours, `%+` RFC 3339,
+//!   and nushell's own `%J` and `%Q` are `%Y%m%d` and `%H%M%S`.
+//! - `%Z` is the offset for a date without a time zone. For a date with one, jiff prints the
+//!   zone's abbreviation (`EDT`), and `%:Q` its IANA name (`America/New_York`) where it is the
+//!   offset for a date without one.
 //!
 //! - Years print as chrono printed them, `-0044` where jiff prints `-044`.
 //!
@@ -59,8 +62,13 @@ pub(super) fn format(
     let civil = date.to_civil();
     let expanded = expand_locale_formats(format, locale);
     let jiff_format = to_jiff_format(date, parts, civil, &expanded, locale);
-    let mut fields = BrokenDownTime::from(civil);
-    fields.set_offset(Some(date.offset()));
+    let fields = if date.time_zone_name().is_some() {
+        BrokenDownTime::from(&date.to_zoned())
+    } else {
+        let mut fields = BrokenDownTime::from(civil);
+        fields.set_offset(Some(date.offset()));
+        fields
+    };
     fields.to_string(&jiff_format).map_err(|_| error())
 }
 
@@ -296,7 +304,7 @@ fn to_jiff_format(
                 out.push_str("%m%d");
             }
             Some('Q') if plain => out.push_str("%H%M%S"),
-            Some('Z') if plain => {
+            Some('Z') if plain && date.time_zone_name().is_none() => {
                 let mut text = String::new();
                 write_offset(&mut text, date.offset(), OffsetStyle::Full);
                 literal(&text, &mut out);

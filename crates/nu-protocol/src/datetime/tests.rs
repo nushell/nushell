@@ -387,8 +387,10 @@ fn zone_names() {
         instant("2025-04-18 16:04 +05:30", "%F %H:%M %Z").as_deref(),
         Ok("2025-04-18T16:04:00+05:30")
     );
+    // An abbreviation no zone uses. Which real ones read depends on the system time zone, so
+    // nu-command's `date now` tests check those with `TZ` set.
     for text in [
-        "2025-04-18 16:04 PST",
+        "2025-04-18 16:04 XQT",
         "2025-04-18 16:04 UTCx",
         "2025-04-18 16:04 日本",
     ] {
@@ -942,4 +944,398 @@ mod chrono_compat {
             }
         }
     }
+}
+
+fn zone(name: &str) -> TimeZone {
+    time_zone_named(name).expect("test zone exists")
+}
+
+/// A date in `name`, read from RFC 9557 text such as `2025-03-08T12:00:00-05:00`.
+fn zoned(text: &str, name: &str) -> DateTime {
+    date(text).with_time_zone(&zone(name))
+}
+
+#[test]
+fn zones_keep_dates_small() {
+    assert_eq!(std::mem::size_of::<DateTime>(), 24);
+    assert_eq!(std::mem::size_of::<Option<ZoneId>>(), 8);
+}
+
+#[test]
+fn zones_leave_other_text_forms_unchanged() {
+    let plain = date("2025-03-29T12:33:00.25-04:00");
+    let in_zone = zoned("2025-03-29T12:33:00.25-04:00", "America/New_York");
+    assert_eq!(in_zone.time_zone_name(), Some("America/New_York"));
+    for d in [plain, in_zone] {
+        assert_eq!(d.to_string(), "2025-03-29 12:33:00.250 -04:00");
+        assert_eq!(d.to_rfc3339(), "2025-03-29T12:33:00.250-04:00");
+        assert_eq!(
+            d.to_rfc3339_opts(SecondsFormat::Secs, true),
+            "2025-03-29T12:33:00-04:00"
+        );
+        assert_eq!(d.to_rfc2822(), "Sat, 29 Mar 2025 12:33:00 -0400");
+        assert_eq!(
+            serde_json::to_string(&d).expect("serialize"),
+            "\"2025-03-29T12:33:00.250-04:00\""
+        );
+    }
+    assert_eq!(format!("{plain:?}"), "2025-03-29T12:33:00.250-04:00");
+    assert_eq!(plain.to_rfc9557(), "2025-03-29T12:33:00.250-04:00");
+    assert_eq!(
+        format!("{in_zone:?}"),
+        "2025-03-29T12:33:00.250-04:00[America/New_York]"
+    );
+    assert_eq!(
+        in_zone.to_rfc9557(),
+        "2025-03-29T12:33:00.250-04:00[America/New_York]"
+    );
+}
+
+#[test]
+fn only_iana_zones_are_kept() {
+    let d = date("2025-03-29T12:33:00Z");
+    assert_eq!(
+        d.with_time_zone(&TimeZone::UTC).time_zone_name(),
+        Some("UTC")
+    );
+    let fixed = d.with_time_zone(&TimeZone::fixed(offset(-4 * 3600)));
+    assert_eq!(fixed.time_zone_name(), None);
+    assert_eq!(fixed.to_rfc9557(), "2025-03-29T08:33:00-04:00");
+    let posix = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").expect("POSIX zone");
+    let posix = d.with_time_zone(&posix);
+    assert_eq!(posix.time_zone_name(), None);
+    assert_eq!(posix.to_rfc9557(), "2025-03-29T08:33:00-04:00");
+}
+
+#[test]
+fn zone_names_are_the_databases_spelling() {
+    let d = date("2025-03-29T12:33:00Z").with_time_zone(&zone("america/new_york"));
+    assert_eq!(d.time_zone_name(), Some("America/New_York"));
+}
+
+#[test]
+fn changing_the_offset_drops_the_zone() {
+    let d = zoned("2025-03-29T12:33:00-04:00", "America/New_York");
+    assert_eq!(d.with_offset(offset(-4 * 3600)).time_zone_name(), None);
+    assert_eq!(d.to_time_zone(&zone("Europe/Paris")).time_zone_name(), None);
+    assert_eq!(d.to_local().time_zone_name(), None);
+    let without = d.without_time_zone();
+    assert_eq!(without.time_zone_name(), None);
+    assert_eq!(without.to_rfc9557(), "2025-03-29T12:33:00-04:00");
+}
+
+#[test]
+fn zoned_constructors() {
+    let zoned_jiff = date("2025-03-29T16:33:00Z")
+        .timestamp()
+        .to_zoned_datetime(zone("Europe/Paris"));
+    assert_eq!(DateTime::from_zoned(&zoned_jiff).time_zone_name(), None);
+    let kept = DateTime::from_zoned_keep_zone(&zoned_jiff);
+    assert_eq!(kept.to_rfc9557(), "2025-03-29T17:33:00+01:00[Europe/Paris]");
+    let round_trip = kept.to_zoned();
+    assert_eq!(round_trip.time_zone().iana_name(), Some("Europe/Paris"));
+    assert_eq!(round_trip, zoned_jiff);
+    // Without a zone, to_zoned is at a fixed offset.
+    assert_eq!(
+        kept.without_time_zone().to_zoned().time_zone().iana_name(),
+        None
+    );
+}
+
+#[test]
+fn arithmetic_follows_the_zone() {
+    // New York springs forward at 2025-03-09T02:00.
+    let d = zoned("2025-03-08T12:00:00-05:00", "America/New_York");
+    let next_day = d.checked_add_seconds(86_400).expect("in range");
+    assert_eq!(
+        next_day.to_rfc9557(),
+        "2025-03-09T13:00:00-04:00[America/New_York]"
+    );
+    let back = next_day
+        .checked_sub_nanos(86_400 * 1_000_000_000)
+        .expect("in range");
+    assert_eq!(
+        back.to_rfc9557(),
+        "2025-03-08T12:00:00-05:00[America/New_York]"
+    );
+
+    // And falls back at 2025-11-02T02:00, so 01:30 comes twice.
+    let d = zoned("2025-11-02T01:30:00-04:00", "America/New_York");
+    let hour_later = d
+        .checked_add_nanos(3_600 * 1_000_000_000)
+        .expect("in range");
+    assert_eq!(
+        hour_later.to_rfc9557(),
+        "2025-11-02T01:30:00-05:00[America/New_York]"
+    );
+    assert_eq!(hour_later.nanos_since(d), 3_600 * 1_000_000_000);
+
+    // Without a zone, the offset stays.
+    let plain = date("2025-03-08T12:00:00-05:00");
+    let next_day = plain.checked_add_seconds(86_400).expect("in range");
+    assert_eq!(next_day.to_rfc9557(), "2025-03-09T12:00:00-05:00");
+}
+
+#[test]
+fn equality_and_hashing_ignore_the_zone() {
+    use std::collections::hash_map::DefaultHasher;
+
+    let hash = |d: DateTime| {
+        let mut hasher = DefaultHasher::new();
+        d.hash(&mut hasher);
+        hasher.finish()
+    };
+    let plain = date("2025-03-29T16:33:00Z");
+    let in_zone = plain.with_time_zone(&zone("America/New_York"));
+    let elsewhere = plain.with_time_zone(&zone("Asia/Tokyo"));
+    assert_eq!(plain, in_zone);
+    assert_eq!(in_zone, elsewhere);
+    assert_eq!(plain.cmp(&in_zone), Ordering::Equal);
+    assert_eq!(hash(plain), hash(in_zone));
+    assert_eq!(hash(in_zone), hash(elsewhere));
+}
+
+#[test]
+fn serde_writes_zones_only_when_asked() {
+    let in_zone = zoned("2025-03-29T12:33:00-04:00", "America/New_York");
+    let utc = date("2025-03-29T16:33:00Z");
+    let json = |d: &DateTime| serde_json::to_string(d).expect("serialize");
+
+    assert_eq!(json(&in_zone), "\"2025-03-29T12:33:00-04:00\"");
+    with_zone_annotations(true, || {
+        assert_eq!(
+            json(&in_zone),
+            "\"2025-03-29T12:33:00-04:00[America/New_York]\""
+        );
+        // A date without a zone is written as before.
+        assert_eq!(json(&utc), "\"2025-03-29T16:33:00Z\"");
+        // A nested call turns it off for its own duration only.
+        with_zone_annotations(false, || {
+            assert_eq!(json(&in_zone), "\"2025-03-29T12:33:00-04:00\"");
+        });
+        assert_eq!(
+            json(&in_zone),
+            "\"2025-03-29T12:33:00-04:00[America/New_York]\""
+        );
+    });
+    assert_eq!(json(&in_zone), "\"2025-03-29T12:33:00-04:00\"");
+
+    // The setting is restored when the closure panics.
+    let _ = std::panic::catch_unwind(|| with_zone_annotations(true, || panic!("unwind")));
+    assert_eq!(json(&in_zone), "\"2025-03-29T12:33:00-04:00\"");
+}
+
+#[test]
+fn serde_reads_zones_leniently() {
+    let read = |text: &str| -> DateTime {
+        serde_json::from_str(&format!("\"{text}\"")).expect("deserialize")
+    };
+    let shown = |d: DateTime| d.to_rfc9557();
+
+    // Plain RFC 3339 reads as before.
+    assert_eq!(
+        shown(read("2025-03-29T16:33:00Z")),
+        "2025-03-29T16:33:00+00:00"
+    );
+    // A matching zone is kept.
+    assert_eq!(
+        shown(read("2025-03-29T12:33:00-04:00[America/New_York]")),
+        "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    // A zone this host doesn't know is dropped; the instant and offset stay.
+    assert_eq!(
+        shown(read("2025-03-29T12:33:00-04:00[Mars/Olympus_Mons]")),
+        "2025-03-29T12:33:00-04:00"
+    );
+    // An offset that disagrees with the zone keeps the instant and the zone, at the zone's
+    // offset, as when the sender's time zone database is older or newer.
+    let disagreeing = read("2025-03-29T11:33:00-05:00[America/New_York]");
+    assert_eq!(
+        shown(disagreeing),
+        "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    assert_eq!(disagreeing, date("2025-03-29T16:33:00Z"));
+    // `Z` is the instant, shown in the zone.
+    assert_eq!(
+        shown(read("2025-03-29T16:33:00Z[America/New_York]")),
+        "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    // A zone without an offset is the wall clock in the zone.
+    assert_eq!(
+        shown(read("2025-03-29T12:33:00[America/New_York]")),
+        "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    // An offset in the brackets places a wall clock without an offset at that offset, without a
+    // zone.
+    assert_eq!(
+        shown(read("2025-03-29T12:33[+05:30]")),
+        "2025-03-29T12:33:00+05:30"
+    );
+    // One past a day is dropped too.
+    assert_eq!(
+        shown(read("2025-03-29T12:33:00-04:00[+25:00]")),
+        "2025-03-29T12:33:00-04:00"
+    );
+    // An offset in the brackets is dropped.
+    assert_eq!(
+        shown(read("2025-03-29T12:33:00-04:00[+05:00]")),
+        "2025-03-29T12:33:00-04:00"
+    );
+    // Text that isn't a date is still an error.
+    assert!(serde_json::from_str::<DateTime>("\"2025-03-29[America/New_York\"").is_err());
+}
+
+#[test]
+fn local_mean_time_offsets_round_trip() {
+    for (text, name, expected) in [
+        (
+            "1850-06-01T12:00:00Z",
+            "America/New_York",
+            "1850-06-01T07:03:58-04:56:02[America/New_York]",
+        ),
+        (
+            "1968-06-01T12:00:00Z",
+            "Africa/Monrovia",
+            "1968-06-01T11:15:30-00:44:30[Africa/Monrovia]",
+        ),
+    ] {
+        let d = zoned(text, name);
+        assert_eq!(d.to_rfc9557(), expected);
+        let read = DateTime::parse_rfc9557(expected).expect("parses");
+        assert_eq!(read.to_rfc9557(), expected);
+        assert_eq!(read, d);
+        let json = with_zone_annotations(true, || serde_json::to_string(&d).expect("serialize"));
+        let back: DateTime = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.to_rfc9557(), expected);
+        assert_eq!(back, d);
+    }
+}
+
+#[test]
+fn parse_rfc9557_forms() {
+    let read = |text: &str| DateTime::parse_rfc9557(text).map(DateTime::to_rfc9557);
+    // A date alone is midnight in the zone.
+    assert_eq!(
+        read("2025-03-29[America/New_York]"),
+        Ok("2025-03-29T00:00:00-04:00[America/New_York]".into())
+    );
+    // A wall-clock time in the zone; one the zone skips moves forward by the gap.
+    assert_eq!(
+        read("2025-03-29T12:33[America/New_York]"),
+        Ok("2025-03-29T12:33:00-04:00[America/New_York]".into())
+    );
+    assert_eq!(
+        read("2025-03-09T02:30[America/New_York]"),
+        Ok("2025-03-09T03:30:00-04:00[America/New_York]".into())
+    );
+    // A repeated time takes the earlier offset.
+    assert_eq!(
+        read("2025-11-02T01:30[America/New_York]"),
+        Ok("2025-11-02T01:30:00-04:00[America/New_York]".into())
+    );
+    // An offset must be the zone's, and picks between repeated times.
+    assert_eq!(
+        read("2025-11-02T01:30-05:00[America/New_York]"),
+        Ok("2025-11-02T01:30:00-05:00[America/New_York]".into())
+    );
+    assert_eq!(
+        read("2025-03-29T12:33:00-05:00[America/New_York]"),
+        Err(DateParseError::ZoneOffsetMismatch)
+    );
+    // `Z` is the instant, shown in the zone.
+    assert_eq!(
+        read("2025-03-29T16:33Z[America/New_York]"),
+        Ok("2025-03-29T12:33:00-04:00[America/New_York]".into())
+    );
+    // The zone's name is matched in any case; the database's spelling is kept.
+    assert_eq!(
+        read("2025-03-29T12:33[america/new_york]"),
+        Ok("2025-03-29T12:33:00-04:00[America/New_York]".into())
+    );
+    // An offset in brackets is a fixed zone, which the date doesn't keep.
+    assert_eq!(
+        read("2025-03-29T12:33[+05:00]"),
+        Ok("2025-03-29T12:33:00+05:00".into())
+    );
+    assert_eq!(
+        read("2025-03-29T12:33+04:00[+05:00]"),
+        Err(DateParseError::ZoneOffsetMismatch)
+    );
+    // A critical flag is accepted.
+    assert_eq!(
+        read("2025-03-29T12:33[!Europe/Paris]"),
+        Ok("2025-03-29T12:33:00+01:00[Europe/Paris]".into())
+    );
+    // Without brackets it reads what parse_rfc3339 reads.
+    assert_eq!(
+        read("2025-03-29T12:33:00.5+05:30"),
+        Ok("2025-03-29T12:33:00.500+05:30".into())
+    );
+    assert_eq!(read("2025-03-29T12:33:00"), Err(DateParseError::TooShort));
+    // An unknown zone is an error.
+    assert_eq!(
+        read("2025-03-29T12:33[Mars/Olympus_Mons]"),
+        Err(DateParseError::UnknownTimeZone("Mars/Olympus_Mons".into()))
+    );
+    assert_eq!(
+        DateParseError::UnknownTimeZone("Mars/Olympus_Mons".into()).to_string(),
+        "unknown time zone `Mars/Olympus_Mons`"
+    );
+}
+
+/// Why serde writes zones only to readers that ask for them: the readers from before zones, chrono's
+/// (Nushell 0.117 and earlier) and this crate's `parse_rfc3339`, reject the brackets.
+#[test]
+fn older_readers_reject_zones() {
+    let text = "2025-03-29T12:33:00-04:00[America/New_York]";
+    assert!(
+        text.parse::<chrono::DateTime<chrono::FixedOffset>>()
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<chrono::DateTime<chrono::FixedOffset>>(&format!("\"{text}\""))
+            .is_err()
+    );
+    assert_eq!(DateTime::parse_rfc3339(text), Err(DateParseError::Invalid));
+}
+
+#[test]
+fn parse_rfc3339_still_rejects_zones() {
+    for text in [
+        "2025-03-29T12:33:00-04:00[America/New_York]",
+        "2025-03-29T16:33:00Z[UTC]",
+        "2025-03-29[America/New_York]",
+    ] {
+        assert_eq!(DateTime::parse_rfc3339(text), Err(DateParseError::Invalid));
+        assert_eq!(text.parse::<DateTime>(), Err(DateParseError::Invalid));
+    }
+}
+
+#[test]
+fn format_uses_the_zone() {
+    let f = |d: DateTime, spec: &str| d.format_localized(spec, Locale::en_US).expect("formats");
+    // Without a zone, %Z and %:Q are the offset, and %Q is nushell's %H%M%S.
+    let plain = date("2025-03-29T12:33:00+05:30");
+    assert_eq!(f(plain, "%Z|%:Q|%Q|%z"), "+05:30|+05:30|123300|+0530");
+    // With one, %Z is the abbreviation and %:Q the IANA name.
+    let summer = zoned("2025-03-29T12:33:00-04:00", "America/New_York");
+    assert_eq!(
+        f(summer, "%Z|%:Q|%Q|%z|%+"),
+        "EDT|America/New_York|123300|-0400|2025-03-29T12:33:00-04:00"
+    );
+    let winter = zoned("2025-01-15T12:33:00-05:00", "America/New_York");
+    assert_eq!(f(winter, "%Z %:z"), "EST -05:00");
+    // After arithmetic across a DST change, the abbreviation follows the zone.
+    let later = winter.checked_add_seconds(90 * 86_400).expect("in range");
+    assert_eq!(f(later, "%F %T %Z"), "2025-04-15 13:33:00 EDT");
+}
+
+/// Only the `date now` command attaches the system zone; `DateTime::now` and file times, which
+/// the prompt, `ls`, `seq date` and others use, stay at an offset.
+#[test]
+fn now_and_file_times_have_no_zone() {
+    assert_eq!(DateTime::now().time_zone_name(), None);
+    assert_eq!(DateTime::now_utc().time_zone_name(), None);
+    let file_time = DateTime::from_system_time(SystemTime::now()).expect("in range");
+    assert_eq!(file_time.time_zone_name(), None);
 }

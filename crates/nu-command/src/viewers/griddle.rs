@@ -1,12 +1,13 @@
 use devicons::icon_for_file;
-use lscolors::Style;
+use lscolors::{LsColors, Style};
 use nu_color_config::lookup_ansi_color_style;
 use nu_engine::{command_prelude::*, env_to_string};
 use nu_protocol::Config;
 use nu_protocol::shell_error::generic::GenericError;
 use nu_term_grid::grid::{Alignment, Cell, Direction, Filling, Grid, GridOptions};
-use nu_utils::{get_ls_colors, terminal_size};
+use nu_utils::{get_ls_colors_cached, terminal_size};
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Griddle;
@@ -69,12 +70,16 @@ the 'name' column is missing, the entire record is rendered instead."
         let separator_param: Option<String> = call.get_flag(engine_state, stack, "separator")?;
         let icons_param: bool = call.has_flag(engine_state, stack, "icons")?;
         let config = &stack.get_config(engine_state);
-        let env_str = match stack.get_env_var(engine_state, "LS_COLORS") {
-            Some(v) => Some(env_to_string("LS_COLORS", v, engine_state, stack)?),
-            None => None,
-        };
-
         let use_color: bool = color_param && config.use_ansi_coloring.get(engine_state);
+        let ls_colors = if use_color {
+            let env_str = match stack.get_env_var(engine_state, "LS_COLORS") {
+                Some(v) => Some(env_to_string("LS_COLORS", v, engine_state, stack)?),
+                None => None,
+            };
+            Some(get_ls_colors_cached(env_str.as_deref()))
+        } else {
+            None
+        };
         let cwd = engine_state.cwd(Some(stack))?;
 
         match input {
@@ -85,9 +90,8 @@ the 'name' column is missing, the entire record is rendered instead."
                     items,
                     call,
                     width_param,
-                    use_color,
+                    ls_colors,
                     separator_param,
-                    env_str,
                     icons_param,
                     cwd.as_ref(),
                 )
@@ -99,9 +103,8 @@ the 'name' column is missing, the entire record is rendered instead."
                     items,
                     call,
                     width_param,
-                    use_color,
+                    ls_colors,
                     separator_param,
-                    env_str,
                     icons_param,
                     cwd.as_ref(),
                 )
@@ -150,14 +153,11 @@ fn create_grid_output(
     items: Vec<String>,
     call: &Call,
     width_param: Option<i64>,
-    use_color: bool,
+    ls_colors: Option<Arc<LsColors>>,
     separator_param: Option<String>,
-    env_str: Option<String>,
     icons_param: bool,
     cwd: &Path,
 ) -> Result<PipelineData, ShellError> {
-    let ls_colors = get_ls_colors(env_str);
-
     let cols = if let Some(col) = width_param {
         col as u16
     } else if let Ok((w, _h)) = terminal_size() {
@@ -177,7 +177,7 @@ fn create_grid_output(
     });
 
     for value in items {
-        if use_color {
+        if let Some(ls_colors) = ls_colors.as_deref() {
             if icons_param {
                 let no_ansi = nu_utils::strip_ansi_unlikely(&value);
                 let path = cwd.join(no_ansi.as_ref());

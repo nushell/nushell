@@ -596,6 +596,55 @@ macro_rules! generate_tests {
                 _ => panic!("decoded into wrong value: {returned:?}"),
             }
         }
+
+        #[test]
+        fn dates_carry_their_zone_only_when_asked() {
+            let encoder = $encoder;
+            let date =
+                nu_protocol::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+                    .expect("date");
+            let contains = |bytes: &[u8], needle: &[u8]| {
+                bytes.windows(needle.len()).any(|window| window == needle)
+            };
+            let zone_of = |value: &Value| match value {
+                Value::Date { val, .. } => (val.time_zone_name(), val.to_rfc3339()),
+                other => panic!("decoded into wrong value: {other:?}"),
+            };
+
+            for zones in [false, true] {
+                let input = PluginInput::Data(0, StreamData::List(Value::test_date(date)));
+                let output = PluginOutput::Data(0, StreamData::List(Value::test_date(date)));
+                let mut input_bytes = Vec::new();
+                let mut output_bytes = Vec::new();
+                nu_protocol::with_zone_annotations(zones, || {
+                    encoder.encode(&input, &mut input_bytes)?;
+                    encoder.encode(&output, &mut output_bytes)
+                })
+                .expect("encode");
+                assert_eq!(contains(&input_bytes, b"[America/New_York]"), zones);
+                assert_eq!(contains(&output_bytes, b"[America/New_York]"), zones);
+
+                let expected = (
+                    zones.then_some("America/New_York"),
+                    "2025-03-29T12:33:00-04:00".to_string(),
+                );
+                match encoder.decode(&mut input_bytes.as_slice()).expect("decode") {
+                    Some(PluginInput::Data(0, StreamData::List(value))) => {
+                        assert_eq!(zone_of(&value), expected)
+                    }
+                    other => panic!("decoded into wrong message: {other:?}"),
+                }
+                match encoder
+                    .decode(&mut output_bytes.as_slice())
+                    .expect("decode")
+                {
+                    Some(PluginOutput::Data(0, StreamData::List(value))) => {
+                        assert_eq!(zone_of(&value), expected)
+                    }
+                    other => panic!("decoded into wrong message: {other:?}"),
+                }
+            }
+        }
     };
 }
 

@@ -275,6 +275,16 @@ impl Theme {
         self.on_surface(self.status)
     }
 
+    /// A hook error drawn over the bottom border of a TUI with no status bar.
+    pub fn error(&self) -> Style {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        if self.colored {
+            self.surface().fg(Color::LightRed).patch(bold)
+        } else {
+            bold
+        }
+    }
+
     pub fn border(&self, focused: bool) -> Style {
         self.on_surface(if focused {
             self.border_focused

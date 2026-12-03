@@ -53,7 +53,8 @@
 
 - value model:
     - `nothing` `null`; `bool` `true`/`false`; `int` signed 64-bit; `float` ieee-754 binary64
-    - `string`; `duration` (nanoseconds); `filesize` (bytes); `datetime` (instant + utc offset)
+    - `string`; `duration` (nanoseconds); `filesize` (bytes); `datetime` (instant + utc offset,
+       and optionally an iana time zone)
     - `binary` a byte sequence; `cell-path` a path into a value; `range` a bounded sequence
     - `list`; `record` - an **ordered** sequence of key/value pairs. an implementation whose
        record type is a hash map cannot encode nuon correctly.
@@ -190,7 +191,8 @@
     - anything the number grammar accepts, including `1_000`, `007`, `+5`, `.5`, `1.`
     - any non-finite spelling: `nan`, `NAN`, `Inf`, `INFINITY`, `-infinity`, `+nan`
     - any duration or filesize literal: `2min`, `1kb`, `1_000ns`, `1μs`
-    - any datetime literal: `2000-01-01`, `2000-01-01T12:34:56+05:30`
+    - any datetime literal: `2000-01-01`, `2000-01-01T12:34:56+05:30`,
+       `2000-01-01[Europe/Paris]`
     - any token that makes the reader **fail** rather than misread.
 
 - committed prefixes make this worse than a type change. having seen `0x`, `0o` or `0b` the reader
@@ -448,6 +450,32 @@
         ```nushell
         {date: 2000-01-01} | to nuon                                             # => {date: 2000-01-01T00:00:00+00:00}
         ```
+    - an iana time zone in brackets may follow the date, the time or the offset, as rfc 9557
+       writes it, and the datetime keeps the zone. a date alone is midnight in the zone, a time
+       without an offset is that wall-clock time there, and `Z` is the instant shown there. the
+       name matches in any case, and the writer emits the database's spelling after the full
+       rfc-3339 form. a datetime without a zone is written exactly as before.
+        ```nushell
+        "[2025-03-29[America/New_York], 2025-03-29T12:33[America/New_York], 2025-03-29T16:33Z[America/New_York]]" | from nuon | to nuon
+        # => [2025-03-29T00:00:00-04:00[America/New_York], 2025-03-29T12:33:00-04:00[America/New_York], 2025-03-29T12:33:00-04:00[America/New_York]]
+        "[2025-03-29T12:33[europe/paris]]" | from nuon | to nuon                  # => [2025-03-29T12:33:00+01:00[Europe/Paris]]
+        ```
+        - an offset must be the zone's offset at that instant, and the zone must be one the time
+           zone database has. either mistake is an error, not a string.
+            ```nushell
+            "[2025-03-29T12:33:00-05:00[America/New_York]]" | from nuon             # => error
+            "[2025-03-29[Mars/Olympus_Mons]]" | from nuon                           # => error
+            ```
+        - a time the zone skips moves forward by the gap, and a time it repeats without an
+           offset reads as the earlier one.
+        - the writer writes the offset with its seconds when it has them (`-04:56:02` for new
+           york before 1883), so the wall clock and instant read back exactly. a datetime
+           without a zone keeps the rounded form above.
+        - text after the closing bracket, or brackets that don't hold a zone name or offset,
+           leave the token a string.
+            ```nushell
+            "[2025-03-29[1], 2025-03-29[UTC].log]" | from nuon | to json -r         # => ["2025-03-29[1]","2025-03-29[UTC].log"]
+            ```
 
 ## binary, cell-paths and ranges
 
