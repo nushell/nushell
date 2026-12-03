@@ -1021,6 +1021,11 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
             Reedline::create()
         });
 
+    // The frame painter is off in reedline unless a host asks for it, and this is the only
+    // place nushell does. Here and not where the editor is created, since the fallback above
+    // puts a new one in its place.
+    line_editor = line_editor.with_frame_painter(nu_experimental::FRAME_PAINTER.get());
+
     perf!("reedline adding menus", start_time, use_color);
 
     start_time = Instant::now();
