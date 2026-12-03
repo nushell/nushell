@@ -4900,6 +4900,14 @@ fn flatten_includes_a_match_guard() {
 #[case(b"if else", &[("if", "shape_internalcall"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
 #[case(b"try 1 1 1 catch", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
 #[case(b"try {} catch", &[("try", "shape_internalcall"), ("catch", "shape_garbage")])]
+#[case(b"if true {} else { 1 + } foo", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
+#[case(b"if true {} else $ 1 2", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
+#[case(b"try {} 1 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} 1 2 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} catch {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
 fn flatten_keyword_missing_argument_has_one_shape(
     #[case] source: &[u8],
     #[case] expected: &[(&str, &str)],

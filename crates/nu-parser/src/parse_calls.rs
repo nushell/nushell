@@ -880,7 +880,7 @@ pub(crate) fn parse_oneof(
                 _ => true,
             };
             max_first_error_offset = first_error_offset;
-            best_guess = Some(value);
+            best_guess = Some((value, *spans_idx));
             best_guess_errors.clear();
             best_guess_errors.extend_from_slice(new_errors);
             best_guess_warnings.clear();
@@ -905,7 +905,9 @@ pub(crate) fn parse_oneof(
         working_set.parse_errors.extend(best_guess_errors);
         working_set.parse_warnings.extend(best_guess_warnings);
         working_set.delta.scope.extend(best_guess_scopes);
-        best_guess.expect("best_guess should not be None here!")
+        let (value, end) = best_guess.expect("best_guess should not be None here!");
+        *spans_idx = end;
+        value
     } else {
         // The garbage covers only the first span. Each attempt moved `spans_idx` forward, so
         // put it back, or the spans the last attempt consumed would get no argument at all.
