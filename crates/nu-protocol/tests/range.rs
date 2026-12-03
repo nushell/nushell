@@ -129,6 +129,31 @@ fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> R
 #[case::crossing_zero_desc(0.7, 0.4, Bound::Included(-0.5), &[0.7, 0.4, 0.1, -0.2, -0.5])]
 #[case::two_decimal_step(0.0, 0.15, Bound::Included(0.6), &[0.0, 0.15, 0.3, 0.45, 0.6])]
 #[case::two_decimal_offset(0.05, 0.15, Bound::Included(0.45), &[0.05, 0.15, 0.25, 0.35, 0.45])]
+#[case::computed_start(
+    0.1 * 3.0,
+    0.4,
+    Bound::Included(1.0),
+    &[0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+)]
+#[case::computed_start_higher_magnitude(
+    2.3 * 3.0,
+    7.0,
+    Bound::Included(8.0),
+    &[6.9, 7.0, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 8.0],
+)]
+#[case::step_below_tolerance(
+    10_000_000_000_000.0,
+    10_000_000_000_000.002,
+    Bound::Included(10_000_000_000_000.01),
+    &[
+        10_000_000_000_000.0,
+        10_000_000_000_000.002,
+        10_000_000_000_000.004,
+        10_000_000_000_000.006,
+        10_000_000_000_000.008,
+        10_000_000_000_000.01,
+    ],
+)]
 fn float_range_preserves_fractional_steps(
     #[case] start: f64,
     #[case] next: f64,
@@ -142,4 +167,21 @@ fn float_range_preserves_fractional_steps(
         .collect();
 
     assert_eq!(values.as_slice(), expected);
+}
+
+#[test]
+fn float_range_one_ulp_step_does_not_repeat_start() {
+    let start = 1.0_f64;
+    let next = f64::from_bits(start.to_bits() + 1);
+    let end = 1.000000000000002_f64;
+    let range = Range::new_float(start, next, Bound::Included(end));
+    let values: Vec<_> = range
+        .into_range_iter(Span::test_data(), Signals::empty())
+        .take(200)
+        .map(|value| value.as_float().unwrap())
+        .collect();
+
+    assert!(values.len() < 200);
+    assert_eq!(values[0], start);
+    assert_ne!(values[1], start);
 }

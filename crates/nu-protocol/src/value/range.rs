@@ -477,10 +477,18 @@ mod float_range {
                 let next = self.start + self.step;
                 let tolerance = f64::EPSILON * self.start.abs().max(next.abs());
                 match (
-                    decimal_places(self.start, 0.0),
+                    decimal_places(self.start, tolerance),
                     decimal_places(next, tolerance),
                 ) {
-                    (Some(a), Some(b)) => 10.0_f64.powi(a.max(b)),
+                    (Some(a), Some(b)) => {
+                        let factor = 10.0_f64.powi(a.max(b));
+                        // A step lost in the tolerance would round every value back to `start`.
+                        if (next * factor).round() == (self.start * factor).round() {
+                            0.0
+                        } else {
+                            factor
+                        }
+                    }
                     _ => 0.0,
                 }
             };
