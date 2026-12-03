@@ -572,3 +572,16 @@ fn caller_variables_survive_recursive_calls() -> Result {
         )
         .expect_value_eq(10)
 }
+
+// An error in an `@example` doesn't stop its command from being defined, and the example's
+// text is kept. `nu-check` fails on it instead.
+#[test]
+fn command_with_error_in_example_is_defined() -> Result {
+    let code = r#"
+        @example "add" { 1 + }
+        def add [] { "add" }
+        [(add) (scope commands | where name == add | get 0.examples.0.example)]
+    "#;
+
+    test().run(code).expect_value_eq(["add", "1 +"])
+}
