@@ -138,6 +138,7 @@ impl Command for Open {
             for path in matches {
                 let path = path?;
                 let path = Path::new(&path);
+                engine_state.record_file_read(path);
 
                 if permission_denied(path) {
                     let err = IoError::new(
