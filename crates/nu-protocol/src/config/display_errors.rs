@@ -11,6 +11,7 @@ pub struct DisplayErrors {
 impl DisplayErrors {
     pub fn should_show(&self, error: &ShellError) -> bool {
         match error {
+            ShellError::Generic(err) if err.already_reported => false,
             ShellError::NonZeroExitCode { .. } => self.exit_code,
             #[cfg(unix)]
             ShellError::TerminatedBySignal { .. } => self.termination_signal,

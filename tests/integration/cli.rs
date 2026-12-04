@@ -2282,3 +2282,32 @@ fn mixed_long_and_short_flags_work() -> TestResult {
     assert_eq!(stdout.trim(), "ok");
     Ok(())
 }
+
+#[test]
+fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("bad.nu");
+    std::fs::write(&script, "if $foo { print 2 }\n")?;
+
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug bad.nu",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("Variable not found"), "stderr: {stderr}");
+    assert!(stderr.contains("bad.nu"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in stderr: {stderr}"
+    );
+
+    Ok(())
+}
