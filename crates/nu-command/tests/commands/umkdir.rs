@@ -135,6 +135,43 @@ fn mkdir_umask_permission(playground: Playground) -> Result {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[serial]
+fn mkdir_inherits_default_acl_mask(playground: Playground) -> Result {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        process::Command,
+    };
+
+    // A default ACL with a named entry makes new directories carry an ACL mask
+    let parent = playground.path().join("acl_parent");
+    fs::create_dir(&parent).unwrap();
+    let uid = fs::metadata(&parent).unwrap().uid();
+    let acl = format!("d:u:{uid}:rwx,d:g::rwx,d:o::rx");
+    let setfacl = Command::new("setfacl")
+        .args(["-m", &acl])
+        .arg(&parent)
+        .status();
+    if !setfacl.is_ok_and(|status| status.success()) {
+        eprintln!("skipping: setfacl is unavailable or the filesystem has no ACL support");
+        return Ok(());
+    }
+
+    let () = test().cwd(&parent).run("mkdir child nested/grandchild")?;
+
+    for dir in ["child", "nested", "nested/grandchild"] {
+        let mode = fs::metadata(parent.join(dir)).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o070,
+            0o070,
+            "{dir} should inherit an rwx ACL mask from the default ACL, got mode {mode:o}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn mkdir_with_tilde(playground: Playground) -> Result {
     let () = test().cwd(playground.path()).run("mkdir '~tilde'")?;
