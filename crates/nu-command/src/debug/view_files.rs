@@ -42,7 +42,21 @@ impl Command for ViewFiles {
     ) -> Result<PipelineData, ShellError> {
         let mut records = vec![];
 
+        // A file can be registered under two spellings of the same path: `use mymod/mod.nu`
+        // records the path as written, while `use mymod` records it with forward slashes. Both
+        // entries hold the same content, so the view shows the file once, under the spelling
+        // that was registered first.
+        let mut seen: Vec<String> = Vec::new();
+
         for file in engine_state.files() {
+            let identity = file_identity(&file.name);
+
+            if seen.iter().any(|spelling| *spelling == identity) {
+                continue;
+            }
+
+            seen.push(identity);
+
             let start = file.covered_span.start;
             let end = file.covered_span.end;
             records.push(Value::record(
@@ -73,4 +87,18 @@ impl Command for ViewFiles {
             },
         ]
     }
+}
+
+/// The identity of a file name for the view: one path spelled two ways must map to one value.
+/// Windows compares paths without regard to case and accepts either separator, so a backslash
+/// and a forward-slash spelling of one file collapse; elsewhere the name is taken as written,
+/// where a backslash is an ordinary character rather than a separator.
+#[cfg(windows)]
+fn file_identity(name: &str) -> String {
+    name.replace('\\', "/").to_lowercase()
+}
+
+#[cfg(not(windows))]
+fn file_identity(name: &str) -> String {
+    name.to_owned()
 }
