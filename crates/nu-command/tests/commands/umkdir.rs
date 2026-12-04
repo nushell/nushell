@@ -137,7 +137,7 @@ fn mkdir_umask_permission(playground: Playground) -> Result {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[serial]
+#[deps(NU)]
 fn mkdir_inherits_default_acl_mask(playground: Playground) -> Result {
     use std::{
         fs,
@@ -154,12 +154,20 @@ fn mkdir_inherits_default_acl_mask(playground: Playground) -> Result {
         .args(["-m", &acl])
         .arg(&parent)
         .status();
+
     if !setfacl.is_ok_and(|status| status.success()) {
+        if cfg!(ci) {
+            panic!("setfacl failed on CI, so this test would check nothing");
+        }
         eprintln!("skipping: setfacl is unavailable or the filesystem has no ACL support");
         return Ok(());
     }
 
-    let () = test().cwd(&parent).run("mkdir child nested/grandchild")?;
+    let result: CompleteResult = test().cwd(&parent).run_with_data(
+        "nu -n -c $in | complete",
+        "umask rwxr-xr-x; mkdir child nested/grandchild",
+    )?;
+    assert_eq!(result.exit_code, 0);
 
     for dir in ["child", "nested", "nested/grandchild"] {
         let mode = fs::metadata(parent.join(dir)).unwrap().permissions().mode();
