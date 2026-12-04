@@ -183,6 +183,14 @@ pub enum ShellError {
     /// ## Resolution
     ///
     /// Assignment requires that you assign to a variable or variable cell path.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::AssignmentRequiresVar`. Kept for compatibility, and will be removed in a
+    /// future release.
+    #[deprecated(
+        since = "0.117.1",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresVar`"
+    )]
     #[error("Assignment operations require a variable.")]
     #[diagnostic(code(nu::shell::assignment_requires_variable))]
     AssignmentRequiresVar {
@@ -195,6 +203,14 @@ pub enum ShellError {
     /// ## Resolution
     ///
     /// Assignment requires that you assign to a mutable variable or cell path.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::AssignmentRequiresMutableVar`. Kept for compatibility, and will be removed in
+    /// a future release.
+    #[deprecated(
+        since = "0.117.1",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresMutableVar`"
+    )]
     #[error("Assignment to an immutable variable.")]
     #[diagnostic(code(nu::shell::assignment_requires_mutable_variable))]
     AssignmentRequiresMutableVar {
@@ -519,6 +535,14 @@ pub enum ShellError {
     ///
     /// Setting the entire environment is not allowed. Change environment variables individually
     /// instead.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::CannotReplaceEnv`. Kept for compatibility, and will be removed in a future
+    /// release.
+    #[deprecated(
+        since = "0.117.1",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::CannotReplaceEnv`"
+    )]
     #[error("Cannot replace environment.")]
     #[diagnostic(
         code(nu::shell::cannot_replace_env),

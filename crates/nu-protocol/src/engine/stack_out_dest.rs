@@ -233,68 +233,6 @@ impl Drop for StackCollectValueGuard<'_> {
     }
 }
 
-pub struct StackCallArgGuard<'a> {
-    stack: &'a mut Stack,
-    old_pipe_stdout: Option<OutDest>,
-    old_pipe_stderr: Option<OutDest>,
-    old_stdout: Option<OutDest>,
-    old_stderr: Option<OutDest>,
-}
-
-impl<'a> StackCallArgGuard<'a> {
-    pub(crate) fn new(stack: &'a mut Stack) -> Self {
-        let old_pipe_stdout = stack.out_dest.pipe_stdout.replace(OutDest::Value);
-        let old_pipe_stderr = stack.out_dest.pipe_stderr.take();
-
-        let old_stdout = stack
-            .out_dest
-            .parent_stdout
-            .take()
-            .map(|stdout| mem::replace(&mut stack.out_dest.stdout, stdout));
-
-        let old_stderr = stack
-            .out_dest
-            .parent_stderr
-            .take()
-            .map(|stderr| mem::replace(&mut stack.out_dest.stderr, stderr));
-
-        Self {
-            stack,
-            old_pipe_stdout,
-            old_pipe_stderr,
-            old_stdout,
-            old_stderr,
-        }
-    }
-}
-
-impl Deref for StackCallArgGuard<'_> {
-    type Target = Stack;
-
-    fn deref(&self) -> &Self::Target {
-        &*self.stack
-    }
-}
-
-impl DerefMut for StackCallArgGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.stack
-    }
-}
-
-impl Drop for StackCallArgGuard<'_> {
-    fn drop(&mut self) {
-        self.out_dest.pipe_stdout = self.old_pipe_stdout.take();
-        self.out_dest.pipe_stderr = self.old_pipe_stderr.take();
-        if let Some(stdout) = self.old_stdout.take() {
-            self.out_dest.push_stdout(stdout);
-        }
-        if let Some(stderr) = self.old_stderr.take() {
-            self.out_dest.push_stderr(stderr);
-        }
-    }
-}
-
 /// RAII wrapper that records a custom command's return-value [`OutDest`] on a [`Stack`].
 ///
 /// Created by [`Stack::with_invocation_stdout`]. While this value is alive, the stack's

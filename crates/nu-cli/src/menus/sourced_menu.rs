@@ -1,4 +1,6 @@
-use reedline::{Completer, Editor, InputMode, Menu, MenuEvent, MenuSettings, Painter, Suggestion};
+use reedline::{
+    Completer, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings, Painter, Suggestion,
+};
 use std::sync::Arc;
 
 /// Shared command line for menu source.
@@ -285,6 +287,10 @@ impl<M: Menu> Menu for SourcedMenu<M> {
         self.menu.set_cursor_pos(pos);
     }
 
+    fn placement(&self, use_ansi_coloring: bool) -> MenuPlacement {
+        self.menu.placement(use_ansi_coloring)
+    }
+
     fn selection_at(
         &self,
         column: u16,
@@ -353,6 +359,22 @@ mod tests {
                 },
             ])
         }
+    }
+
+    /// An IDE menu with values asks to be drawn over the lines below the cursor. Wrapped, it
+    /// still does: the frame painter asks the wrapper, and would draw a block otherwise.
+    #[test]
+    fn the_placement_is_the_wrapped_menus() {
+        let mut editor = Editor::default();
+        let mut menu = SourcedMenu::abandoning(reedline::IdeMenu::default());
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut Recorder::default());
+
+        assert!(matches!(
+            menu.placement(true),
+            MenuPlacement::Anchored { .. }
+        ));
+        assert_eq!(menu.placement(true), menu.menu.placement(true));
     }
 
     fn active_menu() -> (Editor, SourcedMenu<ColumnarMenu>) {

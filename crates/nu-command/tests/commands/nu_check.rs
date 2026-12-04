@@ -643,3 +643,19 @@ fn nu_check_module_dir(playground: Playground) -> Result {
         .run("nu-check lol")
         .expect_value_eq(true)
 }
+
+// Loading code only warns about an error in an `@example`, but `nu-check` fails on it.
+#[test]
+fn parse_script_with_error_in_example() -> Result {
+    let code = r#""@example 'add' { 1 + }\ndef add [] {}""#;
+
+    let mut tester = test();
+    tester
+        .run(format!("{code} | nu-check"))
+        .expect_value_eq(false)?;
+    let err = tester
+        .run(format!("{code} | nu-check --debug"))
+        .expect_shell_error()?;
+    assert_contains("Incomplete math expression", err.generic_msg()?);
+    Ok(())
+}

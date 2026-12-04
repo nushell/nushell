@@ -211,6 +211,14 @@ fn flatten_positional_arg_into(
     shape: &SyntaxShape,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    // `if else` has no cond and no then block. The parser gives each a garbage placeholder with
+    // the same span, so skip a placeholder that repeats the entry just before it.
+    if matches!(positional.expr, Expr::Garbage)
+        && output.last() == Some(&(positional.span, FlatShape::Garbage))
+    {
+        return;
+    }
+
     if matches!(shape, SyntaxShape::ExternalArgument)
         && matches!(positional.expr, Expr::String(..) | Expr::GlobPattern(..))
     {
@@ -610,8 +618,22 @@ fn flatten_expression_into(
             }
         }
         Expr::Keyword(kw) => {
-            output.push((kw.span, FlatShape::Keyword));
-            flatten_expression_into(working_set, &kw.expr, output);
+            if working_set.get_span_contents(kw.span) != kw.keyword.as_ref() {
+                // A word that isn't the keyword (`try {} 1 {}`): the parser only guessed this
+                // clause, so the word and its argument are garbage.
+                output.push((kw.span, FlatShape::Garbage));
+                if kw.expr.span != kw.span {
+                    output.push((kw.expr.span, FlatShape::Garbage));
+                }
+            } else {
+                // A keyword with no argument (`if 1 {} else`) gets a placeholder garbage
+                // expression that reuses the keyword's span. Flatten that span once, as garbage,
+                // so the highlighter still marks the incomplete call.
+                if !(matches!(kw.expr.expr, Expr::Garbage) && kw.expr.span == kw.span) {
+                    output.push((kw.span, FlatShape::Keyword));
+                }
+                flatten_expression_into(working_set, &kw.expr, output);
+            }
         }
         Expr::Operator(_) => output.push((expr.span, FlatShape::Operator)),
         Expr::Signature(_) => output.push((expr.span, FlatShape::Signature)),

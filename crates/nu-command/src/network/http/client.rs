@@ -1734,8 +1734,7 @@ mod test {
 
     #[test]
     fn test_http_parse_url_with_ipv6_zone_id() {
-        let ir_call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
-        let call = Call::from(&ir_call);
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
         let span = Span::test_data();
         let raw_url = Value::test_string("http://[fe80::13%eth0]");
 
@@ -1747,8 +1746,7 @@ mod test {
 
     #[test]
     fn test_http_parse_url_rejects_invalid_ipv6_with_zone_id() {
-        let ir_call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
-        let call = Call::from(&ir_call);
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
         let span = Span::test_data();
         // A URL with a zone ID but invalid characters after the bracket must be
         // rejected, not silently rewritten (e.g. to localhost).

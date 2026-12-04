@@ -80,19 +80,23 @@ impl TuiWidget for LabelWidget {
         _focused: bool,
     ) {
         let theme = &session.theme;
-        // The title and status bars are plain text in their theme style, so
-        // escapes are dropped rather than turned into colors.
+        // The title bar is plain text in its theme style, so escapes are
+        // dropped rather than turned into colors.
         let para = match self.slot {
             Slot::Title => Paragraph::new(format!(
                 " {} ",
                 strip_ansi_string_unlikely(self.text(id, session))
             ))
             .style(theme.title()),
-            Slot::Content => Paragraph::new(super::ansi_to_text(&self.text(id, session), theme))
-                .style(theme.text()),
-            Slot::Status => Paragraph::new(format!(
-                " {} ",
-                strip_ansi_string_unlikely(session.status_text())
+            Slot::Content => Paragraph::new(super::ansi_to_text(
+                &self.text(id, session),
+                theme.surface(),
+            ))
+            .style(theme.text()),
+            Slot::Status => Paragraph::new(super::colored_text(
+                &format!(" {} ", session.status_text()),
+                theme.status(),
+                theme.colored,
             ))
             .style(theme.status()),
         };

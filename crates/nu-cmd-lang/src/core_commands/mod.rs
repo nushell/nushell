@@ -77,3 +77,20 @@ pub use type_::TypeKeyword;
 pub use use_::Use;
 pub use version::{VERSION, VERSION_NU_FEATURES, Version};
 pub use while_::While;
+
+/// The error that a keyword the IR compiler compiles into instructions, like `if` or `for`,
+/// returns from [`Command::run`](nu_protocol::engine::Command::run).
+///
+/// Compiled code never calls `run` for these keywords. Only an indirect call does, like a
+/// plugin's `call_decl`. Most of these keywords need the code written in their call, which an
+/// indirect call doesn't pass; `collect` would work from values, but it has no `run` of its own.
+fn indirect_keyword_call(name: &str, head: nu_protocol::Span) -> nu_protocol::ShellError {
+    nu_protocol::shell_error::generic::GenericError::new(
+        format!("Can't call `{name}` indirectly"),
+        format!(
+            "`{name}` runs only where it's written in the source, not through an indirect call"
+        ),
+        head,
+    )
+    .into()
+}

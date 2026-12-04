@@ -9,11 +9,11 @@ use crate::{
 use log::trace;
 use nu_engine::DIR_VAR_PARSER_INFO;
 use nu_protocol::{
-    DeclId, Flag, IntoSpanned, ParseError, PositionalArg, ShellError, Signature, Span, Spanned,
-    SyntaxShape, Type, TypeSet,
+    DeclId, Flag, IntoSpanned, ParseError, ParseWarning, PositionalArg, ShellError, Signature,
+    Span, Spanned, SyntaxShape, Type, TypeSet,
     ast::*,
     did_you_mean,
-    engine::{CommandType, StateWorkingSet, longest_decl_name},
+    engine::{CommandType, ExampleRecheck, StateWorkingSet, longest_decl_name},
 };
 use std::str;
 
@@ -880,7 +880,7 @@ pub(crate) fn parse_oneof(
                 _ => true,
             };
             max_first_error_offset = first_error_offset;
-            best_guess = Some(value);
+            best_guess = Some((value, *spans_idx));
             best_guess_errors.clear();
             best_guess_errors.extend_from_slice(new_errors);
             best_guess_warnings.clear();
@@ -905,8 +905,13 @@ pub(crate) fn parse_oneof(
         working_set.parse_errors.extend(best_guess_errors);
         working_set.parse_warnings.extend(best_guess_warnings);
         working_set.delta.scope.extend(best_guess_scopes);
-        best_guess.expect("best_guess should not be None here!")
+        let (value, end) = best_guess.expect("best_guess should not be None here!");
+        *spans_idx = end;
+        value
     } else {
+        // The garbage covers only the first span. Each attempt moved `spans_idx` forward, so
+        // put it back, or the spans the last attempt consumed would get no argument at all.
+        *spans_idx = starting_spans_idx;
         working_set.error(ParseError::ExpectedWithStringMsg(
             format!("one of a list of accepted shapes: {possible_shapes:?}"),
             spans[starting_spans_idx],
@@ -2349,48 +2354,35 @@ pub fn parse_attribute(
         );
     };
 
-    let decl = working_set.get_decl(decl_id);
+    // TODO: Once `const def` is available, we should either disallow aliases as attributes OR
+    // allow them but rather than using the aliases' name, use the name of the aliased command
+    let alias_of_external = working_set
+        .get_decl(decl_id)
+        .as_alias()
+        .is_some_and(|alias| matches!(alias.wrapped_call.expr, Expr::ExternalCall(..)));
+    if alias_of_external {
+        let shell_error = ShellError::NotAConstCommand { span: name_span };
+        working_set.error(shell_error.wrap(working_set, attr_span));
+        return (
+            Attribute {
+                expr: garbage(working_set, Span::concat(spans)),
+            },
+            None,
+        );
+    }
 
-    let parsed_call = match decl.as_alias() {
-        // TODO: Once `const def` is available, we should either disallow aliases as attributes OR
-        // allow them but rather than using the aliases' name, use the name of the aliased command
-        Some(alias) => match &alias.clone().wrapped_call {
-            Expression {
-                expr: Expr::ExternalCall(..),
-                ..
-            } => {
-                let shell_error = ShellError::NotAConstCommand { span: name_span };
-                working_set.error(shell_error.wrap(working_set, attr_span));
-                return (
-                    Attribute {
-                        expr: garbage(working_set, Span::concat(spans)),
-                    },
-                    None,
-                );
-            }
-            _ => {
-                trace!("parsing: alias of internal call");
-                parse_internal_call(
-                    working_set,
-                    name_span,
-                    &spans[cmd_end..],
-                    decl_id,
-                    ArgumentParsingLevel::Full,
-                    None,
-                )
-            }
-        },
-        None => {
-            trace!("parsing: internal call");
-            parse_internal_call(
-                working_set,
-                name_span,
-                &spans[cmd_end..],
-                decl_id,
-                ArgumentParsingLevel::Full,
-                None,
-            )
-        }
+    let parsed_call = if name == "example" {
+        parse_example_call(working_set, name_span, &spans[cmd_end..], decl_id)
+    } else {
+        trace!("parsing: internal call");
+        parse_internal_call(
+            working_set,
+            name_span,
+            &spans[cmd_end..],
+            decl_id,
+            ArgumentParsingLevel::Full,
+            None,
+        )
     };
 
     (
@@ -2404,4 +2396,117 @@ pub fn parse_attribute(
         },
         Some(name),
     )
+}
+
+/// Parse the arguments of an `@example` attribute, the `attr example` command `decl_id`.
+///
+/// A module's example calls its commands by their public names (`mymod sub`), so it's parsed as
+/// if the module were imported. Otherwise those names resolve in the scope of the caller of
+/// `use`, to an external call or to an unrelated command.
+///
+/// An example is documentation, so an error in its code is a warning and the command still
+/// loads. Errors in the attribute itself, like a missing description, stay errors. So do the
+/// errors of code that the file's lexer already rejected (an unbalanced delimiter): loading fails
+/// on the lexer's error anyway.
+fn parse_example_call(
+    working_set: &mut StateWorkingSet,
+    name_span: Span,
+    args: &[Span],
+    decl_id: DeclId,
+) -> ParsedInternalCall {
+    let known_names = working_set.module_example_decls.len();
+    let module_scope = (known_names > 0).then(|| {
+        let index = working_set.delta.scope.len();
+        working_set.enter_scope();
+        working_set.use_decls(working_set.module_example_decls.clone());
+        index
+    });
+
+    let error_count = working_set.parse_errors.len();
+    trace!("parsing: example call");
+    let parsed_call = parse_internal_call(
+        working_set,
+        name_span,
+        args,
+        decl_id,
+        ArgumentParsingLevel::Full,
+        None,
+    );
+
+    // An unclosed example block leaves its own scope open above this one (see `parse_oneof`),
+    // so remove this scope by its position rather than popping the last one. If the call popped
+    // more scopes than it pushed, this one is already gone, and removing it would panic.
+    if let Some(index) = module_scope
+        && index < working_set.delta.scope.len()
+    {
+        working_set.delta.scope.remove(index);
+    }
+
+    // The parser only truncates errors to counts taken inside the call, but don't slice past
+    // the end if that ever changes.
+    let error_count = error_count.min(working_set.parse_errors.len());
+    if let Some(code) = parsed_call.call.positional_iter().nth(1)
+        && !working_set.parse_errors[..error_count]
+            .iter()
+            .any(|error| code.span.contains_span(error.span()))
+    {
+        let (in_code, others): (Vec<_>, Vec<_>) = working_set
+            .parse_errors
+            .drain(error_count..)
+            .partition(|error| code.span.contains_span(error.span()));
+        working_set.parse_errors.extend(others);
+
+        // The example may call a command that the module only gets further down, from an
+        // `export use` or `export alias` line. Check it again at the end of the module.
+        if module_scope.is_some() && !in_code.is_empty() {
+            working_set.module_example_rechecks.push(ExampleRecheck {
+                name_span,
+                args: args.to_vec(),
+                decl_id,
+                code: code.span,
+                known_names,
+            });
+        }
+
+        for error in in_code {
+            working_set.warning(ParseWarning::invalid_example(error));
+        }
+    }
+
+    parsed_call
+}
+
+/// Parse again the `@example`s of the module being parsed that had errors while some of the
+/// module's public names were still unknown, now that all of them are known. The warnings of the
+/// second parse replace the ones of the first.
+pub(crate) fn recheck_module_examples(working_set: &mut StateWorkingSet) {
+    let known_names = working_set.module_example_decls.len();
+    for example in std::mem::take(&mut working_set.module_example_rechecks) {
+        if example.known_names == known_names {
+            continue;
+        }
+
+        working_set.parse_warnings.retain(|warning| {
+            !(matches!(warning, ParseWarning::InvalidExample { .. })
+                && example.code.contains_span(warning.span()))
+        });
+
+        let error_count = working_set.parse_errors.len();
+        let warning_count = working_set.parse_warnings.len();
+        parse_example_call(
+            working_set,
+            example.name_span,
+            &example.args,
+            example.decl_id,
+        );
+
+        // The first parse already reported the attribute's own errors and any other warnings.
+        working_set.parse_errors.truncate(error_count);
+        let warnings = working_set.parse_warnings.split_off(warning_count);
+        working_set.parse_warnings.extend(
+            warnings
+                .into_iter()
+                .filter(|warning| matches!(warning, ParseWarning::InvalidExample { .. })),
+        );
+    }
 }

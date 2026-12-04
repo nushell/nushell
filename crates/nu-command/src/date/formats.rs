@@ -226,11 +226,9 @@ pub(crate) fn parse_date_text(input: &str, zone: Option<&TimeZone>) -> Option<Da
     if let Some(date) = read_layouts(&text, weekday, zone) {
         return Some(date);
     }
-    // RFC 9557: 2025-04-18T04:04:32-05:00[America/Chicago]
+    // RFC 9557, which keeps the zone: 2025-04-18T04:04:32-05:00[America/Chicago]
     if input.ends_with(']') {
-        return Some(DateTime::from_zoned(
-            &input.parse::<jiff::ZonedDateTime>().ok()?,
-        ));
+        return DateTime::parse_rfc9557(input).ok();
     }
     parse_relative(input, zone)
 }
@@ -647,7 +645,7 @@ fn build(
     // In a time zone, a time the clock repeats at a DST change reads as the earlier one, and a
     // time it skips moves forward by the jump (02:30 on the spring-forward day reads as 03:30).
     if let Some(name) = zone.and_then(|z| z.iana_time_zone()) {
-        let zone = super::time_zone_named(name)?;
+        let zone = nu_protocol::time_zone_named(name)?;
         return DateTime::from_civil_in(civil, &zone);
     }
     match zone.and_then(|z| z.offset()) {

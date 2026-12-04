@@ -125,3 +125,37 @@ fn upsert_replace() {
     assert_eq!(1, file.plugins.len());
     assert_eq!(Some("/bin/sh".into()), file.plugins[0].shell);
 }
+
+#[test]
+fn roundtrip_keeps_date_zones() -> Result<(), ShellError> {
+    let date = crate::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+        .expect("date");
+    let mut plugin = foo_plugin();
+    if let PluginRegistryItemData::Valid { commands, .. } = &mut plugin.data {
+        commands[0].examples[0].result = Some(Value::test_list(vec![Value::test_date(date)]));
+    }
+    let mut plugin_registry_file = PluginRegistryFile {
+        nushell_version: env!("CARGO_PKG_VERSION").to_owned(),
+        plugins: vec![plugin],
+    };
+
+    let mut output = vec![];
+    plugin_registry_file.write_to(&mut output, None)?;
+    let read_file = PluginRegistryFile::read_from(Cursor::new(&output[..]), None)?;
+
+    let PluginRegistryItemData::Valid { commands, .. } = &read_file.plugins[0].data else {
+        panic!("plugin read back as invalid: {read_file:?}");
+    };
+    let result = commands[0].examples[0].result.as_ref().expect("result");
+    let Value::List { vals, .. } = result else {
+        panic!("result read back as {result:?}");
+    };
+    let Value::Date { val, .. } = vals[0] else {
+        panic!("date read back as {:?}", vals[0]);
+    };
+    assert_eq!(
+        val.to_rfc9557(),
+        "2025-03-29T12:33:00-04:00[America/New_York]"
+    );
+    Ok(())
+}

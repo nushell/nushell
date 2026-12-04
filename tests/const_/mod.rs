@@ -194,6 +194,10 @@ fn const_unary_operator(#[case] code: &str, #[case] expect: bool) -> Result {
 #[case("const x = (3 * 200) > (2 * 100); $x", true)]
 #[case("const x = (3 * 200) < (2 * 100); $x", false)]
 #[case("const x = (3 * 200) == (2 * 300); $x", true)]
+#[case(r#"const x = "abc" =~ "b"; $x"#, true)]
+#[case(r#"const x = "abc" !~ "b"; $x"#, false)]
+#[case(r#"const x = "abc" like "^a"; $x"#, true)]
+#[case(r#"const x = "abc" not-like "^a"; $x"#, false)]
 fn const_binary_operator(#[case] code: &str, #[case] expect: impl IntoValue) -> Result {
     test().run(code).expect_value_eq(expect)
 }
@@ -203,6 +207,16 @@ fn const_binary_operator(#[case] code: &str, #[case] expect: impl IntoValue) -> 
 #[case("const x = 10 ** 10000000; $x", "pow operation overflowed")]
 #[case("const x = 2 ** 62 * 2; $x", "multiply operation overflowed")]
 #[case("const x = 1 ++ 0; $x", "operator does not work on values of type")]
+#[case(r#"const x = "abc" =~ "["; $x"#, "expected a valid regular expression")]
+#[case("const x = not 1; $x", "can't convert int to boolean")]
+#[case(
+    r#"const x = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" =~ '^(?:(a*)*\1)*b'; $x"#,
+    "Max limit for backtracking count exceeded"
+)]
+#[case(
+    r#"const x = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" !~ '^(?:(a*)*\1)*b'; $x"#,
+    "Max limit for backtracking count exceeded"
+)]
 fn const_operator_error(#[case] code: &str, #[case] expect: &str) -> Result {
     let err = test().run(code).expect_parse_error()?.to_string();
     assert_contains(expect, err);

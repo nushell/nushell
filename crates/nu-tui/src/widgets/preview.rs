@@ -153,13 +153,23 @@ impl TuiWidget for PreviewWidget {
                 .style(theme.muted())
                 .block(block)
         } else {
-            Paragraph::new(super::ansi_to_text(&preview.text, theme))
+            Paragraph::new(super::ansi_to_text(&preview.text, theme.surface()))
                 .style(theme.text())
                 .wrap(Wrap { trim: false })
                 .scroll((preview.scroll.min(u16::MAX as usize) as u16, 0))
                 .block(block)
         };
         frame.render_widget(para, area);
+        // Lines are counted before wrapping, as the scroll keys count them.
+        super::scrollbar(
+            frame,
+            area,
+            0,
+            preview.scroll,
+            preview.text.lines().count(),
+            super::inner_rows(Some(&area), 2),
+            theme.border(false),
+        );
     }
 
     fn value(&self, _id: &str, state: &WidgetState, _session: &Session) -> Value {
