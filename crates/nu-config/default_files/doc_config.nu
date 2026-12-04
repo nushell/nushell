@@ -299,20 +299,23 @@ $env.config.hinter.closure = null
 # Default: true
 $env.config.status_line.enable = true
 
-# status_line.errors (bool): Show the first parse or type error in the line,
-# unless it touches the cursor (you are still typing it) or the line is
-# unfinished, as with an open `{`. A line that `use`s a module not loaded yet
-# is not checked, since the module loads only when the line runs.
+# status_line.errors (bool): Draw in red what is wrong with the line, unless the
+# cursor is still typing it or the line is unfinished, as with an open `{`, and
+# while the cursor is on it, show the error as text on the status line,
+# prefixed with `✗`. A line that `use`s a module not
+# loaded yet is not checked, since the module loads only when the line runs.
 # Default: true
 $env.config.status_line.errors = true
 
-# status_line.signature (bool): Show the signature of the command under the
-# cursor, with the parameter being typed emphasized.
+# status_line.signature (bool): Say what is still to come at the cursor: the
+# parameter being typed and those after it. In a row condition, how many rows
+# it lets through; in a closure and after a `|`, what is handed on.
 # Default: true
 $env.config.status_line.signature = true
 
 # status_line.type (bool): Show the type the pipeline at the cursor outputs, as
-# far as the parser can infer it (`any` and `nothing` are not shown).
+# far as the parser can infer it, where nothing else is being said (`any`,
+# `nothing` and a choice of types are not shown).
 # Default: true
 $env.config.status_line.type = true
 
@@ -323,16 +326,27 @@ $env.config.status_line.type = true
 $env.config.status_line.preview = true
 
 # completions.algorithm (string): The algorithm used for matching completions.
+# "fuzzy": Match the typed characters in order anywhere in the candidate, and rank the matches:
+#   an exact name first, then names that start with the text, then the rest by how well the
+#   characters line up (word starts count more), shorter names first. A file name is matched on
+#   its last component, and dotfiles come last unless the text starts with a dot. When nothing
+#   matches, a name that is one typo away (four or more typed characters) is offered instead.
+#   Text with spaces, like `git ch`, matches word by word: every word but the last must be the
+#   start of a word of the candidate.
 # "prefix": Match from the beginning of the text.
-# "substring": Match anywhere in the text.
-# "fuzzy": Match using fuzzy matching algorithm.
-# Default: "prefix"
-$env.config.completions.algorithm = "prefix"
+# "substring": Deprecated, read as "fuzzy".
+# Default: "fuzzy"
+$env.config.completions.algorithm = "fuzzy"
 
 # completions.sort (string): How completion results are sorted.
-# "smart": Sort order depends on the algorithm setting.
+# "smart": Sort order depends on the algorithm setting. With nothing typed yet, a custom
+#   completer's suggestions keep the order it gave them (recent branches first, say), unless it
+#   returned `options: {sort: true}`; the history lifts what was used lately and often to the front,
+#   in the order zoxide would rank it (a use in the last hour counts four times, in the last day
+#   twice, in the last week half, and older a quarter). An argument counts most for the command it
+#   was given to, and in the directory it was used in; with `cd`, so do the directories visited.
 # "alphabetical": Always sort alphabetically.
-# In "smart",  mode: prefix/substring use alphabetical; fuzzy uses match score.
+# In "smart" mode: prefix uses alphabetical; fuzzy uses match score.
 # Default: "smart"
 $env.config.completions.sort = "smart"
 
@@ -373,20 +387,22 @@ $env.config.completions.persistent_menus = false
 # Default: true
 $env.config.completions.use_ls_colors = true
 
-# completions.cache_size (int): How many Tab-completion prefixes to remember.
-# Results are stored by the text up to the cursor (for example `ls fo`) and
-# reused on the next Tab of that same prefix so Nushell does not re-scan
-# files or command names. Least-recently-used entries are dropped when the
-# limit is reached. The cache is shared across prompts and is discarded when
-# PATH, the working directory, the set of commands, or `$env.config` changes.
-# 0: Disable the cache; every Tab recomputes.
-# A larger value remembers more prefixes (uses more memory).
-# A smaller value forgets sooner.
-# Custom `@comp` / `@complete` and external completer answers are cached by
-# default. If their results depend on files, processes, or other state outside
-# the cache key, return `{completions: $items, options: {cache: false}}` to
-# recompute them on later prompts. Interactive pickers (`fzf`, `input list`)
-# are not cached. Plugin dynamic completions are also recomputed.
+# completions.cache_size (int): How many answers of custom completers to remember.
+# Completion remembers what is slow to find out, by what was asked and not by the text typed,
+# so typing more of a word, or deleting from it, ranks what is known again instead of finding it
+# out again:
+#   - the programs on PATH, until a directory of PATH is modified;
+#   - the entries of a directory, until it is modified;
+#   - what a parameter completer returned (`x: string@comp`), for the same text before the word.
+#     Only a completer that declares no `token`, `place` or `buffer` input is remembered, since
+#     one that is handed the word can answer differently for each, and an `@interactive` one is
+#     never remembered. An answer is reused for 30 seconds at most. A completer whose answer
+#     depends on state outside that key returns `{completions: $items, options: {cache: false}}`
+#     to be asked again on later prompts. Plugin dynamic completions are never remembered.
+# It is shared across prompts. Remembered completer answers are discarded when PATH, the working
+# directory, the set of commands, or `$env.config` changes. The setting is the number of them
+# kept: least-recently-used ones are dropped when the limit is reached.
+# 0: Remember nothing; every request finds everything out again.
 # Default: 100
 $env.config.completions.cache_size = 100
 
@@ -414,13 +430,22 @@ $env.config.completions.external.max_results = 100
 #   token: record    the token being completed, as {text, kind, span}
 #   place: record    where in the line that is: `cursor` (a byte offset) and `target`
 #                    ({start, end}, the range a suggestion replaces), plus the resolution
-#                    (`kind`, plus `flag`/`index`). Read `target` rather than `token.span`:
+#                    (`kind`, plus `flag`/`index`, and `shape`, the declared type, where a
+#                    value is completed). Read `target` rather than `token.span`:
 #                    they differ wherever a completion spans several tokens, such as a
-#                    multiword command head or a cell path. `command` is the token list of the
+#                    multiword command head or a cell path. `arguments` is a record of the
+#                    other arguments of the call, those known before it runs, by the
+#                    parameter they bind: a positional by its name (the rest parameter as a
+#                    list), a flag by its long name (its short name if it has only that), as
+#                    `true` for a switch and else its value. A value is evaluated as a
+#                    constant where it can be, else it is its source text. The argument being
+#                    completed is not among them. `command` is the token list of the
 #                    command being completed -- the element the cursor is in, plus `""` for a
 #                    fresh empty argument slot. Unlike `buffer`, it is the command after a
 #                    pipe, inside a closure, or after a `;`, so `$place.command.0` is the
-#                    command name a completer like Carapace needs.
+#                    command name a completer like Carapace needs. `input` is what is
+#                    piped into that command: `{type}` (`nothing` where nothing is), and
+#                    for a table or record, `columns` as a table of `{name, type}`.
 #   buffer: string   the whole command line up to the cursor, across pipes and closures, for
 #                    completers that need more than the current token. `std/util structure`
 #                    turns it into a {text, kind, span} table. Prefer it over calling
@@ -430,10 +455,105 @@ $env.config.completions.external.max_results = 100
 # `commandline complete --input` returns all three at once, for inspecting a completer.
 # A completer never sees text past the cursor.
 #
-# Returns a list of suggestions (a string, or a record of {value, description?, style?,
-# span?, extra?}) or a record of {options, completions}. External/command-wide completers
-# are not filtered by default; parameter completers are. See `options.filter`
-# and `options.cache` above.
+# Returns a list of suggestions (a string, or a record of {value, description?, style?, span?,
+# extra?, display_override?, append_whitespace?}) or a record of {options, completions}.
+# External/command-wide completers are not filtered by default; parameter completers are. See
+# `options.filter` and `options.cache` above. `display` is read as `display_override`, as
+# carapace writes it.
+#
+# A suggestion replaces the whole word at the cursor, the part after the cursor too: taking
+# `size` in `si|ze` makes `size`. Once taken, a space follows it if `append_whitespace` says so.
+# Left out, a space follows a value that finishes an argument, and none follows a directory or a
+# value ending in `/`, `@`, `=`, `:`, `.` or `,`, after which more is typed. A value that ends in
+# a space, as carapace's do, has the space taken off and given back as the one that follows it,
+# so that it is never doubled.
+#
+# A completer can say something of the line in a record {completions: [...], message: "..."}: why
+# it has nothing to offer, or what is wrong with what was typed and what was meant (a host
+# misspelt, a path given to ssh that scp would take). A completer that fails says so the same way,
+# and so does a delegated source (see `paths` below) that raises an error with
+# `error make {msg: "..."}`. The message is not shown while editing; `debug complete` and
+# `commandline complete` report it.
+#
+# What is wrong with the line is drawn in red where it is, once the cursor has left it: a word
+# from another language in a condition (`=`, `&&`, `<>`), a column the rows do not have, an operand
+# its operator cannot work on, each of a chain of comparisons. A command that only reads, as the
+# completions read data, is run in the background on what is piped into it, and what fails there
+# is marked too, before Enter: `ls | first 4kb`. While the cursor is on what is wrong, the status
+# line says what it is and what was meant: `crgo is no command: cargo?`.
+#
+# A row condition is completed by what comes next, however far it is chained: a column, the
+# operators its type has, the values it holds, then `and`, `or` and `xor`. A number takes the units
+# its column can have (`1` → `1kb`, `1mb`), and a date what it is usually compared with
+# (`(date now) - 1day`), with how many rows each lets through. What another language writes is
+# offered as what nushell writes: `= → ==`, `&& → and`, `1 kb → 1kb`.
+#
+# A record is completed by what says what its keys are: the records beside it in a list, the
+# record its parameter declares, what the value it is assigned to already holds, the rows flowing
+# in, and for `merge` the columns it merges with. A key takes its `: ` with it. A word the line
+# already gave a command, a column in `select name ⌶` or a flag, is not offered to it again.
+#
+# A history hint is only offered while it is still true: a path it names has to exist, and the
+# next word has to be one its completer still offers, so a deleted branch is not offered again.
+#
+# A setting of `$env.config` or an environment variable the shell documents is described by its
+# documentation.
+#
+# What was typed wrong is answered where it is typed: a misspelt name or flag is offered as the
+# one meant (`gti` → `git`, `--hepl` → `--help`), and a word that runs a command on into its
+# argument as the two with a space between (`cdcrates/` → `cd crates/`, `checkoutmain` →
+# `checkout main`). Letters that only occur scattered through a name are not offered beside a
+# name that reads as meant. Behind the cursor, the status line says what was meant:
+# `ls has no flag --hepl: --help?`.
+#
+# A suggestion record may carry fields of its own beside those: {value: main, updated: 2hr,
+# remote: origin}. They are kept on the suggestion, but the menus ignore them.
+#
+# The code of a `def` or `extern`'s `@example` attributes may hold `<placeholders>`; completing
+# with the cursor on one completes the argument it stands for, and replaces it whole.
+#   @example "Create and switch to a new branch" "git checkout -b <branch_name>"
+#   export extern "git checkout" [ ... ]
+#
+# A completer can also hand part of the line to the shell's own completion by returning
+# {delegate: {from: <int>}}: "complete the line from byte offset `from` as a command line of
+# its own". `from` is relative to the `buffer` the completer was given. The answer replaces the
+# bytes the user typed, as if that part of the line had been typed alone, so a command that runs
+# another command needs no more than this:
+#   {|buffer| {delegate: {from: (($buffer | str index-of ' ' --utf-8-bytes) + 1)}}}
+# which completes `run git ch<tab>` as `git ch`. Once such a rest of the arguments has begun,
+# a word like a flag is the delegated command's, not the wrapper's: `ssh host ls -<tab>` offers
+# what `ls` takes.
+# The delegated line is completed like any other: its first word names a program on PATH (a
+# Nushell command of the same name does not take its place), and its arguments go to this same
+# completer, or to files. Optional fields of the record swap the machine the line is for:
+#   paths: closure     {|dir| ...} returns the entry names in `dir` -- directories end in `/`,
+#                      and `dir` is `.` when none is typed -- in place of the local filesystem
+#                      for the paths in the delegated line.
+#   commands: closure  {|| ...} returns command names in place of those on PATH, for the
+#                      first word of the delegated line.
+# A line for another machine is not completed by this completer, nor by the files of this one.
+# What `paths` and `commands` return is kept for about 30 seconds, by the closure (with the
+# values it captured) and what it was called with, so typing on does not ask the machine again.
+# More fields say how `from` is read:
+#   inside: string     the quote (`'`, `"` or a backtick) of the string `from` is inside of, as in
+#                      `ssh host 'cat f`, where `from` is the byte after the quote. Names are then
+#                      inserted escaped for the other machine's shell and for that string.
+#   path: bool         `from` starts one path of the other machine (`scp host:dir/f`), not a
+#                      command line. `paths` lists its directories.
+# A `from` that is negative, past the end of the line, or inside a character declines, as
+# `null` does. Delegations nest (the delegated line can delegate again) up to a fixed depth.
+# The same wrapping is built in for sudo, doas, env, nice, nohup, time, timeout, watch, xargs
+# and exec: `sudo -u root git ch<tab>` completes `git ch` as its own line.
+#
+# A completer can ask for a list the shell holds itself by returning {builtin: <name>}, which
+# is narrowed and ranked as the shell's own lists are. The names are `users` and `groups` (the
+# people first, the system's accounts once the typed text starts like one), `owner` (`user:group`,
+# as `chown` takes it), `processes` (ids, found by name too), `process-names` and
+# `env-assignments` (`NAME=` for each variable):
+#   def "nu-complete groups" [] { {builtin: groups} }
+#   export extern "chgrp" [group: string@"nu-complete groups", ...files: path]
+# `use std/completions` provides `ssh-hosts`, an `ssh` extern that delegates its remote command
+# through ssh, and a `delegate` helper that builds the record.
 # Default: null
 $env.config.completions.external.completer = null
 
@@ -443,6 +563,9 @@ $env.config.completions.external.completer = null
 # $env.config.completions.external.completer = {|place|
 #   carapace $place.command.0 nushell ...$place.command | from json
 # }
+# An external completer that only lists files (every value, without its trailing space, is a path
+# that exists) is answered by the shell's own file completion instead, which matches fuzzily and colors
+# them. One that lists anything else besides is used as it is.
 #
 # Example: branch off the resolved cursor instead of re-parsing the line, by declaring
 # only the `place` it needs:
@@ -1246,6 +1369,23 @@ $env.config.color_config.shape_string_interpolation = "cyan_bold"
 # Default: light_purple
 $env.config.color_config.shape_raw_string = "light_purple"
 
+# color_config.shape_filesize: Style for filesize literals (e.g., 10kb), number and unit alike.
+# Default: "#d7875f"
+$env.config.color_config.shape_filesize = "#d7875f"
+
+# color_config.shape_duration: Style for duration literals (e.g., 5sec), number and unit alike.
+# Default: "#5fafaf"
+$env.config.color_config.shape_duration = "#5fafaf"
+
+# color_config.shape_cell_path: Style for the members of a cell path (e.g., "name" and "0" in `$x.name.0`).
+# Default: "#87afd7"
+$env.config.color_config.shape_cell_path = "#87afd7"
+
+# color_config.shape_type: Style for types in signatures (e.g., "int" and "string" in `oneof<int, string>`).
+# The commas and angle brackets between them use shape_operator.
+# Default: "#87af87"
+$env.config.color_config.shape_type = "#87af87"
+
 # color_config.shape_record: Style for record literal braces {}.
 # Keys and values use their individual shapes.
 # Default: cyan_bold
@@ -1506,8 +1646,9 @@ $env.config.color_config.hints = "dark_gray"
 
 # color_config.status_line: Style for the REPL's status line (see
 # `status_line`). The parameter being typed is drawn in it, bold and underlined.
-# Default: the `hints` style, when not set
-$env.config.color_config.status_line = $env.config.color_config.hints
+# Default: a muted steel blue (256-color 67), apart from the dark gray of
+# `hints` so that the two are not taken for each other; used when not set.
+$env.config.color_config.status_line = { fg: "#5f87af" }
 
 # color_config.status_line_error: Style for an error on the REPL's status line.
 # Default: red
