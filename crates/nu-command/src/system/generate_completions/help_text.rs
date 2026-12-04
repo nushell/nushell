@@ -285,14 +285,16 @@ enum Value {
     Optional,
 }
 
-/// Adds the flags of one option line as copies of `flag`, or lists them as skipped when one
-/// takes an optional value.
+/// Adds the flags of one option line as copies of `flag`; when one takes an optional value,
+/// all of them take it `=`-attached.
 fn add_flags(spec: &mut CommandSpec, spellings: &[Spelling], flag: FlagSpec) {
     if spellings.iter().any(|s| s.value == Value::Optional) {
-        for spelling in spellings {
-            let dashes = if spelling.long { "--" } else { "-" };
-            spec.skip(format!("{dashes}{}", spelling.name));
-        }
+        let (longs, shorts): (Vec<_>, Vec<_>) = spellings.iter().partition(|s| s.long);
+        spec.add_optional(
+            longs.into_iter().map(|s| s.name.clone()).collect(),
+            shorts.into_iter().map(|s| s.name.clone()).collect(),
+            flag,
+        );
         return;
     }
 
@@ -544,6 +546,12 @@ Options:
                     "scale sizes by SIZE"
                 ),
                 (
+                    Some("color"),
+                    None,
+                    Some(SyntaxShape::String),
+                    "color the output WHEN"
+                ),
+                (
                     Some("output"),
                     Some('o'),
                     Some(SyntaxShape::String),
@@ -558,7 +566,7 @@ Options:
                 (Some("help"), Some('h'), None, "Print help"),
             ]
         );
-        assert_eq!(spec.skipped, ["--color"]);
+        assert!(spec.skipped.is_empty());
     }
 
     #[test]
@@ -603,6 +611,18 @@ Options:
                 (Some("verbose"), Some('v'), None, "be verbose"),
                 (Some("no-verbose"), None, None, "Opposite of --verbose."),
                 (
+                    Some("porcelain"),
+                    None,
+                    Some(SyntaxShape::String),
+                    "machine-readable output"
+                ),
+                (
+                    Some("no-porcelain"),
+                    None,
+                    Some(SyntaxShape::String),
+                    "machine-readable output"
+                ),
+                (
                     None,
                     Some('C'),
                     Some(SyntaxShape::String),
@@ -628,7 +648,7 @@ Options:
                 ),
             ]
         );
-        assert_eq!(spec.skipped, ["--porcelain", "--no-porcelain"]);
+        assert!(spec.skipped.is_empty());
     }
 
     #[test]
@@ -688,9 +708,22 @@ Options:
                     None,
                     "Give the output in the short-format."
                 ),
+                (
+                    Some("untracked-files"),
+                    Some('u'),
+                    Some(SyntaxShape::String),
+                    "Show untracked files."
+                ),
+                (
+                    None,
+                    None,
+                    Some(SyntaxShape::String),
+                    "True if the last component of the pathname matches pattern."
+                ),
             ]
         );
-        assert_eq!(spec.skipped, ["-u", "--untracked-files", "-name"]);
+        assert!(spec.skipped.is_empty());
+        assert_eq!(spec.flags[4].single_dash.as_deref(), Some("name"));
     }
 
     #[test]

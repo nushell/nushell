@@ -56,10 +56,10 @@ fn reads_piped_help_text() -> Result {
             # Flags that are not declared here still reach `tool`. Arguments without a completer
             # here are completed by the external completer in $env.config.completions.external.
 
-            # Not declared (optional value or unsupported name): --color
             @complete external
             export extern "tool" [
                 --output(-o): string           # Write output to FILE
+                --color[=]: string             # Color the output
                 --format: string@[json 'true' '2'] # Output format [possible values: json, true, 2]
                 --help(-h)                     # Print help
             ]

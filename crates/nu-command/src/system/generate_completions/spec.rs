@@ -1,5 +1,6 @@
 //! The commands and flags `generate completions` reads from a source, and how they are written out as
-//! `extern` definitions.
+//! `extern` definitions in the completion language: a flag is spelled the way the tool spells
+//! it, single-dash long names (`-name`) and optional values (`--color[=]`) included.
 
 use super::completers::{self, Completers, Dynamic};
 use nu_protocol::SyntaxShape;
@@ -12,7 +13,8 @@ pub(super) struct CommandSpec {
     pub path: Vec<String>,
     pub description: String,
     pub flags: Vec<FlagSpec>,
-    /// Flags the source lists but an `extern` can't declare, as the source spells them.
+    /// Flags the source lists but an `extern` can't declare (a name that is no word), as the
+    /// source spells them.
     pub skipped: Vec<String>,
     /// What the command's arguments, other than flags, complete to.
     pub args: Completions,
@@ -66,6 +68,10 @@ impl Completions {
 pub(super) struct FlagSpec {
     pub long: Option<String>,
     pub short: Option<char>,
+    /// A long name written with one dash, `-name` (find, java): a flag of its own.
+    pub single_dash: Option<String>,
+    /// The value is optional, and only `=`-attached (`--color[=]`).
+    pub optional_value: bool,
     /// The type of the flag's value, or `None` for a switch.
     pub arg: Option<SyntaxShape>,
     /// What the flag's value completes to.
@@ -88,10 +94,24 @@ impl CommandSpec {
     pub fn add_flag(&mut self, mut flag: FlagSpec) {
         if flag.long.as_deref().is_some_and(|long| !is_flag_name(long))
             || flag
+                .single_dash
+                .as_deref()
+                .is_some_and(|name| !is_flag_name(name))
+            || flag
                 .short
                 .is_some_and(|short| !short.is_ascii_alphanumeric())
         {
             self.skipped.push(flag.spelling());
+            return;
+        }
+        if let Some(name) = &flag.single_dash {
+            if !self
+                .flags
+                .iter()
+                .any(|f| f.single_dash.as_ref() == Some(name))
+            {
+                self.flags.push(flag);
+            }
             return;
         }
         // A name the source also lists with an optional value stays undeclared.
@@ -117,7 +137,7 @@ impl CommandSpec {
     ///
     /// The first long and the first short name are one flag, and any further names are flags
     /// of their own. A short name longer than one letter is a single-dash long option such as
-    /// `-name`, which is skipped.
+    /// `-name`, a flag of its own.
     pub fn add_names(&mut self, longs: Vec<String>, shorts: Vec<String>, flag: FlagSpec) {
         let mut longs = longs.into_iter();
         let mut shorts = shorts.into_iter();
@@ -129,7 +149,12 @@ impl CommandSpec {
             let short = match short {
                 Some(short) if short.chars().count() == 1 => short.chars().next(),
                 Some(short) => {
-                    self.skip(format!("-{short}"));
+                    self.add_flag(FlagSpec {
+                        long: None,
+                        short: None,
+                        single_dash: Some(short),
+                        ..flag.clone()
+                    });
                     None
                 }
                 None => None,
@@ -156,6 +181,16 @@ impl CommandSpec {
             .any(|flag| flag.long.as_deref() == Some("help"))
     }
 
+    /// Adds the flags of one entry whose value is optional, written `=`-attached (`--color[=]`).
+    pub fn add_optional(&mut self, longs: Vec<String>, shorts: Vec<String>, flag: FlagSpec) {
+        let flag = FlagSpec {
+            arg: Some(flag.arg.unwrap_or(SyntaxShape::String)),
+            optional_value: true,
+            ..flag
+        };
+        self.add_names(longs, shorts, flag);
+    }
+
     pub fn skip(&mut self, spelling: impl Into<String>) {
         let spelling = spelling.into();
         if !self.skipped.contains(&spelling) {
@@ -178,6 +213,7 @@ impl CommandSpec {
         // `--short(-s)`, it just can't have `-s` too.
         let Some(index) = self.flags.iter().position(|known| match &flag.long {
             Some(_) => known.long == flag.long,
+            None if flag.single_dash.is_some() => known.single_dash == flag.single_dash,
             None => flag.short.is_some() && known.short == flag.short,
         }) else {
             let count = self.flags.len();
@@ -198,6 +234,7 @@ impl CommandSpec {
         }
         if known.arg.is_some() != flag.arg.is_some() {
             known.arg = None;
+            known.optional_value = false;
             known.completions = Completions::default();
         } else if known.arg.is_some() {
             known.completions.extend(flag.completions);
@@ -277,8 +314,9 @@ pub(super) fn merge(sources: Vec<Vec<CommandSpec>>) -> Vec<CommandSpec> {
                 });
             }
         }
-        spec.flags
-            .retain(|flag| flag.long.is_some() || flag.short.is_some());
+        spec.flags.retain(|flag| {
+            flag.long.is_some() || flag.short.is_some() || flag.single_dash.is_some()
+        });
         spec.skipped = skipped;
     }
     merged
@@ -288,10 +326,11 @@ impl FlagSpec {
     /// How the source spells the flag, `--color` or `-c`, for the list of skipped flags and
     /// the names of completers.
     fn spelling(&self) -> String {
-        match (&self.long, self.short) {
-            (Some(long), _) => format!("--{long}"),
-            (None, Some(short)) => format!("-{short}"),
-            (None, None) => String::new(),
+        match (&self.long, self.short, &self.single_dash) {
+            (Some(long), ..) => format!("--{long}"),
+            (None, Some(short), _) => format!("-{short}"),
+            (None, None, Some(name)) => format!("-{name}"),
+            (None, None, None) => String::new(),
         }
     }
 }
@@ -408,7 +447,7 @@ pub(super) fn render(
         let mut notes = vec![];
         if !spec.skipped.is_empty() {
             notes.push(format!(
-                "Not declared (optional value or unsupported name): {}",
+                "Not declared (unsupported name): {}",
                 spec.skipped.join(", ")
             ));
         }
@@ -439,13 +478,17 @@ pub(super) fn render(
             // a bare `-h` would be a parse error if it took a value (curl's `-h <category>`).
             let undeclared_help = tool_help && flag.long.as_deref() == Some("help");
             let long = flag.long.as_ref().filter(|_| !undeclared_help);
-            let mut param = match (long, flag.short) {
-                (Some(long), Some(short)) => format!("--{long}(-{short})"),
-                (Some(long), None) => format!("--{long}"),
-                (None, Some(short)) => format!("-{short}"),
-                (None, None) => continue,
+            let mut param = match (long, flag.short, &flag.single_dash) {
+                (Some(long), Some(short), _) => format!("--{long}(-{short})"),
+                (Some(long), None, _) => format!("--{long}"),
+                (None, Some(short), _) => format!("-{short}"),
+                (None, None, Some(name)) => format!("-{name}"),
+                (None, None, None) => continue,
             };
             if let Some(arg) = flag.arg.as_ref().filter(|_| !undeclared_help) {
+                if flag.optional_value {
+                    param.push_str("[=]");
+                }
                 let _ = write!(param, ": {arg}");
                 // A cobra tool completes values itself better than a translated completer.
                 let dynamic = if cobra {
@@ -537,6 +580,7 @@ mod tests {
             arg,
             completions: Completions::default(),
             description: "desc".into(),
+            ..FlagSpec::default()
         }
     }
 
@@ -601,12 +645,30 @@ mod tests {
                  --color(-c): string@[always '10'] # desc\n\
              ]\n\
              \n\
-             # Not declared (optional value or unsupported name): --color[=<when>]\n\
+             # Not declared (unsupported name): --color[=<when>]\n\
              @complete external\n\
              export extern \"tool add\" [\n    \
                  ...args: external_arg@\"nu-complete tool hosts\"\n\
              ]\n"
         ));
+    }
+
+    #[test]
+    fn render_spells_single_dash_names_and_optional_values() {
+        let mut root = CommandSpec::new(vec![]);
+        root.add_names(
+            vec![],
+            vec!["name".into()],
+            flag(None, None, Some(SyntaxShape::String)),
+        );
+        root.add_optional(
+            vec!["color".into()],
+            vec!["c".into()],
+            flag(None, None, None),
+        );
+        let module = render("tool", &["tool --help".into()], &[root], false, false);
+        assert!(module.contains("    -name: string"), "{module}");
+        assert!(module.contains("    --color(-c)[=]: string"), "{module}");
     }
 
     #[test]

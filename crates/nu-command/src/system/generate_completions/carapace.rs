@@ -109,14 +109,17 @@ fn add_flag(spec: &mut CommandSpec, flag: &Flag) {
         return;
     }
     let arg = match flag.ty.as_str() {
-        // A flag whose value is optional can't be declared: as a switch it rejects `--flag=x`,
-        // and with a type it would take the next argument as its value.
+        // A flag whose value is optional takes it `=`-attached only (`--flag[=]`).
         _ if !flag.no_opt_def_val.is_empty() && !matches!(flag.ty.as_str(), "bool" | "count") => {
-            spec.skip(if flag.longhand.is_empty() {
-                format!("-{}", flag.shorthand)
-            } else {
-                format!("--{}", flag.longhand)
-            });
+            let names = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+            spec.add_optional(
+                names(&flag.longhand).into_iter().collect(),
+                names(&flag.shorthand).into_iter().collect(),
+                FlagSpec {
+                    description: flag.usage.clone(),
+                    ..FlagSpec::default()
+                },
+            );
             return;
         }
         // An unknown type is declared as a switch. A value after it still reaches the tool in
@@ -192,11 +195,13 @@ mod tests {
                 (Some("all"), Some('A'), None),
                 (Some("chmod"), None, Some(SyntaxShape::String)),
                 (Some("depth"), None, Some(SyntaxShape::Int)),
+                (Some("exec-path"), None, Some(SyntaxShape::String)),
                 (Some("no-pager"), Some('P'), None),
             ]
         );
-        // `--exec-path` takes an optional value.
-        assert_eq!(add.skipped, ["--exec-path"]);
+        // `--exec-path` takes an optional value, `=`-attached.
+        assert!(add.skipped.is_empty());
+        assert!(add.flags[3].optional_value);
         Ok(())
     }
 
