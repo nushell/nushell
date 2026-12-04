@@ -47,15 +47,15 @@ const FILE_VARS: [&str; 2] = ["FILE_PWD", "CURRENT_FILE"];
 /// The caller's `$env.FILE_PWD` and `$env.CURRENT_FILE`, saved before a command evaluates a file
 /// and put back when this guard is dropped.
 ///
-/// `source`, `source-env`, `run`, and the `export-env` block of `use`, `export use` and
-/// `overlay use` set both variables to the file they evaluate. Restoring the saved values
-/// afterwards keeps them from naming that file in the caller's environment.
+/// `source`, `source-env`, and the `export-env` block of `use`, `export use` and `overlay use`
+/// set both variables to the file they evaluate. Restoring the saved values afterwards keeps
+/// them from naming that file in the caller's environment.
 ///
 /// The guard borrows the caller's stack and derefs to it, so the command works on the stack
 /// through the guard. The values are restored however the command leaves the guard's scope,
 /// an early return with an error included.
 #[must_use = "the saved values are restored as soon as this is dropped"]
-pub struct SavedFileVars<'a> {
+pub struct FileVarsGuard<'a> {
     engine_state: &'a EngineState,
     stack: &'a mut Stack,
     /// The topmost overlay when the values were saved.
@@ -63,9 +63,9 @@ pub struct SavedFileVars<'a> {
     values: [Option<Value>; 2],
 }
 
-impl<'a> SavedFileVars<'a> {
+impl<'a> FileVarsGuard<'a> {
     /// Saves the values of `FILE_PWD` and `CURRENT_FILE` that `stack` sees.
-    pub fn save(engine_state: &'a EngineState, stack: &'a mut Stack) -> Self {
+    pub fn new(engine_state: &'a EngineState, stack: &'a mut Stack) -> Self {
         Self {
             engine_state,
             // A stack always has an active overlay. If it had none, an empty name makes
@@ -77,7 +77,7 @@ impl<'a> SavedFileVars<'a> {
     }
 }
 
-impl Deref for SavedFileVars<'_> {
+impl Deref for FileVarsGuard<'_> {
     type Target = Stack;
 
     fn deref(&self) -> &Self::Target {
@@ -85,13 +85,13 @@ impl Deref for SavedFileVars<'_> {
     }
 }
 
-impl DerefMut for SavedFileVars<'_> {
+impl DerefMut for FileVarsGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.stack
     }
 }
 
-impl Drop for SavedFileVars<'_> {
+impl Drop for FileVarsGuard<'_> {
     /// Puts the saved values back on the stack, and removes a variable that had no value when
     /// saved.
     ///

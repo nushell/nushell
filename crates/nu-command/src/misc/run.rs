@@ -2,9 +2,7 @@ use super::deferred_arguments::{
     ArgumentTarget, DeferredArgument, bind_deferred_arguments, call_arguments, deferred_arguments,
     split_off_callee_arguments,
 };
-use nu_engine::{
-    CallEval, SavedFileVars, command_prelude::*, get_eval_block_with_early_return, get_full_help,
-};
+use nu_engine::{CallEval, command_prelude::*, get_eval_block_with_early_return, get_full_help};
 use nu_parser::{find_main_block_id_in_script, parse};
 use nu_path::{absolute_with, is_windows_device_path};
 use nu_protocol::{
@@ -134,9 +132,10 @@ impl Command for Run {
         };
         let eval_engine_state = script_engine_state.as_ref().unwrap_or(engine_state);
 
-        // `run` exposes the file context to the script, but must not leak it back to the caller.
-        // The guard puts back the caller's values when the command returns.
-        let mut stack = SavedFileVars::save(engine_state, stack);
+        // Stash caller values so we can restore them after execution. `run` should expose file
+        // context to the script, but must not leak modified values back to the caller.
+        let old_file_pwd = stack.get_env_var(engine_state, "FILE_PWD").cloned();
+        let old_current_file = stack.get_env_var(engine_state, "CURRENT_FILE").cloned();
 
         // Mirror `source`-style file context for script execution.
         stack.add_env_var(
@@ -149,57 +148,78 @@ impl Command for Run {
         );
 
         let eval_block_with_early_return = get_eval_block_with_early_return(eval_engine_state);
-        // If the script has a `main` entrypoint, invoke that specific declaration.
-        // Otherwise evaluate the full script block as a pipeline transform.
-        if let Some(main_block_id) = main_block_id {
-            let main_block = eval_engine_state.get_block(main_block_id);
-            let signature = &main_block.signature;
-            let mut callee_stack = stack.gather_captures(eval_engine_state, &main_block.captures);
-            // Like a call to a custom command, a call to `main` counts toward the recursion
-            // limit, so a script that runs itself fails instead of overflowing the stack.
-            callee_stack.recursion_count += 1;
-            // As for a call to `main`, an error for a missing argument points at the call, and
-            // an optional argument that's left out is a `null` with the call's span.
-            let mut call_eval = CallEval::new(
-                callee_stack,
-                call.head,
-                call.head,
-                eval_block_with_early_return,
-            );
+        let return_result = (|| {
+            // If the script has a `main` entrypoint, invoke that specific declaration.
+            // Otherwise evaluate the full script block as a pipeline transform.
+            if let Some(main_block_id) = main_block_id {
+                let main_block = eval_engine_state.get_block(main_block_id);
+                let signature = &main_block.signature;
+                let mut callee_stack =
+                    stack.gather_captures(eval_engine_state, &main_block.captures);
+                // Like a call to a custom command, a call to `main` counts toward the recursion
+                // limit, so a script that runs itself fails instead of overflowing the stack.
+                callee_stack.recursion_count += 1;
+                // As for a call to `main`, an error for a missing argument points at the call, and
+                // an optional argument that's left out is a `null` with the call's span.
+                let mut call_eval = CallEval::new(
+                    callee_stack,
+                    call.head,
+                    call.head,
+                    eval_block_with_early_return,
+                );
 
-            // Forward the arguments after the script path (`run file.nu ...args`) to `main`.
-            let mut main_arguments = MainArguments {
-                engine_state,
-                call_eval: &mut call_eval,
-            };
-            if bind_deferred_arguments(engine_state, signature, args.main, &mut main_arguments)? {
-                // The help shows `main`'s examples, which are on its declaration.
-                let main_decl = (0..eval_engine_state.num_decls())
-                    .rev()
-                    .map(|decl_id| eval_engine_state.get_decl(DeclId::new(decl_id)))
-                    .find(|decl| decl.block_id() == Some(main_block_id))
-                    .ok_or_else(|| ShellError::NushellFailedSpanned {
-                        msg: "`run` couldn't find the declaration of the script's `main`".into(),
-                        label: "for this script".into(),
-                        span: call.head,
-                    })?;
-                let help = get_full_help(main_decl, eval_engine_state, &mut stack, call.head);
-                return Ok(Value::string(help, call.head).into_pipeline_data());
+                // Forward the arguments after the script path (`run file.nu ...args`) to `main`.
+                let mut main_arguments = MainArguments {
+                    engine_state,
+                    call_eval: &mut call_eval,
+                };
+                if bind_deferred_arguments(engine_state, signature, args.main, &mut main_arguments)?
+                {
+                    // The help shows `main`'s examples, which are on its declaration.
+                    let main_decl = (0..eval_engine_state.num_decls())
+                        .rev()
+                        .map(|decl_id| eval_engine_state.get_decl(DeclId::new(decl_id)))
+                        .find(|decl| decl.block_id() == Some(main_block_id))
+                        .ok_or_else(|| ShellError::NushellFailedSpanned {
+                            msg: "`run` couldn't find the declaration of the script's `main`"
+                                .into(),
+                            label: "for this script".into(),
+                            span: call.head,
+                        })?;
+                    let help = get_full_help(main_decl, eval_engine_state, stack, call.head);
+                    return Ok(Value::string(help, call.head).into_pipeline_data());
+                }
+
+                // No parameter takes the pipeline input, so it reaches `main` as `$in`.
+                call_eval.run(eval_engine_state, main_block, input)
+            } else {
+                // No explicit `main`: execute the script block directly in an isolated child stack.
+                // Parent scope values remain readable via stack parenting, but script mutations do
+                // not leak back to the caller.
+                let parent_stack = Arc::new(stack.clone());
+                let mut callee_stack = Stack::with_parent(parent_stack);
+                // The script body counts toward the recursion limit, as `main` does.
+                callee_stack.recursion_count += 1;
+                eval_block_with_early_return(eval_engine_state, &mut callee_stack, &block, input)
+                    .map(|p| p.body)
             }
+        })();
 
-            // No parameter takes the pipeline input, so it reaches `main` as `$in`.
-            call_eval.run(eval_engine_state, main_block, input)
+        // Always restore caller file-context env after script evaluation (success or error).
+        // If values did not exist before `run`, remove them instead of leaving command-introduced
+        // entries behind.
+        if let Some(old_file_pwd) = old_file_pwd {
+            stack.add_env_var("FILE_PWD".to_string(), old_file_pwd);
         } else {
-            // No explicit `main`: execute the script block directly in an isolated child stack.
-            // Parent scope values remain readable via stack parenting, but script mutations do
-            // not leak back to the caller.
-            let parent_stack = Arc::new(stack.clone());
-            let mut callee_stack = Stack::with_parent(parent_stack);
-            // The script body counts toward the recursion limit, as `main` does.
-            callee_stack.recursion_count += 1;
-            eval_block_with_early_return(eval_engine_state, &mut callee_stack, &block, input)
-                .map(|p| p.body)
+            stack.remove_env_var(engine_state, "FILE_PWD");
         }
+        if let Some(old_current_file) = old_current_file {
+            stack.add_env_var("CURRENT_FILE".to_string(), old_current_file);
+        } else {
+            stack.remove_env_var(engine_state, "CURRENT_FILE");
+        }
+
+        return_result
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

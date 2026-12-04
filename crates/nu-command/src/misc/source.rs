@@ -1,4 +1,4 @@
-use nu_engine::{SavedFileVars, command_prelude::*, get_eval_block_with_early_return};
+use nu_engine::{FileVarsGuard, command_prelude::*, get_eval_block_with_early_return};
 use nu_path::{absolute_with, is_windows_device_path};
 use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::io::IoError};
 use std::path::{Path, PathBuf};
@@ -81,7 +81,7 @@ impl Command for Source {
         // Since we're not executing a program, we don't need to set it.
 
         // Puts back the caller's file variables when the command returns
-        let mut stack = SavedFileVars::save(engine_state, stack);
+        let mut stack = FileVarsGuard::new(engine_state, stack);
 
         // Add env vars so they are available to the script
         stack.add_env_var(

@@ -1,5 +1,5 @@
 use nu_engine::{
-    SavedFileVars, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
+    FileVarsGuard, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
     redirect_env,
 };
 use nu_parser::trim_quotes_str;
@@ -176,7 +176,7 @@ This command is a parser keyword. For details, check:
                 // Saved before the overlay is activated, so the file variables go back into
                 // the overlay on top now. The guard puts them back when it's dropped at the
                 // end of this block.
-                let mut caller_stack = SavedFileVars::save(engine_state, caller_stack);
+                let mut caller_stack = FileVarsGuard::new(engine_state, caller_stack);
 
                 // The export-env block should see the env vars *before* activating this overlay
                 keep_cwd(engine_state, &mut caller_stack, |stack| {

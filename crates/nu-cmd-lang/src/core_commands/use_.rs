@@ -1,5 +1,5 @@
 use nu_engine::{
-    SavedFileVars, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
+    FileVarsGuard, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
     redirect_env,
 };
 use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::generic::GenericError};
@@ -154,7 +154,7 @@ This command is a parser keyword. For details, check:
                 // Merge the block's environment to the current stack, apart from the file
                 // variables set above for the module. The guard puts those back when it's
                 // dropped at the end of this block.
-                let mut caller_stack = SavedFileVars::save(engine_state, caller_stack);
+                let mut caller_stack = FileVarsGuard::new(engine_state, caller_stack);
                 redirect_env(engine_state, &mut caller_stack, &callee_stack);
             }
         } else {

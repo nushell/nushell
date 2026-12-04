@@ -1,6 +1,6 @@
 use crate::misc::sourced_file_path;
 use nu_engine::{
-    SavedFileVars, command_prelude::*, get_eval_block_with_early_return, redirect_env,
+    FileVarsGuard, command_prelude::*, get_eval_block_with_early_return, redirect_env,
 };
 use nu_protocol::{engine::CommandType, ir::ParserInfo};
 use std::path::PathBuf;
@@ -65,7 +65,7 @@ impl Command for SourceEnv {
         let file_path = sourced_file_path(engine_state, caller_stack, &path, filename.span)?;
 
         // Puts back the caller's file variables when the command returns
-        let mut caller_stack = SavedFileVars::save(engine_state, caller_stack);
+        let mut caller_stack = FileVarsGuard::new(engine_state, caller_stack);
 
         // Set the currently evaluated directory (file-relative PWD)
         if let Some(parent) = file_path.parent() {
