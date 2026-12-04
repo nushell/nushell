@@ -230,6 +230,7 @@ fn parse_list_expression_lexed(
                     );
                     let elem_ty = match &spread_arg.ty {
                         Type::List(elem_ty) => *elem_ty.clone(),
+                        Type::Range => Type::Number,
                         _ => Type::Any,
                     };
                     let span = Span::new(curr_span.start, curr_span.start + 3);
@@ -1126,6 +1127,12 @@ pub fn parse_value(
         SyntaxShape::ExternalSignature if bytes.starts_with(b"[") => parse_signature(working_set, span, true),
         SyntaxShape::List(elem) if bytes.starts_with(b"[") => {
             parse_table_expression(working_set, span, elem)
+        }
+        // A range stands for the list of numbers it counts through.
+        SyntaxShape::List(_)
+            if shape.to_type().takes_range_as_list() && bytes.windows(2).any(|w| w == b"..") =>
+        {
+            parse_range(working_set, span).unwrap_or_else(|| garbage(working_set, span))
         }
         SyntaxShape::Table(_) if bytes.starts_with(b"[") => {
             parse_table_expression(working_set, span, &SyntaxShape::Any)

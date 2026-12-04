@@ -179,12 +179,21 @@ fn action(
                 let range_span = spanned_range.span;
                 let range = &spanned_range.item;
 
-                let (start, end) = range.absolute_bounds(s.len());
-                let s = match end {
-                    Bound::Excluded(end) => s.get(start..end),
-                    Bound::Included(end) => s.get(start..=end),
-                    Bound::Unbounded => s.get(start..),
-                };
+                let window = range.slice_window(s.len());
+                if !window.is_contiguous() {
+                    return Value::error(
+                        ShellError::IncorrectValue {
+                            msg: "A stepped range picks separate bytes, and --range needs one \
+                                  stretch of the string"
+                                .into(),
+                            val_span: range_span,
+                            call_span: head,
+                        },
+                        head,
+                    );
+                }
+                let start = window.span.start;
+                let s = s.get(window.span);
 
                 let s = match s {
                     Some(s) => s,

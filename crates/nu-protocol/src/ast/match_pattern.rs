@@ -1,7 +1,6 @@
 use super::Expression;
 use crate::{Range, Span, Value, VarId};
 use serde::{Deserialize, Serialize};
-use std::ops::Bound;
 
 /// One arm of a `match` block: `pattern if guard => body`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,12 +45,9 @@ pub enum Pattern {
     List(Vec<MatchPattern>),
     /// Matching against a literal (pure value), including const-evaluated expressions.
     Value(Value),
-    /// A range, as in `1..5`, `1..<5`, `..0` or `1..3..9`: a number between its ends. The step
-    /// doesn't matter, and `low` is the smaller end whichever way the range runs.
-    Interval {
-        low: Bound<Value>,
-        high: Bound<Value>,
-    },
+    /// A range, as in `1..5`, `1..<5` or `1..3..9`: the numbers `in` finds in it, which are the
+    /// ones iterating it gives. `..0` is the range `0..0`, so it matches only 0.
+    Range(Range),
     /// binding to a variable
     Variable(VarId),
     /// the `pattern1 \ pattern2` or-pattern
@@ -96,39 +92,13 @@ impl Pattern {
             Pattern::Rest(var_id) => output.push(*var_id),
             Pattern::Optional { pattern, .. } => output.append(&mut pattern.variables()),
             Pattern::Value(_)
-            | Pattern::Interval { .. }
+            | Pattern::Range(_)
             | Pattern::IgnoreValue
             | Pattern::Garbage
             | Pattern::IgnoreRest => {}
         }
 
         output
-    }
-
-    /// The pattern for a range: the numbers between its ends. `open_start` is for a range
-    /// written without a start, like `..0`, which then has no lower end; a range value starts
-    /// such a range at 0.
-    pub fn interval(range: &Range, open_start: bool, span: Span) -> Self {
-        let (start, ascending, end) = match range {
-            Range::IntRange(range) => (
-                Value::int(range.start(), span),
-                range.step() > 0,
-                range.end().map(|end| Value::int(end, span)),
-            ),
-            Range::FloatRange(range) => (
-                Value::float(range.start(), span),
-                range.step() > 0.0,
-                range.end().map(|end| Value::float(end, span)),
-            ),
-        };
-        let (low, high) = if open_start {
-            (Bound::Unbounded, end)
-        } else if ascending {
-            (Bound::Included(start), end)
-        } else {
-            (end, Bound::Included(start))
-        };
-        Pattern::Interval { low, high }
     }
 
     pub fn is_wildcard(&self) -> bool {

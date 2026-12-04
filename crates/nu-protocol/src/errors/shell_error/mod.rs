@@ -579,6 +579,25 @@ pub enum ShellError {
         span: Span,
     },
 
+    /// A range would count down. Ranges count up: a step must be positive, and an end can't be
+    /// below the start. The one exception is a negative end after a start that isn't negative,
+    /// like `1..-1`, which a slice reads as counting back from the end of its input. Such a range
+    /// can be passed to a slice but can't be counted.
+    ///
+    /// ## Resolution
+    ///
+    /// Count up and reverse the result, as in `1..5 | reverse`. To count to one less than `$n`,
+    /// use `0..<$n`, which is empty when `$n` is 0.
+    #[error("Ranges count up")]
+    #[diagnostic(code(nu::shell::range_counts_up))]
+    RangeCountsUp {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
+
     /// You attempted to access an index beyond the available length of a value.
     ///
     /// ## Resolution

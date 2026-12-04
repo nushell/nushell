@@ -1,10 +1,11 @@
 use itertools::Itertools;
 use nu_engine::{CallExt, ClosureEval};
 use nu_protocol::{
-    IntoPipelineData, PipelineData, ShellError, Span, Value,
+    IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
+use std::ops::Bound;
 
 /// Wraps an error a closure raised while running on one input value, so the error reports as
 /// itself with a `source value` label at `span`, the input value's span.
@@ -134,12 +135,17 @@ pub fn skip_by_closure(
     })
 }
 
-/// Recursively sort the keys of records in a `Value` tree.
+/// Recursively sort the keys of records in a `Value` tree, and give each sequence of numbers
+/// one form.
 ///
-/// This ensures that two semantically identical values produce the same
-/// serialized representation, even if their record fields appear in different
-/// orders. Lists and nested records are traversed recursively.
-pub fn sort_attributes(val: Value) -> Value {
+/// This ensures that two equal values produce the same serialized representation, even if
+/// their record fields appear in different orders. Lists and nested records are traversed
+/// recursively. A range that is a list (see [`Range::is_list`]) equals it, so the two share a
+/// form: an int range, and a list of two or more ints with one nonzero step between them, become
+/// the inclusive range from the first item to the last, which stays small however many items it
+/// counts through. A float range becomes its list, read with `signals`. Any other range keeps its
+/// own form.
+pub fn sort_attributes(val: Value, signals: &Signals) -> Value {
     let span = val.span();
     match val {
         Value::Record { val, .. } => {
@@ -151,30 +157,91 @@ pub fn sort_attributes(val: Value) -> Value {
 
             let record = sorted
                 .into_iter()
-                .map(|(k, v)| (k, sort_attributes(v)))
+                .map(|(k, v)| (k, sort_attributes(v, signals)))
                 .collect();
 
             Value::record(record, span)
         }
         Value::List { vals, .. } => {
-            Value::list(vals.into_iter().map(sort_attributes).collect_vec(), span)
+            let vals = vals
+                .into_iter()
+                .map(|val| sort_attributes(val, signals))
+                .collect_vec();
+            int_list_as_range(&vals, span).unwrap_or_else(|| Value::list(vals, span))
         }
+        Value::Range { val, .. } => match *val {
+            range if !range.is_list() => Value::range(range, span),
+            Range::IntRange(range) => int_range_key(range, span),
+            range => Value::list(
+                range.into_range_iter(span, signals.clone()).collect_vec(),
+                span,
+            ),
+        },
         other => other,
     }
 }
 
+/// The form [`sort_attributes`] gives a bounded int range: its list when it has fewer than two
+/// items, otherwise the inclusive range from its first item to its last, so `1..<4` and `1..3`
+/// get the same form.
+fn int_range_key(range: IntRange, span: Span) -> Value {
+    let last = range
+        .item_count()
+        .checked_sub(1)
+        .and_then(|last| range.item(last));
+    match (range.item(0), range.item(1), last) {
+        (Some(first), Some(next), Some(last)) => {
+            Value::range(Range::new_int(first, next, Bound::Included(last)), span)
+        }
+        (first, ..) => Value::list(
+            first
+                .map(|first| Value::int(first, span))
+                .into_iter()
+                .collect(),
+            span,
+        ),
+    }
+}
+
+/// The range a list of ints counts through, in the form [`int_range_key`] gives it, or `None`
+/// unless the list has two or more ints with one nonzero step between them.
+fn int_list_as_range(vals: &[Value], span: Span) -> Option<Value> {
+    let mut ints = vals.iter().map(|val| match val {
+        Value::Int { val, .. } => Some(*val),
+        _ => None,
+    });
+    let first = ints.next()??;
+    let next = ints.next()??;
+    let step = next.checked_sub(first).filter(|step| *step != 0)?;
+    let mut last = next;
+    for int in ints {
+        let int = int?;
+        if int.checked_sub(last) != Some(step) {
+            return None;
+        }
+        last = int;
+    }
+    Some(Value::range(
+        Range::new_int(first, next, Bound::Included(last)),
+        span,
+    ))
+}
+
 /// Serialize a `Value` to a NUON string for use as a hash-map key.
 ///
-/// Record keys are sorted before serialization so that two equivalent records
-/// with different field ordering produce the same key. This is used by the set
-/// operation commands (`union`, `intersect`, `difference`) and by `uniq` for
-/// deduplication across all `Value` types.
+/// Values go through [`sort_attributes`] first, so that equal values, such as records with
+/// different field ordering or a range and the list it counts through, produce the same key.
+/// This is used by the set operation commands (`union`, `intersect`, `difference`) and by `uniq`
+/// for deduplication across all `Value` types.
 pub fn value_to_key(
     engine_state: &EngineState,
     value: &Value,
     head: Span,
 ) -> Result<String, ShellError> {
-    let value = sort_attributes(value.clone());
+    let signals = engine_state.signals();
+    let value = sort_attributes(value.clone(), signals);
+    // An interrupted float range leaves a partial list, which must not become a key.
+    signals.check(&head)?;
     nuon::to_nuon(
         engine_state,
         &value,

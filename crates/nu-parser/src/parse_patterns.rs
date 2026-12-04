@@ -110,7 +110,7 @@ fn check_binding_pattern(
             }
             return;
         }
-        Pattern::Interval { .. } => {
+        Pattern::Range(_) => {
             working_set.error(ParseError::LabeledErrorWithHelp {
                 error: "A destructuring pattern can't hold a literal".into(),
                 label: "a range".into(),
@@ -341,15 +341,16 @@ fn parse_value_pattern(working_set: &mut StateWorkingSet, span: Span) -> MatchPa
     }
 
     match eval_constant(working_set, &expr) {
-        // Every range is the interval between its ends. `..0` has no start, which the range
-        // value fills in as 0.
-        Ok(Value::Range { val, .. }) => MatchPattern {
-            pattern: Pattern::interval(
-                &val,
-                matches!(&expr.expr, Expr::Range(range) if range.from.is_none()),
+        // A range matches the numbers `in` finds in it, so it has to be one that counts.
+        Ok(Value::Range { val, .. }) => match val.check_countable(span) {
+            Ok(()) => MatchPattern {
+                pattern: Pattern::Range(*val),
                 span,
-            ),
-            span,
+            },
+            Err(e) => {
+                working_set.error(e.wrap(working_set, span));
+                garbage(span)
+            }
         },
         Ok(val) => MatchPattern {
             pattern: Pattern::Value(val),

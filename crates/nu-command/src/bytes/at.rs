@@ -1,5 +1,3 @@
-use std::ops::Bound;
-
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::{IntRange, Range};
@@ -148,33 +146,10 @@ fn map_value(input: &Value, args: &Arguments, head: Span) -> Value {
     let range = &args.range;
     match input {
         Value::Binary { val, .. } => {
-            let len = val.len() as u64;
-            let start: u64 = range.absolute_start(len);
-            let _start: usize = match start.try_into() {
-                Ok(start) => start,
-                Err(_) => {
-                    let span = input.span();
-                    return Value::error(
-                        ShellError::UnsupportedInput {
-                            msg: format!(
-                                "Absolute start position {start} was too large for your system arch."
-                            ),
-                            input: args.range.to_string(),
-                            msg_span: span,
-                            input_span: span,
-                        },
-                        head,
-                    );
-                }
-            };
-
-            let (start, end) = range.absolute_bounds(val.len());
-            let bytes: Vec<u8> = match end {
-                Bound::Unbounded => val[start..].into(),
-                Bound::Included(end) => val[start..=end].into(),
-                Bound::Excluded(end) => val[start..end].into(),
-            };
-
+            let bytes: Vec<u8> = range
+                .slice_window(val.len())
+                .select(val.iter().copied())
+                .collect();
             Value::binary(bytes, head)
         }
         Value::Error { .. } => input.clone(),

@@ -13,8 +13,9 @@ use crate::{
 use itertools::Itertools;
 use log::trace;
 use nu_protocol::{
-    DateParseError, DidYouMean, FilesizeUnit, IntoSpanned, ParseError, Span, Spanned, SyntaxShape,
-    Type, TypeSet, Unit, VarId, ast::*, casing::Casing, engine::StateWorkingSet,
+    DateParseError, DidYouMean, FilesizeUnit, IntoSpanned, ParseError, ParseWarning, ShellError,
+    Span, Spanned, SyntaxShape, Type, TypeSet, Unit, Value, VarId, ast::*, casing::Casing,
+    engine::StateWorkingSet,
 };
 use std::{borrow::Cow, num::IntErrorKind, sync::Arc};
 
@@ -518,6 +519,7 @@ pub fn parse_range(working_set: &mut StateWorkingSet, span: Span) -> Option<Expr
     };
 
     check_range_types(working_set, &mut range);
+    warn_if_range_counts_down(working_set, &range, span);
 
     Some(Expression::new(
         working_set,
@@ -525,6 +527,32 @@ pub fn parse_range(working_set: &mut StateWorkingSet, span: Span) -> Option<Expr
         span,
         Type::Range,
     ))
+}
+
+/// Warn about a range written with number literals that counts down, like `10..1` or `5..4..1`.
+/// Ranges count up, so building it is an error when it runs. A negative end after a start that
+/// isn't negative, like `1..-1`, counts back from the end of a slice, and builds fine.
+fn warn_if_range_counts_down(working_set: &mut StateWorkingSet, range: &Range, span: Span) {
+    fn literal(expr: &Option<Expression>) -> Option<Value> {
+        match expr.as_ref().map(|expr| &expr.expr) {
+            None => Some(Value::nothing(Span::unknown())),
+            Some(Expr::Int(val)) => Some(Value::int(*val, Span::unknown())),
+            Some(Expr::Float(val)) => Some(Value::float(*val, Span::unknown())),
+            Some(_) => None,
+        }
+    }
+    let (Some(from), Some(next), Some(to)) = (
+        literal(&range.from),
+        literal(&range.next),
+        literal(&range.to),
+    ) else {
+        return;
+    };
+    if let Err(ShellError::RangeCountsUp { label, help, .. }) =
+        nu_protocol::Range::new(from, next, to, range.operator.inclusion, span)
+    {
+        working_set.warning(ParseWarning::RangeCountsDown { span, label, help });
+    }
 }
 
 pub(crate) fn parse_dollar_expr(

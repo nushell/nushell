@@ -1239,6 +1239,33 @@ fn parse_signature_inner(
                                 };
 
                                 let expression = parse_value(working_set, span, &shape, None);
+                                // A range default for a list of numbers becomes that list, as a
+                                // range argument does.
+                                let takes_range_as_list = shape.to_type().takes_range_as_list();
+                                let eval_default =
+                                    |working_set: &mut StateWorkingSet| match eval_constant(
+                                        working_set,
+                                        &expression,
+                                    ) {
+                                        Ok(value) if takes_range_as_list => {
+                                            match value.expand_bounded_range(expression.span) {
+                                                Ok(list) => Some(list),
+                                                Err(err) => {
+                                                    working_set.error(
+                                                        err.wrap(working_set, expression.span),
+                                                    );
+                                                    None
+                                                }
+                                            }
+                                        }
+                                        Ok(value) => Some(value),
+                                        Err(_) => {
+                                            working_set.error(ParseError::NonConstantDefaultValue(
+                                                expression.span,
+                                            ));
+                                            None
+                                        }
+                                    };
 
                                 //TODO check if we're replacing a custom parameter already
                                 match last {
@@ -1260,16 +1287,7 @@ fn parse_signature_inner(
                                                 .set_variable_type(var_id, expression.ty.clone());
                                         }
 
-                                        *default_value = if let Ok(constant) =
-                                            eval_constant(working_set, &expression)
-                                        {
-                                            Some(constant)
-                                        } else {
-                                            working_set.error(ParseError::NonConstantDefaultValue(
-                                                expression.span,
-                                            ));
-                                            None
-                                        };
+                                        *default_value = eval_default(working_set);
 
                                         if !*type_annotated {
                                             *shape = expression.ty.to_shape();
@@ -1293,18 +1311,7 @@ fn parse_signature_inner(
                                             },
                                         type_annotated,
                                     } => {
-                                        let expression_span = expression.span;
-
-                                        *default_value = if let Ok(value) =
-                                            eval_constant(working_set, &expression)
-                                        {
-                                            Some(value)
-                                        } else {
-                                            working_set.error(ParseError::NonConstantDefaultValue(
-                                                expression_span,
-                                            ));
-                                            None
-                                        };
+                                        *default_value = eval_default(working_set);
 
                                         let var_id = var_id.expect("internal error: all custom parameters must have var_ids");
                                         let expression_ty = expression.ty.clone();
