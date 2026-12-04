@@ -155,10 +155,10 @@ fn commandline_test_accepted_command() -> TestResult {
 fn commandline_test_complete_input() -> TestResult {
     run_test(
         "$env.config.completions.algorithm = 'prefix'\n\
-        def test-bar [] {}\n\
-        def test-baz [] {}\n\
-        'test-' | commandline complete | to nuon",
-        "[test-bar, test-baz]",
+        def nutest-bar [] {}\n\
+        def nutest-baz [] {}\n\
+        'nutest-' | commandline complete | to nuon",
+        "[nutest-bar, nutest-baz]",
     )
 }
 
@@ -166,11 +166,11 @@ fn commandline_test_complete_input() -> TestResult {
 fn commandline_test_complete_no_input() -> TestResult {
     run_test(
         "$env.config.completions.algorithm = 'prefix'\n\
-        def test-bar [] {}\n\
-        def test-baz [] {}\n\
-        commandline edit --replace 'test-'\n\
+        def nutest-bar [] {}\n\
+        def nutest-baz [] {}\n\
+        commandline edit --replace 'nutest-'\n\
         commandline complete | to nuon",
-        "[test-bar, test-baz]",
+        "[nutest-bar, nutest-baz]",
     )
 }
 
