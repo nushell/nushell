@@ -218,15 +218,17 @@ pub fn path_at<'a>(
         let replace = match best {
             None => true,
             Some((_, prev)) => {
-                // Prefer an expression that strictly contains `at`, or starts closer to `at`,
-                // or is non-garbage over garbage on a shared boundary.
+                // Prefer an expression that strictly contains `at`, then one that is not garbage
+                // (an unfinished `@attr { ...⌶` ends where its missing item begins), then one
+                // that starts closer to `at`.
                 let prev_strict = prev.span.start < at && at < prev.span.end;
                 let cur_strict = expr.span.start < at && at < expr.span.end;
+                let prev_garbage = matches!(prev.expr, Expr::Garbage);
+                let cur_garbage = matches!(expr.expr, Expr::Garbage);
                 if cur_strict != prev_strict {
                     cur_strict
-                } else if matches!(prev.expr, Expr::Garbage) && !matches!(expr.expr, Expr::Garbage)
-                {
-                    true
+                } else if cur_garbage != prev_garbage {
+                    !cur_garbage
                 } else {
                     expr.span.start >= prev.span.start && expr.span.len() <= prev.span.len()
                 }
