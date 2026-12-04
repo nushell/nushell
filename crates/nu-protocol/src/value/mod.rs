@@ -2216,6 +2216,22 @@ impl CompareTypes<Type> for Value {
     }
 }
 
+/// Recognizes scalar lists for the string-index diagnostic. A list of only nulls
+/// still supports optional column access, so require at least one non-null value.
+fn is_scalar_list(vals: &[Value]) -> bool {
+    let mut non_null = vals.iter().filter(|value| !value.is_nothing()).peekable();
+    non_null.peek().is_some()
+        && non_null.all(|value| {
+            !matches!(
+                value,
+                Value::Record { .. }
+                    | Value::List { .. }
+                    | Value::Custom { .. }
+                    | Value::Error { .. }
+            )
+        })
+}
+
 fn get_value_member<'a>(
     current: &'a Value,
     member: &PathMember,
@@ -2364,26 +2380,23 @@ fn get_value_member<'a>(
                                 }
                                 // Check the list only after finding a non-record row. A list
                                 // containing records can still have a missing column.
-                                _ if !*optional
-                                    && vals.iter().all(|value| {
-                                        !matches!(
-                                            value,
-                                            Value::Record { .. }
-                                                | Value::List { .. }
-                                                | Value::Custom { .. }
-                                                | Value::Error { .. }
-                                        )
-                                    }) =>
-                                {
-                                    Err(ShellError::Generic(
-                                        GenericError::new(
-                                            "List indexes must be integers",
-                                            "this index is a string",
-                                            *origin_span,
-                                        )
-                                        .with_code("nu::shell::type_mismatch")
-                                        .with_help("Use `into int` to convert a numeric string."),
-                                    ))
+                                _ if is_scalar_list(vals) => {
+                                    let mut error = GenericError::new(
+                                        "List indexes must be integers",
+                                        "this index is a string",
+                                        *origin_span,
+                                    )
+                                    .with_code("nu::shell::type_mismatch");
+                                    if column_name
+                                        .trim()
+                                        .parse::<i64>()
+                                        .is_ok_and(|index| usize::try_from(index).is_ok())
+                                    {
+                                        error = error.with_help(
+                                            "Use `into int` to convert a numeric string.",
+                                        );
+                                    }
+                                    Err(ShellError::Generic(error))
                                 }
                                 _ => Err(ShellError::CantFindColumn {
                                     col_name: column_name.clone(),
