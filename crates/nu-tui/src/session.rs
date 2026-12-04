@@ -2141,14 +2141,16 @@ impl Session {
 
     /// Style of a path cell: `LS_COLORS`', or `value_style`, the one its
     /// value has anywhere else, when `$env.config.ls.use_ls_colors` is off.
-    /// What the file's `file_styles` rule sets goes over that.
-    fn path_style(&self, row: &Value, path: &str, value_style: Style) -> Style {
+    /// What the file's `file_styles` rule sets goes over that. `value_style`
+    /// is only called when its style is the one shown: it may run a
+    /// `color_config` closure, and this runs for every path cell each frame.
+    fn path_style(&self, row: &Value, path: &str, value_style: impl FnOnce() -> Style) -> Style {
         let base = if self.use_ls_colors {
             let disk = self.disk_path(row, path);
             self.theme
                 .path_cell(&disk.to_string_lossy(), &self.cwd, &self.ls_colors)
         } else {
-            value_style
+            value_style()
         };
         match self.file_style(row, path) {
             Some(rule) => self.theme.rule_cell(rule, base),
@@ -2186,16 +2188,16 @@ impl Session {
             other => other.clone(),
         };
         let text = self.format_value(&value);
-        let style = match computer {
+        let value_style = || match computer {
             Some(computer) => self.theme.value_cell(&value, computer),
             None => self.theme.text(),
         };
         if self.is_path_column(column, row, path_columns)
             && let Some(path) = value.as_str().ok()
         {
-            return (text, self.path_style(row, path, style));
+            return (text, self.path_style(row, path, value_style));
         }
-        (text, style)
+        (text, value_style())
     }
 
     /// The file icon `--icons` puts before a path cell: its rule's `icon`,
@@ -2232,16 +2234,16 @@ impl Session {
     /// the value's type color. `computer` comes from
     /// [`Session::style_computer`], built once per frame rather than per row.
     pub fn row_style(&self, row: &Value, computer: Option<&StyleComputer>) -> Style {
-        let style = match computer {
+        let value_style = || match computer {
             Some(computer) => self.theme.value_cell(row, computer),
             None => self.theme.text(),
         };
         if self.is_path_column("name", row, &[])
             && let Some(path) = crate::widgets::preview::row_path(row)
         {
-            return self.path_style(row, &path, style);
+            return self.path_style(row, &path, value_style);
         }
-        style
+        value_style()
     }
 
     // ----- results ------------------------------------------------------
@@ -4222,6 +4224,16 @@ mod tests {
             (style.fg, style.add_modifier),
             (Some(Color::Red), Modifier::UNDERLINED)
         );
+        // With `LS_COLORS`, the value's own style is never asked for: a
+        // `color_config` closure would run for every path cell each frame.
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let mut asked = false;
+        session.path_style(&row, ".", || {
+            asked = true;
+            Style::default()
+        });
+        assert!(!asked);
         // Without `LS_COLORS`, a path is a string like any other.
         let mut config = Config::default();
         config.ls.use_ls_colors = false;
