@@ -263,6 +263,7 @@ fn file_vars_end_with_the_loaded_file(
 #[case::source_env("source-env mods/spam.nu")]
 #[case::source_overlay_new("source mods/new_overlay.nu")]
 #[case::source_overlay_hide("overlay new foo\nsource mods/hide_foo.nu")]
+#[case::source_overlay_hide_then_use("overlay new foo\nsource mods/hide_foo.nu\noverlay use foo")]
 fn file_vars_return_to_the_loading_file(
     #[case] load: &str,
     #[ignore] playground: Playground,
