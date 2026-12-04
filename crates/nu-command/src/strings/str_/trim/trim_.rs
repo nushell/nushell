@@ -49,7 +49,7 @@ impl Command for StrTrim {
             .named(
                 "char",
                 SyntaxShape::String,
-                "Character to trim (default: whitespace).",
+                "Character to trim (default: Unicode whitespace).",
                 Some('c'),
             )
             .switch(
@@ -123,6 +123,11 @@ impl Command for StrTrim {
             Example {
                 description: "Trim whitespace.",
                 example: "'Nu shell ' | str trim",
+                result: Some(Value::test_string("Nu shell")),
+            },
+            Example {
+                description: "Trim Unicode whitespace, such as no-break and ideographic spaces.",
+                example: r#""\u{a0}Nu shell\u{3000}" | str trim"#,
                 result: Some(Value::test_string("Nu shell")),
             },
             Example {
@@ -395,6 +400,15 @@ mod tests {
             };
             let actual = action(&word, &args, Span::test_data());
             assert_eq!(actual, Value::test_string(expected));
+        }
+    }
+
+    #[test]
+    fn keeps_non_whitespace_and_inner_spaces() {
+        // zero-width space, BOM and NUL aren't whitespace; the inner no-break space stays
+        let s = "\u{200b}\u{feff}\0a\u{a0}b\0\u{feff}\u{200b}";
+        for side in [TrimSide::Both, TrimSide::Left, TrimSide::Right] {
+            assert_eq!(trim(s, None, &side), s);
         }
     }
 
