@@ -4,9 +4,10 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fmt::Write,
+    hash::{DefaultHasher, Hash, Hasher},
     ops::BitAnd,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 // git status
@@ -23,27 +24,91 @@ pub struct GStat;
 /// A plugin process outlives a call, and a prompt asks about the same repository again and again.
 /// Opening it afresh every time reads the index and maps the pack files again, which on a large
 /// repository costs about as much as the status itself. libgit2 notices by itself when the index,
-/// the references or the packs change on disk, so a kept handle still reports the current state.
+/// the references, the packs or an ignore file change on disk, so a kept handle still reports the
+/// current state. What it reads from the config it keeps for the life of the handle
+/// (`core.excludesFile`, `core.ignorecase` and others), so a handle is only reused while the
+/// config is the one it was opened with, see [`config_fingerprint`].
 ///
 /// The handle is taken out for the length of a call rather than borrowed, so calls running at the
 /// same time never wait on each other: the first gets the kept handle and the others open their
 /// own.
+///
+/// Nothing is kept on Windows. An open handle holds the pack files open, and there that stops
+/// `git gc` from deleting the packs it replaced and anyone from moving or removing the repository
+/// for as long as the plugin runs.
 #[derive(Default)]
-pub struct RepoCache(Mutex<Option<Repository>>);
+pub struct RepoCache(Mutex<Option<KeptRepo>>);
 
 impl RepoCache {
-    /// Take the kept repository out if it is the one with this git directory.
-    fn take(&self, git_dir: &Path) -> Option<Repository> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take_if(|repo| repo.path() == git_dir)
+    /// Take the kept repository out if it is the one with this git directory and its config is
+    /// unchanged. One that fails either test is of no use to a later call, and is closed.
+    fn take(&self, git_dir: &Path) -> Option<KeptRepo> {
+        // Bound to a name so that the lock is released before the config is read.
+        let kept = self.lock().take();
+        kept.filter(|kept| {
+            kept.repo.path() == git_dir
+                && kept.config.is_some()
+                && config_fingerprint(&kept.repo) == kept.config
+        })
     }
 
     /// Keep `repo` for the next call, replacing whichever one was kept before.
-    fn put(&self, repo: Repository) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(repo);
+    fn put(&self, repo: KeptRepo) {
+        if !cfg!(windows) {
+            *self.lock() = Some(repo);
+        }
     }
+
+    /// Close the kept repository, so that leaving it also lets go of its files.
+    fn clear(&self) {
+        self.lock().take();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<KeptRepo>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A repository together with what its config was before the handle was used.
+struct KeptRepo {
+    repo: Repository,
+    /// The [`config_fingerprint`] to compare against on the next call. Taking it before the first
+    /// use means that a config changed in the middle of a call fails the comparison too.
+    config: Option<u64>,
+}
+
+impl KeptRepo {
+    /// Open the repository whose git directory is `git_dir`.
+    fn open(git_dir: &Path) -> Option<Self> {
+        let repo = Repository::open(git_dir).ok()?;
+        let config = config_fingerprint(&repo);
+        Some(Self { repo, config })
+    }
+}
+
+/// A hash of every entry in the config `repo` reads, or `None` when it cannot be read.
+///
+/// Reading the entries makes libgit2 check the config files for changes, the ones pulled in with
+/// `include.path` as well, so this follows the config on disk even through a handle that is kept
+/// open. The values libgit2 has already acted on do not follow, which is why a different
+/// fingerprint means opening the repository again. A config file that did not exist when the
+/// handle was opened, such as a first `~/.gitconfig`, is the one change this cannot see.
+fn config_fingerprint(repo: &Repository) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    repo.config()
+        .ok()?
+        .entries(None)
+        .ok()?
+        .for_each(|entry| {
+            entry.name_bytes().hash(&mut hasher);
+            // An entry without a value is a `true`, and asking for its bytes panics.
+            entry
+                .has_value()
+                .then(|| entry.value_bytes())
+                .hash(&mut hasher);
+        })
+        .ok()?;
+    Some(hasher.finish())
 }
 
 /// How much work goes into the `tag` column.
@@ -129,13 +194,16 @@ impl GStat {
 
         // Finding the git directory opens nothing, so it is cheap enough to do on every call to
         // learn whether the kept repository is still the right one.
-        let kept = Repository::discover_path(&repo_path, None::<&OsStr>)
-            .ok()
-            .and_then(|git_dir| cache.take(&git_dir));
-        let Some(mut repo) = kept.or_else(|| Repository::discover(&repo_path).ok()) else {
+        let Ok(git_dir) = Repository::discover_path(&repo_path, None::<&OsStr>) else {
+            cache.clear();
             return Ok(self.create_empty_git_status(span));
         };
-        let stats = Stats::new(&mut repo);
+        // Open the git directory that was found: `Repository::discover` would search for it again.
+        let Some(mut kept) = cache.take(&git_dir).or_else(|| KeptRepo::open(&git_dir)) else {
+            return Ok(self.create_empty_git_status(span));
+        };
+        let stats = Stats::new(&mut kept.repo);
+        let repo = &kept.repo;
 
         // Name the repo after its working directory. The git dir's parent only works for a plain
         // checkout: a linked worktree's git dir is `.git/worktrees/<name>` and a submodule's is
@@ -149,11 +217,11 @@ impl GStat {
 
         let tag = match tags {
             TagMode::Skip => None,
-            TagMode::Exact => describe_tag(&repo, true),
-            TagMode::Nearest => describe_tag(&repo, false),
+            TagMode::Exact => describe_tag(repo, true),
+            TagMode::Nearest => describe_tag(repo, false),
         }
         .unwrap_or_else(|| "no_tag".to_string());
-        cache.put(repo);
+        cache.put(kept);
 
         // Leave this in case we want to turn it into a table instead of a list
         // Ok(Value::List {
@@ -588,6 +656,14 @@ mod tests {
         .unwrap()
     }
 
+    /// Whether the next call in `dir` would get the kept repository, which this takes out of the
+    /// cache. Without it the tests pass just as well with a cache that never answers.
+    fn takes_kept(cache: &RepoCache, dir: &Path) -> bool {
+        let dir = dir.canonicalize().unwrap();
+        let git_dir = Repository::discover_path(dir, None::<&OsStr>).unwrap();
+        cache.take(&git_dir).is_some()
+    }
+
     fn int(record: &Record, column: &str) -> i64 {
         record.get(column).unwrap().as_int().unwrap()
     }
@@ -711,6 +787,54 @@ mod tests {
             .unwrap();
         repo.set_head("refs/heads/topic").unwrap();
         assert_eq!(string(&stat(), "branch"), "topic");
+
+        // All of that through the handle of the first call, except on Windows where none is kept.
+        assert_eq!(takes_kept(&cache, dir.path()), !cfg!(windows));
+    }
+
+    /// libgit2 reads these settings once per handle, so the kept one has to go when they change.
+    #[test]
+    fn kept_repository_is_reopened_when_the_config_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo(dir.path(), "main", &[("a.txt", "a\n")]);
+        let git_dir = dir.path().join(".git");
+        // An entry without a value, which the fingerprint has to get past.
+        let mut config = fs::read_to_string(git_dir.join("config")).unwrap();
+        config.push_str("[gstat]\n\tvalueless\n");
+        fs::write(git_dir.join("config"), config).unwrap();
+        fs::write(git_dir.join("ignore_logs"), "*.log\n").unwrap();
+        fs::write(git_dir.join("ignore_all"), "*.log\n*.tmp\n").unwrap();
+        fs::write(dir.path().join("build.log"), "").unwrap();
+        fs::write(dir.path().join("build.tmp"), "").unwrap();
+
+        let cache = RepoCache::default();
+        let counts = || {
+            let record = gstat_with(&cache, dir.path(), TagMode::Skip);
+            (int(&record, "wt_untracked"), int(&record, "ignored"))
+        };
+        let path = |name: &str| git_dir.join(name).to_str().unwrap().to_string();
+        assert_eq!(counts(), (2, 0));
+
+        // In the repository's own config.
+        let mut config = repo.config().unwrap();
+        config
+            .set_str("core.excludesFile", &path("ignore_logs"))
+            .unwrap();
+        assert_eq!(counts(), (1, 1));
+
+        // In a file it includes, first when the include is added and then when the file changes.
+        let included = git_dir.join("included");
+        fs::write(&included, "").unwrap();
+        config.set_str("include.path", &path("included")).unwrap();
+        assert_eq!(counts(), (1, 1));
+        git2::Config::open(&included)
+            .unwrap()
+            .set_str("core.excludesFile", &path("ignore_all"))
+            .unwrap();
+        assert_eq!(counts(), (0, 2));
+
+        // An unchanged config leaves the handle in place.
+        assert_eq!(takes_kept(&cache, dir.path()), !cfg!(windows));
     }
 
     #[test]
@@ -725,10 +849,16 @@ mod tests {
             assert_eq!(string(&record, "repo_name"), name);
             assert_eq!(string(&record, "branch"), branch);
         }
-        // Outside any repository the kept one must not answer either.
+        let one = dir.path().join("one");
+        assert_eq!(takes_kept(&cache, &one), !cfg!(windows));
+
+        // Outside any repository the kept one must not answer either, and is closed so that the
+        // plugin doesn't hold on to the files of a repository the user has left.
+        gstat_with(&cache, &one, TagMode::Skip);
         let outside = tempfile::tempdir().unwrap();
         let record = gstat_with(&cache, outside.path(), TagMode::Skip);
         assert_eq!(string(&record, "repo_name"), "no_repository");
+        assert!(!takes_kept(&cache, &one));
     }
 
     #[test]
