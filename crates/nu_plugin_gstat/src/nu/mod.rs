@@ -1,6 +1,6 @@
 use crate::{GStat, RepoCache, TagMode};
 use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, Spanned, SyntaxShape, Value};
+use nu_protocol::{Category, Example, LabeledError, Signature, Spanned, SyntaxShape, Value};
 
 /// The plugin, with the state that lives as long as its process does.
 #[derive(Default)]
@@ -43,11 +43,19 @@ that was also edited counts in wt_modified too. An ignored directory counts once
             .switch("no-tag", "Disable git tag resolving.", None)
             .switch(
                 "exact-tag",
-                "Only report a tag that is on HEAD, without searching for the nearest one.",
+                "Only report a tag that is on HEAD, without searching for the nearest one. --no-tag overrides it.",
                 None,
             )
             .optional("path", SyntaxShape::Filepath, "Path to repo.")
             .category(Category::Custom("prompt".to_string()))
+    }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![Example {
+            example: "gstat --exact-tag | get tag",
+            description: "Get the tag on HEAD, or no_tag, without searching for the nearest tag",
+            result: None,
+        }]
     }
 
     fn run(
