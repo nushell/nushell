@@ -148,7 +148,7 @@ bstr = "1.13.1"
 byteorder = "1.5"
 bytes = "1.12.1"
 bytesize = "2.3.1"
-calamine = "0.38.0"
+calamine = "0.39.0"
 chardetng = "1.0.0"
 # Only for nu-protocol's optional `chrono` feature and its comparison tests, and for
 # nu_plugin_polars, whose polars API uses chrono.
