@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f1d2b90dbbe5e0ebfddb4b04aafc7d0c62a84d69efdf1d4a6a806022f0e44096 # shrinks to values = [""], anchor = 0, width = 12, rows = 6, selected = None, preview = Some(["a"]), more = ["a"], unfolded = true
+cc e7bf7de4b35bf2dae81039a53e81672d8415935a634c64ad8fdfcc45e2fec10f # shrinks to values = [""], anchor = 12, width = 39, rows = 3, selected = None, preview = Some(["a"]), more = ["a"], unfolded = false
+cc 35b8ff57d05e92af745d5e0acbdf7da96c325084ae57bdf399e4ec888b11729e # shrinks to values = [""], anchor = 3, width = 13, rows = 3, selected = None, preview = None, more = [], unfolded = false

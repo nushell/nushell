@@ -17,6 +17,16 @@ fn create_default_context() -> EngineState {
     nu_cli::add_cli_context(state)
 }
 
+/// `engine_state` completing by prefix, as the fixture-based tests of this suite were written
+/// for. The default is `fuzzy`; the tests that want it use `new_engine_helper`, whose engines
+/// keep the default, or ask for it in their config.
+pub fn match_by_prefix(mut engine_state: EngineState) -> EngineState {
+    let mut config = engine_state.get_config().as_ref().clone();
+    config.completions.algorithm = nu_protocol::CompletionAlgorithm::Prefix;
+    engine_state.set_config(config);
+    engine_state
+}
+
 // A fake cmd for testing.
 #[derive(Clone)]
 struct FakeCmd;
@@ -175,12 +185,13 @@ pub fn new_engine_helper(pwd: AbsolutePathBuf) -> (AbsolutePathBuf, String, Engi
 
 /// creates a new engine with the current path in the completions fixtures folder
 pub fn new_engine() -> (AbsolutePathBuf, String, EngineState, Stack) {
-    new_engine_helper(
+    let (dir, dir_str, engine_state, stack) = new_engine_helper(
         FIXTURES
             .join("completions")
             .try_into()
             .expect("fixtures is absolute"),
-    )
+    );
+    (dir, dir_str, match_by_prefix(engine_state), stack)
 }
 
 /// Adds pseudo PATH env for external completion tests
@@ -193,7 +204,45 @@ pub fn new_external_engine() -> EngineState {
         "PATH".to_string(),
         Value::list(vec![Value::string(dir_str, span)], span),
     );
-    engine
+    match_by_prefix(engine)
+}
+
+/// An engine whose `PATH` holds exactly the given programs, with a working directory of
+/// its own holding `notes.txt` and a `docs` directory.
+///
+/// The temporary directory lives as long as the returned guard.
+pub fn new_program_engine(programs: &[&str]) -> (tempfile::TempDir, EngineState, Stack) {
+    let root = tempfile::tempdir().expect("temporary fixture directory");
+    let bin = root.path().join("bin");
+    let work = root.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin directory");
+    std::fs::create_dir_all(work.join("docs")).expect("work directory");
+    std::fs::write(work.join("notes.txt"), "").expect("a file to complete");
+
+    for program in programs {
+        let path = bin.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&path, "").expect("a program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("an executable program");
+        }
+    }
+
+    let (_, _, mut engine_state, mut stack) = new_engine_helper(
+        work.canonicalize()
+            .expect("work directory exists")
+            .try_into()
+            .expect("work directory is absolute"),
+    );
+    let bin = bin.to_string_lossy().into_owned();
+    let span = Span::unknown();
+    let path = Value::list(vec![Value::string(bin, span)], span);
+    engine_state.add_env_var("PATH".to_string(), path.clone());
+    // Programs the completers run are found through the stack's.
+    stack.add_env_var("PATH".to_string(), path);
+    (root, engine_state, stack)
 }
 
 /// creates a new engine with the current path in the dotnu_completions fixtures folder
@@ -235,25 +284,27 @@ pub fn new_dotnu_engine() -> (AbsolutePathBuf, String, EngineState, Stack) {
     let merge_result = engine_state.merge_env(&mut stack);
     assert!(merge_result.is_ok());
 
-    (dir, dir_str, engine_state, stack)
+    (dir, dir_str, match_by_prefix(engine_state), stack)
 }
 
 pub fn new_quote_engine() -> (AbsolutePathBuf, String, EngineState, Stack) {
-    new_engine_helper(
+    let (dir, dir_str, engine_state, stack) = new_engine_helper(
         FIXTURES
             .join("quoted_completions")
             .try_into()
             .expect("fixtures is absolute"),
-    )
+    );
+    (dir, dir_str, match_by_prefix(engine_state), stack)
 }
 
 pub fn new_partial_engine() -> (AbsolutePathBuf, String, EngineState, Stack) {
-    new_engine_helper(
+    let (dir, dir_str, engine_state, stack) = new_engine_helper(
         FIXTURES
             .join("partial_completions")
             .try_into()
             .expect("fixtures is absolute"),
-    )
+    );
+    (dir, dir_str, match_by_prefix(engine_state), stack)
 }
 
 /// match a list of suggestions with the expected values
