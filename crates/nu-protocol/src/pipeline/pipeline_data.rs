@@ -732,6 +732,8 @@ impl PipelineData {
                                 }
                             }
                         }
+                        // A range like `0..-1` can't be counted, so it can't become a list.
+                        val.check_countable(span)?;
                         let range_values: Vec<Value> = val
                             .into_range_iter(span, signals.unwrap_or_else(Signals::empty))
                             .collect();

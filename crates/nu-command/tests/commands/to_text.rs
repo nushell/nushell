@@ -50,3 +50,14 @@ fn list_stream_no_newline(#[case] input: &[&str]) -> Result {
         .run_with_data("each {} | to text --no-newline", input.to_vec())
         .expect_value_eq(expect)
 }
+
+// A range like `0..-1` can't be counted, so it can't become text or json either.
+#[rstest]
+#[case::to_text("0..-1 | to text")]
+#[case::to_txt("0..-1 | to txt")]
+#[case::to_json("0..-1 | to json")]
+fn range_with_a_negative_end_errors(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}
