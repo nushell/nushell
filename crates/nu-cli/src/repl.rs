@@ -7,8 +7,8 @@ use crate::prompt_update::{
 };
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
-    completions::{NarrowingCache, NuCompleter, flush_completion_warnings},
-    hints::ExternalHinter,
+    completions::{CompletionCache, NuCompleter, flush_completion_warnings, history_reader},
+    hints::{ExternalHinter, NuHinter},
     prompt_update,
     reedline_config::{KeybindingsMode, add_menus, create_keybindings},
     status_line::{NuStatusLine, StatusStyles},
@@ -42,7 +42,7 @@ use reedline::Helix;
 #[cfg(feature = "sqlite")]
 use reedline::SqliteBackedHistory;
 use reedline::{
-    AutoPairs, CursorConfig, CwdAwareHinter, DefaultCompleter, EditCommand, Emacs, ExternalOutput,
+    AutoPairs, CursorConfig, DefaultCompleter, EditCommand, Emacs, ExternalOutput,
     FileBackedHistory, HistorySessionId, MouseClickMode, Osc133ClickEventsMarkers, Osc633Markers,
     Reedline, SemanticPromptMarkers, Vi,
 };
@@ -244,7 +244,7 @@ pub fn evaluate_repl(
     let mut previous_engine_state = engine_state.clone();
     let mut previous_stack_arc = Arc::new(unique_stack);
     // Cache survives the completer being rebuilt each prompt.
-    let completion_cache = NarrowingCache::default();
+    let completion_cache = CompletionCache::default();
     loop {
         // clone these values so that they can be moved by AssertUnwindSafe
         // If there is a panic within this iteration the last engine_state and stack
@@ -386,7 +386,7 @@ struct LoopContext<'a> {
     hostname: Option<&'a str>,
     is_hostcommand: &'a mut bool,
     /// Completion cache carried across prompts (survives the per-prompt completer rebuild).
-    completion_cache: NarrowingCache,
+    completion_cache: CompletionCache,
     /// Set for the iteration that draws the first prompt; `None` afterwards.
     first_prompt: Option<FirstPrompt>,
 }
@@ -927,12 +927,16 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .with_validator(Box::new(NuValidator {
             engine_state: engine_reference.clone(),
         }))
-        .with_completer(Box::new(NuCompleter::with_cache(
-            engine_reference.clone(),
-            // STACK-REFERENCE 2
-            stack_arc.clone(),
-            completion_cache,
-        )))
+        .with_completer(Box::new(
+            NuCompleter::with_cache(
+                engine_reference.clone(),
+                // STACK-REFERENCE 2
+                stack_arc.clone(),
+                completion_cache,
+            )
+            .with_parse_cache(parse_cache.clone())
+            .with_history_reader(history_reader(engine_state)),
+        ))
         .with_quick_completions(config.completions.quick)
         .with_partial_completions(config.completions.partial)
         .with_persistent_menus(config.completions.persistent_menus)
@@ -985,13 +989,19 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     // As of Nov 2022, "hints" color_config closures only get `null` passed in.
     // No meaningful span — this is a synthetic null value for style computation.
     let hint_style = style_computer.compute("hints", &Value::nothing(Span::unknown()));
+    let status_styles = StatusStyles::from_config(&config, &style_computer);
     line_editor = if config.status_line.enable {
-        line_editor.with_status_line(Box::new(NuStatusLine::new(
-            engine_reference.clone(),
-            parse_cache,
-            config.status_line,
-            StatusStyles::from_config(&config, &style_computer, hint_style),
-        )))
+        let repaint = line_editor.repaint_signal();
+        line_editor.with_status_line(Box::new(
+            NuStatusLine::new(
+                engine_reference.clone(),
+                Arc::clone(&stack_arc),
+                parse_cache,
+                config.status_line,
+                status_styles,
+            )
+            .with_repaint(repaint),
+        ))
     } else {
         line_editor.disable_status_line()
     };
@@ -1005,7 +1015,11 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
                 style,
             )))
         } else {
-            line_editor.with_hinter(Box::new(CwdAwareHinter::default().with_style(style)))
+            let repaint = line_editor.repaint_signal();
+            line_editor.with_hinter(Box::new(
+                NuHinter::new(engine_reference.clone(), style)
+                    .with_completers(stack_arc.clone(), repaint),
+            ))
         }
     } else {
         line_editor.disable_hints()

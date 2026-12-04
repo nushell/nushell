@@ -1,7 +1,7 @@
 use crate::{
     completions::{
         CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, bind_declared_inputs,
-        catch_completion_panic, map_value_completions, panic_to_shell_error, report,
+        catch_completion_panic, map_menu_completions, panic_to_shell_error, report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
@@ -181,7 +181,7 @@ fn convert_to_suggestions(value: Value, default: reedline::Span, seen: &str) -> 
         return Vec::new();
     };
 
-    map_value_completions(
+    map_menu_completions(
         returned.completions.into_iter(),
         default,
         SpanClamp::within(seen),

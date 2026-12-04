@@ -1,6 +1,8 @@
 mod abbr;
 mod abbr_list;
 mod commandline;
+mod completion;
+mod debug_complete;
 mod default_context;
 mod history;
 mod keybindings;
@@ -16,6 +18,11 @@ pub use commandline::{
     Commandline, CommandlineComplete, CommandlineEdit, CommandlineGetCursor,
     CommandlineGetSelection, CommandlineSetCursor, CommandlineSetPrompt,
 };
+pub use completion::{
+    CompletionAdmit, CompletionCheck, CompletionCmd, CompletionInspect, CompletionPreview,
+    CompletionWhy,
+};
+pub use debug_complete::DebugComplete;
 pub use history::*;
 pub use keybindings::Keybindings;
 pub use keybindings_default::KeybindingsDefault;

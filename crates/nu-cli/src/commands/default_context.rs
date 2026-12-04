@@ -21,6 +21,13 @@ pub fn add_cli_context(mut engine_state: EngineState) -> EngineState {
             CommandlineGetSelection,
             CommandlineSetCursor,
             CommandlineSetPrompt,
+            CompletionAdmit,
+            CompletionCheck,
+            CompletionCmd,
+            CompletionInspect,
+            CompletionPreview,
+            CompletionWhy,
+            DebugComplete,
             History,
             Keybindings,
             KeybindingsDefault,
@@ -42,6 +49,8 @@ pub fn add_cli_context(mut engine_state: EngineState) -> EngineState {
     if let Err(err) = engine_state.merge_delta(delta) {
         eprintln!("Error creating CLI command context: {err:?}");
     }
+
+    crate::completions::declared::register_shipped_wrappers(&mut engine_state);
 
     engine_state
 }

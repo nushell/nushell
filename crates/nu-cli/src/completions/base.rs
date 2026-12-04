@@ -1,155 +1,299 @@
-use crate::completions::completer::Context;
+use crate::completions::{
+    ArgValueCompletion, Candidates, Context,
+    cell_path_completions::{cell_path, columns},
+    command_completions::{CommandScope, commands},
+    completion_common::paths,
+    custom_completions::UserCompletion,
+    data::operands,
+    dotnu_completions::{module_files, modules},
+    operator_completions::operators,
+    rank::Score,
+    sources::{attributables, attributes, env_vars, exports, flags, list, overlays, variables},
+    system::{self, System},
+    trace::{Outcome, Role},
+};
 use nu_color_config::NuStyle;
-use nu_protocol::{DynamicSuggestion, IntoValue, Record, Span, SuggestionKind, Value};
+use nu_protocol::{
+    DeclId, DynamicSuggestion, IntoValue, ModuleId, Record, Span, SuggestionKind, Value,
+    ast::{Comparison, Expression, FullCellPath, PathMember},
+    engine::StateWorkingSet,
+};
+use nu_utils::{NuCow, time::Instant};
 use reedline::Suggestion;
+use std::{borrow::Cow, sync::Arc};
 
-pub trait Completer {
-    /// Fetch, filter, and sort completions for the token described by `ctx`.
-    fn fetch(&mut self, ctx: &Context) -> Fetched;
+/// Where candidates come from, with what the source needs to know about the site.
+pub(crate) enum Source<'a> {
+    /// Nothing: a slot with no completer to ask answers empty.
+    Nothing,
+    /// A completer of the user's, attached to one argument or run for an external call.
+    Custom(UserCompletion),
+    /// A completer of the user's that answers for the whole call, never narrowed against the
+    /// token.
+    CommandWide(UserCompletion),
+    /// What a plugin offers for an argument.
+    Dynamic(ArgValueCompletion<'a>),
+    /// The commands of a scope. `quoted` quotes the internal ones whose name holds a space, and
+    /// `parents`, unless empty, limits them to the subcommands of one of those commands.
+    Commands {
+        scope: CommandScope,
+        quoted: bool,
+        parents: &'a [&'a str],
+    },
+    /// The subcommands of `parent`, which the words of the rest argument before the token name,
+    /// as `help str jo` names `str`: matched and replaced from `start`, the first of those words.
+    Subcommands { parent: &'a str, start: usize },
+    /// The files, or the directories alone.
+    Paths { directories: bool },
+    /// The modules in scope, and with `std_virtual_path` the virtual paths of the standard
+    /// library. The module files come next.
+    Modules { std_virtual_path: bool },
+    /// The `.nu` files and the directories that may hold them.
+    ModuleFiles { std_virtual_path: bool },
+    /// The variables in scope.
+    Variables,
+    /// The environment variables.
+    EnvVars,
+    /// The active overlays `overlay hide` can hide.
+    Overlays,
+    /// Values the system holds: processes, users, groups.
+    System(System),
+    /// The `attr` commands, after an `@`.
+    Attributes,
+    /// The definitions an attribute may precede.
+    Attributables,
+    /// The flags of a command.
+    Flags(DeclId),
+    /// The operators that may follow an expression.
+    Operators(&'a Expression),
+    /// Suggestions already made, narrowed against the token.
+    Offered(Vec<SemanticSuggestion>),
+    /// What joins the comparisons of a condition.
+    Connectors,
+    /// The spans of time a date is worked out with.
+    Durations,
+    /// The members of a cell path, which the cursor (absolute) is in.
+    CellPath {
+        path: &'a FullCellPath,
+        cursor: usize,
+    },
+    /// The columns of the rows the context names (`Context::rows`), after the members of the
+    /// token's cell path that come before the one typed.
+    Columns,
+    /// The values the column at `members` holds, to compare with `operator`: read from the data
+    /// of the pipeline before the cursor.
+    Operand {
+        members: Vec<PathMember>,
+        operator: Comparison,
+    },
+    /// What a part of the completion language being written takes.
+    Spec(&'a nu_parser::cursor::SpecPart),
+    /// The values a signature lists for an argument.
+    List(NuCow<&'static [&'static str], Vec<String>>),
+    /// What a module exports. `module_set` holds the module when it was parsed apart from the
+    /// line, and `at` the span and typed text of the list item that is completed, if the token
+    /// is not.
+    Exports {
+        module: ModuleId,
+        module_set: Option<Box<StateWorkingSet<'a>>>,
+        at: Option<(Span, &'a [u8])>,
+    },
 }
 
-/// Whether a completion can be kept in the shared cache. A source that opts out
-/// also prevents a fallback source's results from caching the combined answer.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum CachePolicy {
-    /// No source requested caching; reusable sources may opt the combined result in.
-    #[default]
-    Unspecified,
-    /// Keep the result in the shared cache across keystrokes and prompts.
-    Reusable,
-    /// Never cache the result, even when combined with a reusable source.
-    DoNotCache,
-}
+/// What the environment variables report as their source.
+pub(crate) const ENV_VAR_SOURCE: &str = "environment variable";
 
-impl CachePolicy {
-    /// Combine policies: an opt-out wins, otherwise either source can request reuse.
-    fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::DoNotCache, _) | (_, Self::DoNotCache) => Self::DoNotCache,
-            (Self::Reusable, _) | (_, Self::Reusable) => Self::Reusable,
-            _ => Self::Unspecified,
-        }
+impl Source<'_> {
+    /// What suggestions from this source report as their source.
+    fn label(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Nothing => "",
+            Self::Custom(user) | Self::CommandWide(user) => return user.source.clone(),
+            Self::Dynamic(_) => "dynamic",
+            Self::Commands { .. } | Self::Subcommands { .. } => "command",
+            Self::Paths { directories: true } => "directory",
+            Self::Paths { directories: false } => "file",
+            Self::Modules { .. } | Self::ModuleFiles { .. } => "module",
+            Self::Variables => "variable",
+            Self::EnvVars => ENV_VAR_SOURCE,
+            Self::Overlays => "overlay",
+            Self::System(kind) => kind.label(),
+            Self::Attributes | Self::Attributables => "attribute",
+            Self::Flags(_) => "flag",
+            Self::Operators(_) => "operator",
+            Self::Offered(_) => "offered",
+            Self::Connectors => "connector",
+            Self::Durations => "duration",
+            Self::CellPath { .. } => "cell path",
+            Self::Columns => "column",
+            Self::Operand { .. } => "value",
+            Self::List(_) => "list",
+            Self::Spec(_) => "completion language",
+            Self::Exports { .. } => "module export",
+        })
     }
 }
 
-/// Result from one completion source.
-#[derive(Debug, Default)]
-pub struct Fetched {
-    suggestions: Vec<SemanticSuggestion>,
-    /// Source answered; no fallback.
-    answered: bool,
-    cache_policy: CachePolicy,
+impl Source<'_> {
+    /// Whether this is an `@interactive` completer, which asks the user in the terminal.
+    fn needs_terminal(&self) -> bool {
+        matches!(self, Self::Custom(user) | Self::CommandWide(user) if user.is_interactive())
+    }
 }
 
-impl Fetched {
-    /// No source ran here.
-    pub(crate) fn absent() -> Self {
-        Self::default()
-    }
-
-    /// Answer with `suggestions`; empty still counts as answered.
-    pub(crate) fn answering(suggestions: Vec<SemanticSuggestion>) -> Self {
-        Self {
-            suggestions,
-            answered: true,
-            cache_policy: CachePolicy::Unspecified,
+/// The candidates `source` offers for the token `ctx` describes; `None` where it declines and
+/// the next source answers.
+fn candidates(source: &Source, ctx: &Context) -> Option<Candidates> {
+    Some(match source {
+        Source::Nothing => Candidates::default(),
+        Source::Custom(user) => return user.candidates(ctx).map(|found| user.or_files(found, ctx)),
+        Source::CommandWide(user) => {
+            // Answers for the whole call, never narrowed against the token prefix.
+            let found = user.candidates(&Context {
+                prefix: b"",
+                ..*ctx
+            });
+            return found.map(|found| user.or_files(found, ctx));
         }
-    }
-
-    /// Contribute suggestions and allow fallback.
-    pub(crate) fn contributing(suggestions: Vec<SemanticSuggestion>) -> Self {
-        Self {
-            suggestions,
-            answered: false,
-            cache_policy: CachePolicy::Reusable,
+        Source::Dynamic(slot) => return slot.dynamic(ctx),
+        Source::Commands {
+            scope,
+            quoted,
+            parents,
+        } => commands(*scope, *quoted, parents, ctx),
+        Source::Subcommands { parent, start } => {
+            let path = ctx.token(Span::new(*start, ctx.span.end));
+            let mut found = commands(CommandScope::InternalsOnly, false, &[*parent], &path);
+            found.needle = Some(path.prefix_str().into_owned());
+            found
         }
-    }
-
-    /// Decline; next source answers.
-    pub(crate) fn declining() -> Self {
-        Self {
-            suggestions: Vec::new(),
-            answered: false,
-            cache_policy: CachePolicy::Reusable,
+        Source::Paths { directories } => paths(ctx, *directories),
+        Source::Modules { std_virtual_path } => modules(*std_virtual_path, ctx),
+        Source::ModuleFiles { std_virtual_path } => module_files(*std_virtual_path, ctx),
+        Source::Variables => variables(ctx),
+        Source::EnvVars => env_vars(ctx),
+        Source::Overlays => overlays(ctx),
+        Source::System(kind) => system::candidates(*kind, ctx),
+        Source::Attributes => attributes(ctx),
+        Source::Attributables => attributables(ctx),
+        Source::Flags(decl_id) => flags(*decl_id, ctx),
+        Source::Operators(lhs) => operators(lhs, ctx),
+        Source::Offered(items) => {
+            let mut candidates: Candidates = Candidates {
+                ordered: true,
+                typos: false,
+                ..Candidates::default()
+            };
+            let span = to_reedline_span(ctx.span, ctx.offset);
+            for item in items.iter() {
+                let mut item: SemanticSuggestion = item.clone();
+                item.suggestion.span = span;
+                let name = (item.suggestion.display_override.clone())
+                    .unwrap_or_else(|| item.suggestion.value.clone());
+                candidates.push_as(name, item);
+            }
+            candidates
         }
-    }
+        Source::Connectors => super::operator_completions::connectors(ctx),
+        Source::Durations => super::data::durations(ctx),
+        Source::CellPath { path, cursor } => cell_path(path, *cursor, ctx),
+        Source::Columns => columns(ctx),
+        Source::Operand { members, operator } => operands(members, *operator, ctx),
+        Source::List(values) => list(values, ctx),
+        Source::Spec(part) => super::language::candidates(part, ctx),
+        Source::Exports {
+            module,
+            module_set,
+            at,
+        } => {
+            let item = at.map(|(span, prefix)| Context {
+                span,
+                prefix,
+                ..*ctx
+            });
+            exports(*module, module_set.as_deref(), item.as_ref().unwrap_or(ctx))
+        }
+    })
+}
 
-    /// Mark answer cacheable.
-    pub(crate) fn worth_keeping(mut self) -> Self {
-        self.cache_policy = self.cache_policy.merge(CachePolicy::Reusable);
-        self
-    }
+/// Ask `sources` in turn, ranking what each offers: the suggestions of every source asked, up
+/// to the first that answers.
+pub(crate) fn ask<'a>(
+    sources: impl IntoIterator<Item = Source<'a>>,
+    ctx: &Context,
+) -> Vec<SemanticSuggestion> {
+    ask_as(Role::Primary, sources, ctx)
+}
 
-    /// Prevent this dynamic result, including any fallback, from entering the shared cache.
-    pub(crate) fn without_cache(mut self) -> Self {
-        self.cache_policy = CachePolicy::DoNotCache;
-        self
-    }
+/// [`ask`], for sources that are asked only because the ones before them, in another call,
+/// answered nothing: a trace reports them as fallbacks.
+pub(crate) fn ask_fallback<'a>(
+    sources: impl IntoIterator<Item = Source<'a>>,
+    ctx: &Context,
+) -> Vec<SemanticSuggestion> {
+    ask_as(Role::Fallback, sources, ctx)
+}
 
-    /// The suggestions this outcome carries.
-    pub(crate) fn into_suggestions(self) -> Vec<SemanticSuggestion> {
-        self.suggestions
-    }
-
-    /// Did source answer?
-    pub(crate) fn answered(&self) -> bool {
-        self.answered
-    }
-
-    /// Cacheable between keystrokes?
-    pub(crate) fn is_reusable(&self) -> bool {
-        self.cache_policy == CachePolicy::Reusable
-    }
-
-    /// Any suggestions yet, without consuming them.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.suggestions.is_empty()
-    }
-
-    /// Keep only matching suggestions (the shorter-head reading drops commands).
-    pub(crate) fn retain(&mut self, f: impl FnMut(&SemanticSuggestion) -> bool) {
-        self.suggestions.retain(f);
-    }
-
-    /// Append suggestions; either source can answer, and either source's cache
-    /// opt-out prevents the combined answer from being cached.
-    pub(crate) fn merge(&mut self, other: Fetched) {
-        self.answered |= other.answered;
-        self.cache_policy = self.cache_policy.merge(other.cache_policy);
-        self.suggestions.extend(other.suggestions);
-    }
-
-    /// [`Fetched::merge`], but without the suggestions whose value this outcome already has.
-    ///
-    /// Trailing whitespace doesn't make a value new: carapace returns `--limit ` so that a
-    /// space follows the flag, and that is still the declared `--limit`.
-    pub(crate) fn merge_new(&mut self, mut other: Fetched) {
-        other.suggestions.retain(|new| {
-            let value = new.suggestion.value.trim_end();
-            !self
-                .suggestions
-                .iter()
-                .any(|known| known.suggestion.value.trim_end() == value)
+/// [`ask`], with the first source in the role `first`; those after it are fallbacks.
+fn ask_as<'a>(
+    first: Role,
+    sources: impl IntoIterator<Item = Source<'a>>,
+    ctx: &Context,
+) -> Vec<SemanticSuggestion> {
+    let mut found = Vec::new();
+    let mut sources = sources.into_iter();
+    let mut role = first;
+    for source in sources.by_ref() {
+        // A traced completion times each source, and does not run a completer that needs the
+        // terminal: that is the line editor's to run.
+        let traced = ctx.trace.map(|trace| {
+            trace.open(&source.label(), role);
+            Instant::now()
         });
-        self.merge(other);
-    }
+        role = Role::Fallback;
+        let close = |outcome, candidates, kept| {
+            if let (Some(trace), Some(started)) = (ctx.trace, traced) {
+                trace.close(outcome, candidates, kept, started.elapsed());
+            }
+        };
 
-    /// Merge one source's outcome and report whether it answered.
-    pub(crate) fn absorb(&mut self, attempt: Fetched) -> bool {
-        let answered = attempt.answered();
-        self.merge(attempt);
-        answered
+        if traced.is_some() && source.needs_terminal() {
+            close(Outcome::NeedsTerminal, 0, 0);
+            break;
+        }
+        let Some(offered) = candidates(&source, ctx) else {
+            close(Outcome::Declined, 0, 0);
+            continue;
+        };
+        let (partial, offered_count) = (offered.partial, offered.items.len());
+        let label = source.label();
+        let before = found.len();
+        let suggestions = offered.suggestions(ctx).into_iter().map(|mut suggestion| {
+            suggestion.source.get_or_insert_with(|| label.clone());
+            suggestion
+        });
+        // What a source after a partial one offers again, such as a file the completer listed
+        // before asking for files too, is offered once.
+        for suggestion in suggestions {
+            let offered = found[..before].iter().any(|earlier: &SemanticSuggestion| {
+                earlier.suggestion.value == suggestion.suggestion.value
+                    && earlier.suggestion.span == suggestion.suggestion.span
+            });
+            if !offered {
+                found.push(suggestion);
+            }
+        }
+        close(Outcome::Answered, offered_count, found.len() - before);
+        if !partial {
+            break;
+        }
     }
-
-    /// Prepend another outcome's suggestions, sharing its cache policy but leaving
-    /// answeredness untouched (for the shorter-head argument reading, whose
-    /// ranking comes first but which never settles the site).
-    pub(crate) fn prepend_from(&mut self, other: Fetched) {
-        self.cache_policy = self.cache_policy.merge(other.cache_policy);
-        let mut combined = other.suggestions;
-        combined.append(&mut self.suggestions);
-        self.suggestions = combined;
+    if let Some(trace) = ctx.trace {
+        for source in sources {
+            trace.skipped(&source.label(), Role::Fallback);
+        }
     }
+    found
 }
 
 /// An engine [`Span`] in reedline coordinates: subtract `offset`, saturating so spans
@@ -162,10 +306,78 @@ pub(crate) fn to_reedline_span(span: Span, offset: usize) -> reedline::Span {
     )
 }
 
-#[derive(Debug, Default, PartialEq)]
+/// How far a suggestion can be trusted to describe things as they are now. The completion panel
+/// marks the two kinds that cannot, quietly, so that they are not taken for certain.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Read from the shell as it is: its commands, files and variables, or a completer that was
+    /// just run.
+    #[default]
+    Live,
+    /// Remembered by the completion cache from an earlier request, such as the answer of a custom
+    /// completer, so what it listed may have changed since.
+    Cached,
+    /// Derived from the values of the data a pipeline gave, such as those a column holds, offered
+    /// after `==`. Another row, or another run, may hold others.
+    Derived,
+}
+
+/// Where in a command a suggestion is offered, so that its preview can fold under it what the
+/// command's help says of that place: the examples that use the flag, or the parameter.
+#[derive(Debug, PartialEq)]
+pub struct HelpAt {
+    pub command: HelpFor,
+    pub slot: Slot,
+}
+
+/// The command a [`HelpAt`] is in.
+#[derive(Debug, PartialEq)]
+pub enum HelpFor {
+    /// One the shell has a declaration of, such as an `extern`.
+    Decl(DeclId),
+    /// A program with no declaration, which only a tldr page may say something of.
+    External(String),
+}
+
+/// What a [`HelpAt`] is of the command.
+#[derive(Debug, PartialEq)]
+pub enum Slot {
+    /// The name of a flag, or anything else that is offered where one is typed.
+    Flag,
+    /// The value of the flag with this name.
+    FlagValue(String),
+    /// The positional with this index in the signature.
+    Positional(usize),
+    /// An argument of a program with no signature to place it in.
+    Argument,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SemanticSuggestion {
     pub suggestion: Suggestion,
     pub kind: Option<SuggestionKind>,
+    /// Why the fuzzy ranking put this suggestion where it did. `None` when the source did not
+    /// rank it, or the algorithm does not score (`prefix`).
+    pub score: Option<Score>,
+    /// Which source produced the suggestion, such as `command`, `file` or `custom: <name>`.
+    pub source: Option<Cow<'static, str>>,
+    /// The fields a custom completer's record carried beyond the ones the engine reads, such as
+    /// `{value: main, updated: 2hr}`'s `updated`, in the completer's order.
+    pub fields: Option<Record>,
+    /// Where in a command the suggestion is offered; set for the arguments of a call.
+    pub help_at: Option<Arc<HelpAt>>,
+    /// The pipeline a command would take its input from, as text, when it can be read.
+    pub input: Option<Arc<str>>,
+    /// Whether a completer said itself whether a space follows the suggestion, with
+    /// `append_whitespace` or a value ending in one. A space the shell adds after a finished
+    /// argument by default is the line editor's, which the language server leaves out.
+    pub chose_spacing: bool,
+    /// What was typed that the suggestion corrects, when it is offered as what was meant in
+    /// place of a slip: a misspelt name, or a word run on into the next. The panel draws it as
+    /// the correction it is.
+    pub fixes: Option<String>,
+    /// How far the suggestion can be trusted to describe things as they are now.
+    pub origin: Origin,
 }
 
 impl SemanticSuggestion {
@@ -186,6 +398,7 @@ impl SemanticSuggestion {
                 span,
             },
             kind: suggestion.kind,
+            ..Default::default()
         }
     }
 }
@@ -238,17 +451,7 @@ impl IntoValue for SemanticSuggestion {
         }
 
         if let Some(kind) = self.kind {
-            let (kind_str, ty) = match kind {
-                SuggestionKind::Command(ty, _) => ("command", Some(ty.to_string())),
-                SuggestionKind::Value(ty) => ("value", Some(ty.to_string())),
-                SuggestionKind::CellPath => ("cell-path", None),
-                SuggestionKind::Directory => ("directory", None),
-                SuggestionKind::File => ("file", None),
-                SuggestionKind::Flag => ("flag", None),
-                SuggestionKind::Module => ("module", None),
-                SuggestionKind::Operator => ("operator", None),
-                SuggestionKind::Variable => ("variable", None),
-            };
+            let (kind_str, ty) = kind_name(&kind);
             record.insert("kind", kind_str.into_value(span));
 
             // Always a column: kinds without a type report `null`.
@@ -259,6 +462,102 @@ impl IntoValue for SemanticSuggestion {
         }
 
         Value::record(record, span)
+    }
+}
+
+/// A kind's name, as a completer spells it, and the type it carries, if any.
+pub(crate) fn kind_name(kind: &SuggestionKind) -> (&'static str, Option<String>) {
+    match kind {
+        SuggestionKind::Command(ty, _) => ("command", Some(ty.to_string())),
+        SuggestionKind::Value(ty) => ("value", Some(ty.to_string())),
+        SuggestionKind::CellPath => ("cell-path", None),
+        SuggestionKind::Directory => ("directory", None),
+        SuggestionKind::File => ("file", None),
+        SuggestionKind::Flag => ("flag", None),
+        SuggestionKind::Module => ("module", None),
+        SuggestionKind::Operator => ("operator", None),
+        SuggestionKind::Variable => ("variable", None),
+    }
+}
+
+impl SemanticSuggestion {
+    /// The record `commandline complete --explain` reports: what is offered, what of the line it
+    /// replaces and what follows it once taken, which source offered it, and how it ranked.
+    /// `score` and `why` are `null` for a suggestion that was not ranked, such as the unfiltered
+    /// list of a custom completer; `why` otherwise holds the terms of the [`Score`] that are not
+    /// zero.
+    pub fn explain(&self, span: Span) -> Value {
+        let text = |text: Option<&str>| {
+            text.map_or_else(|| Value::nothing(span), |text| Value::string(text, span))
+        };
+        let (score, why) = match self.score {
+            Some(score) => {
+                let terms = [
+                    ("matched", score.matched),
+                    ("prefix", score.prefix),
+                    ("exact", score.exact),
+                    ("basename", score.basename),
+                    ("hidden", score.hidden),
+                    ("typo", score.typo),
+                    ("used", score.used),
+                    ("git", score.git),
+                    ("fits", score.fits),
+                ];
+                let why = terms
+                    .into_iter()
+                    .filter(|(_, points)| *points != 0)
+                    .map(|(term, points)| (term.to_owned(), Value::int(points.into(), span)))
+                    .collect();
+                (
+                    Value::int(score.total().into(), span),
+                    Value::record(why, span),
+                )
+            }
+            None => (Value::nothing(span), Value::nothing(span)),
+        };
+        Value::record(
+            Record::from_iter([
+                (
+                    "value".to_owned(),
+                    Value::string(&self.suggestion.value, span),
+                ),
+                (
+                    "display".to_owned(),
+                    Value::string(self.suggestion.display_value(), span),
+                ),
+                (
+                    "description".to_owned(),
+                    text(self.suggestion.description.as_deref()),
+                ),
+                (
+                    "span".to_owned(),
+                    span_record(self.suggestion.span, span).unwrap_or_else(|| Value::nothing(span)),
+                ),
+                (
+                    "append_whitespace".to_owned(),
+                    Value::bool(self.suggestion.append_whitespace, span),
+                ),
+                (
+                    "kind".to_owned(),
+                    text(self.kind.as_ref().map(|kind| kind_name(kind).0)),
+                ),
+                ("score".to_owned(), score),
+                ("why".to_owned(), why),
+                ("source".to_owned(), text(self.source.as_deref())),
+                (
+                    "origin".to_owned(),
+                    Value::string(
+                        match self.origin {
+                            Origin::Live => "live",
+                            Origin::Cached => "cached",
+                            Origin::Derived => "derived",
+                        },
+                        span,
+                    ),
+                ),
+            ]),
+            span,
+        )
     }
 }
 
@@ -289,26 +588,78 @@ impl From<Suggestion> for SemanticSuggestion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::completions::CompletionEngine;
+    use nu_protocol::engine::{EngineState, Stack};
 
-    #[test]
-    fn declining_carries_no_suggestions() {
-        assert!(!Fetched::declining().answered());
-        assert!(Fetched::declining().into_suggestions().is_empty());
-        assert!(!Fetched::absent().answered());
+    /// The values `f` offers for `typed`, over an engine that knows nothing.
+    fn offered(typed: &str, f: impl FnOnce(&Context) -> Vec<SemanticSuggestion>) -> Vec<String> {
+        let engine_state = EngineState::new();
+        let engine = CompletionEngine::new(&engine_state, &Stack::new());
+        let working_set = StateWorkingSet::new(&engine_state);
+        let context = Context {
+            prefix: typed.as_bytes(),
+            ..engine.context(&working_set, typed, 0)
+        };
+        f(&context)
+            .into_iter()
+            .map(|found| found.suggestion.value)
+            .collect()
+    }
+
+    fn named(value: &str) -> SemanticSuggestion {
+        Suggestion {
+            value: value.to_owned(),
+            ..Suggestion::default()
+        }
+        .into()
     }
 
     #[test]
-    fn answering_with_nothing_still_answers() {
-        let dismissed = Fetched::answering(vec![]);
-        assert!(dismissed.answered());
-        assert!(!dismissed.is_reusable());
-        assert!(dismissed.into_suggestions().is_empty());
+    fn a_candidate_is_matched_by_its_text_not_by_its_value() {
+        let found = offered("sr", |ctx| {
+            let mut candidates = Candidates::default();
+            candidates.push_as("src", named("'src dir'"));
+            candidates.push_as("lib", named("'sr lib'"));
+            candidates.suggestions(ctx)
+        });
+        assert_eq!(found, ["'src dir'"]);
     }
 
     #[test]
-    fn contributing_keeps_its_suggestions_and_the_site_open() {
-        let fetched = Fetched::contributing(vec![SemanticSuggestion::default()]);
-        assert!(!fetched.answered());
-        assert_eq!(fetched.into_suggestions().len(), 1);
+    fn candidates_that_are_kept_are_neither_narrowed_nor_ordered() {
+        let found = offered("a", |ctx| {
+            let found = Candidates::kept(vec![named("b"), named("a")]).suggestions(ctx);
+            assert!(found.iter().all(|found| found.score.is_none()));
+            found
+        });
+        assert_eq!(found, ["b", "a"]);
+    }
+
+    #[test]
+    fn the_needle_replaces_the_token() {
+        let found = offered("ignored", |ctx| {
+            let mut candidates = Candidates {
+                needle: Some("fo".into()),
+                ..Candidates::default()
+            };
+            candidates.push(named("foo"));
+            candidates.push(named("bar"));
+            candidates.suggestions(ctx)
+        });
+        assert_eq!(found, ["foo"]);
+    }
+
+    #[test]
+    fn sources_are_asked_until_one_answers() {
+        let std = || Source::Modules {
+            std_virtual_path: true,
+        };
+        // A partial source leaves the slot open for the next.
+        assert_eq!(
+            offered("", |ctx| ask([std(), Source::Nothing, std()], ctx)),
+            ["std", "std-rfc"]
+        );
+        // An answer, even an empty one, ends the chain.
+        assert!(offered("", |ctx| ask([Source::Nothing, std()], ctx)).is_empty());
     }
 }

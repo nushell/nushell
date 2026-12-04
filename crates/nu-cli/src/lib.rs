@@ -21,14 +21,15 @@ mod validation;
 
 pub use commands::add_cli_context;
 pub use completions::{
-    CompletionEngine, FileCompletion, NuCompleter, SemanticSuggestion, SuggestionKind,
-    completion_source_is_active,
+    CompletionEngine, NuCompleter, Origin, SemanticSuggestion, SuggestionKind,
+    completion_source_is_active, preview_path, quote, rank, register_shipped_wrappers,
 };
 pub use config_files::{
     DEFAULT_PROMPTS, eval_config_contents, eval_config_contents_with_kind, eval_default_prompts,
 };
 pub use eval_cmds::{EvaluateCommandsOpts, evaluate_commands};
 pub use eval_file::evaluate_file;
+pub use hints::NuHinter;
 pub use menus::NuHelpCompleter;
 pub use prompt::NushellPrompt;
 pub use prompt_update::update_prompt;
