@@ -132,6 +132,22 @@ fn custom_flag_accepts_valid_runtime_record() -> Result {
         .expect_value_eq("ok")
 }
 
+#[cfg(feature = "sqlite")]
+#[rstest]
+#[case("record", "flag_record_test")]
+#[case("table", "flag_table_test")]
+#[case("list<any>", "flag_list_test")]
+fn custom_flag_accepts_sqlite_value(#[case] flag_type: &str, #[case] table: &str) -> Result {
+    let code = format!(
+        "
+        stor create --table-name {table} --columns {{a: int}} | ignore
+        def f [--target: {flag_type}] {{ '{table}' in ($target | columns) }}
+        f --target (stor open)
+        "
+    );
+    test().run(code).expect_value_eq(true)
+}
+
 /// `null` is intentionally allowed for optional named flags: it omits the flag
 /// (same as not passing it) rather than type-mismatching.
 #[rstest]

@@ -2151,10 +2151,17 @@ fn gather_arguments(
                 ..
             } => {
                 // Null should already have been dropped in `normalize_call_arguments`
-                // when the flag type does not accept nothing. If still present, bind it.
+                // when the flag type does not accept nothing. Check computed flag values
+                // against the declared type because the parser may not know their type.
                 let flag = find_named_flag(&block.signature, &data[name], &data[short], span)?;
                 if let Some(shape) = &flag.arg {
-                    check_type(&val, &shape.to_type())?;
+                    let ty = shape.to_type();
+                    // Keep parser-compatible custom values available to the command.
+                    if !matches!(&val, Value::Custom { .. })
+                        || !val.get_type().is_assignable_to(&ty)
+                    {
+                        check_type(&val, &ty)?;
+                    }
                 } else {
                     check_switch_value(flag, &val, span)?;
                 }
