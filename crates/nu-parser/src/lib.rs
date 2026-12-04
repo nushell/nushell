@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+pub mod cursor;
 mod deparse;
 mod exportable;
 mod flatten;
@@ -28,7 +29,8 @@ mod type_check;
 
 pub use deparse::escape_for_script_arg;
 pub use flatten::{
-    FlatShape, flatten_block, flatten_expression, flatten_pipeline, flatten_pipeline_element,
+    FlatShape, FlattenedBlock, flatten_block, flatten_block_with_externs, flatten_expression,
+    flatten_pipeline, flatten_pipeline_element,
 };
 pub use known_external::{KnownExternal, StructuredOutput};
 pub use lex::{
