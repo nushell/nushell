@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use super::{EngineState, Stack, StateWorkingSet};
 use crate::{
     Alias, BlockId, DeprecationEntry, DynamicCompletionCallRef, DynamicSuggestion, Example,
-    OutDest, PipelineData, ShellError, Signature, Span, Value, engine::Call,
+    ExternDecl, OutDest, PipelineData, RefreshPolicy, ShellError, Signature, Span, Value,
+    engine::Call,
 };
 use std::{
     any::Any,
@@ -122,6 +123,21 @@ pub trait Command: Send + Sync + CommandClone + Any {
 
     // Return reference to the command as Alias
     fn as_alias(&self) -> Option<&Alias> {
+        None
+    }
+
+    /// Return the first-class [`ExternDecl`] for a `KnownExternal` declaration.
+    fn as_extern(&self) -> Option<&ExternDecl> {
+        None
+    }
+
+    /// Return a shared handle to the [`ExternDecl`] of a `KnownExternal` declaration.
+    fn as_extern_arc(&self) -> Option<std::sync::Arc<ExternDecl>> {
+        None
+    }
+
+    /// When this command is a completion provider, the `@refresh` policy declared on it.
+    fn refresh_policy(&self) -> Option<&RefreshPolicy> {
         None
     }
 

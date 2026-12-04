@@ -1,6 +1,7 @@
 use crate::{
-    BlockId, CompareTypes, DeclId, DeprecationEntry, Example, FromValue, IntoValue, PipelineData,
-    ShellError, Span, SyntaxShape, Type, TypeSet, Value, VarId,
+    BlockId, CompareTypes, DeclId, Delegation, DeprecationEntry, Example, FromValue, IntoValue,
+    Ledger, PipelineData, ShellError, Span, SyntaxShape, TableRef, TableSource, Type, TypeSet,
+    Value, VarId,
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
@@ -174,7 +175,7 @@ impl PositionalArg {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommandWideCompleter {
     External,
     Command(DeclId),
@@ -251,12 +252,25 @@ impl BuiltinCompletion {
     }
 }
 
+/// Where the completions of a parameter, flag or hole come from: what is written after `@` in
+/// `TYPE@SOURCE`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Completion {
+    /// A custom completer command: `@my-completer`.
     Command(DeclId),
+    /// A fixed list of words: `@[a b]`.
     List(NuCow<&'static [&'static str], Vec<String>>),
     /// A completion the engine provides for the argument (module/env/command names, …).
     Builtin(BuiltinCompletion),
+    /// Rows of a table, offering one of its columns: `@git-refs.name(kind: branch)`,
+    /// `@$tbl.col`, `@hosts`. Written in an `extern` or a `type`.
+    Table(Box<TableSource>),
+    /// A value that is itself a command line, a remote world or shell code: `@command`,
+    /// `@(argv-of ld --split ",")`. Written in an `extern` or a `type`.
+    Delegation(Delegation),
+    /// Labels declared and consumed elsewhere on the line: `@(labels streams)`. Written in an
+    /// `extern` or a `type`.
+    Ledger(Ledger),
 }
 
 impl Completion {
@@ -286,6 +300,29 @@ impl Completion {
                 },
                 span,
             ),
+            Completion::Table(table) => {
+                let source = match &table.table {
+                    TableRef::Provider(id) => engine_state.get_decl(*id).name().to_owned(),
+                    TableRef::Const(_) => "<const>".to_owned(),
+                    TableRef::Builtin(builtin) => builtin.name().to_owned(),
+                };
+                match &table.column {
+                    Some(column) => Value::string(format!("{source}.{}", column.item), span),
+                    None => Value::string(source, span),
+                }
+            }
+            Completion::Delegation(delegation) => Value::string(
+                match delegation {
+                    Delegation::Command { .. } => "<command>",
+                    Delegation::ArgvOf { .. } => "<argv-of>",
+                    Delegation::Script { .. } => "<script>",
+                    Delegation::Remote { .. } => "<remote>",
+                },
+                span,
+            ),
+            Completion::Ledger(ledger) => {
+                Value::string(format!("<labels {}>", ledger.name.item), span)
+            }
             Completion::List(list) => match list {
                 NuCow::Borrowed(list) => list
                     .iter()

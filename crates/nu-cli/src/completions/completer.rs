@@ -2209,6 +2209,10 @@ impl<'engine> CompletionEngine<'engine> {
                     }
                 }
                 Completion::List(list) => StaticCompletion::new(list).fetch(context),
+                // Declared tables, delegations and ledgers are the completion engine's to answer.
+                Completion::Table(_) | Completion::Delegation(_) | Completion::Ledger(_) => {
+                    Fetched::declining()
+                }
             };
             if results.absorb(attempt) {
                 return results;
