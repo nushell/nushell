@@ -89,7 +89,9 @@ Files and blocks can't be imports because `pickle` parses standalone
 engine already loaded, and the parser then reuses the blocks and modules it
 parsed from that file. A standalone parse adds every file again, so the
 pickle carries everything it parsed, std library modules included. That's
-why pickles run under `--no-std-lib`.
+why pickles run under `--no-std-lib`. A standalone parse also doesn't find
+the shell's modules by name, so `use x` loads the file or directory `x`, as
+`nu script.nu` would, even when the shell already has a module named `x`.
 
 Plugin commands link like builtins. A missing one, or one whose signature
 changed, is refused at load time. A plugin that fails to start fails when
@@ -272,18 +274,26 @@ Some things stay as they were when the pickle was made:
 or `nu -c 'pickle script.nu'`. It parses the script in the shell it runs in,
 the way `source` would, with the script on the file stack so `use`, `source`
 and `path self` start from its directory. It never merges the result, so
-the shell is unchanged afterwards. It returns the path, the size and
-`warnings`. Parsing in a live shell has consequences:
+the shell is unchanged afterwards. It returns the path, the size,
+`alias_warnings` and `parse_warnings`. `parse_warnings` holds what the
+parser warned about, like an `@example` with an error, as records with the
+diagnostic code, message, file, line, column, label and help. They're
+listed instead of printed, unless the script can't be pickled: then there's
+no result, so they're printed before the error. Parsing in a live shell has
+consequences:
 
 - Commands and constants from the shell's config become imports, like
   builtins. A Nushell without them refuses to run the pickle, and the error
   says the shell that made it defined them.
 - The parser expands aliases, so the shell's aliases get compiled in, where
-  `nu script.nu` wouldn't see them. `pickle` returns a warning for each one
-  the script used. It finds them in the AST, where an expanded alias keeps
+  `nu script.nu` wouldn't see them. `alias_warnings` names each one the
+  script used. `pickle` finds them in the AST, where an expanded alias keeps
   the alias's name as the call's head.
 - It parses into the default overlay, because a pickle runs as a script.
   An overlay active in the shell doesn't matter.
+- Module names don't come from the shell. A shell that ran `use kit.nu`
+  has a module named `kit`, but a script's `use kit` still loads `kit/`
+  from the script's directory.
 - It replaces an existing pickle but won't overwrite any other file, which
   also protects the script from its own pickle.
 
@@ -383,9 +393,11 @@ decompresses several times slower.
 - Smaller ones. `explain` on a pickled closure returns nothing. IDE features
   would see unknown spans, though none runs on pickled code. A Windows path
   on another drive looks relative on Unix and gets rebased, which affects
-  error messages and `FILE_PWD` only. `overlay hide --keep-custom` of an
-  overlay named like one active in the pickling shell keeps that overlay's
-  commands.
+  error messages and `FILE_PWD` only. Overlay names still come from the
+  shell: `overlay use kit` in a script finds the shell's overlay `kit`,
+  so `pickle` refuses it, or reports a prefix mismatch when the shell
+  used `--prefix`. `overlay hide --keep-custom` of an overlay named like
+  one active in the pickling shell keeps that overlay's commands.
 
 ## Next steps
 

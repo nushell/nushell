@@ -163,7 +163,7 @@ fn pickle_warns_that_it_compiles_the_shells_aliases(playground: Playground) -> R
     playground.file("script.nu", "print (ls)")?;
 
     let result: CompleteResult = test().cwd(playground.path()).run(
-        "nu -n -c 'alias ls = echo aliased; pickle script.nu | get warnings | to nuon' | complete",
+        "nu -n -c 'alias ls = echo aliased; pickle script.nu | get alias_warnings | to nuon' | complete",
     )?;
     assert_eq!(result.exit_code, 0);
     assert_contains("`ls` is an alias in this shell", result.stdout);
@@ -175,8 +175,41 @@ fn pickle_warns_that_it_compiles_the_shells_aliases(playground: Playground) -> R
     // Without the alias there's nothing to warn about.
     let result: CompleteResult = test()
         .cwd(playground.path())
-        .run("nu -n -c 'pickle script.nu | get warnings | to nuon' | complete")?;
+        .run("nu -n -c 'pickle script.nu | get alias_warnings | to nuon' | complete")?;
     assert_eq!(result.stdout, "[]\n");
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn pickle_lists_parse_warnings_and_prints_them_only_on_failure(playground: Playground) -> Result {
+    let example = "@example \"Greet\" { greet 1 }\ndef greet [] { 'hi' }\n";
+    playground.file(
+        "script.nu",
+        format!("{example}def main [] {{ print (greet) }}"),
+    )?;
+    playground.file("broken.nu", format!("{example}def main [] {{ ls --nope }}"))?;
+
+    let result: CompleteResult = test().cwd(playground.path()).run(
+        "nu -n -c 'pickle script.nu | get parse_warnings | reject help \
+            | update file { path basename } | to nuon' | complete",
+    )?;
+    assert_eq!(result.stderr, "");
+    assert_eq!(
+        result.stdout,
+        "[[code, message, file, line, column, label]; [\"nu::parser::invalid_example\", \
+\"Example has an error: Extra positional argument.\", \"script.nu\", 1, 26, \
+\"extra positional argument\"]]\n"
+    );
+
+    // With no pickle there's no result to list them in, so they're printed with the error.
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n -c 'pickle broken.nu' | complete")?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("Example has an error", result.stderr.as_str());
+    assert_contains("doesn't have flag `nope`", result.stderr.as_str());
+    assert!(!playground.path().join("broken.nupkl").exists());
     Ok(())
 }
 
@@ -193,6 +226,33 @@ fn pickle_runs_as_a_script_whatever_overlay_is_active(playground: Playground) ->
         .cwd(playground.path())
         .run("nu -n script.nupkl | complete")?;
     assert_eq!(result.stdout, "ran\n");
+    Ok(())
+}
+
+// Like nushell's own `toolkit.nu`: a shell that loaded the script as a module has a module named
+// `kit`, and the script's `use kit` has to find the directory `kit/` anyway, as `nu kit.nu` would.
+#[test]
+#[deps(NU)]
+fn use_in_a_pickle_finds_files_not_the_shells_modules(playground: Playground) -> Result {
+    playground.file("kit.nu", "export use kit *\ndef main [] { print (greet) }")?;
+    playground.file("main.nu", "use kit.nu\ndef main [] { print (kit greet) }")?;
+    playground.at("kit", |kit| {
+        kit.file("mod.nu", "export def greet [] { 'hi from kit/' }")?;
+        Ok(())
+    })?;
+
+    for setup in ["use kit.nu", "overlay use --prefix kit.nu"] {
+        let result: CompleteResult = test().cwd(playground.path()).run(format!(
+            "nu -n -c '{setup}; pickle kit.nu; pickle main.nu' | complete"
+        ))?;
+        assert_eq!(result.stderr, "", "after `{setup}`");
+        for script in ["kit.nupkl", "main.nupkl"] {
+            let result: CompleteResult = test()
+                .cwd(playground.path())
+                .run(format!("nu -n {script} | complete"))?;
+            assert_eq!(result.stdout, "hi from kit/\n", "{script} after `{setup}`");
+        }
+    }
     Ok(())
 }
 

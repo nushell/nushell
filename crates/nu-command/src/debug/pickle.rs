@@ -2,7 +2,7 @@ use nu_engine::command_prelude::*;
 use nu_parser::{parse, pickle};
 use nu_path::expand_path_with;
 use nu_protocol::{
-    ModuleId,
+    LabeledError, ModuleId, ParseWarning,
     ast::{Block, Expr, Expression, Traverse},
     engine::{DEFAULT_OVERLAY_NAME, FileStack, ScopeFrame, StateWorkingSet},
     report_error::report_compile_error,
@@ -47,8 +47,11 @@ it runs with the experimental options this shell has now, whatever `nu` would ot
 
 The script is parsed in this shell, the way `source` would parse it. Commands and constants from this \
 shell's configuration are linked by name, so a nushell without them refuses to run the pickle. Aliases \
-are compiled as what they expand to, which `nu script.nu` wouldn't do, so `warnings` lists the ones \
-the script used. An existing pickle is replaced, any other file is kept."
+are compiled as what they expand to, which `nu script.nu` wouldn't do, so `alias_warnings` lists the \
+ones the script used. `parse_warnings` lists what the parser warned about, like an `@example` with \
+an error, as records with the diagnostic code, message, file, line, column, label and help. They're \
+printed instead when the script can't be pickled. An existing pickle is replaced, any other file is \
+kept."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -109,32 +112,41 @@ the script used. An existing pickle is replaced, any other file is kept."
             &contents,
             false,
         );
-        for warning in &working_set.parse_warnings {
-            report_parse_warning(Some(stack), &working_set, warning);
-        }
-        let reported = if let Some(err) = working_set.parse_errors.first() {
-            report_parse_error(Some(stack), &working_set, err);
-            true
-        } else if let Some(err) = working_set.compile_errors.first() {
-            report_compile_error(Some(stack), &working_set, err);
-            true
-        } else {
-            false
+        let pickled =
+            if working_set.parse_errors.is_empty() && working_set.compile_errors.is_empty() {
+                let dir = script_path.parent().unwrap_or(Path::new(""));
+                pickle::save(&working_set, &block, dir).and_then(|pickled| {
+                    std::fs::write(&output, &pickled)
+                        .map_err(|err| IoError::new(err, output_span, output.clone()))?;
+                    Ok(pickled)
+                })
+            } else {
+                Err(ShellError::Generic(GenericError::new(
+                    "Can't pickle program",
+                    "the script has errors, shown above",
+                    script.span,
+                )))
+            };
+        let pickled = match pickled {
+            Ok(pickled) => pickled,
+            Err(err) => {
+                // Without a result to list the warnings in, they're printed, before the errors.
+                for warning in &working_set.parse_warnings {
+                    report_parse_warning(Some(stack), &working_set, warning);
+                }
+                if let Some(err) = working_set.parse_errors.first() {
+                    report_parse_error(Some(stack), &working_set, err);
+                } else if let Some(err) = working_set.compile_errors.first() {
+                    report_compile_error(Some(stack), &working_set, err);
+                }
+                return Err(err);
+            }
         };
-        if reported {
-            return Err(ShellError::Generic(GenericError::new(
-                "Can't pickle program",
-                "the script has errors, shown above",
-                script.span,
-            )));
-        }
 
-        let dir = script_path.parent().unwrap_or(Path::new(""));
-        let pickled = pickle::save(&working_set, &block, dir)?;
-        std::fs::write(&output, &pickled)
-            .map_err(|err| IoError::new(err, output_span, output.clone()))?;
-
-        let warnings: Vec<String> = shell_aliases(&working_set, &block)
+        let parse_warnings: Vec<Value> = (working_set.parse_warnings.iter())
+            .map(|warning| parse_warning_record(&working_set, warning, head))
+            .collect();
+        let alias_warnings: Vec<String> = shell_aliases(&working_set, &block)
             .into_iter()
             .map(|name| {
                 format!(
@@ -148,7 +160,8 @@ the script used. An existing pickle is replaced, any other file is kept."
             record! {
                 "path" => Value::string(output.to_string_lossy(), head),
                 "size" => Value::filesize(pickled.len() as i64, head),
-                "warnings" => warnings.into_value(head),
+                "alias_warnings" => alias_warnings.into_value(head),
+                "parse_warnings" => Value::list(parse_warnings, head),
             },
             head,
         )
@@ -169,6 +182,49 @@ the script used. An existing pickle is replaced, any other file is kept."
             },
         ]
     }
+}
+
+/// A parse warning as a record holding what its printed form shows: the diagnostic code, the
+/// message, where it is (`null` when its span is in no file), the text that points at the spot and
+/// the help.
+fn parse_warning_record(
+    working_set: &StateWorkingSet,
+    warning: &ParseWarning,
+    head: Span,
+) -> Value {
+    let span = warning.span();
+    // Line and column count from 1, the column in characters, as the printed warning shows them.
+    let position = working_set
+        .files()
+        .find(|file| file.covered_span.contains_span(span))
+        .map(|file| {
+            let before =
+                working_set.get_span_contents(Span::new(file.covered_span.start, span.start));
+            let line_start = before
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(0, |newline| newline + 1);
+            let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+            let column = String::from_utf8_lossy(&before[line_start..])
+                .chars()
+                .count()
+                + 1;
+            (file.name.to_string(), line as i64, column as i64)
+        });
+    let diagnostic = LabeledError::from_diagnostic(warning);
+    let label = diagnostic.labels.first().map(|label| label.text.clone());
+    Value::record(
+        record! {
+            "code" => diagnostic.code.into_value(head),
+            "message" => Value::string(diagnostic.msg, head),
+            "file" => position.as_ref().map(|(file, ..)| file.clone()).into_value(head),
+            "line" => position.as_ref().map(|(_, line, _)| *line).into_value(head),
+            "column" => position.as_ref().map(|(.., column)| *column).into_value(head),
+            "label" => label.into_value(head),
+            "help" => diagnostic.help.into_value(head),
+        },
+        head,
+    )
 }
 
 /// The names of this shell's aliases that `block`, or any block parsed with it, calls.

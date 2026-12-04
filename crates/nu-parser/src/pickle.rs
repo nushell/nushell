@@ -668,11 +668,7 @@ pub fn save(
             }
             // The origin of the default overlay, which every engine state has in the same place.
             IdKind::Module if id == ModuleId::ZERO.get() => (),
-            kind => {
-                return Err(save_error(format!(
-                    "the program uses {kind:?} {id} from outside of it"
-                )));
-            }
+            kind => return Err(shell_item_error(permanent, kind, id)),
         }
     }
 
@@ -1228,6 +1224,53 @@ fn content_hash(content: &[u8]) -> u64 {
 
 fn save_error(msg: impl Into<String>) -> ShellError {
     LabeledError::new(format!("Can't pickle program: {}", msg.into())).into()
+}
+
+/// The error for a program that refers to an item of `engine_state` that a pickle can't import,
+/// named the way the user knows it, with the file it came from when there is one.
+fn shell_item_error(engine_state: &EngineState, kind: IdKind, id: usize) -> ShellError {
+    let file_of = |span: Span| {
+        engine_state
+            .files()
+            .find(|file| file.covered_span.contains_span(span))
+            .map(|file| file.name.to_string())
+    };
+    let (what, file) = match kind {
+        IdKind::Module => {
+            let module = engine_state.get_module(ModuleId::new(id));
+            let name = String::from_utf8_lossy(&module.name);
+            let file = module
+                .real_file()
+                .map(|path| path.display().to_string())
+                .or_else(|| module.span.and_then(file_of));
+            (format!("the module `{name}`"), file)
+        }
+        IdKind::TypeAlias => {
+            let alias = engine_state.get_type_alias(TypeAliasId::new(id));
+            (format!("the type alias `{}`", alias.name), None)
+        }
+        IdKind::Block => {
+            let span = engine_state.get_block(BlockId::new(id)).span;
+            ("a block".to_string(), span.and_then(file_of))
+        }
+        IdKind::File => {
+            let file = engine_state
+                .files()
+                .nth(id)
+                .map(|file| file.name.to_string());
+            ("a file".to_string(), file)
+        }
+        kind => (format!("{kind:?} {id}"), None),
+    };
+    let from = file.map(|file| format!(" from {file}")).unwrap_or_default();
+    LabeledError::new(format!(
+        "Can't pickle program: the program uses {what}{from}, which this shell already had"
+    ))
+    .with_help(
+        "a pickle carries only what it parses itself. Pickle in a shell that doesn't have it, \
+like `nu -n -c 'pickle <script>'`",
+    )
+    .into()
 }
 
 /// Help for a missing definition that the program took from the shell it was pickled in, like a

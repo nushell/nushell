@@ -52,6 +52,8 @@ pub struct StateWorkingSet<'a> {
     /// - [`add_file`](Self::add_file) adds every file again instead of handing out an identical
     ///   file of the engine state, so the blocks and modules parsed from it are created in the
     ///   working set too, instead of being reused.
+    /// - [`find_module`](Self::find_module) doesn't see the engine state's modules, so `use x`
+    ///   loads the file `x` as `nu script.nu` would, even when the shell has a module named `x`.
     /// - The parser records how it computed the values it stored, in
     ///   [`parse_time_values`](Self::parse_time_values).
     pub standalone: bool,
@@ -835,6 +837,10 @@ impl<'a> StateWorkingSet<'a> {
             }
         }
 
+        // A standalone program can't refer to the shell's modules: a pickle can't carry them.
+        if self.standalone {
+            return None;
+        }
         for overlay_frame in self
             .permanent_state
             .active_overlays(&removed_overlays)
