@@ -1,7 +1,7 @@
 use crate::{
     BlockId, CompareTypes, DeclId, Delegation, DeprecationEntry, Example, FromValue, IntoValue,
-    Ledger, PipelineData, ShellError, Span, SyntaxShape, TableRef, TableSource, Type, TypeSet,
-    Value, VarId,
+    Ledger, PipelineData, RefreshPolicy, ShellError, Span, SyntaxShape, TableRef, TableSource,
+    Type, TypeSet, Value, VarId,
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
@@ -1170,12 +1170,14 @@ impl Signature {
         block_id: BlockId,
         attributes: Vec<(String, Value)>,
         examples: Vec<CustomExample>,
+        refresh: Option<RefreshPolicy>,
     ) -> Box<dyn Command> {
         Box::new(BlockCommand {
             signature: self,
             block_id,
             attributes,
             examples,
+            refresh,
         })
     }
 }
@@ -1266,6 +1268,7 @@ struct BlockCommand {
     block_id: BlockId,
     attributes: Vec<(String, Value)>,
     examples: Vec<CustomExample>,
+    refresh: Option<RefreshPolicy>,
 }
 
 impl Command for BlockCommand {
@@ -1304,6 +1307,10 @@ impl Command for BlockCommand {
 
     fn block_id(&self) -> Option<BlockId> {
         Some(self.block_id)
+    }
+
+    fn refresh_policy(&self) -> Option<&RefreshPolicy> {
+        self.refresh.as_ref()
     }
 
     fn attributes(&self) -> Vec<(String, Value)> {

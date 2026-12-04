@@ -18,6 +18,7 @@ mod parse_literals;
 mod parse_module;
 mod parse_patterns;
 mod parse_pipelines;
+mod parse_sequence;
 mod parse_shape_specs;
 mod parse_signatures;
 mod parse_source;
@@ -36,6 +37,8 @@ pub use lex::{
 pub use lite_parser::{LiteBlock, LiteCommand, lite_parse};
 pub use nu_protocol::parser_path::*;
 pub use parse_keywords::*;
+pub use parse_sequence::{WorkingSetCatalog, head_stem};
+pub use parse_shape_specs::{BUILTIN_TYPE_NAMES, table_columns, table_named};
 
 pub use parser::{
     DURATION_UNIT_GROUPS, is_math_expression_like, parse, parse_block, parse_expression,

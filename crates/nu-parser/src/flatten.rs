@@ -636,7 +636,9 @@ fn flatten_expression_into(
             }
         }
         Expr::Operator(_) => output.push((expr.span, FlatShape::Operator)),
-        Expr::Signature(_) => output.push((expr.span, FlatShape::Signature)),
+        Expr::Signature(_) | Expr::ExternSignature(_) | Expr::TypeAlias(_) => {
+            output.push((expr.span, FlatShape::Signature))
+        }
         Expr::String(_) => output.push((expr.span, FlatShape::String)),
         Expr::RawString(_) => output.push((expr.span, FlatShape::RawString)),
         Expr::Table(table) => {

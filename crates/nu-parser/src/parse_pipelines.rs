@@ -213,6 +213,8 @@ pub fn parse_block(
         }
     }
 
+    crate::parse_shape_specs::check_block_types(working_set);
+
     // If this is not a subexpression and there are any pipelines where the first element has $in,
     // we can wrap the whole block in collect so that they all reference the same $in
     if !is_subexpression

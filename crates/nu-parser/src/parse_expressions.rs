@@ -1021,6 +1021,7 @@ pub fn parse_value(
     input_type: Option<&Type>,
 ) -> Expression {
     trace!("parsing: value: {shape}");
+    let shape = shape.strip_completion();
 
     let bytes = working_set.get_span_contents(span);
 
@@ -1069,6 +1070,10 @@ pub fn parse_value(
             | SyntaxShape::ExternalSignature
             | SyntaxShape::Filepath
             | SyntaxShape::String
+            | SyntaxShape::Sequence(_)
+            | SyntaxShape::TypeRef(_)
+            | SyntaxShape::SequenceBuiltin(_)
+            | SyntaxShape::ExternArgv(_)
             | SyntaxShape::GlobPattern
             | SyntaxShape::ExternalArgument => {}
 
@@ -1112,6 +1117,10 @@ pub fn parse_value(
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
         | SyntaxShape::String
+        | SyntaxShape::Sequence(_)
+        | SyntaxShape::TypeRef(_)
+        | SyntaxShape::SequenceBuiltin(_)
+        | SyntaxShape::ExternArgv(_)
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
@@ -1120,7 +1129,12 @@ pub fn parse_value(
         SyntaxShape::Filepath => parse_filepath(working_set, span),
         SyntaxShape::Directory => parse_directory(working_set, span),
         SyntaxShape::GlobPattern => parse_glob_pattern(working_set, span),
-        SyntaxShape::String => parse_string(working_set, span),
+        SyntaxShape::String
+        | SyntaxShape::Sequence(_)
+        | SyntaxShape::TypeRef(_)
+        | SyntaxShape::SequenceBuiltin(_)
+        | SyntaxShape::ExternArgv(_) => parse_string(working_set, span),
+        SyntaxShape::WithCompletion(inner, _) => parse_value(working_set, span, inner, input_type),
         SyntaxShape::Binary => parse_binary(working_set, span),
         SyntaxShape::Signature if bytes.starts_with(b"[") => parse_signature(working_set, span, false),
         SyntaxShape::ExternalSignature if bytes.starts_with(b"[") => parse_signature(working_set, span, true),

@@ -5134,6 +5134,7 @@ dependencies = [
  "jiff 1.0.0",
  "log",
  "memchr",
+ "nu-completion",
  "nu-engine",
  "nu-experimental",
  "nu-path",

@@ -1,7 +1,10 @@
-use crate::{DeclId, ModuleId, OverlayId, Span, TypeAliasId, VarId};
+use crate::{
+    DeclId, ModuleId, OverlayId, RoutePart, Span, Spanned, TypeAliasId, VarId, engine::Command,
+};
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashMap,
+    hash::Hash,
     ops::Deref,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -316,6 +319,16 @@ impl<'a> VisibilityStack<'a> {
     }
 }
 
+/// A reference to a predeclared type alias before its statement finished parsing (outside a
+/// [`SyntaxShape::Sequence`](crate::SyntaxShape::Sequence)), checked once the block's types have
+/// their final shapes.
+#[derive(Debug, Clone)]
+pub struct ForwardTypeRef {
+    pub id: TypeAliasId,
+    pub use_span: Span,
+    pub def_span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScopeFrame {
     /// List of both active and inactive overlays in this ScopeFrame.
@@ -335,9 +348,18 @@ pub struct ScopeFrame {
     /// temporary storage for predeclarations
     pub predecls: DeclNameMap,
 
-    /// Where each `type` statement of the block being parsed is, by alias name; filled in with
-    /// the predeclarations and used only to tell a use before the definition from an unknown type.
-    pub type_predecls: HashMap<Vec<u8>, Vec<Span>>,
+    /// Predeclared `type` statements of the block being parsed that have not yet finished
+    /// parsing, keyed by alias name. Each entry holds its reserved [`TypeAliasId`] and the
+    /// statement's span so sequence types can refer to each other in any order and recursively.
+    pub type_predecls: HashMap<Vec<u8>, Vec<(TypeAliasId, Span)>>,
+
+    /// References to predeclared types outside a sequence, verified after the block's `type`
+    /// statements are parsed so non-sequence forward and recursive aliases still report errors.
+    pub forward_type_refs: Vec<ForwardTypeRef>,
+
+    /// Section route flags targeting a predeclared type alias (`extern "ff-output -f mp4"` above
+    /// `type ff-output`), verified after the block's `type` statements are parsed.
+    pub deferred_type_routes: Vec<(TypeAliasId, Spanned<String>)>,
 
     /// Variables that `unlet` hid while this frame was parsed (see
     /// [`StateWorkingSet::hide_variable`](crate::engine::StateWorkingSet::hide_variable)). Only
@@ -359,6 +381,8 @@ impl ScopeFrame {
             removed_overlays: vec![],
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
+            forward_type_refs: vec![],
+            deferred_type_routes: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
@@ -371,6 +395,8 @@ impl ScopeFrame {
             removed_overlays: vec![],
             predecls: DeclNameMap::new(),
             type_predecls: HashMap::new(),
+            forward_type_refs: vec![],
+            deferred_type_routes: vec![],
             hidden_vars: vec![],
             hidden_modules: vec![],
         }
@@ -484,11 +510,59 @@ impl ScopeFrame {
     }
 }
 
+/// Where an [`ExternDecl`](crate::ExternDecl) bound under a command name is indexed on an
+/// [`OverlayFrame`].
+#[derive(Debug, Clone)]
+pub enum ExternIndexKey {
+    /// Indexed by the first whitespace-delimited word of the bound command name (so `use ps.nu as
+    /// myps` indexes under `b"myps"`).
+    Family(Vec<u8>),
+    /// A section scoped to a `type` alias (`extern "ff-output -f mp4"`).
+    TypeSection(TypeAliasId),
+}
+
+impl ExternIndexKey {
+    /// Compute the index key for `decl` bound under `bound_name`, or `None` if `decl` is not a
+    /// `KnownExternal`.
+    pub fn of(bound_name: &[u8], decl: &dyn Command) -> Option<Self> {
+        let ext = decl.as_extern()?;
+        match ext.route.first() {
+            Some(RoutePart::Type(alias)) => Some(Self::TypeSection(alias.item)),
+            Some(RoutePart::Word(_)) => {
+                let head = bound_name
+                    .split(|b| b.is_ascii_whitespace())
+                    .find(|word| !word.is_empty())
+                    .unwrap_or(bound_name);
+                Some(Self::Family(head.to_vec()))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn upsert_indexed<K: Eq + Hash>(
+    map: &mut HashMap<K, Vec<(Vec<u8>, DeclId)>>,
+    key: K,
+    name: Vec<u8>,
+    decl_id: DeclId,
+) {
+    let entries = map.entry(key).or_default();
+    if let Some((_, existing)) = entries.iter_mut().find(|(n, _)| *n == name) {
+        *existing = decl_id;
+    } else {
+        entries.push((name, decl_id));
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OverlayFrame {
     pub vars: HashMap<Vec<u8>, VarId>,
     pub predecls: DeclNameMap, // temporary storage for predeclarations
     pub decls: DeclNameMap,
+    /// `KnownExternal` declarations indexed by bound family head.
+    pub extern_families: HashMap<Vec<u8>, Vec<(Vec<u8>, DeclId)>>,
+    /// Type-scoped `KnownExternal` sections indexed by target `TypeAliasId`.
+    pub type_sections: HashMap<TypeAliasId, Vec<(Vec<u8>, DeclId)>>,
     pub modules: HashMap<Vec<u8>, ModuleId>,
     pub type_aliases: HashMap<Vec<u8>, TypeAliasId>,
     pub shadowed_vars: Vec<VarId>,
@@ -503,6 +577,8 @@ impl OverlayFrame {
             vars: HashMap::new(),
             predecls: DeclNameMap::new(),
             decls: DeclNameMap::new(),
+            extern_families: HashMap::new(),
+            type_sections: HashMap::new(),
             modules: HashMap::new(),
             type_aliases: HashMap::new(),
             shadowed_vars: Vec::new(),
@@ -514,6 +590,36 @@ impl OverlayFrame {
 
     pub fn insert_decl(&mut self, name: Vec<u8>, decl_id: DeclId) -> Option<DeclId> {
         self.decls.insert(name, decl_id)
+    }
+
+    /// Record a `KnownExternal` binding in [`Self::extern_families`] or [`Self::type_sections`].
+    pub fn index_extern(&mut self, key: ExternIndexKey, name: Vec<u8>, decl_id: DeclId) {
+        match key {
+            ExternIndexKey::Family(head) => {
+                upsert_indexed(&mut self.extern_families, head, name, decl_id);
+            }
+            ExternIndexKey::TypeSection(alias) => {
+                upsert_indexed(&mut self.type_sections, alias, name, decl_id);
+            }
+        }
+    }
+
+    /// Merge another overlay frame's extern family and type-section indices into `self`.
+    pub fn merge_extern_indices(
+        &mut self,
+        extern_families: HashMap<Vec<u8>, Vec<(Vec<u8>, DeclId)>>,
+        type_sections: HashMap<TypeAliasId, Vec<(Vec<u8>, DeclId)>>,
+    ) {
+        for (head, entries) in extern_families {
+            for (name, decl_id) in entries {
+                upsert_indexed(&mut self.extern_families, head.clone(), name, decl_id);
+            }
+        }
+        for (alias, entries) in type_sections {
+            for (name, decl_id) in entries {
+                upsert_indexed(&mut self.type_sections, alias, name, decl_id);
+            }
+        }
     }
 
     pub fn insert_module(&mut self, name: Vec<u8>, module_id: ModuleId) -> Option<ModuleId> {

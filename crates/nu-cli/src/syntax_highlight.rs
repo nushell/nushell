@@ -797,6 +797,8 @@ fn find_matching_block_end_in_expr<'a>(
             Expr::ImportPattern(_) => None,
             Expr::Overlay(_) => None,
             Expr::Signature(_) => None,
+            Expr::ExternSignature(_) => None,
+            Expr::TypeAlias(_) => None,
             Expr::MatchBlock(_) => None,
             Expr::Nothing => None,
             Expr::Garbage => None,

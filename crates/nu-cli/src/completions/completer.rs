@@ -277,6 +277,8 @@ fn is_operator_lhs(expr: &Expr) -> bool {
         | Expr::ImportPattern(_)
         | Expr::Overlay(_)
         | Expr::Signature(_)
+        | Expr::ExternSignature(_)
+        | Expr::TypeAlias(_)
         | Expr::Garbage => false,
     }
 }

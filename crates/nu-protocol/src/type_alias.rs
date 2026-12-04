@@ -11,8 +11,11 @@ use crate::{Span, SyntaxShape};
 /// would lose `path`, `directory` and `external_arg`, which `to_type` turns into `string` and
 /// `any`.
 ///
-/// Only the expansion is stored where the alias is used, so the alias name never reaches a
-/// [`Signature`](crate::Signature), a [`Type`](crate::Type) or the plugin protocol.
+/// An alias written in the completion language (`type ssh-target = [user: string "@" host]`,
+/// `type expr = [a] | [b]`, `type pid = int@procs.pid`) stores that structure directly in
+/// [`TypeAlias::shape`] using [`SyntaxShape::Sequence`], [`SyntaxShape::WithCompletion`], and
+/// [`SyntaxShape::TypeRef`]. Every `type` in a block is predeclared by id so sequences may refer
+/// to each other in any order and recursively.
 #[derive(Debug, Clone)]
 pub struct TypeAlias {
     pub name: String,
@@ -20,4 +23,15 @@ pub struct TypeAlias {
     pub shape: SyntaxShape,
     /// The whole `type` statement.
     pub span: Span,
+}
+
+impl TypeAlias {
+    /// Define a type alias.
+    pub fn new(name: impl Into<String>, shape: SyntaxShape, span: Span) -> Self {
+        Self {
+            name: name.into(),
+            shape,
+            span,
+        }
+    }
 }
