@@ -1733,3 +1733,38 @@ fn use_reports_unbalanced_module_example(playground: Playground) -> Result {
     assert_contains_not("invalid_example", result.stderr);
     Ok(())
 }
+
+// Importing a module by its file and by its directory used to record different spellings of the
+// same file: the raw path for the first, a forward-slash path for the second. `view files` then
+// showed two names for one module (backslashes vs. slashes on Windows). Both imports must agree.
+#[test]
+#[deps(NU)]
+fn use_records_one_spelling_of_a_module_file(playground: Playground) -> Result {
+    playground.file("mymod/mod.nu", "export def sub [] { 'sub' }\n")?;
+
+    let run = |script: &str| -> Result<Vec<String>> {
+        let out: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu -n -c '{script}' | complete"))?;
+        Ok(out
+            .stdout
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| line.contains("mymod"))
+            .collect())
+    };
+
+    let by_file = run("use mymod/mod.nu; view files | get filename | to text")?;
+    let by_dir = run("use mymod; view files | get filename | to text")?;
+
+    assert_eq!(by_file.len(), 1, "expected one mymod entry: {by_file:?}");
+    assert!(
+        !by_file[0].contains('\\'),
+        "module file names must use forward slashes, got {by_file:?}"
+    );
+    assert_eq!(
+        by_file, by_dir,
+        "importing the file and its directory must record the same name"
+    );
+    Ok(())
+}
