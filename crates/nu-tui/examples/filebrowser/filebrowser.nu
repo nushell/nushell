@@ -2,14 +2,14 @@
 # A two-panel file browser built from the `tui` commands: a directory listing
 # on the left, the highlighted entry on the right as a picture or as text.
 #
-#   nu examples/tui/apps/filebrowser/filebrowser.nu          # browse the current directory
-#   nu examples/tui/apps/filebrowser/filebrowser.nu ~/Pictures
+#   nu crates/nu-tui/examples/filebrowser/filebrowser.nu          # browse the current directory
+#   nu crates/nu-tui/examples/filebrowser/filebrowser.nu ~/Pictures
 #
 #   The picked file's row is the result. Piped, it comes out as nuon, since
 #   a script's record would otherwise reach the next command as a drawn
 #   table (the TUI itself draws on the terminal, not on stdout):
 #
-#   nu examples/tui/apps/filebrowser/filebrowser.nu | from nuon | open $in.name
+#   nu crates/nu-tui/examples/filebrowser/filebrowser.nu | from nuon | open $in.name
 #
 # Customising
 #   `nu filebrowser.nu` starts a fresh shell, which sees neither your `$env`
@@ -17,7 +17,7 @@
 #   first, then source the script and call its `main`:
 #
 #   $env.file-browser = { theme: { selected: { bg: "#3b4252" } } }
-#   source examples/tui/apps/filebrowser/filebrowser.nu
+#   source crates/nu-tui/examples/filebrowser/filebrowser.nu
 #   main ~/Pictures
 #
 # Previewers

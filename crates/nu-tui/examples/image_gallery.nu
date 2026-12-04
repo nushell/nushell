@@ -1,9 +1,9 @@
 #!/usr/bin/env nu
 # A paged grid of thumbnails, built from `tui preview` and `tui image`.
 #
-#   nu examples/tui/image/gallery.nu                 # the images in this directory
-#   nu examples/tui/image/gallery.nu ~/Pictures
-#   nu examples/tui/image/gallery.nu --protocol halfblocks    # or none, kitty, ...
+#   nu crates/nu-tui/examples/image_gallery.nu                 # the images in this directory
+#   nu crates/nu-tui/examples/image_gallery.nu ~/Pictures
+#   nu crates/nu-tui/examples/image_gallery.nu --protocol halfblocks    # or none, kitty, ...
 #
 #   Enter on a focused thumbnail returns what the TUI knows of its image,
 #   the pane's `values.<id>.image`: `{width, height, format, protocol, ...}`.

@@ -1,4 +1,4 @@
-# PDF previewer for examples/tui/apps/filebrowser/filebrowser.nu: one page at a time,
+# PDF previewer for crates/nu-tui/examples/filebrowser/filebrowser.nu: one page at a time,
 # rasterised by poppler's `pdftoppm`. PgUp/PgDn and Home turn pages while
 # the preview is focused; `+`/`-` and the arrows still zoom and pan.
 #

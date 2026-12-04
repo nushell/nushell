@@ -1,4 +1,4 @@
-# Markdown previewer for examples/tui/apps/filebrowser/filebrowser.nu: rendered by `glow`.
+# Markdown previewer for crates/nu-tui/examples/filebrowser/filebrowser.nu: rendered by `glow`.
 # The built-in text keys scroll it; `n` and `p` jump between headings.
 
 $env.file-browser.preview.plugins ++= [{

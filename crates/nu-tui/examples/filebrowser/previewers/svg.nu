@@ -1,4 +1,4 @@
-# SVG previewer for examples/tui/apps/filebrowser/filebrowser.nu: rasterised by `resvg` at
+# SVG previewer for crates/nu-tui/examples/filebrowser/filebrowser.nu: rasterised by `resvg` at
 # `$env.file-browser.preview.raster_px` wide, so zooming in has detail. No
 # keys of its own: the built-in zoom and pan apply.
 

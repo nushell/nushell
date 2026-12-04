@@ -3,8 +3,8 @@
 # complete themes. The same record, set as `$env.config.tui`, themes every
 # `tui` app; `tui theme` lays it over the config for one app only.
 #
-#   nu examples/tui/theme/showcase.nu            # Nord
-#   nu examples/tui/theme/showcase.nu gruvbox
+#   nu crates/nu-tui/examples/theme_showcase.nu            # Nord
+#   nu crates/nu-tui/examples/theme_showcase.nu gruvbox
 #
 # Keys
 #   t              next theme (the TUI is rebuilt: a theme is fixed at `tui run`)
