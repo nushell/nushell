@@ -3,6 +3,7 @@ pub mod cursor;
 mod deparse;
 mod exportable;
 mod flatten;
+pub mod flow;
 mod known_external;
 mod lex;
 mod lex_once;
@@ -47,3 +48,4 @@ pub use parser::{
     parse_external_call, parse_fresh, parse_shorter_head_reading, parse_unit_value, trim_quotes,
     trim_quotes_str, unescape_unquote_string,
 };
+pub use type_check::math_result_type;
