@@ -603,6 +603,8 @@ fn find_id_in_expr(
         | Expr::Nothing
         | Expr::RawString(_)
         | Expr::Signature(_)
+        | Expr::ExternSignature(_)
+        | Expr::TypeAlias(_)
         | Expr::String(_) => ControlFlow::Break(Some((Id::Value(expr.ty.clone()), span))),
         _ => ControlFlow::Continue(()),
     }

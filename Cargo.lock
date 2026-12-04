@@ -5103,6 +5103,7 @@ dependencies = [
  "nu-experimental",
  "nu-glob",
  "nu-parser",
+ "nu-path",
  "nu-protocol",
  "nu-std",
  "nu-test-support",
