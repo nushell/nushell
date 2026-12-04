@@ -27,7 +27,7 @@ use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders};
+use ratatui::widgets::{Block, Borders, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use std::borrow::Cow;
 use std::num::NonZeroU16;
 use unicode_width::UnicodeWidthChar;
@@ -103,21 +103,74 @@ pub(crate) fn draw_selected_caps(
     buf.set_string(inner.right(), y, &caps.close, style);
 }
 
+/// Draw a scrollbar thumb on the right border of a framed widget in `area`
+/// when `total` lines don't fit the `page` lines it shows. `offset` is the
+/// first line shown; `header` rows under the top border (a table's column
+/// names) are left out of the track. The rest of the border stays as it is.
+pub(crate) fn scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    header: u16,
+    offset: usize,
+    total: usize,
+    page: usize,
+    style: Style,
+) {
+    let Some(height) = area.height.checked_sub(2 + header) else {
+        return;
+    };
+    if total <= page || area.width < 2 || height == 0 {
+        return;
+    }
+    let track = Rect {
+        x: area.right() - 1,
+        y: area.y + 1 + header,
+        width: 1,
+        height,
+    };
+    // Positions run from the first line to the last one a page can start at.
+    let last = total - page;
+    let mut state = ScrollbarState::new(last + 1)
+        .position(offset.min(last))
+        .viewport_content_length(page);
+    // A block no `--border` outline draws, so the thumb shows on all of them.
+    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(None)
+        .thumb_symbol("█")
+        .thumb_style(style);
+    frame.render_stateful_widget(bar, track, &mut state);
+}
+
+/// `text` with its ANSI colors drawn over `base` (see [`ansi_to_text`]), or
+/// without its escapes when colors are off (`use_ansi_coloring`).
+pub(crate) fn colored_text(text: &str, base: Style, colored: bool) -> Text<'static> {
+    if colored {
+        ansi_to_text(text, base)
+    } else {
+        Text::raw(strip_ansi_unlikely(text).into_owned())
+    }
+}
+
 /// Text with ANSI escapes (from `nu-highlight`, `ls` colors, …) as styled
-/// lines over the surface color. Escapes other than colors are dropped; see
-/// [`ansi_line`].
-pub(crate) fn ansi_to_text(text: &str, theme: &Theme) -> Text<'static> {
+/// lines, each escape's style patched over `base` (the surface color, or a
+/// table cell's own style). Escapes other than colors are dropped; see
+/// [`ansi_line`]. A color runs on past a line break, as in a terminal:
+/// `nu-highlight` colors a multi-line string with one escape before it.
+pub(crate) fn ansi_to_text(text: &str, base: Style) -> Text<'static> {
     Text::from(
-        text.split('\n')
-            .map(|line| ansi_line(line, theme))
+        linked_lines(text, base)
+            .into_iter()
+            .map(|(line, _)| line)
             .collect::<Vec<_>>(),
     )
 }
 
 /// One line with ANSI escapes as styled spans; see [`linked_line`] for
 /// what becomes of each escape.
-pub(crate) fn ansi_line(line: &str, theme: &Theme) -> Line<'static> {
-    linked_line(line, theme).0
+pub(crate) fn ansi_line(line: &str, base: Style) -> Line<'static> {
+    linked_line(line, base).0
 }
 
 /// A hyperlink in a line: the columns it covers and where it goes.
@@ -128,19 +181,28 @@ pub(crate) struct Link {
     pub url: String,
 }
 
-/// `line` as styled spans, with the hyperlinks (OSC 8) it carries. The
-/// link sequences leave the text; the columns they covered are returned so
-/// a widget drawing the line can link the cells (see [`hyperlink_cells`]).
-/// SGR colors become span styles. Every other escape (cursor moves, …) is
-/// dropped: `get_blocks` keeps those in the block text, and ratatui would
-/// print all of it but the control bytes.
-pub(crate) fn linked_line(line: &str, theme: &Theme) -> (Line<'static>, Vec<Link>) {
-    let mut spans = Vec::new();
-    let mut links = Vec::new();
+/// `line` as styled spans, with the hyperlinks it carries; see
+/// [`linked_lines`].
+pub(crate) fn linked_line(line: &str, base: Style) -> (Line<'static>, Vec<Link>) {
+    linked_lines(line, base)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// The lines of `text` as styled spans, each with the hyperlinks (OSC 8) it
+/// carries. The link sequences leave the text; the columns they covered are
+/// returned so a widget drawing a line can link the cells (see
+/// [`hyperlink_cells`]). SGR colors become span styles. A color or a link
+/// runs on past a line break, as in a terminal. Every other escape (cursor
+/// moves, …) is dropped: `get_blocks` keeps those in the block text, and
+/// ratatui would print all of it but the control bytes.
+pub(crate) fn linked_lines(text: &str, base: Style) -> Vec<(Line<'static>, Vec<Link>)> {
+    let mut lines: Vec<(Vec<Span<'static>>, Vec<Link>)> = vec![Default::default()];
     let mut open: Option<(usize, String)> = None;
     let mut column = 0;
-    let mut close = |open: &mut Option<(usize, String)>, column: usize| {
-        if let Some((start, url)) = open.take()
+    let close = |links: &mut Vec<Link>, open: Option<(usize, String)>, column: usize| {
+        if let Some((start, url)) = open
             && start < column
         {
             links.push(Link {
@@ -152,20 +214,36 @@ pub(crate) fn linked_line(line: &str, theme: &Theme) -> (Line<'static>, Vec<Link
     };
     // A bare `ESC [ m` resets, as `0` does, but `ansi-str` takes it for an
     // unknown attribute and keeps the old ones. glow resets this way.
-    let line = line.replace("\x1b[m", "\x1b[0m");
-    for block in get_blocks(&line) {
-        let style = theme.surface().patch(ansi_style_to_tui(block.style()));
+    let text = text.replace("\x1b[m", "\x1b[0m");
+    for block in get_blocks(&text) {
+        let style = base.patch(ansi_style_to_tui(block.style()));
         for piece in osc_pieces(block.text()) {
             match piece {
                 Piece::Text(text) => {
-                    let text = strip_ansi_unlikely(text);
-                    column += columns(&text);
-                    spans.push(Span::styled(text.into_owned(), style));
+                    for (i, part) in strip_ansi_unlikely(text).split('\n').enumerate() {
+                        if i > 0 {
+                            let url = open.as_ref().map(|(_, url)| url.clone());
+                            if let Some((_, links)) = lines.last_mut() {
+                                close(links, open.take(), column);
+                            }
+                            lines.push(Default::default());
+                            column = 0;
+                            open = url.map(|url| (0, url));
+                        }
+                        if let Some((spans, _)) = lines.last_mut()
+                            && !part.is_empty()
+                        {
+                            column += columns(part);
+                            spans.push(Span::styled(part.to_string(), style));
+                        }
+                    }
                 }
                 // `8;<params>;<url>`: a URL opens a link, an empty one closes it.
                 Piece::Osc(osc) => {
                     if let Some(params) = osc.strip_prefix("8;") {
-                        close(&mut open, column);
+                        if let Some((_, links)) = lines.last_mut() {
+                            close(links, open.take(), column);
+                        }
                         let url = params.split_once(';').map_or("", |(_, url)| url);
                         if !url.is_empty() {
                             open = Some((column, url.to_string()));
@@ -175,13 +253,20 @@ pub(crate) fn linked_line(line: &str, theme: &Theme) -> (Line<'static>, Vec<Link
             }
         }
     }
-    close(&mut open, column);
-    let line = if spans.is_empty() {
-        Line::from(Span::styled(String::new(), theme.surface()))
-    } else {
-        Line::from(spans)
-    };
-    (line, links)
+    if let Some((_, links)) = lines.last_mut() {
+        close(links, open, column);
+    }
+    lines
+        .into_iter()
+        .map(|(spans, links)| {
+            let line = if spans.is_empty() {
+                Line::from(Span::styled(String::new(), base))
+            } else {
+                Line::from(spans)
+            };
+            (line, links)
+        })
+        .collect()
 }
 
 /// Columns `text` takes, measured as [`wrap_line`] measures.
@@ -367,7 +452,7 @@ mod tests {
     fn links_keep_their_columns_through_styling() {
         let theme = Theme::default();
         let raw = "\x1b[1msee \x1b]8;id=1;http://a\x07li\x1b[0mnk\x1b]8;;\x07 and \x1b]8;;http://b\x1b\\b\x1b]8;;\x1b\\";
-        let (line, links) = linked_line(raw, &theme);
+        let (line, links) = linked_line(raw, theme.surface());
         assert_eq!(line.to_string(), "see link and b");
         assert_eq!(
             links,
@@ -385,14 +470,14 @@ mod tests {
             ]
         );
         // A bare reset ends bold, as a terminal would have it.
-        let line = ansi_line("\x1b[1mbold\x1b[m plain", &theme);
+        let line = ansi_line("\x1b[1mbold\x1b[m plain", theme.surface());
         assert!(line.spans[0].style.add_modifier.contains(Modifier::BOLD));
         assert!(!line.spans[1].style.add_modifier.contains(Modifier::BOLD));
         assert_eq!(line.to_string(), "bold plain");
         // A link with no text, and one left open, still end cleanly.
         let (line, links) = linked_line(
             "\x1b]8;;http://a\x07\x1b]8;;\x07x\x1b]8;;http://b\x07yz",
-            &theme,
+            theme.surface(),
         );
         assert_eq!(line.to_string(), "xyz");
         assert_eq!(
@@ -408,7 +493,8 @@ mod tests {
     #[test]
     fn linked_cells_carry_the_sequence_in_their_edges() {
         let theme = Theme::default();
-        let (line, links) = linked_line("ab \x1b]8;;http://a\x07link\x1b]8;;\x07 c", &theme);
+        let (line, links) =
+            linked_line("ab \x1b]8;;http://a\x07link\x1b]8;;\x07 c", theme.surface());
         let mut buf = Buffer::empty(Rect::new(0, 0, 10, 1));
         buf.set_line(0, 0, &line, 10);
         hyperlink_cells(&mut buf, Rect::new(0, 0, 10, 1), 0, &links);
@@ -428,7 +514,10 @@ mod tests {
         assert_eq!(buf[(1, 1)].symbol(), "k\x1b]8;;\x1b\\");
 
         // A wide character at the end carries the close; its width stays 2.
-        let (line, links) = linked_line("\x1b]8;;http://a\x07a\u{1F517}\x1b]8;;\x07", &theme);
+        let (line, links) = linked_line(
+            "\x1b]8;;http://a\x07a\u{1F517}\x1b]8;;\x07",
+            theme.surface(),
+        );
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         buf.set_line(0, 0, &line, 4);
         hyperlink_cells(&mut buf, Rect::new(0, 0, 4, 1), 0, &links);
@@ -457,15 +546,28 @@ mod tests {
         let erase = "here\x1b[K after";
         for text in [st, bel, erase] {
             assert_eq!(
-                ansi_line(text, &theme).to_string(),
+                ansi_line(text, theme.surface()).to_string(),
                 "here after",
                 "{text:?}"
             );
         }
-        let line = ansi_line(bel, &theme);
+        let line = ansi_line(bel, theme.surface());
         assert!(
             line.spans.iter().all(|s| s.style.fg == Some(Color::Green)),
             "{line:?}"
         );
+    }
+
+    #[test]
+    fn ansi_text_carries_a_color_past_a_line_break() {
+        use ratatui::style::Color;
+        let theme = Theme::default();
+        // `nu-highlight` of `x "a⏎b"⏎y`: one escape colors the whole string.
+        let text = ansi_to_text("x \x1b[32m\"a\nb\"\x1b[0m\n\ny", theme.surface());
+        let lines: Vec<String> = text.lines.iter().map(|l| l.to_string()).collect();
+        assert_eq!(lines, ["x \"a", "b\"", "", "y"]);
+        let fg = |line: usize| text.lines[line].spans[0].style.fg;
+        assert_eq!(fg(1), Some(Color::Green));
+        assert_ne!(fg(3), Some(Color::Green));
     }
 }

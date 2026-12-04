@@ -207,8 +207,8 @@ impl Command for SubCommand {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let has_regex = call.has_flag_const(working_set, stack, "regex")?;
-        let separator: Value = call.req_const(working_set, stack, 0)?;
-        let split: Option<Split> = call.get_flag_const(working_set, stack, "split")?;
+        let separator: Value = call.req_const(stack, 0)?;
+        let split: Option<Split> = call.get_flag_const(stack, "split")?;
         let split = split.unwrap_or(Split::On);
         let matcher = Matcher::new(working_set.permanent(), has_regex, separator)?;
         split_list(working_set.permanent(), call, input, matcher, split)

@@ -894,7 +894,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 2.0.117",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1132,12 +1132,13 @@ checksum = "7354288c522e7e980fafd2075d63d1285794c3a6a16cdd492f189ea406e5f18b"
 
 [[package]]
 name = "calamine"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f431b67cba6122a1f7d26b7adafc71bbdf07026095fe811f5efc025d8748e1d8"
+checksum = "9398389a38765d5f346e2c6fff6515d2b222b3d1578c1177bc2222e9e5f17710"
 dependencies = [
  "atoi_simd",
  "byteorder",
+ "cfb",
  "codepage",
  "encoding_rs",
  "fast-float2",
@@ -1175,6 +1176,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
 dependencies = [
  "nom 7.1.3",
+]
+
+[[package]]
+name = "cfb"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -1739,7 +1751,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0b1fab2ae45819af2d0731d60f2afe17227ebb1a1538a236da84c93e9a60162"
 dependencies = [
  "dispatch2",
- "nix 0.31.3",
+ "nix 0.31.4",
  "windows-sys 0.61.2",
 ]
 
@@ -1802,7 +1814,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strsim",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1813,7 +1825,7 @@ checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
 dependencies = [
  "darling_core",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3492,7 +3504,7 @@ dependencies = [
  "indoc",
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3685,7 +3697,7 @@ dependencies = [
  "jiff-core",
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4034,7 +4046,7 @@ checksum = "77060ebe535362c3da75682cd17b0431017b6e7c5661e714fc69a7ad017d1301"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4525,9 +4537,21 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.31.3"
+version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.1",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags 2.13.1",
  "cfg-if",
@@ -4652,7 +4676,7 @@ dependencies = [
  "lexopt",
  "log",
  "miette 7.6.0",
- "nix 0.31.3",
+ "nix 0.32.0",
  "nu-cli",
  "nu-cmd-base",
  "nu-cmd-extra",
@@ -4737,7 +4761,7 @@ dependencies = [
  "reedline",
  "rstest",
  "strum",
- "sysinfo 0.40.3",
+ "sysinfo 0.40.4",
  "tempfile",
  "unicode-segmentation",
  "unicode-width 0.2.2",
@@ -4871,7 +4895,7 @@ dependencies = [
  "multipart-rs",
  "native-tls",
  "ndarray",
- "nix 0.31.3",
+ "nix 0.32.0",
  "notify 9.0.0-rc.4",
  "notify-debouncer-full",
  "nu-ansi-term",
@@ -4900,11 +4924,10 @@ dependencies = [
  "oem_cp",
  "open",
  "os_pipe",
- "parse_datetime",
+ "parse_datetime 0.18.0",
  "pathdiff",
  "percent-encoding",
  "pretty_assertions",
- "print-positions",
  "pure-rust-locales",
  "quick-xml 0.42.0",
  "rand 0.10.2",
@@ -4925,7 +4948,7 @@ dependencies = [
  "serde_urlencoded",
  "sha2",
  "strum",
- "sysinfo 0.40.3",
+ "sysinfo 0.40.4",
  "tabled",
  "tempfile",
  "toml",
@@ -4998,7 +5021,7 @@ dependencies = [
  "proc-macro-error3",
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5137,7 +5160,7 @@ dependencies = [
  "hyper-util",
  "jiff 1.0.0",
  "miette 7.6.0",
- "nix 0.31.3",
+ "nix 0.32.0",
  "nu-cmd-lang",
  "nu-engine",
  "nu-json",
@@ -5187,7 +5210,7 @@ name = "nu-plugin"
 version = "0.117.1"
 dependencies = [
  "log",
- "nix 0.31.3",
+ "nix 0.32.0",
  "nu-engine",
  "nu-plugin-core",
  "nu-plugin-protocol",
@@ -5288,7 +5311,7 @@ dependencies = [
  "log",
  "lru",
  "miette 7.6.0",
- "nix 0.31.3",
+ "nix 0.32.0",
  "nu-config",
  "nu-derive-value",
  "nu-experimental",
@@ -5336,11 +5359,11 @@ dependencies = [
  "libproc",
  "log",
  "mach2",
- "nix 0.31.3",
+ "nix 0.32.0",
  "ntapi",
  "nu-utils",
  "procfs",
- "sysinfo 0.40.3",
+ "sysinfo 0.40.4",
  "windows 0.62.2",
 ]
 
@@ -5411,7 +5434,7 @@ version = "0.117.1"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5425,7 +5448,7 @@ dependencies = [
  "image",
  "lscolors",
  "mime_guess",
- "nix 0.31.3",
+ "nix 0.32.0",
  "nu-ansi-term",
  "nu-cmd-lang",
  "nu-color-config",
@@ -5458,7 +5481,7 @@ dependencies = [
  "log",
  "lscolors",
  "memchr",
- "nix 0.31.3",
+ "nix 0.32.0",
  "num-format",
  "parking_lot",
  "serde",
@@ -6127,6 +6150,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb51967a779ef73b125a243688e53e4bb2474f91cae72734ee5051e857fb2645"
 dependencies = [
  "jiff 0.2.23",
+ "num-traits",
+ "winnow 1.0.4",
+]
+
+[[package]]
+name = "parse_datetime"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b8df45e76bfb0c4f1882f3129c468b0c1d53123ebd1b42eb5b9755fc30bdd5e"
+dependencies = [
+ "jiff 1.0.0",
  "num-traits",
  "winnow 1.0.4",
 ]
@@ -7165,15 +7199,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "print-positions"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1df593470e3ef502e48cb0cfc9a3a61e5f61e967b78e1ed35a67ac615cfbd208"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
 name = "proc-macro-error-attr3"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7192,7 +7217,7 @@ dependencies = [
  "proc-macro-error-attr3",
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7735,7 +7760,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.53.0"
-source = "git+https://github.com/nushell/reedline?branch=main#5004447cbc728b4de325e89aca298a5e528ec54d"
+source = "git+https://github.com/nushell/reedline?branch=main#67c15b6e6c8996a72eaea8e167c43d3b9ad31411"
 dependencies = [
  "arboard",
  "crossterm",
@@ -7950,7 +7975,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_json",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7992,18 +8017,18 @@ dependencies = [
 
 [[package]]
 name = "rstest"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
+checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
 dependencies = [
  "rstest_macros",
 ]
 
 [[package]]
 name = "rstest_macros"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88512dbfb5b73a0dfa38aef7bc73b5657035fce477b923faf12d332dd83051ea"
+checksum = "25018259fbc1cbcb0d01b5b3bc2296c1bbe2e20d0e72efe81dde11e860b7e3b4"
 dependencies = [
  "cfg-if",
  "glob",
@@ -8012,7 +8037,7 @@ dependencies = [
  "regex",
  "relative-path",
  "rustc_version",
- "syn 2.0.117",
+ "syn 3.0.10",
  "unicode-ident",
 ]
 
@@ -8360,7 +8385,7 @@ checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8957,9 +8982,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.4"
+version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6275cddf4610d1775e6d1fe9469b2e77d0f39fd98fb7450901b821e0c53649f"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9020,9 +9045,9 @@ dependencies = [
 
 [[package]]
 name = "sysinfo"
-version = "0.40.3"
+version = "0.40.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a86bac2f7d06e6384984118ad727f5694110f0ec44d924d05c8fdec3d030bee6"
+checksum = "3e80749408e2d8bec0ffa303012cf4e1b3b355f4a09087b4fdf7473680f6a2de"
 dependencies = [
  "libc",
  "memchr",
@@ -9186,7 +9211,7 @@ checksum = "bc04cd3e1236dd4a98afca4569f2deb3f120e5422a4023be2cb683f8486292af"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.4",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -9838,7 +9863,7 @@ dependencies = [
  "fluent",
  "indicatif",
  "libc",
- "nix 0.31.3",
+ "nix 0.31.4",
  "rustix 1.1.6",
  "thiserror 2.0.20",
  "uucore",
@@ -9880,7 +9905,7 @@ dependencies = [
  "clap",
  "fluent",
  "indicatif",
- "nix 0.31.3",
+ "nix 0.31.4",
  "rustc-hash",
  "rustix 1.1.6",
  "thiserror 2.0.20",
@@ -9899,7 +9924,7 @@ dependencies = [
  "fluent",
  "jiff 0.2.23",
  "libc",
- "parse_datetime",
+ "parse_datetime 0.17.0",
  "rustix 1.1.6",
  "thiserror 2.0.20",
  "uucore",
@@ -9947,7 +9972,7 @@ dependencies = [
  "icu_locale",
  "itertools 0.15.0",
  "libc",
- "nix 0.31.3",
+ "nix 0.31.4",
  "num-traits",
  "os_display",
  "procfs",
@@ -11284,7 +11309,7 @@ dependencies = [
  "getrandom 0.4.2",
  "indexmap 2.14.1",
  "memchr",
- "nix 0.31.3",
+ "nix 0.31.4",
  "typed-path",
  "windows-sys 0.61.2",
  "zopfli",

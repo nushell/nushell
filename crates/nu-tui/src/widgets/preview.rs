@@ -710,14 +710,15 @@ impl TuiWidget for PreviewWidget {
         buf.set_style(inner, theme.text());
         let mut rows = inner.rows();
         let mut skip = preview.scroll;
-        for raw in preview.text.split('\n') {
-            let (line, links) = super::linked_line(raw, theme);
+        'text: for (line, links) in super::linked_lines(&preview.text, theme.surface()) {
             let mut first = 0;
             for wrapped in super::wrap_line(&line, inner.width as usize) {
                 if skip > 0 {
                     skip -= 1;
                 } else {
-                    let Some(row) = rows.next() else { return };
+                    let Some(row) = rows.next() else {
+                        break 'text;
+                    };
                     buf.set_line(row.x, row.y, &wrapped, row.width);
                     super::hyperlink_cells(buf, row, first, &links);
                 }
@@ -728,6 +729,16 @@ impl TuiWidget for PreviewWidget {
                     .sum::<usize>();
             }
         }
+        // Lines are counted before wrapping, as the scroll keys count them.
+        super::scrollbar(
+            frame,
+            area,
+            0,
+            preview.scroll,
+            preview.text.lines().count(),
+            super::inner_rows(Some(&area), 2),
+            theme.border(focused),
+        );
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {

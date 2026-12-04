@@ -16,6 +16,12 @@ use unicode_width::UnicodeWidthStr;
 pub fn render(frame: &mut Frame, session: &mut Session) {
     let theme = session.theme.clone();
     if session.dialog.is_some() {
+        // A dialog a hook opened over another TUI keeps that TUI in view.
+        if let Some(underlay) = &session.underlay
+            && underlay.area == frame.area()
+        {
+            *frame.buffer_mut() = underlay.clone();
+        }
         frame.render_widget(Block::default().style(theme.backdrop()), frame.area());
         render_dialog_frame(frame, session, &theme);
     }
@@ -43,6 +49,27 @@ pub fn render(frame: &mut Frame, session: &mut Session) {
     render_splitter_handles(frame, session, &theme);
     render_menu_dropdown(frame, session);
     render_pending_keys(frame, session, &theme);
+    render_error(frame, session, &theme, content);
+}
+
+/// A hook error, in a TUI with no status bar to show it in: drawn over the
+/// bottom line of `content` (usually a border), so no pane changes size.
+/// It stays until a later hook succeeds, as it would in the status bar.
+fn render_error(frame: &mut Frame, session: &Session, theme: &Theme, content: Rect) {
+    let Some(err) = &session.error else {
+        return;
+    };
+    if session.has_status_bar() || content.height == 0 || content.width < 3 {
+        return;
+    }
+    let y = content.bottom() - 1;
+    frame.buffer_mut().set_stringn(
+        content.x + 1,
+        y,
+        format!(" error: {err} "),
+        usize::from(content.width - 2),
+        theme.error(),
+    );
 }
 
 /// The key panel: while a bind sequence is pending, the keys that continue

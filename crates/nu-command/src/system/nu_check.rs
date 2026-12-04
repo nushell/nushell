@@ -1,6 +1,7 @@
 use nu_engine::{command_prelude::*, find_in_dirs_env, get_dirs_var_from_call};
 use nu_parser::{parse, parse_module_block, parse_module_file_or_dir, unescape_unquote_string};
 use nu_protocol::{
+    ParseError, ParseWarning,
     engine::{FileStack, StateWorkingSet},
     report_parse_error,
     shell_error::generic::GenericError,
@@ -186,10 +187,12 @@ fn parse_module(
     let new_span = working_set.get_span_for_file(file_id);
 
     let starting_error_count = working_set.parse_errors.len();
+    let starting_warning_count = working_set.parse_warnings.len();
     parse_module_block(working_set, new_span, filename.as_bytes());
 
     check_parse(
         starting_error_count,
+        starting_warning_count,
         working_set,
         is_debug,
         Some(
@@ -208,23 +211,50 @@ fn parse_script(
     call_head: Span,
 ) -> Result<PipelineData, ShellError> {
     let starting_error_count = working_set.parse_errors.len();
+    let starting_warning_count = working_set.parse_warnings.len();
     parse(working_set, filename, contents, false);
-    check_parse(starting_error_count, working_set, is_debug, None, call_head)
+    check_parse(
+        starting_error_count,
+        starting_warning_count,
+        working_set,
+        is_debug,
+        None,
+        call_head,
+    )
+}
+
+/// The first parse error since `starting_error_count`, or else the first error in an `@example`
+/// since `starting_warning_count`. Loading code only warns about an example's errors, but
+/// `nu-check` fails on them.
+fn first_parse_failure<'a>(
+    working_set: &'a StateWorkingSet,
+    starting_error_count: usize,
+    starting_warning_count: usize,
+) -> Option<&'a ParseError> {
+    working_set
+        .parse_errors
+        .get(starting_error_count)
+        .or_else(|| {
+            working_set.parse_warnings[starting_warning_count..]
+                .iter()
+                .find_map(|warning| match warning {
+                    ParseWarning::InvalidExample { error, .. } => Some(error.as_ref()),
+                    ParseWarning::Deprecated { .. } => None,
+                })
+        })
 }
 
 fn check_parse(
     starting_error_count: usize,
+    starting_warning_count: usize,
     working_set: &StateWorkingSet,
     is_debug: bool,
     help: Option<String>,
     call_head: Span,
 ) -> Result<PipelineData, ShellError> {
-    if starting_error_count != working_set.parse_errors.len() {
-        let parse_err = working_set
-            .parse_errors
-            .first()
-            .expect("Missing parser error");
-
+    if let Some(parse_err) =
+        first_parse_failure(working_set, starting_error_count, starting_warning_count)
+    {
         if is_debug {
             // Print the real miette diagnostic (with file contents / labels) first.
             report_parse_error(None, working_set, parse_err);
@@ -272,14 +302,13 @@ fn parse_file_or_dir_module(
     let _ = check_path(working_set, path_span, call_head)?;
 
     let starting_error_count = working_set.parse_errors.len();
+    let starting_warning_count = working_set.parse_warnings.len();
     let _ = parse_module_file_or_dir(working_set, path_bytes, path_span, None);
 
-    if starting_error_count != working_set.parse_errors.len() {
+    if let Some(parse_err) =
+        first_parse_failure(working_set, starting_error_count, starting_warning_count)
+    {
         if is_debug {
-            let parse_err = working_set
-                .parse_errors
-                .first()
-                .expect("Missing parser error");
             report_parse_error(None, working_set, parse_err);
             let msg = format!("Found : {}", parse_err.one_line_message());
             Err(ShellError::Generic(

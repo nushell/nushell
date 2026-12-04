@@ -400,7 +400,6 @@ impl TuiWidget for TableWidget {
                             None => icon,
                         });
                     }
-                    line.push_span(text);
                     let style = match row_style {
                         Some(row_style) if session.is_path_column(col, row, path_columns) => {
                             row_style.add_modifier(style.add_modifier)
@@ -408,6 +407,10 @@ impl TuiWidget for TableWidget {
                         Some(row_style) => row_style,
                         None => style,
                     };
+                    // ANSI colors in a cell (`ansi`, `nu-highlight`) draw over
+                    // its own style; with colors off they are dropped.
+                    let text = super::colored_text(&text, style, theme.colored);
+                    line.extend(text.lines.into_iter().next().unwrap_or_default());
                     cells.push(Cell::from(line).style(style));
                 }
                 // The row's style also fills the gaps between the columns.
@@ -432,6 +435,7 @@ impl TuiWidget for TableWidget {
             let y = inner.top() + 1 + pos.saturating_sub(scroll) as u16;
             super::draw_selected_caps(frame, inner, y, base_style(row), theme);
         }
+        super::scrollbar(frame, area, 1, scroll, count, height, theme.border(focused));
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {

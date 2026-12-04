@@ -312,12 +312,12 @@ fn retrieve_table(mut table: WebTable, columns: &Value, span: Span) -> Value {
         }
     }
     if !at_least_one_row_filled {
-        let mut data2 = Vec::new();
-        for x in &table.data {
-            data2.push(x.join(", "));
+        let joined_rows = vec![table.data.iter().map(|row| row.join(", ")).collect()];
+        // A single row with one cell joins back into itself.
+        if joined_rows != table.data {
+            table.data = joined_rows;
+            return retrieve_table(table, columns, span);
         }
-        table.data = vec![data2];
-        return retrieve_table(table, columns, span);
     }
     // table_out
 
@@ -686,6 +686,86 @@ mod tests {
                 ]
             ]
         )
+    }
+
+    #[test]
+    fn test_nested_table_does_not_add_rows_or_cells_to_outer_table() {
+        let html = r#"
+            <table>
+                <thead><tr><th>A</th><th>B</th><th>C</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td>1</td>
+                        <td><table>
+                            <tr><td>Picture</td><td>Name</td></tr>
+                            <tr><td>Score</td></tr>
+                        </table></td>
+                        <td>3</td>
+                    </tr>
+                </tbody>
+                <tfoot><tr><td>4</td><td>5</td><td>6</td></tr></tfoot>
+            </table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(
+            ["A", "B", "C"]
+                .into_iter()
+                .map(|name| Value::string(name, span))
+                .collect(),
+            span,
+        );
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+
+        let nested_text = "\n                            PictureName\n                            Score\n                        ";
+        assert_eq!(
+            table_to_records(result),
+            [
+                [("A", "1"), ("B", nested_text), ("C", "3")],
+                [("A", "4"), ("B", "5"), ("C", "6")],
+            ]
+            .map(|row| row.map(|(col, val)| (col.to_owned(), val.to_owned())))
+        );
+    }
+
+    #[test]
+    fn test_missing_column_after_nested_table_in_colspan_cell() {
+        let html = r#"
+            <table>
+                <tr><th>A</th><th>B</th></tr>
+                <tr><td colspan="2"><table><tr><td>1</td><td>2</td></tr></table></td></tr>
+            </table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(vec![Value::string("B", span)], span);
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+
+        assert_eq!(
+            table_to_records(result),
+            vec![vec![("B".to_owned(), "Missing column: 'B'".to_owned())]]
+        );
+    }
+
+    #[test]
+    fn test_nested_table_matches_its_own_headers() {
+        let html = r#"
+            <table><tr><td>
+                <table>
+                    <tr><th>Item</th></tr>
+                    <tr><td>Inner text</td></tr>
+                </table>
+            </td></tr></table>
+        "#;
+        let span = Span::test_data();
+        let columns = Value::list(vec![Value::string("Item", span)], span);
+
+        let result = retrieve_tables(html, &columns, false, span).unwrap();
+
+        assert_eq!(
+            table_to_records(result),
+            vec![vec![("Item".to_owned(), "Inner text".to_owned())]]
+        );
     }
 
     #[test]

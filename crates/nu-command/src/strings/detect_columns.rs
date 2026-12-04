@@ -195,9 +195,9 @@ none             8150224         4   8150220   1% /mnt/c' | detect columns --gue
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let num_rows_to_skip: Option<usize> = call.get_flag_const(working_set, stack, "skip")?;
+        let num_rows_to_skip: Option<usize> = call.get_flag_const(stack, "skip")?;
         let noheader = call.has_flag_const(working_set, stack, "no-headers")?;
-        let range: Option<Range> = call.get_flag_const(working_set, stack, "combine-columns")?;
+        let range: Option<Range> = call.get_flag_const(stack, "combine-columns")?;
         let ignore_box_chars = call.has_flag_const(working_set, stack, "ignore-box-chars")?;
         let config = working_set.get_config().clone();
 

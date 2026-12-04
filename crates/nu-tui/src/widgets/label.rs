@@ -82,9 +82,9 @@ impl TuiWidget for LabelWidget {
     ) {
         let theme = &session.theme;
         let glyphs = &theme.glyphs;
-        // The title and status bars are plain text in their theme style, so
-        // escapes are dropped rather than turned into colors. A bar fills
-        // its line; with caps it is a pill (or one per segment) on the
+        // The title bar is plain text in its theme style, so escapes are
+        // dropped rather than turned into colors. A bar fills its line; with
+        // caps it is a pill (or one per segment, each plain text) on the
         // surface instead, as yazi's mode and tabs.
         let para = match self.slot {
             Slot::Title => {
@@ -97,8 +97,11 @@ impl TuiWidget for LabelWidget {
                     None => Paragraph::new(text).style(theme.title()),
                 }
             }
-            Slot::Content => Paragraph::new(super::ansi_to_text(&self.text(id, session), theme))
-                .style(theme.text()),
+            Slot::Content => Paragraph::new(super::ansi_to_text(
+                &self.text(id, session),
+                theme.surface(),
+            ))
+            .style(theme.text()),
             Slot::Status => match &glyphs.status_caps {
                 Some(caps) => {
                     let mut line = Line::default();
@@ -113,9 +116,10 @@ impl TuiWidget for LabelWidget {
                     }
                     Paragraph::new(line).style(theme.text())
                 }
-                None => Paragraph::new(format!(
-                    " {} ",
-                    strip_ansi_string_unlikely(session.status_text())
+                None => Paragraph::new(super::colored_text(
+                    &format!(" {} ", session.status_text()),
+                    theme.status(),
+                    theme.colored,
                 ))
                 .style(theme.status()),
             },

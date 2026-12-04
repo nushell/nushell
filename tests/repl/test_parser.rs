@@ -1494,6 +1494,48 @@ fn not_precedence_in_row_condition() -> Result {
         .expect_value_eq([3])
 }
 
+#[rstest]
+#[case::mul_then_add_if("2 * 3 + if true { 1 } else { 2 }", 7)]
+#[case::sub_left_assoc_if("10 - 3 - if true { 1 } else { 2 }", 6)]
+#[case::mul_then_add_match("2 * 3 + match 1 { 1 => 1, _ => 2 }", 7)]
+#[case::add_then_mul_if("2 + 3 * if true { 4 } else { 5 }", 14)]
+#[case::pow_right_assoc_if("2 ** 3 ** if true { 2 } else { 1 }", 512)]
+#[case::pow_then_mul_if("2 ** 3 * if true { 2 } else { 1 }", 16)]
+#[case::let_binding_if("let x = 2 * 3 + if true { 1 } else { 2 }; $x", 7)]
+#[case::assign_compound_if("mut x = 1; $x += 2 * 3 + if true { 1 } else { 2 }; $x", 8)]
+fn math_precedence_with_if_and_match_rhs(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::and_then_or_if("false and true or if true { true } else { false }", true)]
+#[case::cmp_then_and_if("1 + 2 == 3 and if true { true } else { false }", true)]
+#[case::cmp_then_and_match("1 + 2 == 3 and match 1 { 1 => true, _ => false }", true)]
+#[case::not_if("not if true { false } else { true }", true)]
+#[case::not_if_same_branches("not if true { false } else { false }", true)]
+#[case::not_match("not match 1 { 1 => false, _ => true }", true)]
+#[case::not_match_same_branches("not match 1 { 1 => false, _ => false }", true)]
+#[case::and_not_if("true and not if true { false } else { true }", true)]
+#[case::or_not_if("false and true or not if true { false } else { true }", true)]
+#[case::double_not_if("not not if true { true } else { false }", true)]
+fn boolean_precedence_with_if_and_match_rhs(#[case] code: &str, #[case] expected: bool) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn row_condition_precedence_with_if_and_match_rhs() -> Result {
+    test()
+        .run(
+            "[[a b]; [1 2] [3 4]] | where a == 1 and if $it.b == 2 { true } else { false } | get a",
+        )
+        .expect_value_eq([1])?;
+    test()
+        .run(
+            "[[a b]; [1 2] [3 4]] | where a == 1 and match $it.b { 2 => true, _ => false } | get a",
+        )
+        .expect_value_eq([1])
+}
+
 /// `-$x` and `-(expr)` negate a number, duration or filesize.
 #[rstest]
 #[case::variable("let x = 5; -$x", -5)]
@@ -1585,10 +1627,95 @@ fn invalid_date_literal(#[case] code: &str) -> Result {
 #[case::compact_minutes("2024-01-15T1030")]
 #[case::compact_seconds("2024-01-15T103000")]
 #[case::bad_hour("2024-01-15T25:00")]
+#[case::text_after_zone("2024-01-15[UTC].log")]
+#[case::text_after_time_and_zone("2024-01-15T10:30[UTC].txt")]
+#[case::not_a_zone("2024-01-15[1]")]
+#[case::glob_characters("2025-03-29[ab]")]
+#[case::glob_range("2025-03-29[a-z]")]
+#[case::glob_on_a_day_that_does_not_exist("2023-02-29[ab]")]
+#[case::glob_after_a_time("2025-03-29T12:33[ab]")]
 fn date_like_file_name(#[case] word: &str) -> Result {
     test()
         .run(format!("[{word}] | first"))
         .expect_value_eq(word)
+}
+
+/// Brackets that don't hold a time zone leave the word a string as a command argument and as a
+/// record value, too.
+#[rstest]
+#[case::argument("echo 2025-03-29[ab]", "2025-03-29[ab]")]
+#[case::record_value("{a: 2025-03-29[a-z]} | get a", "2025-03-29[a-z]")]
+#[case::custom_command_argument("def f [x] { $x }; f 2025-03-29[abc]", "2025-03-29[abc]")]
+fn date_like_glob(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// A time zone in brackets after a date makes a date in that zone.
+#[rstest]
+#[case::date_only(
+    "2025-03-29[America/New_York]",
+    "2025-03-29T00:00:00-04:00 America/New_York"
+)]
+#[case::wall_clock(
+    "2025-03-29T12:33[America/New_York]",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::with_offset(
+    "2025-03-29T12:33:00.5-04:00[America/New_York]",
+    "2025-03-29T12:33:00.500-04:00 America/New_York"
+)]
+// 02:30 doesn't exist in New York that day; the time moves forward by the gap.
+#[case::skipped_time(
+    "2025-03-09T02:30[America/New_York]",
+    "2025-03-09T03:30:00-04:00 America/New_York"
+)]
+// 01:30 comes twice that day; the offset picks one.
+#[case::repeated_time(
+    "2025-11-02T01:30-05:00[America/New_York]",
+    "2025-11-02T01:30:00-05:00 America/New_York"
+)]
+#[case::utc_instant(
+    "2025-03-29T16:33Z[Europe/Paris]",
+    "2025-03-29T17:33:00+01:00 Europe/Paris"
+)]
+#[case::any_case(
+    "2025-03-29T12:33[europe/paris]",
+    "2025-03-29T12:33:00+01:00 Europe/Paris"
+)]
+// An offset in brackets is a fixed zone, which the date doesn't keep.
+#[case::offset_in_brackets("2025-03-29T12:33[+05:30]", "2025-03-29T12:33:00+05:30 +05:30")]
+fn zoned_date_literal(#[case] literal: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("{literal} | format date '%+ %:Q'"))
+        .expect_value_eq(expected)?;
+    test()
+        .run(format!("[{literal}] | first | format date '%+ %:Q'"))
+        .expect_value_eq(expected)?;
+    test()
+        .run(format!("{{at: {literal}}} | get at | format date '%+ %:Q'"))
+        .expect_value_eq(expected)
+}
+
+/// A date with a time zone the database doesn't have, or with an offset that isn't the zone's,
+/// is an error, not a bare string.
+#[rstest]
+#[case::unknown_zone(
+    "[2025-03-29[Mars/Olympus_Mons]]",
+    "unknown time zone `Mars/Olympus_Mons`"
+)]
+#[case::unknown_zone_command_position(
+    "2025-03-29T12:33[Mars/Olympus_Mons]",
+    "unknown time zone `Mars/Olympus_Mons`"
+)]
+#[case::conflicting_offset(
+    "[2025-03-29T12:33-05:00[America/New_York]]",
+    "offset doesn't match the time zone"
+)]
+#[case::invalid_day("[2023-02-29[UTC]]", "not a valid date")]
+fn invalid_zoned_date_literal(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(err, ParseError::InvalidLiteral(msg, ..) if msg == expected);
+    Ok(())
 }
 
 /// A date and time without seconds is a date, as jiff reads RFC 3339 and ISO 8601.
@@ -1599,12 +1726,12 @@ fn date_literal_without_seconds() -> Result {
         .expect_value_eq("2024-01-15T10:00:00+00:00")
 }
 
-/// A zone in brackets isn't part of a date literal, which would drop it.
+/// A zone in brackets is part of a date literal, and the date keeps it.
 #[test]
-fn date_literal_with_zone_name_is_a_string() -> Result {
+fn date_literal_with_zone_name_is_a_date() -> Result {
     test()
-        .run("[2024-01-15T10:30:00Z[UTC]] | first | describe")
-        .expect_value_eq("string")
+        .run("[2024-01-15T10:30:00Z[UTC]] | first | format date '%+ %:Q'")
+        .expect_value_eq("2024-01-15T10:30:00+00:00 UTC")
 }
 
 #[test]

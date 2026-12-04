@@ -5163,3 +5163,17 @@ fn external_completer_place_command_is_the_command_being_completed(#[case] input
     let suggestions = run_external_completion("{|place| $place.command}", input);
     match_suggestions(&vec!["cargo", "bld"], &suggestions);
 }
+
+/// A module's `@example` is parsed with the module's names in a scope of their own (#19692).
+/// Closing that scope must not pop the scopes an unfinished example leaves open, or the variables
+/// inside the example stop completing. It takes two open blocks to see this: the module pops one
+/// open scope when it ends, so the outer block's scope is the one that reaches the completer.
+#[test]
+fn variables_complete_in_unfinished_module_example() {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    let input = "module mymod {\nexport def sub [] {}\n@example 'x' { let foo_bar = 1; do { $foo_";
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&vec!["$foo_bar"], &suggestions);
+}

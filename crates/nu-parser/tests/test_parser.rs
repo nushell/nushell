@@ -1,7 +1,9 @@
 use nu_parser::*;
 use nu_protocol::{
     DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
-    ast::{Argument, Expr, Expression, ExternalArgument, PathMember, Range, Traverse},
+    ast::{
+        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
+    },
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
 use rstest::rstest;
@@ -9,7 +11,7 @@ use std::ops::ControlFlow;
 
 use mock::{
     Alias, AttrEcho, Const, Def, Extern, IfMocked, Let, LsCustom, LsTest, MatchMocked, Mut,
-    ToCustom, Where,
+    ToCustom, TryMocked, Where,
 };
 
 fn test_int(
@@ -3154,12 +3156,12 @@ mod mock {
 
         fn run_const(
             &self,
-            working_set: &StateWorkingSet,
+            _working_set: &StateWorkingSet,
             stack: &mut Stack,
             call: &Call,
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
-            let value: Value = call.req_const(working_set, stack, 0)?;
+            let value: Value = call.req_const(stack, 0)?;
             Ok(value.into_pipeline_data())
         }
     }
@@ -3429,6 +3431,55 @@ mod mock {
             _input: PipelineData,
         ) -> Result<PipelineData, ShellError> {
             panic!("Should not be called!")
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct TryMocked;
+
+    impl Command for TryMocked {
+        fn name(&self) -> &str {
+            "try"
+        }
+
+        fn description(&self) -> &str {
+            "Mock try command."
+        }
+
+        fn signature(&self) -> nu_protocol::Signature {
+            let clause = |name: &[u8]| {
+                SyntaxShape::Keyword(
+                    name.to_vec(),
+                    Box::new(SyntaxShape::OneOf(vec![
+                        SyntaxShape::Closure(None),
+                        SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
+                    ])),
+                )
+            };
+            let clauses = SyntaxShape::OneOf(vec![clause(b"catch"), clause(b"finally")]);
+            Signature::build("try")
+                .required("try_block", SyntaxShape::Block, "Block to run.")
+                .optional(
+                    "catch",
+                    clauses.clone(),
+                    "Closure to run if try block fails.",
+                )
+                .optional("finally", clauses, "Closure to run anyway.")
+                .category(Category::Core)
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &Call,
+            _input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            todo!()
+        }
+
+        fn command_type(&self) -> CommandType {
+            CommandType::Keyword
         }
     }
 
@@ -4839,4 +4890,140 @@ fn flatten_includes_a_match_guard() {
     ]
     .map(|(text, shape)| (text.to_string(), shape.to_string()));
     assert_eq!(shapes, expected);
+}
+
+/// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
+/// as garbage. It used to get a second `shape_keyword` entry with the same span.
+#[rstest]
+#[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
+#[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
+#[case(b"if else", &[("if", "shape_internalcall"), (" ", "shape_garbage"), ("else", "shape_garbage")])]
+#[case(b"try 1 1 1 catch", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("1", "shape_garbage"), ("catch", "shape_garbage")])]
+#[case(b"try {} catch", &[("try", "shape_internalcall"), ("catch", "shape_garbage")])]
+#[case(b"if true {} else { 1 + } foo", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("1", "shape_int"), ("+", "shape_garbage"), ("", "shape_garbage"), (" }", "shape_block"), ("foo", "shape_garbage")])]
+#[case(b"if true {} else $ 1 2", &[("if", "shape_internalcall"), ("true", "shape_bool"), ("else", "shape_keyword"), ("$", "shape_garbage"), ("1", "shape_garbage"), ("2", "shape_garbage")])]
+#[case(b"try {} 1 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} 1 2 {}", &[("try", "shape_internalcall"), ("1", "shape_garbage"), ("2", "shape_garbage"), ("{}", "shape_garbage")])]
+#[case(b"try {} catch {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
+#[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
+fn flatten_keyword_missing_argument_has_one_shape(
+    #[case] source: &[u8],
+    #[case] expected: &[(&str, &str)],
+) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(TryMocked));
+    let block = parse(&mut working_set, None, source, false);
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(text, shape)| (text.to_string(), shape.to_string()))
+        .collect();
+    assert_eq!(shapes, expected);
+}
+
+#[test]
+fn math_expression_collapses_precedence_before_if_and_match() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    // `2 * 3 + if true { 1 } else { 2 }` must parse as `(2 * 3) + (if ...)`, not `2 * (3 + (if ...))`.
+    for (source, expected_outer_op) in [
+        ("2 * 3 + if true { 1 } else { 2 }", Math::Add),
+        ("10 - 3 - if true { 1 } else { 2 }", Math::Subtract),
+        ("2 * 3 + match 1 { 1 => 1, _ => 2 }", Math::Add),
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+
+        let expr = &block.pipelines[0].elements[0].expr;
+        let Expr::BinaryOp(lhs, op, rhs) = &expr.expr else {
+            panic!(
+                "expected outer BinaryOp for `{source}`, got {:?}",
+                expr.expr
+            );
+        };
+        assert_eq!(
+            op.expr,
+            Expr::Operator(Operator::Math(expected_outer_op)),
+            "wrong outer operator for `{source}`"
+        );
+        assert!(
+            matches!(lhs.expr, Expr::BinaryOp(..)),
+            "expected collapsed BinaryOp on lhs for `{source}`, got {:?}",
+            lhs.expr
+        );
+        assert!(
+            matches!(rhs.expr, Expr::Call(..)),
+            "expected Call on rhs for `{source}`, got {:?}",
+            rhs.expr
+        );
+    }
+}
+
+#[test]
+fn unary_not_accepts_if_and_match_operand() {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    working_set.add_decl(Box::new(MatchMocked));
+    let _ = engine_state.merge_delta(working_set.render());
+
+    for source in [
+        "not if true { false } else { true }",
+        "not match 1 { 1 => false, _ => true }",
+    ] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+        let expr = &block.pipelines[0].elements[0].expr;
+        assert!(
+            matches!(&expr.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..))),
+            "expected UnaryNot(Call) for `{source}`, got {:?}",
+            expr.expr
+        );
+    }
+
+    let source = "true and not if true { false } else { true }";
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    let expr = &block.pipelines[0].elements[0].expr;
+    assert!(
+        matches!(
+            &expr.expr,
+            Expr::BinaryOp(_, _, rhs)
+                if matches!(&rhs.expr, Expr::UnaryNot(inner) if matches!(inner.expr, Expr::Call(..)))
+        ),
+        "expected BinaryOp(..., UnaryNot(Call)) for `{source}`, got {:?}",
+        expr.expr
+    );
 }

@@ -16,12 +16,104 @@ use nu_protocol::{
     shell_error::generic::GenericError,
 };
 use nu_utils::time::Instant;
+use ratatui::backend::Backend;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::fs::File;
 use std::io::{self, IsTerminal, Stdout, Write, stdout};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
+
+/// `tui run`s in progress. A run that starts while another is running was
+/// started by one of that run's hooks (a `g` bind that asks for a row in a
+/// `tui run --dialog`), so it leaves the terminal modes to the outer run.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// The last frame any `tui run` drew: what the terminal shows. A nested run
+/// diffs its first frame against it and shows it behind a dialog, and the
+/// outer run diffs against the nested run's last frame once it closes.
+static SCREEN: Mutex<Option<Buffer>> = Mutex::new(None);
+
+/// Frames drawn by every `tui run`, so a run can tell that another one drew
+/// over its last frame.
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// Counts a run in [`RUNNING`] until dropped.
+struct Running {
+    nested: bool,
+}
+
+impl Running {
+    fn enter() -> Self {
+        Self {
+            nested: RUNNING.fetch_add(1, Ordering::SeqCst) > 0,
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // The last run out leaves the alternate screen, and its frame with it.
+        if RUNNING.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Ok(mut screen) = SCREEN.lock()
+        {
+            *screen = None;
+        }
+    }
+}
+
+/// The frame on screen, if a `tui run` drew it.
+fn screen() -> Option<Buffer> {
+    SCREEN.lock().ok().and_then(|screen| screen.clone())
+}
+
+/// Make `screen` (what the terminal shows) the frame `terminal` diffs its
+/// next one against, so the next draw rewrites exactly the cells another
+/// run changed. Without a screen of the same size, the terminal is cleared
+/// and the next draw writes every cell. The cursor is hidden again: a
+/// nested run's terminal shows it when dropped.
+fn sync_with_screen<B: Backend>(terminal: &mut Terminal<B>, screen: Option<Buffer>) {
+    let _ = terminal.hide_cursor();
+    let area = terminal.current_buffer_mut().area;
+    let base = match screen {
+        Some(screen) if screen.area == area => screen,
+        _ => {
+            // `Backend::clear`, not `Terminal::clear`, which first asks the
+            // terminal for the cursor position.
+            let _ = terminal.backend_mut().clear();
+            Buffer::empty(area)
+        }
+    };
+    *terminal.current_buffer_mut() = base;
+    // The base becomes the previous frame; the next draw starts on a blank
+    // buffer.
+    terminal.swap_buffers();
+}
+
+/// Draw one frame. When another run drew since `drawn` (this run's last
+/// frame number, `None` before its first), diff against the screen instead
+/// of this terminal's own last frame.
+fn draw<B: Backend>(
+    terminal: &mut Terminal<B>,
+    session: &mut Session,
+    drawn: &mut Option<u64>,
+    span: Span,
+) -> Result<(), ShellError> {
+    if *drawn != Some(FRAMES.load(Ordering::SeqCst)) {
+        sync_with_screen(terminal, screen());
+    }
+    let frame = terminal
+        .draw(|frame| render(frame, session))
+        .map_err(|e| io_error("failed to draw TUI", e.to_string(), span))?;
+    if let Ok(mut screen) = SCREEN.lock() {
+        *screen = Some(frame.buffer.clone());
+    }
+    *drawn = Some(FRAMES.fetch_add(1, Ordering::SeqCst) + 1);
+    Ok(())
+}
 
 /// Options shared by `tui run` and `tui debug`.
 pub struct RunOptions {
@@ -407,7 +499,10 @@ fn until_holds(
     value.as_bool()
 }
 
-/// Own the terminal until the user submits or quits.
+/// Own the terminal until the user submits or quits. A run started by a
+/// hook of another run draws over it, in the terminal modes the outer run
+/// set (alternate screen, raw mode, mouse capture), and a dialog shows the
+/// outer TUI dimmed behind it.
 pub fn run(
     app: TuiApp,
     engine_state: &EngineState,
@@ -415,8 +510,16 @@ pub fn run(
     opts: RunOptions,
     cwd: PathBuf,
 ) -> Result<PipelineData, ShellError> {
+    let running = Running::enter();
     let mut session = prepare_session(app, engine_state, stack, cwd)?;
-    let mut raw = RawModeGuard::acquire(stack, opts.span)?;
+    // Raw mode is already on under a nested run; its guard would switch it
+    // off and on again when the run ends.
+    let mut raw = if running.nested {
+        stack.require_stdin(opts.span)?;
+        None
+    } else {
+        Some(RawModeGuard::acquire(stack, opts.span)?)
+    };
     if let Some(images) = images_for(engine_state, stack, &session, true) {
         session.enable_images(images);
     }
@@ -434,7 +537,12 @@ pub fn run(
             opts.popup_height,
         );
     }
-    let mut guard = TerminalGuard::enter(opts.mouse, true, opts.span)?;
+    let mut guard = if running.nested {
+        session.underlay = screen();
+        None
+    } else {
+        Some(TerminalGuard::enter(opts.mouse, true, opts.span)?)
+    };
     let backend = CrosstermBackend::new(Tty::open());
     let mut terminal = Terminal::new(backend)
         .map_err(|e| io_error("failed to create terminal", e.to_string(), opts.span))?;
@@ -446,6 +554,10 @@ pub fn run(
         height: term_h,
     };
     session.layout(session.dialog_content_area(screen));
+    // A top-level run starts on the blank screen it just cleared, which is
+    // what a new terminal diffs against; a nested run starts on the outer's.
+    // Set before the first hook, which may run a TUI of its own.
+    let mut drawn = (!running.nested).then(|| FRAMES.load(Ordering::SeqCst));
     // Dropped on every return, which stops the streams still producing.
     let mut readers = Readers::open(&session.app, engine_state);
     session.stream_live = readers.is_live();
@@ -472,9 +584,15 @@ pub fn run(
             session.run_hook(closure);
         }
 
-        terminal
-            .draw(|frame| render(frame, &mut session))
-            .map_err(|e| io_error("failed to draw TUI", e.to_string(), opts.span))?;
+        // A nested run a hook opened read the resize events while it was
+        // up, so a dialog here still has the old screen: give it the size.
+        if drawn != Some(FRAMES.load(Ordering::SeqCst))
+            && let Ok((w, h)) = crossterm::terminal::size()
+        {
+            session.handle_event(&Event::Resize(w, h));
+        }
+
+        draw(&mut terminal, &mut session, &mut drawn, opts.span)?;
 
         let poll = if session.is_resizing() {
             Duration::from_millis(8)
@@ -495,6 +613,13 @@ pub fn run(
                 if session.outcome.is_some() {
                     break;
                 }
+                // A hook ran a nested TUI. Keys typed after this one were
+                // meant for it (`g17` then Enter), but those already in this
+                // batch were read before it opened, so it never saw them.
+                // Drop them: handled here, Enter would submit this TUI.
+                if drawn != Some(FRAMES.load(Ordering::SeqCst)) {
+                    break;
+                }
             }
         }
 
@@ -503,20 +628,26 @@ pub fn run(
         }
 
         if let Some(suspend) = session.suspend.take() {
+            // The terminal modes are the outer run's under a nested one, so
+            // this run has none to give up.
+            let (Some(held_raw), Some(held_guard)) = (raw.take(), guard.take()) else {
+                session.error = Some("a TUI that a hook opened cannot suspend".into());
+                continue;
+            };
             // The hook gets the terminal: raw mode and the mouse off, the
             // cursor at its area if it has one, else the normal screen back.
             // Pictures are freed first and sent again when everything is
             // drawn afresh afterwards.
             free_kitty_images(&session, terminal.backend_mut());
             let keep_screen = suspend.area.is_some();
-            guard.suspend(keep_screen);
-            drop(raw);
+            held_guard.suspend(keep_screen);
+            drop(held_raw);
             if let Some(area) = suspend.area {
                 let _ = execute!(terminal.backend_mut(), MoveTo(area.x, area.y));
             }
             session.run_suspended(suspend);
-            raw = RawModeGuard::acquire(stack, opts.span)?;
-            guard = TerminalGuard::enter(opts.mouse, true, opts.span)?;
+            raw = Some(RawModeGuard::acquire(stack, opts.span)?);
+            guard = Some(TerminalGuard::enter(opts.mouse, true, opts.span)?);
             session.reset_images();
             // `Terminal::clear` would first ask where the cursor is, a query
             // crossterm sends to stdout, which may be a pipe. A resize to the
@@ -620,5 +751,77 @@ impl Drop for TerminalGuard {
             let _ = execute!(out, LeaveAlternateScreen);
         }
         let _ = execute!(out, Show);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Style;
+    use ratatui::widgets::Paragraph;
+
+    fn draw_text(terminal: &mut Terminal<TestBackend>, text: &str) {
+        terminal
+            .draw(|f| f.render_widget(Paragraph::new(text), f.area()))
+            .expect("draw");
+    }
+
+    /// What the terminal shows on its first line.
+    fn first_line(terminal: &Terminal<TestBackend>) -> String {
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.width)
+            .filter_map(|x| buffer.cell((x, 0)))
+            .map(|c| c.symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    /// Write `text` straight to the terminal, as a nested run's terminal
+    /// would, and return that run's frame.
+    fn draw_over(terminal: &mut Terminal<TestBackend>, text: &str) -> Buffer {
+        let mut frame = Buffer::empty(terminal.backend().buffer().area);
+        frame.set_string(0, 0, text, Style::default());
+        let cells: Vec<_> = frame
+            .content
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| {
+                let (x, y) = frame.pos_of(i);
+                (x, y, cell)
+            })
+            .collect();
+        terminal
+            .backend_mut()
+            .draw(cells.into_iter())
+            .expect("draw");
+        frame
+    }
+
+    #[test]
+    fn a_run_redraws_what_a_nested_run_drew_over() {
+        let mut terminal = Terminal::new(TestBackend::new(20, 2)).expect("terminal");
+        draw_text(&mut terminal, "outer");
+        let nested = draw_over(&mut terminal, "dialog");
+        // Diffed against its own last frame, the same frame writes nothing.
+        draw_text(&mut terminal, "outer");
+        assert_eq!(first_line(&terminal), "dialog");
+
+        sync_with_screen(&mut terminal, Some(nested));
+        draw_text(&mut terminal, "outer");
+        assert_eq!(first_line(&terminal), "outer");
+    }
+
+    #[test]
+    fn a_run_with_no_screen_to_diff_against_redraws_every_cell() {
+        let mut terminal = Terminal::new(TestBackend::new(20, 2)).expect("terminal");
+        draw_text(&mut terminal, "outer");
+        draw_over(&mut terminal, "dialog");
+        // A frame of another size can't be the screen, so it counts as none.
+        let other_size = Buffer::empty(Rect::new(0, 0, 10, 2));
+        sync_with_screen(&mut terminal, Some(other_size));
+        draw_text(&mut terminal, "outer");
+        assert_eq!(first_line(&terminal), "outer");
     }
 }

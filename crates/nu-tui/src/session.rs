@@ -233,7 +233,12 @@ pub struct Session {
     pub stream_live: bool,
     /// A hook replaced the shared data, so streamed rows no longer go there.
     data_from_hook: bool,
+    /// An `--on-select` hook is running (see [`Effect::Selected`]).
+    in_on_select: bool,
     pub dialog: Option<DialogFrame>,
+    /// The frame of the TUI whose hook opened this one as a dialog, drawn
+    /// dimmed behind the dialog (see [`crate::runtime::run`]).
+    pub underlay: Option<ratatui::buffer::Buffer>,
     pub theme: Theme,
     /// `LS_COLORS`, for the path cells no `file_styles` rule colors.
     pub ls_colors: LsColors,
@@ -312,10 +317,12 @@ impl Session {
             engine,
             stream_live: false,
             data_from_hook: false,
+            in_on_select: false,
             dialog: None,
             pending: Vec::new(),
             suspend: None,
             laid_out: Rect::default(),
+            underlay: None,
             theme,
             ls_colors,
             use_ls_colors,
@@ -1108,7 +1115,15 @@ impl Session {
     /// longer adds to it, or `ls | tui table | tui run --refresh 1sec { ls }`
     /// would show the listing twice.
     pub fn replace_data(&mut self, value: Value) {
-        self.app.data = as_rows(value);
+        self.set_data(value);
+        self.rederive(true);
+    }
+
+    /// [`Session::replace_data`] without re-running the closures that
+    /// follow a list, for a caller that moves a highlight before they run.
+    /// Returns the data it replaced.
+    fn set_data(&mut self, value: Value) -> Value {
+        let old = std::mem::replace(&mut self.app.data, as_rows(value));
         self.data_from_hook = true;
         for state in self.states.values_mut() {
             if let Some(tree) = state.as_tree_mut() {
@@ -1137,7 +1152,101 @@ impl Session {
         }
         self.invalidate_rows();
         self.clamp_all_lists();
-        self.rederive(true);
+        old
+    }
+
+    /// A hook's `{action: select}`: replace the data when `data` is given,
+    /// then move the highlight of list `id` to row `index` (see
+    /// [`Session::move_highlight`]). Closures that follow a list run once,
+    /// after both, and `--on-select` runs when the highlight moved or new
+    /// data put another row under it. A select that fails leaves the data
+    /// as it was.
+    fn select_row(
+        &mut self,
+        id: Option<String>,
+        index: usize,
+        data: Option<Value>,
+    ) -> Result<(), String> {
+        let replaced = data.is_some();
+        // What `set_data` changes, so a failed select can put it back.
+        let saved = data.map(|data| {
+            let states = self.states.clone();
+            let from_hook = self.data_from_hook;
+            (self.set_data(data), from_hook, states)
+        });
+        let (id, moved) = match self.move_highlight(id, index) {
+            Ok(found) => found,
+            Err(err) => {
+                if let Some((data, from_hook, states)) = saved {
+                    self.app.data = data;
+                    self.data_from_hook = from_hook;
+                    self.states = states;
+                    self.invalidate_rows();
+                }
+                return Err(err);
+            }
+        };
+        if replaced {
+            self.rederive(true);
+        }
+        if moved || replaced {
+            self.apply(vec![Effect::Selected(id)]);
+        }
+        Ok(())
+    }
+
+    /// Move the highlight of list `id` (the focused list, else the first
+    /// visible one, when `None`) to `index`, counted as `values.<id>.index`
+    /// counts: rows of the unfiltered data for a table or select, shown
+    /// nodes for a tree. A row a search filter hides puts the highlight on
+    /// the first shown row after it (see [`Rows::nearest`]). The scroll
+    /// offset follows, as it does for a key, so the next key moves the
+    /// highlight rather than the view. Returns the list's id and whether
+    /// the highlight moved. On an error nothing has changed.
+    fn move_highlight(
+        &mut self,
+        id: Option<String>,
+        index: usize,
+    ) -> Result<(String, bool), String> {
+        let id = match id {
+            Some(id) => id,
+            None => self
+                .current_source()
+                .ok_or("select: there is no table, tree, or select to move")?,
+        };
+        // Rows of room, as each widget's keys count them: a table's header
+        // takes a line besides the border.
+        let (total, chrome) = match self.kind(&id) {
+            Some(WidgetKind::Tree(_)) => (self.tree_rows(&id).len(), 2),
+            Some(WidgetKind::Table(_)) => (self.source_rows(&id).len(), 3),
+            Some(kind) if kind.is_row_source() => (self.source_rows(&id).len(), 2),
+            _ => return Err(format!("select: `{id}` is not a table, tree, or select")),
+        };
+        if index >= total {
+            return Err(format!(
+                "select: row {index} is out of range, `{id}` has {total} rows"
+            ));
+        }
+        let Some(list) = self.states.get_mut(&id).and_then(WidgetState::as_list_mut) else {
+            return Err(format!("select: `{id}` is not a table, tree, or select"));
+        };
+        let before = list.highlight;
+        list.highlight = index;
+        self.clamp_list(&id);
+        let page = crate::widgets::inner_rows(self.areas.get(&id), chrome);
+        let rows = self.rows(&id);
+        let mut list = self
+            .state(&id)
+            .and_then(WidgetState::as_list)
+            .cloned()
+            .unwrap_or_default();
+        list.ensure_visible(&rows, page);
+        drop(rows);
+        let moved = list.highlight != before;
+        if let Some(slot) = self.states.get_mut(&id).and_then(WidgetState::as_list_mut) {
+            *slot = list;
+        }
+        Ok((id, moved))
     }
 
     /// Run a hook closure with the state record and apply what it returns.
@@ -1188,6 +1297,12 @@ impl Session {
                         break;
                     }
                     self.apply_outcome(item);
+                }
+            }
+            HookOutcome::Select { id, index, data } => {
+                self.error = None;
+                if let Err(err) = self.select_row(id, index, data) {
+                    self.error = Some(truncate_chars(&err, 80));
                 }
             }
             HookOutcome::Error(err) => self.error = Some(truncate_chars(&err, 80)),
@@ -1250,20 +1365,6 @@ impl Session {
                             rest: Vec::new(),
                         })
                     }
-                }
-            }
-            HookAction::Select(id, index) => {
-                let rows = self.rows(&id);
-                let source = rows.source(index.min(rows.len().saturating_sub(1)));
-                match self.states.get_mut(&id).and_then(WidgetState::as_list_mut) {
-                    Some(list) => {
-                        if let Some(source) = source {
-                            list.highlight = source;
-                        }
-                        // Whatever follows the highlighted row moves with it.
-                        self.refresh_derived();
-                    }
-                    None => self.error = not_a(&id, "list widget"),
                 }
             }
             HookAction::Columns(id, columns) => {
@@ -1399,6 +1500,9 @@ impl Session {
         });
     }
 
+    /// Where widgets go: all of `frame`, or inside the dialog's border. A
+    /// dialog keeps a minimum size, so on a small terminal it runs past the
+    /// screen; the area stops at `frame`, or widgets would draw outside it.
     pub fn dialog_content_area(&self, frame: Rect) -> Rect {
         let Some(dialog) = &self.dialog else {
             return frame;
@@ -1410,6 +1514,7 @@ impl Session {
             width: area.width.saturating_sub(2),
             height: area.height.saturating_sub(2),
         }
+        .intersection(frame)
     }
 
     pub fn handle_event(&mut self, event: &Event) {
@@ -1626,10 +1731,16 @@ impl Session {
                 }
                 Effect::FocusNext => self.focus_step(1),
                 Effect::FocusPrev => self.focus_step(-1),
-                Effect::LeaveText => {
-                    self.focused = self.after_text_input().or_else(|| self.focused.clone());
-                    self.refresh_derived();
-                }
+                Effect::LeaveText => match self.after_text_input() {
+                    Some(id) => {
+                        self.focused = Some(id);
+                        self.refresh_derived();
+                    }
+                    // The text input is the only widget, as in a dialog that
+                    // asks for one value: Esc quits, as it does elsewhere.
+                    None if self.focusable_ids().len() <= 1 => self.quit(),
+                    None => {}
+                },
                 Effect::Submit(selected) => {
                     self.outcome = Some(Outcome {
                         action: Action::Submit,
@@ -1645,8 +1756,15 @@ impl Session {
                 Effect::Quit => self.quit(),
                 Effect::Selected(id) => {
                     self.refresh_derived();
-                    if let Some(closure) = self.widget(&id).and_then(|w| w.on_select.clone()) {
+                    // A select returned by an `--on-select` hook moves the
+                    // highlight but runs no `--on-select` hook itself, or a
+                    // hook that moves its own list would recurse.
+                    if !self.in_on_select
+                        && let Some(closure) = self.widget(&id).and_then(|w| w.on_select.clone())
+                    {
+                        self.in_on_select = true;
                         self.run_hook(closure);
+                        self.in_on_select = false;
                     }
                 }
                 Effect::Query => {
@@ -2152,6 +2270,12 @@ impl Session {
         });
         let mut segments = self.live_status_bits();
         if let Some(text) = label {
+            // Reset after the label, or a color it leaves on runs into the hints.
+            let text = if segments.is_empty() {
+                text
+            } else {
+                format!("{text}\x1b[0m")
+            };
             segments.insert(0, text);
         }
         segments
@@ -2192,7 +2316,22 @@ impl Session {
                 page.title
             ));
         }
-        bits.push("tab:focus  [:page  q:quit".into());
+        // Hints for the keys that do something here, unless a `tui bind`
+        // took the key.
+        let bound = |chord: &str| self.app.binds.iter().any(|b| b.chord == chord);
+        let mut hints = Vec::new();
+        if self.focusable_ids().len() > 1 && !bound("tab") {
+            hints.push("tab:focus");
+        }
+        if pages.len() > 1 && !bound("[") {
+            hints.push("[:page");
+        }
+        if !bound("q") {
+            hints.push("q:quit");
+        }
+        if !hints.is_empty() {
+            bits.push(hints.join("  "));
+        }
         bits
     }
 
@@ -2254,6 +2393,14 @@ impl Session {
             }
             None => self.app.context = merge_context(&self.app.context, patch),
         }
+    }
+
+    /// Whether a `tui label --status` bar shows the status line.
+    pub fn has_status_bar(&self) -> bool {
+        self.app
+            .widgets
+            .iter()
+            .any(|w| matches!(&w.kind, WidgetKind::Label(l) if l.slot == Slot::Status))
     }
 
     /// The state record every hook receives and `tui run` returns:
@@ -2579,6 +2726,30 @@ mod tests {
             vec![search("search-0", Some("/")), table("table-0", &["name"])],
             rows(&["alpha", "beta", "gamma"]),
         )
+    }
+
+    #[test]
+    fn a_status_label_color_stops_before_the_hints() {
+        use ratatui::style::{Color, Style};
+        // No reset after `keys`: without one the red would run into the hints.
+        let status = Widget::new(
+            "s",
+            WidgetKind::Label(LabelWidget {
+                text: "\x1b[31mkeys".into(),
+                slot: Slot::Status,
+            }),
+        );
+        let session = Session::new(app(vec![status, table("t", &["name"])], rows(&["a"])));
+        let text = crate::widgets::ansi_to_text(&session.status_text(), Style::default());
+        let fg_of = |needle: &str| {
+            text.lines[0]
+                .spans
+                .iter()
+                .find(|s| s.content.contains(needle))
+                .map(|s| s.style.fg)
+        };
+        assert_eq!(fg_of("keys"), Some(Some(Color::Red)), "{text:?}");
+        assert_eq!(fg_of("rows:1"), Some(None), "{text:?}");
     }
 
     fn press(session: &mut Session, code: KeyCode, mods: KeyModifiers) {
@@ -2954,6 +3125,87 @@ mod tests {
         assert_eq!(cell.bg, Color::Rgb(1, 2, 3));
         assert_eq!(cell.fg, Color::Reset, "not the backdrop's muted fg");
         assert_eq!(buffer.cell((0, 0)).map(|c| c.bg), Some(Color::Rgb(4, 5, 6)));
+    }
+
+    #[test]
+    fn table_cells_draw_ansi_colors_as_styles() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+        // The cyan row is second, so the selection style doesn't cover it.
+        let data = rows(&["plain", "\x1b[36mcyan\x1b[0m"]);
+        for colored in [true, false] {
+            let mut session = Session::new(app(vec![table("table-0", &["name"])], data.clone()));
+            session.theme.colored = colored;
+            let mut terminal = Terminal::new(TestBackend::new(40, 8)).expect("terminal");
+            terminal
+                .draw(|f| crate::render::render(f, &mut session))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let area = buffer.area;
+            let (x, y) = (area.top()..area.bottom())
+                .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    (x..x + 4)
+                        .filter_map(|x| buffer.cell((x, y)))
+                        .map(|c| c.symbol())
+                        .collect::<String>()
+                        == "cyan"
+                })
+                .expect("cyan drawn without its escapes");
+            let fg = buffer.cell((x, y)).map(|c| c.fg);
+            let expected = if colored { Color::Cyan } else { Color::Reset };
+            assert_eq!(fg, Some(expected), "colored: {colored}");
+        }
+    }
+
+    #[test]
+    fn status_bar_draws_ansi_colors_as_styles() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+        for colored in [true, false] {
+            let status = Widget::new(
+                "status",
+                WidgetKind::Label(LabelWidget {
+                    text: "\x1b[31mred\x1b[0m".into(),
+                    slot: Slot::Status,
+                }),
+            );
+            let mut session = Session::new(app(vec![status], Value::test_nothing()));
+            session.theme.colored = colored;
+            let mut terminal = Terminal::new(TestBackend::new(40, 4)).expect("terminal");
+            terminal
+                .draw(|f| crate::render::render(f, &mut session))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..40)
+                .filter_map(|x| buffer.cell((x, 3)))
+                .map(|c| c.symbol())
+                .collect();
+            assert!(line.starts_with(" red "), "colored: {colored}: {line:?}");
+            let fg = buffer.cell((1, 3)).map(|c| c.fg);
+            let expected = if colored {
+                Color::Red
+            } else {
+                session.theme.status().fg.unwrap_or(Color::Reset)
+            };
+            assert_eq!(fg, Some(expected), "colored: {colored}");
+        }
+    }
+
+    #[test]
+    fn a_nested_dialog_shows_the_tui_that_opened_it_around_it() {
+        // The outer TUI's last frame, with text above and below the dialog.
+        let mut outer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 40, 12));
+        outer.set_string(0, 0, "outer title", Style::default());
+        outer.set_string(0, 11, "outer status", Style::default());
+        let mut session = Session::new(table_app());
+        session.enable_dialog(Rect::new(0, 0, 40, 12), Some(20), Some(6));
+        let alone = crate::render::render_to_string(&mut session, 40, 12).expect("render");
+        assert!(!alone.contains("outer"), "{alone}");
+
+        session.underlay = Some(outer);
+        let nested = crate::render::render_to_string(&mut session, 40, 12).expect("render");
+        let lines: Vec<&str> = nested.lines().collect();
+        assert_eq!(lines.first().copied(), Some("outer title"), "{nested}");
+        assert_eq!(lines.last().copied(), Some("outer status"), "{nested}");
     }
 
     #[test]

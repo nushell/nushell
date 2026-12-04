@@ -1,7 +1,12 @@
-//! Nushell's date value: an instant, and the UTC offset it is shown in.
+//! Nushell's date value: an instant, the UTC offset it is shown in, and optionally the IANA time
+//! zone it is in.
 //!
 //! [`DateTime`] stores the instant itself and uses [`jiff`] for the calendar, time zones,
-//! parsing and `strftime`. Its text forms (`Display`, `Debug`, RFC 3339, RFC 2822, serde and
+//! parsing and `strftime`. A date with a time zone keeps it through arithmetic, which follows
+//! the zone's offset changes, and writes it as an RFC 9557 annotation (`[America/New_York]`) in
+//! `Debug` and [`to_rfc9557`](DateTime::to_rfc9557), and in serde inside
+//! [`with_zone_annotations`]. Every other text form is the same for a date with or without a
+//! zone. Its text forms (`Display`, `Debug`, RFC 3339, RFC 2822, serde and
 //! `strftime` output) match what nushell printed when dates were `chrono::DateTime<FixedOffset>`,
 //! so scripts, saved files and plugins see the same text. The differences:
 //!
@@ -21,11 +26,13 @@ mod format;
 mod humanize;
 mod parse;
 mod strptime;
+mod zone;
 
 pub use format::DateFormatError;
 pub use humanize::HumanTime;
 pub use parse::{DateParseError, parse_utc_offset, parse_zone_offset};
 pub use strptime::ParsedDate;
+pub use zone::time_zone_named;
 
 use jiff::{
     Timestamp, ZonedDateTime, civil,
@@ -33,12 +40,14 @@ use jiff::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
+    cell::Cell,
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
     str::FromStr,
     time::{Duration, SystemTime},
 };
+use zone::ZoneId;
 
 /// The `LC_TIME` locale named by the environment, read through `env`, or `en_US` when the name
 /// isn't one pure-rust-locales knows.
@@ -54,10 +63,11 @@ where
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
-/// An instant in time together with the UTC offset it is displayed in.
+/// An instant in time together with the UTC offset it is displayed in, and optionally the IANA
+/// time zone it is in.
 ///
 /// Two dates are equal, ordered and hashed by their instant alone, so
-/// `2001-02-03T04:05:06+05:30 == 2001-02-02T22:35:06Z`.
+/// `2001-02-03T04:05:06+05:30 == 2001-02-02T22:35:06Z`, with or without a time zone.
 #[derive(Clone, Copy)]
 pub struct DateTime {
     /// Seconds since the Unix epoch, rounded down.
@@ -65,7 +75,13 @@ pub struct DateTime {
     /// Nanoseconds after `seconds`, 0 to 999,999,999.
     nanos: u32,
     offset: Offset,
+    /// The IANA time zone, if the date has one. `offset` is always the zone's offset at the
+    /// instant.
+    zone: Option<ZoneId>,
 }
+
+// 24 bytes where `i64` is 8-byte aligned; 20 where it is 4-byte aligned, as on i686.
+const _: () = assert!(std::mem::size_of::<DateTime>() <= 24);
 
 /// The wall-clock fields of a [`DateTime`] at its offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +120,7 @@ impl DateTime {
         seconds: 0,
         nanos: 0,
         offset: Offset::UTC,
+        zone: None,
     };
 
     /// The date at `seconds` + `nanos` after the epoch, at `offset`, if `nanos` is under a second
@@ -115,22 +132,31 @@ impl DateTime {
             seconds,
             nanos,
             offset,
+            zone: None,
         })
     }
 
-    /// The date at `timestamp`, shown at `offset`.
+    /// The date at `timestamp`, shown at `offset`, without a time zone.
     pub fn new(timestamp: Timestamp, offset: Offset) -> Self {
         let nanos = timestamp.as_nanosecond();
         Self {
             seconds: nanos.div_euclid(NANOS_PER_SECOND.into()) as i64,
             nanos: nanos.rem_euclid(NANOS_PER_SECOND.into()) as u32,
             offset,
+            zone: None,
         }
     }
 
-    /// The instant and offset of a jiff zoned date-time. The time zone itself is dropped.
+    /// The instant and offset of a jiff zoned date-time. The time zone itself is dropped; see
+    /// [`from_zoned_keep_zone`](Self::from_zoned_keep_zone) to keep it.
     pub fn from_zoned(zoned: &ZonedDateTime) -> Self {
         Self::new(zoned.timestamp(), zoned.offset())
+    }
+
+    /// A jiff zoned date-time, keeping its time zone when the zone has an IANA name. A fixed
+    /// offset or POSIX TZ zone gives a date without a zone, at the zoned date-time's offset.
+    pub fn from_zoned_keep_zone(zoned: &ZonedDateTime) -> Self {
+        Self::from_zoned(zoned).with_zone(ZoneId::intern(zoned.time_zone()))
     }
 
     /// The wall-clock `datetime` at `offset`, or `None` past the ends of jiff's range.
@@ -246,14 +272,20 @@ impl DateTime {
         )
     }
 
-    /// A file or clock time, shown in the system time zone, or `None` past the ends of jiff's
+    /// A file or clock time, shown in `time_zone`, or `None` past the ends of jiff's
     /// range, such as an NTFS file time after year 9999.
-    pub fn from_system_time(time: SystemTime) -> Option<Self> {
+    pub fn from_system_time_in_time_zone(time: SystemTime, time_zone: &TimeZone) -> Option<Self> {
         let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
             Ok(after) => i128::try_from(after.as_nanos()).ok()?,
             Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
         };
-        Some(Self::from_unix_nanos(nanos, Offset::UTC)?.to_local())
+        Some(Self::from_unix_nanos(nanos, Offset::UTC)?.to_time_zone(time_zone))
+    }
+
+    /// A file or clock time, shown in the system time zone, or `None` past the ends of jiff's
+    /// range, such as an NTFS file time after year 9999.
+    pub fn from_system_time(time: SystemTime) -> Option<Self> {
+        Self::from_system_time_in_time_zone(time, &TimeZone::system())
     }
 
     /// The instant as a jiff timestamp.
@@ -292,18 +324,59 @@ impl DateTime {
         self.offset.to_datetime(self.timestamp())
     }
 
-    /// A jiff zoned date-time in a fixed time zone at this offset.
+    /// A jiff zoned date-time in the date's time zone, or in a fixed time zone at its offset
+    /// when it has none.
     pub fn to_zoned(self) -> ZonedDateTime {
-        self.timestamp()
-            .to_zoned_datetime(TimeZone::fixed(self.offset))
+        let time_zone = match self.zone {
+            Some(zone) => zone.time_zone().clone(),
+            None => TimeZone::fixed(self.offset),
+        };
+        self.timestamp().to_zoned_datetime(time_zone)
     }
 
-    /// The same instant, shown at `offset`.
+    /// The same instant, shown at `offset`, without a time zone.
     pub const fn with_offset(self, offset: Offset) -> Self {
         Self {
             seconds: self.seconds,
             nanos: self.nanos,
             offset,
+            zone: None,
+        }
+    }
+
+    /// The same instant in `time_zone`, keeping the zone when it has an IANA name. A fixed
+    /// offset or POSIX TZ zone gives a date without a zone, as
+    /// [`to_time_zone`](Self::to_time_zone) does.
+    pub fn with_time_zone(self, time_zone: &TimeZone) -> Self {
+        self.to_time_zone(time_zone)
+            .with_zone(ZoneId::intern(time_zone))
+    }
+
+    /// The same date without its time zone, at the offset it has.
+    pub const fn without_time_zone(self) -> Self {
+        self.with_offset(self.offset)
+    }
+
+    /// The date's IANA time zone, if it has one.
+    pub fn time_zone(self) -> Option<TimeZone> {
+        self.zone.map(|zone| zone.time_zone().clone())
+    }
+
+    /// The IANA name of the date's time zone, such as `America/New_York`, if it has one.
+    pub fn time_zone_name(self) -> Option<&'static str> {
+        self.zone.map(ZoneId::name)
+    }
+
+    /// The same instant in `zone`, at the zone's offset for it, or this date unchanged when
+    /// there is no zone.
+    fn with_zone(self, zone: Option<ZoneId>) -> Self {
+        match zone {
+            Some(zone) => Self {
+                offset: zone.time_zone().to_offset(self.timestamp()),
+                zone: Some(zone),
+                ..self
+            },
+            None => self,
         }
     }
 
@@ -323,7 +396,8 @@ impl DateTime {
             .map_or(self, |offset| self.with_offset(offset))
     }
 
-    /// The same instant, shown at `time_zone`'s offset for that instant.
+    /// The same instant, shown at `time_zone`'s offset for that instant, without a time zone.
+    /// See [`with_time_zone`](Self::with_time_zone) to keep the zone.
     pub fn to_time_zone(self, time_zone: &TimeZone) -> Self {
         self.with_offset(time_zone.to_offset(self.timestamp()))
     }
@@ -360,21 +434,25 @@ impl DateTime {
         at_second.checked_add(Duration::from_nanos(self.nanos.into()))
     }
 
-    /// The date `nanos` nanoseconds later, at the same offset, or `None` past jiff's range.
+    /// The date `nanos` nanoseconds later, or `None` past jiff's range. A date with a time
+    /// zone keeps it, at the zone's offset for the new instant; one without keeps its offset.
     pub fn checked_add_nanos(self, nanos: i64) -> Option<Self> {
         self.checked_add(i128::from(nanos))
     }
 
-    /// The date `seconds` seconds later, at the same offset, or `None` outside jiff's range.
+    /// The date `seconds` seconds later, or `None` outside jiff's range. The zone or offset
+    /// carries over as in [`checked_add_nanos`](Self::checked_add_nanos).
     pub fn checked_add_seconds(self, seconds: i64) -> Option<Self> {
         self.checked_add(i128::from(seconds) * i128::from(NANOS_PER_SECOND))
     }
 
     fn checked_add(self, nanos: i128) -> Option<Self> {
-        Self::from_unix_nanos(self.unix_nanos().checked_add(nanos)?, self.offset)
+        let date = Self::from_unix_nanos(self.unix_nanos().checked_add(nanos)?, self.offset)?;
+        Some(date.with_zone(self.zone))
     }
 
-    /// The date `nanos` nanoseconds earlier, at the same offset, or `None` before jiff's range.
+    /// The date `nanos` nanoseconds earlier, or `None` before jiff's range. The zone or offset
+    /// carries over as in [`checked_add_nanos`](Self::checked_add_nanos).
     pub fn checked_sub_nanos(self, nanos: i64) -> Option<Self> {
         self.checked_add_nanos(nanos.checked_neg()?)
     }
@@ -404,6 +482,27 @@ impl DateTime {
             out.push('Z');
         } else {
             write_offset(&mut out, date.offset, OffsetStyle::Minutes { colon: true });
+        }
+        out
+    }
+
+    /// RFC 9557: RFC 3339 with the exact wall clock and offset (`+05:30:15` when the offset has
+    /// seconds), then the time zone's name in brackets when the date has a zone, for example
+    /// `2025-03-29T12:33:00-04:00[America/New_York]`. A date without a zone, at an offset in
+    /// whole minutes, gives the same text as [`to_rfc3339`](Self::to_rfc3339).
+    /// [`parse_rfc9557`](Self::parse_rfc9557) reads it back with the zone.
+    pub fn to_rfc9557(self) -> String {
+        let parts = self.parts();
+        let mut out = String::with_capacity(64);
+        write_date(&mut out, parts, '-');
+        out.push('T');
+        write_time(&mut out, parts);
+        write_fraction(&mut out, parts.nanosecond, SecondsFormat::AutoSi, ".");
+        write_offset(&mut out, self.offset, OffsetStyle::Full);
+        if let Some(name) = self.time_zone_name() {
+            out.push('[');
+            out.push_str(name);
+            out.push(']');
         }
         out
     }
@@ -448,11 +547,44 @@ impl DateTime {
         format::format(self, format, locale)
     }
 
-    /// Parse RFC 3339 and the ISO 8601 forms jiff reads, with an offset or `Z`: date literals,
-    /// [`FromStr`] and serde all read dates this way. See [`parse`](self::parse) for details.
+    /// Parse RFC 3339 and the ISO 8601 forms jiff reads, with an offset or `Z`. Text with a
+    /// time zone in brackets is an error; [`parse_rfc9557`](Self::parse_rfc9557) reads it. See
+    /// [`parse`](self::parse) for details.
     pub fn parse_rfc3339(text: &str) -> Result<Self, DateParseError> {
         parse::parse_rfc3339(text)
     }
+
+    /// Parse what [`parse_rfc3339`](Self::parse_rfc3339) reads, and also a date with an IANA
+    /// time zone in brackets, which the result keeps. See [`parse`](self::parse) for the forms
+    /// and how they are checked.
+    pub fn parse_rfc9557(text: &str) -> Result<Self, DateParseError> {
+        parse::parse_rfc9557(text)
+    }
+}
+
+thread_local! {
+    /// Whether [`Serialize`] writes a date's time zone; see [`with_zone_annotations`].
+    static ZONE_ANNOTATIONS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` with serde writing dates that have a time zone as RFC 9557, with the zone's name in
+/// brackets, when `enabled`, and as RFC 3339, without the zone, when not. The setting is off by
+/// default and applies to this thread only, for the duration of `f`.
+///
+/// Readers that predate time zones reject the brackets, so turn it on only for a reader known to
+/// accept them, such as a plugin that announced the `DateTimeZones` protocol feature.
+pub fn with_zone_annotations<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    /// Puts the previous setting back when `f` returns or unwinds.
+    struct Restore(bool);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ZONE_ANNOTATIONS.set(self.0);
+        }
+    }
+
+    let _restore = Restore(ZONE_ANNOTATIONS.replace(enabled));
+    f()
 }
 
 /// The Unix epoch at UTC, as chrono's default was.
@@ -503,17 +635,12 @@ impl fmt::Display for DateTime {
     }
 }
 
-/// `2001-02-03T04:05:06.100+05:30`; an offset with seconds keeps them (`+05:30:15`).
+/// `2001-02-03T04:05:06.100+05:30`, with the time zone in brackets when the date has one
+/// (`...-04:00[America/New_York]`); an offset with seconds keeps them (`+05:30:15`). See
+/// [`DateTime::to_rfc9557`].
 impl fmt::Debug for DateTime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parts = self.parts();
-        let mut out = String::with_capacity(35);
-        write_date(&mut out, parts, '-');
-        out.push('T');
-        write_time(&mut out, parts);
-        write_fraction(&mut out, parts.nanosecond, SecondsFormat::AutoSi, ".");
-        write_offset(&mut out, self.offset, OffsetStyle::Full);
-        f.write_str(&out)
+        f.write_str(&self.to_rfc9557())
     }
 }
 
@@ -527,15 +654,23 @@ impl FromStr for DateTime {
 }
 
 /// Written as RFC 3339 with `Z` for UTC and the shortest of 0, 3, 6 or 9 fraction digits,
-/// for example `"2001-02-03T04:05:06.100+05:30"`. Plugins have always received this text.
+/// for example `"2001-02-03T04:05:06.100+05:30"`. Plugins have always received this text. Inside
+/// [`with_zone_annotations`], a date with a time zone is written as
+/// [`to_rfc9557`](DateTime::to_rfc9557) writes it instead.
 impl Serialize for DateTime {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        if self.zone.is_some() && ZONE_ANNOTATIONS.get() {
+            serializer.serialize_str(&self.to_rfc9557())
+        } else {
+            serializer.serialize_str(&self.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        }
     }
 }
 
 /// Reads what [`FromStr`] reads, so plugins written in any language can send their own RFC 3339
-/// text.
+/// text, and also RFC 9557 with a time zone in brackets, read leniently: the instant comes from
+/// the text's offset, the date keeps the zone at the zone's offset for that instant, and a zone
+/// this host doesn't know is dropped.
 impl<'de> Deserialize<'de> for DateTime {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Visitor;
@@ -548,7 +683,7 @@ impl<'de> Deserialize<'de> for DateTime {
             }
 
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<DateTime, E> {
-                value.parse().map_err(E::custom)
+                parse::parse_rfc9557_lenient(value).map_err(E::custom)
             }
         }
 

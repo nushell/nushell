@@ -3,6 +3,7 @@ use crate::{
     exportable::Exportable,
     lex_once::lex_file,
     lite_parser::{LiteCommand, lite_parse},
+    parse_calls::recheck_module_examples,
     parse_helpers::{garbage_pipeline, trim_quotes},
     parse_pipelines::redirecting_builtin_error,
     parser::{
@@ -482,6 +483,15 @@ fn collect_first_comments(working_set: &StateWorkingSet, tokens: &[Token]) -> Ve
     comments
 }
 
+/// The name `use <module>` gives the module's command `name`: `mymod sub`, or `mymod` for `main`.
+fn public_decl_name(module_name: &[u8], name: &[u8]) -> Vec<u8> {
+    if name == b"main" {
+        module_name.to_vec()
+    } else {
+        [module_name, b" ", name].concat()
+    }
+}
+
 pub fn parse_module_block(
     working_set: &mut StateWorkingSet,
     span: Span,
@@ -503,11 +513,23 @@ pub fn parse_module_block(
         working_set.error(err)
     }
 
+    let mut example_decls = vec![];
     for pipeline in &output.block {
-        if pipeline.commands.len() == 1 {
-            parse_def_predecl(working_set, pipeline.commands[0].command_parts());
+        if let [command] = pipeline.commands.as_slice() {
+            let parts = command.command_parts();
+            if let Some(decl_id) = parse_def_predecl(working_set, parts)
+                && parts
+                    .first()
+                    .is_some_and(|part| working_set.get_span_contents(*part) == b"export")
+            {
+                let name = working_set.get_decl(decl_id).name().as_bytes();
+                example_decls.push((public_decl_name(module_name, name), decl_id));
+            }
         }
     }
+    let outer_example_decls =
+        std::mem::replace(&mut working_set.module_example_decls, example_decls);
+    let outer_example_rechecks = std::mem::take(&mut working_set.module_example_rechecks);
 
     let mut module = Module::from_span(module_name.to_vec(), span);
 
@@ -534,6 +556,23 @@ pub fn parse_module_block(
                 b"export" => {
                     let (pipe, exportables) =
                         parse_export_in_module(working_set, command, module_name, &mut module);
+
+                    // `export def` and `export extern` were predeclared above. A command that
+                    // `export use` or `export alias` adds is known only from here on, so the
+                    // examples below this line see it under its public name. The examples above
+                    // it that had errors are checked again at the end of the module.
+                    let predeclared = command.command_parts().get(1).is_some_and(|keyword| {
+                        matches!(working_set.get_span_contents(*keyword), b"def" | b"extern")
+                    });
+                    if !predeclared {
+                        for exportable in &exportables {
+                            if let Exportable::Decl { name, id } = exportable {
+                                working_set
+                                    .module_example_decls
+                                    .push((public_decl_name(module_name, name), *id));
+                            }
+                        }
+                    }
 
                     for exportable in exportables {
                         match exportable {
@@ -674,7 +713,11 @@ pub fn parse_module_block(
         }
     }
 
+    recheck_module_examples(working_set);
+
     working_set.bracket_tables.truncate(bracket_tables);
+    working_set.module_example_decls = outer_example_decls;
+    working_set.module_example_rechecks = outer_example_rechecks;
     working_set.exit_scope();
 
     (block, module, module_comments)

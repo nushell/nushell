@@ -29,6 +29,7 @@ use crate::{
     ast::{Bits, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     did_you_mean,
     engine::{Closure, EngineState},
+    shell_error::generic::GenericError,
 };
 use nu_utils::{ObviousFloat, SharedCow, contains_emoji};
 pub use semver::Version as SemVerVersion;
@@ -1098,17 +1099,7 @@ impl Value {
             Value::Duration { val, .. } => format_duration(*val, config.duration_max_unit),
             Value::Date { val, .. } => match &config.datetime_format.normal {
                 Some(format) => self.format_datetime(val, format),
-                None => {
-                    format!(
-                        "{} ({})",
-                        if (0..=9999).contains(&val.year()) {
-                            val.to_rfc2822()
-                        } else {
-                            val.to_rfc3339()
-                        },
-                        human_time_from_now(val),
-                    )
-                }
+                None => format_date_with_age(val, human_time_from_now(val)),
             },
             Value::Range { val, .. } => val.to_string(),
             Value::String { val, .. } => val.clone(),
@@ -2629,23 +2620,12 @@ impl PartialOrd for Value {
                     lhs.sort_cols();
                     rhs.sort_cols();
 
-                    // Check columns first
-                    for (a, b) in lhs.columns().zip(rhs.columns()) {
-                        let result = a.partial_cmp(b);
-                        if result != Some(Ordering::Equal) {
-                            return result;
-                        }
+                    // Check columns first (including length when one column list is a prefix of
+                    // the other) so record ordering remains transitive across schemas.
+                    match lhs.columns().cmp(rhs.columns()) {
+                        Ordering::Equal => lhs.values().partial_cmp(rhs.values()),
+                        ord => Some(ord),
                     }
-                    // Then check the values
-                    for (a, b) in lhs.values().zip(rhs.values()) {
-                        let result = a.partial_cmp(b);
-                        if result != Some(Ordering::Equal) {
-                            return result;
-                        }
-                    }
-                    // If all of the comparisons were equal, then lexicographical order dictates
-                    // that the shorter sequence is less than the longer one
-                    lhs.len().partial_cmp(&rhs.len())
                 }
                 Value::List { .. } => Some(Ordering::Less),
                 Value::Closure { .. } => Some(Ordering::Less),
@@ -4163,16 +4143,17 @@ impl Value {
         match (self, rhs) {
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
                 let regex = engine_state.compile_regex(rhs, rhs_span)?;
-                let is_match = regex.is_match(lhs);
+                // Matching can fail partway, such as on fancy-regex's backtrack limit. That
+                // answers neither `=~` nor `!~`, so it's an error.
+                let is_match = regex.is_match(lhs).map_err(|err| {
+                    ShellError::Generic(GenericError::new(
+                        "Error executing regular expression",
+                        err.to_string(),
+                        rhs_span,
+                    ))
+                })?;
 
-                Ok(Value::bool(
-                    if invert {
-                        !is_match.unwrap_or(false)
-                    } else {
-                        is_match.unwrap_or(true)
-                    },
-                    span,
-                ))
+                Ok(Value::bool(is_match != invert, span))
             }
             (Value::Custom { val: lhs, .. }, rhs) => lhs.operation(
                 span,
@@ -4574,6 +4555,21 @@ fn operator_type_error(
 /// How far `val` is from now, rounded to the second, as text like `2 hours ago`.
 pub fn human_time_from_now(val: &DateTime) -> HumanTime {
     HumanTime::from_now(*val)
+}
+
+/// A date as nushell shows it on its own, without a `datetime_format`: RFC 2822, or RFC 3339 for
+/// a year outside 0 to 9999, then the time zone's name in brackets when the date has one, then
+/// `age` in parentheses: `Sat, 29 Mar 2025 12:33:00 -0400 [America/New_York] (2 years ago)`.
+pub fn format_date_with_age(date: &DateTime, age: impl Display) -> String {
+    let text = if (0..=9999).contains(&date.year()) {
+        date.to_rfc2822()
+    } else {
+        date.to_rfc3339()
+    };
+    match date.time_zone_name() {
+        Some(zone) => format!("{text} [{zone}] ({age})"),
+        None => format!("{text} ({age})"),
+    }
 }
 
 #[cfg(test)]

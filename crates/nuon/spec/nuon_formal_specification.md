@@ -1,6 +1,6 @@
 # Nuon Formal Specification
 
-- version: **0.0.0+2026-08-29** - see [revisions](#revisions).
+- version: **0.0.1+2026-11-28** - see [revisions](#revisions).
 
 - TODO: this documents the desired behavior. delete this comment, and bugs_to_fix.md, when all the
   bugs are fixed. [bugs_to_fix](./bugs_to_fix.md)
@@ -53,7 +53,8 @@
 
 - value model:
     - `nothing` `null`; `bool` `true`/`false`; `int` signed 64-bit; `float` ieee-754 binary64
-    - `string`; `duration` (nanoseconds); `filesize` (bytes); `datetime` (instant + utc offset)
+    - `string`; `duration` (nanoseconds); `filesize` (bytes); `datetime` (instant + utc offset,
+       and optionally an iana time zone)
     - `binary` a byte sequence; `cell-path` a path into a value; `range` a bounded sequence
     - `list`; `record` - an **ordered** sequence of key/value pairs. an implementation whose
        record type is a hash map cannot encode nuon correctly.
@@ -159,7 +160,8 @@
        with the unicode `White_Space` property, which is wider than `space tab cr lf`. vertical
        tab, form feed, U+0085, U+00A0, U+1680, U+2000..U+200A, U+2028, U+2029, U+202F, U+205F and
        U+3000 all force quoting. NUL (U+0000) is in the set as well, because the reader has to
-       reject a raw one.
+       reject a raw one. so are the remaining C0 controls and DEL (U+007F): they are escaped
+       inside the quotes rather than written as raw bytes.
         ```nushell
         ["a\u{a0}b" "a\u{3000}b" "a\u{200b}b" "ab"] | each {|s| [$s] | to nuon | str contains (char dq)} | to json -r
         # => [true,true,false,false]
@@ -189,7 +191,8 @@
     - anything the number grammar accepts, including `1_000`, `007`, `+5`, `.5`, `1.`
     - any non-finite spelling: `nan`, `NAN`, `Inf`, `INFINITY`, `-infinity`, `+nan`
     - any duration or filesize literal: `2min`, `1kb`, `1_000ns`, `1μs`
-    - any datetime literal: `2000-01-01`, `2000-01-01T12:34:56+05:30`
+    - any datetime literal: `2000-01-01`, `2000-01-01T12:34:56+05:30`,
+       `2000-01-01[Europe/Paris]`
     - any token that makes the reader **fail** rather than misread.
 
 - committed prefixes make this worse than a type change. having seen `0x`, `0o` or `0b` the reader
@@ -264,8 +267,9 @@
     '["a\u0041b"]' | from nuon                                                  # => error: Invalid literal
     ```
 
-- the writer escapes `"`, `\` and NUL. control characters, tabs and newlines other than NUL are
-   written inside the quotes verbatim.
+- the writer escapes `"`, `\` and NUL, and every other C0 control character except tab,
+   newline, carriage return, vertical tab and form feed, plus DEL. those five are written
+   inside the quotes verbatim; the rest are written as `\a`, `\b`, `\e` or `\u{..}`.
     ```nushell
     ["a\nb"] | to nuon
     # => ["a
@@ -278,6 +282,10 @@
        promised below would not hold. the writer therefore escapes NUL as `\0` and quotes any
        string containing one, and the raw string form is not used for such a value, since it
        would carry the NUL through unchanged.
+    - the same reasoning covers the remaining C0 controls and DEL. a raw backspace eats the
+       character before it and a raw escape opens an ANSI sequence when a document is
+       displayed, so the writer escapes them, quotes any string containing one, and refuses
+       the raw string form for such a value, since it would carry the byte through unchanged.
 
 ## numbers
 
@@ -442,6 +450,32 @@
         ```nushell
         {date: 2000-01-01} | to nuon                                             # => {date: 2000-01-01T00:00:00+00:00}
         ```
+    - an iana time zone in brackets may follow the date, the time or the offset, as rfc 9557
+       writes it, and the datetime keeps the zone. a date alone is midnight in the zone, a time
+       without an offset is that wall-clock time there, and `Z` is the instant shown there. the
+       name matches in any case, and the writer emits the database's spelling after the full
+       rfc-3339 form. a datetime without a zone is written exactly as before.
+        ```nushell
+        "[2025-03-29[America/New_York], 2025-03-29T12:33[America/New_York], 2025-03-29T16:33Z[America/New_York]]" | from nuon | to nuon
+        # => [2025-03-29T00:00:00-04:00[America/New_York], 2025-03-29T12:33:00-04:00[America/New_York], 2025-03-29T12:33:00-04:00[America/New_York]]
+        "[2025-03-29T12:33[europe/paris]]" | from nuon | to nuon                  # => [2025-03-29T12:33:00+01:00[Europe/Paris]]
+        ```
+        - an offset must be the zone's offset at that instant, and the zone must be one the time
+           zone database has. either mistake is an error, not a string.
+            ```nushell
+            "[2025-03-29T12:33:00-05:00[America/New_York]]" | from nuon             # => error
+            "[2025-03-29[Mars/Olympus_Mons]]" | from nuon                           # => error
+            ```
+        - a time the zone skips moves forward by the gap, and a time it repeats without an
+           offset reads as the earlier one.
+        - the writer writes the offset with its seconds when it has them (`-04:56:02` for new
+           york before 1883), so the wall clock and instant read back exactly. a datetime
+           without a zone keeps the rounded form above.
+        - text after the closing bracket, or brackets that don't hold a zone name or offset,
+           leave the token a string.
+            ```nushell
+            "[2025-03-29[1], 2025-03-29[UTC].log]" | from nuon | to json -r         # => ["2025-03-29[1]","2025-03-29[UTC].log"]
+            ```
 
 ## binary, cell-paths and ranges
 
@@ -741,6 +775,9 @@
     - NUL (U+0000) is in the set too, and is not whitespace: the reader has to reject a raw one,
        so a writer that leaves it bare produces a document no conforming reader will accept. write
        it as `\0` inside quotes.
+    - every other C0 control character (U+0001..U+001F except tab, lf, cr, vt and ff) and DEL
+       (U+007F) are in the set too. they are not whitespace, and the writer escapes them as `\a`,
+       `\b`, `\e` or `\u{..}` inside quotes rather than writing the raw byte.
     - `.` and `$` are there because nushell gives them meaning (cell paths, variables), not
        because they are punctuation.
     - **not** in the set: `-`, `/`, `\`, `%`, `&`, `*`, `+`, `<`, `>`, `@`, `^`, `_`, `~`, and
@@ -752,6 +789,7 @@
 - checklist, in the order things actually go wrong:
     - bare word `#` handling - `[a#b]` is `["a#b"]`, `[a, # x\n b]` is `["a","b"]`.
     - the digit rule on the writer - category `Nd`, any position, runes not bytes.
+    - C0 controls and DEL escaped on write, quoted, and refused the raw string form.
     - `0x`/`0o`/`0b` written bare produce unreadable files, not misread values.
     - both micro-sign codepoints, `µ` U+00B5 and `μ` U+03BC, in the duration table.
     - datetime fields range-checked exactly, leap years included.
@@ -788,3 +826,4 @@
 | version | changes |
 | --- | --- |
 | 0.0.0+2026-08-29 | initial revision |
+| 0.0.1+2026-11-28 | the writer escapes C0 controls and DEL in strings, forces quoting for them, and refuses the raw string form for such values |

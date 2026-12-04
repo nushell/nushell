@@ -1156,6 +1156,172 @@ fn on_select_hook_runs_when_the_highlight_moves() -> Result {
 }
 
 #[test]
+fn select_hook_moves_a_list_highlight() -> Result {
+    test()
+        .run("[a b c] | tui table --id t | tui bind g {|| {action: select, id: t, index: 2} } | tui debug --keys g | get values.t.row")
+        .expect_value_eq("c")?;
+    // Without an id the focused list moves.
+    test()
+        .run("[a b c] | tui table | tui bind g {|| {action: select, index: 1} } | tui debug --keys g | get values.table-0.index")
+        .expect_value_eq(1)?;
+    // A tree counts its shown nodes.
+    test()
+        .run("{a: 1, b: 2} | tui tree --id tr | tui bind g {|| {action: select, id: tr, index: 1} } | tui debug --keys g | get values.tr.index")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn select_hook_replaces_the_data_first() -> Result {
+    let code = "
+        let r = [a b]
+            | tui table --id t
+            | tui bind g {|| {action: select, id: t, index: 3, data: [w x y z]} }
+            | tui debug --keys g
+        {rows: $r.rows, row: $r.values.t.row}
+    ";
+    test()
+        .run(code)
+        .expect_value_eq(test_record! { "rows" => 4, "row" => "z" })
+}
+
+#[test]
+fn select_hook_refreshes_widgets_that_follow_the_list() -> Result {
+    let code = r#"
+        [a b c]
+        | tui split [(tui table --id t) (tui preview --id p --from t {|row| $"row ($row)" })]
+        | tui bind g {|| {action: select, id: t, index: 2} }
+        | tui debug --keys g
+        | get values.p.text
+    "#;
+    test().run(code).expect_value_eq("row c")
+}
+
+#[test]
+fn select_hook_errors_show_in_the_status_bar() -> Result {
+    // The status bar shows the error; the rows and the highlight stay.
+    let code = "
+        let case = $in
+        let r = [a b]
+            | tui table --id t
+            | tui label --status keys
+            | tui bind g {|| $case.hook }
+            | tui debug --keys [down g] --size [80 6]
+        {rows: $r.rows, index: $r.values.t.index, shown: ($r.screen | str contains $case.error)}
+    ";
+    let unchanged = test_record! { "rows" => 2, "index" => 1, "shown" => true };
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", id: "t", index: 5}, error: "row 5 is out of range"}),
+        )
+        .expect_value_eq(unchanged.clone())?;
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", id: "nope", index: 0}, error: "`nope` is not a table"}),
+        )
+        .expect_value_eq(unchanged.clone())?;
+    // Data that comes with a bad index is not kept either.
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", id: "t", index: 9, data: ["x", "y", "z"]}, error: "row 9 is out of range"}),
+        )
+        .expect_value_eq(unchanged.clone())?;
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", index: "x"}, error: "select index must be an int"}),
+        )
+        .expect_value_eq(unchanged)
+}
+
+#[test]
+fn select_hook_on_a_filtered_out_row_lands_on_the_next_shown_row() -> Result {
+    // `x` shows x1, x2, x3. Row 3 (y2) is hidden, so the highlight lands on
+    // x3, the first shown row after it, not on x1 where it started.
+    let code = "
+        [x1 y1 x2 y2 x3]
+        | tui search --focus
+        | tui table --id t
+        | tui bind ctrl+g {|| {action: select, id: t, index: 3} }
+        | tui debug --keys [type:x ctrl+g]
+        | get values.t.row
+    ";
+    test().run(code).expect_value_eq("x3")
+}
+
+#[test]
+fn select_hook_scrolls_so_the_next_key_moves_the_highlight() -> Result {
+    // Row 30 lands on the bottom line (8) of a 10-line table, as End would
+    // put row 39 there. Up then moves the highlight to line 7, rather than
+    // scrolling the rows under a highlight that stays on line 8. The cap
+    // marks the highlighted line.
+    let code = "
+        0..39
+        | tui table --id t
+        | tui theme {selected_caps: {open: '▶', close: ''}}
+        | tui bind g {|| {action: select, id: t, index: 30} }
+        | tui debug --size [30 10] --keys [g up]
+        | {line: ($in.screen | lines | enumerate | where item =~ '▶' | get 0.index), row: $in.values.t.row}
+    ";
+    test()
+        .run(code)
+        .expect_value_eq(test_record! { "line" => 7, "row" => 29 })
+}
+
+#[test]
+fn select_from_an_on_select_hook_does_not_run_it_again() -> Result {
+    // Each run moves one row further down; without the guard it would run
+    // again for every row it moves to and end on the last one.
+    let code = "
+        [a b c d e]
+        | tui table --id t --on-select {|s| {action: select, id: t, index: ($s.values.t.index + 1)} }
+        | tui debug --keys [down]
+        | get values.t.index
+    ";
+    test().run(code).expect_value_eq(2)
+}
+
+#[test]
+fn select_hook_runs_the_on_select_hook() -> Result {
+    let code = "
+        [a b c]
+        | tui table --id t --on-select {|s| [w x y z] }
+        | tui bind g {|| {action: select, id: t, index: 2} }
+        | tui debug --keys g
+        | get rows
+    ";
+    test().run(code).expect_value_eq(4)
+}
+
+#[test]
+fn select_hook_with_data_runs_the_on_select_hook_on_the_same_index() -> Result {
+    // Index 0 before and after, but the new data puts `x` there, not `a`.
+    let code = "
+        [a b]
+        | tui table --id t --on-select {|s| [p q r s t] }
+        | tui bind g {|| {action: select, id: t, index: 0, data: [x y z]} }
+        | tui debug --keys g
+        | get rows
+    ";
+    test().run(code).expect_value_eq(5)
+}
+
+#[test]
+fn table_cells_show_ansi_text_without_escapes() -> Result {
+    let screen: String = test().run(
+        r#"[{op: $"(ansi cyan)call(ansi reset)"}] | tui table | tui debug --size [40 6] | get screen"#,
+    )?;
+    assert_contains("call", &screen);
+    assert_contains_not("[36m", &screen);
+    // Search matches the text, not the escape codes.
+    test()
+        .run(r#"[$"(ansi cyan)call(ansi reset)"] | tui search --focus | tui table --id t | tui debug --keys type:36 | get values.t.row"#)
+        .expect_value_eq(())
+}
+
+#[test]
 fn multi_and_index_change_the_selection() -> Result {
     let selected: Vec<String> = test().run(
         "[a b c] | tui table --multi | tui debug --keys [space down space enter] | get selected",
@@ -1969,20 +2135,10 @@ fn a_hook_can_replace_the_rows_and_pick_the_highlight_together() -> Result {
         "
             [{a: 1}] | tui table --id t
             | tui bind b {|| [{action: data, value: [{a: 1} {a: 2} {a: 3}]} {action: select, id: t, index: 2}] }
-            | tui bind c {|| {action: select, id: t, index: 99} }
             | tui debug --keys [b] | get values.t.row.a
         ",
     )?;
     assert_eq!(picked, 3);
-    // Past the end lands on the last row.
-    let clamped: i64 = test().run(
-        "
-            [{a: 1} {a: 2}] | tui table --id t
-            | tui bind c {|| {action: select, id: t, index: 99} }
-            | tui debug --keys [c] | get values.t.row.a
-        ",
-    )?;
-    assert_eq!(clamped, 2);
     Ok(())
 }
 
@@ -2073,4 +2229,241 @@ fn file_styles_rules_look_at_the_file_on_disk_and_set_its_icon(playground: Playg
     let text = devicons::icon_for_file(std::path::Path::new("b.txt"), &None).icon;
     assert_contains(format!("{text} b.txt"), &screen);
     Ok(())
+}
+
+#[test]
+fn status_hints_name_only_keys_that_do_something() -> Result {
+    let cases = [
+        // One widget to focus, one page: only quitting is worth a hint.
+        ("[a b] | tui table --id t", " s  focus:t  rows:2  q:quit"),
+        (
+            "[a b] | tui split [(tui table --id t) (tui preview --from t)]",
+            " s  focus:t  rows:2  tab:focus  q:quit",
+        ),
+        (
+            r#"tui tab "one" [(tui table --id t)] | tui tab "two" [(tui label x)]"#,
+            " s  focus:t  page:1/2 one  [:page  q:quit",
+        ),
+        // A `tui bind` that takes a key takes its hint too.
+        (
+            "[a b] | tui table --id t | tui bind q {|| {action: quit} }",
+            " s  focus:t  rows:2",
+        ),
+    ];
+    for (code, expected) in cases {
+        let status: String = test().run(format!(
+            "{code} | tui label --status s | tui debug --size [60 6] | get screen | lines | last"
+        ))?;
+        assert_eq!(status, expected, "{code}");
+    }
+    Ok(())
+}
+
+#[test]
+fn hook_errors_show_on_the_bottom_border_without_a_status_bar() -> Result {
+    let code = "
+        [a b]
+        | tui table --id t
+        | tui bind g {|| {action: select, id: t, index: 9} }
+        | tui debug --keys g --size [60 6]
+        | get screen
+        | lines
+        | last
+    ";
+    let bottom: String = test().run(code)?;
+    assert_contains(
+        "└ error: select: row 9 is out of range, `t` has 2 rows ─",
+        &bottom,
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dialog_taller_than_the_screen_draws_its_widgets_on_it() -> Result {
+    // A dialog is at least 8 lines tall, so on 5 lines its bottom border is
+    // off screen. Widgets stop at the screen's last line: scrollbars and
+    // the hook error draw there rather than below it.
+    for widgets in [
+        "tui table --id t",
+        "tui log --id t",
+        "tui split [(tui table --id t) (tui preview --from t)]",
+    ] {
+        let lines: i64 = test().run(format!(
+            "0..99 | {widgets} | tui debug --dialog --keys [end] --size [30 5] | get screen | lines | length"
+        ))?;
+        assert_eq!(lines, 5, "{widgets}");
+    }
+    let code = "
+        [a b]
+        | tui table --id t
+        | tui bind g {|| {action: select, id: t, index: 9} }
+        | tui debug --dialog --keys g --size [30 5]
+        | get screen
+        | lines
+        | last
+    ";
+    let bottom: String = test().run(code)?;
+    assert_contains("error: select", &bottom);
+    Ok(())
+}
+
+#[test]
+fn widgets_following_a_tree_wait_for_its_streamed_rows() -> Result {
+    // `each` streams its rows, which reach the tree after the first layout.
+    // Before they do, the follower's closure must not run on `null`.
+    let code = "
+        [{name: a} {name: b}]
+        | each { $in }
+        | tui split [(tui tree --id src) (tui table --id t --from src {|node| [$node.name] })]
+        | tui label --status s
+        | tui debug --size [60 6]
+        | {error: ($in.screen | str contains error), row: $in.values.t.row}
+    ";
+    test().run(code).expect_value_eq(test_record! {
+        "error" => false,
+        "row" => "a",
+    })
+}
+
+#[test]
+fn scrollbars_show_where_the_view_is_when_content_overflows() -> Result {
+    let cases = [
+        // The table's track starts under its column names.
+        ("0..39 | tui table", vec![], vec![2]),
+        ("0..39 | tui table", vec!["end"], vec![8]),
+        ("0..39 | tui table --border heavy", vec![], vec![2]),
+        ("[a b] | tui table", vec![], vec![]),
+        // Forty lines in a pane of eight: the thumb is two rows.
+        (
+            "[x] | tui split [(tui table --id t) (tui preview --from t {|row| 1..40 | each { into string } | str join (char nl) })]",
+            vec![],
+            vec![1, 2],
+        ),
+        // A log follows its tail.
+        (
+            "1..40 | each { $'line ($in)' } | tui log",
+            vec![],
+            vec![7, 8],
+        ),
+    ];
+    for (app, keys, rows) in cases {
+        // The lines of the screen that end in the scrollbar thumb.
+        let code = format!(
+            "let keys = $in
+            {app}
+            | tui debug --size [30 10] --keys $keys
+            | get screen
+            | lines
+            | enumerate
+            | where item ends-with '█'
+            | get index"
+        );
+        let thumb: Vec<i64> = test().run_with_data(code, keys.clone())?;
+        assert_eq!(thumb, rows, "{app} {keys:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn esc_quits_a_tui_whose_only_widget_is_a_text_input() -> Result {
+    // A dialog that asks for one value closes on Esc.
+    test()
+        .run("tui textbox --focus | tui debug --keys [a esc] | get action")
+        .expect_value_eq("quit")?;
+    // With a list to go to, Esc leaves the text input for it.
+    test()
+        .run(
+            "[x] | tui textbox --focus | tui table --id t | tui debug --keys [a esc] | get focused",
+        )
+        .expect_value_eq("t")?;
+    // With another text input, Esc stays put and nothing typed is lost.
+    test()
+        .run("tui textbox --focus | tui textbox | tui debug --keys [a esc] | get action")
+        .expect_value_eq("render")
+}
+
+/// Every script in `examples/` still loads with `use`, `@example` blocks
+/// included. Nothing else reads them, so a renamed flag would go unnoticed.
+#[test]
+fn every_example_loads() -> Result {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut names: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".nu"))
+        .collect();
+    names.sort();
+    assert!(names.len() > 1, "{names:?}");
+    for name in names {
+        let loaded: Result = test()
+            .cwd("crates/nu-tui/examples")
+            .run(format!("use {name} *"));
+        assert!(loaded.is_ok(), "{name}: {loaded:?}");
+    }
+    Ok(())
+}
+
+/// `examples/explore_ir.nu`, an IR explorer built from `tui` commands, loads
+/// and its `]` and `[` keys move through the IR. Rows are found by their
+/// text, so changes to the compiler's output don't break it.
+#[test]
+fn explore_ir_example_follows_instructions_and_comes_back() -> Result {
+    let code = r#"
+        use explore_ir.nu *
+        def double [x: int] { $x * 2 }
+        let closure = {|x| if $x > 1 { [1 2] | each {|y| double $y } } else { 0 } }
+        let rows = view ir --json $closure | from json | get formatted_instructions
+        let row_of = {|pattern| $rows | enumerate | where item =~ $pattern | first | get index }
+        let literal = do $row_of '^load-literal .*closure\('
+        let branch = do $row_of '^branch-if '
+        let target = $rows | get $branch | parse --regex ', (?<t>\d+)$' | get 0.t | into int
+        let call = do $row_of '^call .*"each"'
+        let run = {|keys| explore ir build $closure | tui debug --size [120 30] --keys $keys }
+        let down = {|n| 0..<$n | each { 'down' } }
+        let title = {|r| $r.screen | lines | first | str trim }
+        let status = {|r| $r.screen | lines | last }
+        let start = do $run []
+        let entered = do $run (do $down $literal | append ']')
+        let back = do $run (do $down $literal | append [']' '['])
+        let followed = do $run (do $down $branch | append ']')
+        let returned = do $run (do $down $branch | append [']' '['])
+        let by_name = explore ir build double | tui debug --size [120 30]
+        let at_call = do $run (do $down $call)
+        let mark = $"(ansi reset)(ansi light_blue_reverse)(ansi attr_bold)"
+        let marked = $at_call.values.source.text | split row $mark | skip 1 | each { split row (ansi reset) | first }
+        {
+            start: ((do $title $start) starts-with 'explore ir: closure  ·')
+            colors_not_escapes: ($start.screen !~ '\[2m|\[96m')
+            entered: ((do $title $entered) starts-with 'explore ir: closure > closure ')
+            entered_at: $entered.values.ir.index
+            back: ((do $title $back) == (do $title $start))
+            back_at: ($back.values.ir.index == $literal)
+            followed_at: ($followed.values.ir.index == $target)
+            returned_at: ($returned.values.ir.index == $branch)
+            root: (do $status (do $run ['[']) | str contains "error:can't go back any further")
+            builtin: (do $status (do $run (do $down $call | append ']')) | str contains "error:Can't view IR for `each`")
+            by_name: ((do $title $by_name) starts-with 'explore ir: double  ·')
+            source_highlighted: ($at_call.values.source.text | str replace --all $mark "" | str replace --all (ansi reset) "" | str contains "\e[")
+            marked: ($marked | str join | ansi strip)
+            fields_highlighted: ($at_call.values.inspect.text | lines | skip 2 | str join | str contains "\e[")
+        }
+    "#;
+    test()
+        .cwd("crates/nu-tui/examples")
+        .run(code)
+        .expect_value_eq(test_record! {
+            "start" => true,
+            "colors_not_escapes" => true,
+            "entered" => true,
+            "entered_at" => 0,
+            "back" => true,
+            "back_at" => true,
+            "followed_at" => true,
+            "returned_at" => true,
+            "root" => true,
+            "builtin" => true,
+            "by_name" => true,
+            "source_highlighted" => true,
+            "marked" => "each",
+            "fields_highlighted" => true,
+        })
 }

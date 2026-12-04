@@ -1,7 +1,7 @@
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     CustomExample, OutDest,
-    engine::{self, CallImpl, Closure, CommandType, Redirection},
+    engine::{self, Closure, CommandType, Redirection},
     ir::{self, DataSlice},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
@@ -93,9 +93,17 @@ impl Command for KnownExternal {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head_span = call.head;
-        let decl_id = engine_state
-            .find_decl("run-external".as_bytes(), &[])
-            .ok_or(ShellError::ExternalNotSupported { span: head_span })?;
+        // An extern named `run-external` is this function, so don't call it (#11335).
+        // The built-in fallback ignores `hide`. A hidden `run-external` with no extern
+        // is still an error. A custom `run-external` is not run here (`Command::run`
+        // errors on it); `^cmd` goes through the compiler.
+        let decl_id = match engine_state.find_decl(b"run-external", &[]) {
+            Some(decl_id) if engine_state.get_decl(decl_id).is_known_external() => {
+                nu_engine::find_builtin_decl(engine_state, "run-external")
+            }
+            found => found,
+        }
+        .ok_or(ShellError::ExternalNotSupported { span: head_span })?;
 
         let command = engine_state.get_decl(decl_id);
 
@@ -137,16 +145,8 @@ impl Command for KnownExternal {
             } else {
                 stack
             };
-            match &call.inner {
-                CallImpl::IrRef(call) => {
-                    let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
-                    command.run(engine_state, stack, &(&extern_call).into(), input)
-                }
-                CallImpl::IrBox(call) => {
-                    let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
-                    command.run(engine_state, stack, &(&extern_call).into(), input)
-                }
-            }
+            let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
+            command.run(engine_state, stack, &extern_call, input)
         }?;
 
         match structured {

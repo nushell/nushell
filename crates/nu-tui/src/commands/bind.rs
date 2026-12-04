@@ -22,7 +22,7 @@ impl Command for TuiBind {
          \n\
          The hook receives the state record (`{action, focused, selected, page, values, rows, live, context}`) as `$in` and as its first parameter. Return nothing to change nothing, a value to replace the data list, or `{action: submit, selected: ...}` / `{action: quit}` to end the TUI.\n\
          \n\
-         A hook can also change one widget: `{action: focus, id: view}`; `{action: resize, id: layout, sizes: [0 1fr]}` gives a split new sizes; `{action: context, value: {dir: /tmp}}` merges into the app's `tui context` record (`$state.context`), and with `id: view` into that widget's part of it, running the closures that see the change again; `{action: scroll, id: view, line: 40}` scrolls a preview's text (a negative line counts from the end); `{action: columns, id: files, columns: [name size]}` changes which columns a table shows; `{action: select, id: files, index: 3}` highlights a row. A list of such records applies each in turn, and `{action: data, value: [...]}` in such a list replaces the data as a returned list would, so new rows and a highlight can go together. `action` is reserved: a record naming an unknown action, or a list mixing actions with other values, is an error, so return rows that have an `action` column as `{action: data, value: $rows}`.\n\
+         A hook can also change one widget: `{action: focus, id: view}`; `{action: resize, id: layout, sizes: [0 1fr]}` gives a split new sizes; `{action: context, value: {dir: /tmp}}` merges into the app's `tui context` record (`$state.context`), and with `id: view` into that widget's part of it, running the closures that see the change again; `{action: scroll, id: view, line: 40}` scrolls a preview's text (a negative line counts from the end); `{action: columns, id: files, columns: [name size]}` changes which columns a table shows; `{action: select, id: files, index: 3}` moves a table, tree, or select's highlight to that row (counted as `values.<id>.index` counts; without `id` the focused list moves; add `data: [...]` to replace the rows first). A list of such records applies each in turn, and `{action: data, value: [...]}` in such a list replaces the data as a returned list would, so new rows and a highlight can go together. `action` is reserved: a record naming an unknown action, or a list mixing actions with other values, is an error, so return rows that have an `action` column as `{action: data, value: $rows}`.\n\
          \n\
          `{action: suspend, hook: {|state| ... }}` lends the terminal to the hook: raw mode and mouse capture go off, the normal screen comes back, and a full-screen program (an editor, fzf) can run; what the hook returns is then applied as above, so a list replaces the data and nothing leaves things as they were. Add `area: <widget id>` to keep the TUI on screen round the hook's output instead: the cursor starts at that widget's top-left corner and `$state.area` holds its `{x, y, width, height}`, for a program that can draw in a region (fzf with `--height` and `--margin`).\n\
          \n\
@@ -88,6 +88,11 @@ impl Command for TuiBind {
             Example {
                 description: "Choose the columns with a two-key sequence; `m` alone shows the choices",
                 example: "ls | tui table --id files --columns [name size] | tui bind \"m s\" --label \"size\" {|| {action: columns, id: files, columns: [name size]} } | tui bind \"m t\" --label \"modified\" {|| {action: columns, id: files, columns: [name modified]} } | tui run",
+                result: None,
+            },
+            Example {
+                description: "Jump to the last row with g",
+                example: "[a b c] | tui table --id t | tui bind g {|state| {action: select, id: t, index: 2} } | tui debug --keys g | get values.t.row",
                 result: None,
             },
             Example {

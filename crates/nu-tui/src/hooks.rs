@@ -7,17 +7,19 @@
 //!
 //! - `null` (or no output): nothing changes.
 //! - a record with a string `action` field: `{action: submit, selected: ...}`
-//!   ends the TUI with that value; `{action: quit}` quits; `context` writes
-//!   the app's context record (`$state.context`); `focus`, `resize`,
-//!   `scroll`, and `context` with an `id` change one widget (see
-//!   [`HookAction`]). A list of such records applies each in turn. An
-//!   unknown action, or a list mixing actions and other values, is an error.
+//!   ends the TUI with that value; `{action: quit}` quits; `{action: select,
+//!   index: 7}` moves a list's highlight (`id` names the list, `data`
+//!   replaces the data list first); `context` writes the app's context
+//!   record (`$state.context`); `focus`, `resize`, `scroll`, and `context`
+//!   with an `id` change one widget (see [`HookAction`]). A list of such
+//!   records applies each in turn. An unknown action, or a list mixing
+//!   actions and other values, is an error.
 //! - anything else: it replaces the shared data list, so every table, log,
 //!   and tree that shows the outer pipeline's data redraws.
 
 use nu_engine::ClosureEvalOnce;
 use nu_protocol::engine::{Closure, EngineState, Stack};
-use nu_protocol::{IntoPipelineData, PipelineData, ShellError, Span, Value};
+use nu_protocol::{IntoPipelineData, PipelineData, Record, ShellError, Span, Value};
 
 #[derive(Debug, Clone)]
 pub enum HookOutcome {
@@ -28,6 +30,13 @@ pub enum HookOutcome {
     Action(HookAction),
     /// A list of action records, applied in order.
     Many(Vec<HookOutcome>),
+    /// Move the highlight of list `id` (the focused or first list when
+    /// `None`) to row `index`, after replacing the data list with `data`.
+    Select {
+        id: Option<String>,
+        index: usize,
+        data: Option<Value>,
+    },
     Error(String),
 }
 
@@ -49,8 +58,6 @@ pub enum HookAction {
     Scroll(String, i64),
     /// `{action: columns, id, columns}`: show these columns of a table.
     Columns(String, Vec<String>),
-    /// `{action: select, id, index}`: highlight a row of a list widget.
-    Select(String, usize),
     /// `{action: suspend, hook, area?}`: give the terminal to `hook`, then
     /// treat what it returns as this hook's result. With `area`, the id of
     /// a widget, the TUI stays on screen round the hook's output, which
@@ -180,12 +187,7 @@ pub fn interpret(value: Value) -> HookOutcome {
                     .cloned()
                     .map(HookOutcome::Data)
                     .ok_or_else(|| "data action needs a `value`".to_string()),
-                Some("select") => id().and_then(|id| match val.get("index").map(Value::as_int) {
-                    Some(Ok(index)) if index >= 0 => {
-                        Ok(HookOutcome::Action(HookAction::Select(id, index as usize)))
-                    }
-                    _ => Err("select action needs an `index` of 0 or more".to_string()),
-                }),
+                Some("select") => Ok(select_outcome(val)),
                 Some("columns") => id().and_then(|id| match val.get("columns") {
                     Some(Value::List { vals, .. }) => vals
                         .iter()
@@ -224,10 +226,44 @@ fn is_action(value: &Value) -> bool {
         .is_some_and(|a| a.as_str().is_ok())
 }
 
+/// `{action: select, index, id?, data?}`. A missing or mistyped field is an
+/// error rather than a fall-through to data, so a typo can't replace the
+/// rows. `data: null` counts as absent: replacing the data stops a piped
+/// stream.
+fn select_outcome(val: &Record) -> HookOutcome {
+    let index = match val.get("index") {
+        None => return HookOutcome::Error("select needs an index".into()),
+        Some(v) => match v.as_int().map(usize::try_from) {
+            Ok(Ok(index)) => index,
+            Ok(Err(_)) => return HookOutcome::Error("select index can't be negative".into()),
+            Err(_) => {
+                return HookOutcome::Error(format!(
+                    "select index must be an int, not {}",
+                    v.get_type()
+                ));
+            }
+        },
+    };
+    let id = match val.get("id") {
+        None | Some(Value::Nothing { .. }) => None,
+        Some(Value::String { val, .. }) => Some(val.clone()),
+        Some(other) => {
+            return HookOutcome::Error(format!(
+                "select id must be a string, not {}",
+                other.get_type()
+            ));
+        }
+    };
+    let data = val
+        .get("data")
+        .filter(|v| !matches!(v, Value::Nothing { .. }))
+        .cloned();
+    HookOutcome::Select { id, index, data }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::Record;
 
     #[test]
     fn nothing_is_a_no_op() {
@@ -302,21 +338,6 @@ mod tests {
             interpret(suspend),
             HookOutcome::Action(HookAction::Suspend { area: Some(area), .. }) if area == "view"
         ));
-        let select = action(&[
-            ("action", Value::test_string("select")),
-            ("id", Value::test_string("t")),
-            ("index", Value::test_int(2)),
-        ]);
-        assert!(matches!(
-            interpret(select),
-            HookOutcome::Action(HookAction::Select(id, 2)) if id == "t"
-        ));
-        let negative = action(&[
-            ("action", Value::test_string("select")),
-            ("id", Value::test_string("t")),
-            ("index", Value::test_int(-1)),
-        ]);
-        assert!(matches!(interpret(negative), HookOutcome::Error(_)));
         let data = action(&[
             ("action", Value::test_string("data")),
             ("value", Value::test_list(vec![Value::test_int(1)])),
@@ -395,6 +416,45 @@ mod tests {
         assert!(matches!(
             interpret(Value::test_record(r)),
             HookOutcome::Quit
+        ));
+    }
+
+    #[test]
+    fn select_records_move_a_highlight() {
+        let mut r = Record::new();
+        r.insert("action", Value::test_string("select"));
+        r.insert("index", Value::test_int(2));
+        r.insert("id", Value::test_string("t"));
+        r.insert("data", Value::test_nothing());
+        match interpret(Value::test_record(r)) {
+            HookOutcome::Select { id, index, data } => {
+                assert_eq!((id.as_deref(), index, data), (Some("t"), 2, None));
+            }
+            other => panic!("expected select, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bad_select_records_are_errors_not_data() {
+        for (key, value) in [
+            ("index", Value::test_int(-1)),
+            ("index", Value::test_string("2")),
+            ("id", Value::test_int(1)),
+        ] {
+            let mut r = Record::new();
+            r.insert("action", Value::test_string("select"));
+            r.insert("index", Value::test_int(0));
+            r.insert(key, value);
+            assert!(
+                matches!(interpret(Value::test_record(r)), HookOutcome::Error(_)),
+                "{key}"
+            );
+        }
+        let mut r = Record::new();
+        r.insert("action", Value::test_string("select"));
+        assert!(matches!(
+            interpret(Value::test_record(r)),
+            HookOutcome::Error(_)
         ));
     }
 
