@@ -676,3 +676,34 @@ fn named_flag_record_spread_without_named_params_is_parse_error() -> Result {
     assert_matches!(err, ParseError::UnexpectedSpreadArg(_, _));
     Ok(())
 }
+
+// A bounded range spreads as the numbers it counts through.
+#[rstest]
+#[case::list("[...(1..5)]", [1, 2, 3, 4, 5])]
+#[case::list_between_items("[0 ...(1..3) 9]", [0, 1, 2, 3, 9])]
+#[case::const_list("const c = [...(1..3)]; $c", [1, 2, 3])]
+#[case::custom_rest_args("def f [...x] { $x }; f ...(1..3)", [1, 2, 3])]
+#[case::builtin_rest_args("[a b c d e] | drop nth ...(1..2)", ["a", "d", "e"])]
+fn spread_range(#[case] code: &str, #[case] expected: impl IntoValue) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::list("[...(1..)]")]
+#[case::rest_args("def f [...x] { $x }; f ...(1..)")]
+fn spread_unbounded_range_errors(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::incorrect_value")
+}
+
+// A range with a negative end only counts back from the end in a slice, so spreading it is an
+// error.
+#[rstest]
+#[case::list("[...(0..-1)]")]
+#[case::rest_args("def f [...x] { $x }; f ...(0..-1)")]
+fn spread_range_with_a_negative_end_errors(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}

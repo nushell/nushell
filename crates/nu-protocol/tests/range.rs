@@ -12,13 +12,12 @@ use std::ops::Bound;
 #[case("-2..2")]
 #[case("2..-2")]
 #[case("1..3..9")]
-#[case("9..7..1")]
+#[case("0..2..-1")]
 #[case("1.0..2.0")]
 #[case("1..2.0")]
 #[case("1.0..2")]
 #[case("1.0..<2.0")]
 #[case("-2.0..2.0")]
-#[case("2.0..-2.0")]
 #[case("-2.0..<2")]
 #[case("0.1..0.2..0.5")]
 #[case("-0.5..-0.4..0.0")]
@@ -39,13 +38,12 @@ fn engine_eq_from_str(#[case] input: &str) -> Result {
 #[case(Range::new_int(-2, None, Bound::Included(2)))]
 #[case(Range::new_int(2, None, Bound::Included(-2)))]
 #[case(Range::new_int(1, 3, Bound::Included(9)))]
-#[case(Range::new_int(9, 7, Bound::Included(1)))]
+#[case(Range::new_int(0, 2, Bound::Included(-1)))]
 #[case(Range::new_float(1.0, None, Bound::Included(2.0)))]
 #[case(Range::new_float(1.0, None, Bound::Included(2.0)))]
 #[case(Range::new_float(1.0, None, Bound::Included(2.0)))]
 #[case(Range::new_float(1.0, None, Bound::Excluded(2.0)))]
 #[case(Range::new_float(-2.0, None, Bound::Included(2.0)))]
-#[case(Range::new_float(2.0, None, Bound::Included(-2.0)))]
 #[case(Range::new_float(-2.0, None, Bound::Excluded(2.0)))]
 #[case(Range::new_float(0.1, 0.2, Bound::Included(0.5)))]
 #[case(Range::new_float(-0.5, -0.4, Bound::Included(0.0)))]
@@ -78,12 +76,19 @@ fn error_on_overflow_parse(#[case] input: &str) -> Result {
 }
 
 #[rstest]
-#[case("let min = -9223372036854775807 - 1; $min in 0..$min", true)]
-#[case("let min = -9223372036854775807 - 1; $min not-in 0..$min", false)]
+#[case("let min = -9223372036854775807 - 1; $min in $min..0", true)]
+#[case("let min = -9223372036854775807 - 1; $min not-in $min..0", false)]
 #[case("9223372036854775807 in (-5)..(-2)..", true)]
 #[case("9223372036854775805 in (-5)..(-2)..", false)]
-#[case("(-9223372036854775807 - 1) in 5..2..", false)]
-#[case("-9223372036854775807 in 5..2..", true)]
+// `i64::MAX - i64::MIN` is `2^64 - 1`, a multiple of 3.
+#[case(
+    "let min = -9223372036854775807 - 1; 9223372036854775807 in $min..($min + 3)..",
+    true
+)]
+#[case(
+    "let min = -9223372036854775807 - 1; 9223372036854775806 in $min..($min + 3)..",
+    false
+)]
 #[case(
     "let min = -9223372036854775807 - 1; 9223372036854775807 in $min..9223372036854775807",
     true

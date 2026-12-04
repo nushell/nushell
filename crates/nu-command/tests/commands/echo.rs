@@ -22,17 +22,17 @@ fn echo_range_handles_exclusive() -> Result {
 }
 
 #[test]
-fn echo_range_handles_inclusive_down() -> Result {
+fn echo_range_cannot_count_down_inclusive() -> Result {
     test()
         .run("echo 3..1 | each { |it| $it }")
-        .expect_value_eq([3, 2, 1])
+        .expect_error_code_eq("nu::shell::range_counts_up")
 }
 
 #[test]
-fn echo_range_handles_exclusive_down() -> Result {
+fn echo_range_cannot_count_down_exclusive() -> Result {
     test()
         .run("echo 3..<1 | each { |it| $it }")
-        .expect_value_eq([3, 2])
+        .expect_error_code_eq("nu::shell::range_counts_up")
 }
 
 #[test]
