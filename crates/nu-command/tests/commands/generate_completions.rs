@@ -70,6 +70,7 @@ fn reads_piped_help_text() -> Result {
 #[case::help("help", HELP, "tool")]
 #[case::man("man", HELP, "tool")]
 #[case::help_subcommands("help", CLAP_HELP, "tool install")]
+#[case::placeholders("help", "Commands:\n  open [URI]  Open a URI\n", "tool open")]
 #[case::fish("fish", FISH, "tool build")]
 #[case::zsh("zsh", ZSH, "tool build")]
 #[case::carapace("carapace", CARAPACE, "tool build")]
@@ -117,65 +118,6 @@ fn reads_the_subcommands_the_help_lists(#[case] source: &str, #[case] externs: &
     test()
         .run_with_data(code, CLAP_HELP)
         .expect_value_eq(externs.to_vec())
-}
-
-#[test]
-fn reads_subcommands_with_argument_placeholders() -> Result {
-    let help = "\
-Usage:
-  playerctl [OPTION…] COMMAND - Controller for media players
-
-Application Options:
-  -p, --player=NAME              A comma separated list of names of players to control
-  -h, --help                     Show help options
-
-Available Commands:
-  play                    Command the player to play
-  pause                   Command the player to pause
-  play-pause              Command the player to toggle between play/pause
-  stop                    Command the player to stop
-  next                    Command the player to skip to the next track
-  previous                Command the player to skip to the previous track
-  position [OFFSET][+/-]  Command the player to go to the position or seek forward/backward OFFSET in seconds
-  volume [LEVEL][+/-]     Print or set the volume to LEVEL from 0.0 to 1.0
-  status                  Get the play status of the player
-  metadata [KEY...]       Print metadata information for the current track. If KEY is passed,
-                          print only those values. KEY may be artist,title, album, or any key found in the metadata.
-  open [URI]              Command for the player to open given URI.
-                          URI can be either file path or remote URL.
-  loop [STATUS]           Print or set the loop status.
-                          Can be \"None\", \"Track\", or \"Playlist\".
-  shuffle [STATUS]        Print or set the shuffle status.
-                          Can be \"On\", \"Off\", or \"Toggle\".
-";
-    let code = r#"
-        let module = $in | generate completions playerctl --source help
-        {
-            parses: ($module | nu-check --as-module)
-            externs: ($module | lines | parse --regex '^export extern "(?<name>[^"]+)"' | get name)
-        }
-    "#;
-    test()
-        .run_with_data(code, help)
-        .expect_value_eq(test_record! {
-            "parses" => true,
-            "externs" => test_value!([
-                "playerctl",
-                "playerctl play",
-                "playerctl pause",
-                "playerctl play-pause",
-                "playerctl stop",
-                "playerctl next",
-                "playerctl previous",
-                "playerctl position",
-                "playerctl volume",
-                "playerctl status",
-                "playerctl metadata",
-                "playerctl open",
-                "playerctl loop",
-                "playerctl shuffle",
-            ]),
-        })
 }
 
 #[test]

@@ -175,14 +175,14 @@ fn is_commands_heading(line: &str) -> bool {
 
 /// Splits a line of a list of subcommands into the names, separated by commas, and the
 /// description after two spaces, or returns `None` when the line doesn't start with names.
-/// Names may be followed by argument placeholders such as `[OFFSET][+/-]`, `<FILE>...`,
-/// `{on|off}`, or—when followed by a description—uppercase placeholders such as `TIME`.
+/// When a description follows on the same line, names may be followed by argument placeholders
+/// such as `[OFFSET][+/-]`, `<FILE>...`, `{on|off}`, or `TIME`.
 /// gh ends each name with `:`, and a word that ends with `.` ends a sentence.
 fn parse_command_line(line: &str) -> Option<(Vec<&str>, &str)> {
     let (left, description) = line.split_once("  ").unwrap_or((line, ""));
     let description = description.trim();
     let (names, args) = split_command_names_and_args(left);
-    if !args.is_empty() && !is_command_args(args, !description.is_empty()) {
+    if !args.is_empty() && (description.is_empty() || !is_command_args(args)) {
         return None;
     }
     let names = names
@@ -223,9 +223,9 @@ fn split_command_names_and_args(left: &str) -> (&str, &str) {
 
 /// Whether `args` consists solely of argument placeholders after a subcommand name:
 /// delimited placeholders (`[OFFSET][+/-]`, `<FILE>...`, `{on|off}`, including nested
-/// delimiters such as `[OFFSET[+|-]]`), or—when `allow_uppercase` is set—uppercase
-/// placeholders (`TIME`, `PATTERN...`, `UNIT|PATH...`, `KEY=VALUE`).
-fn is_command_args(args: &str, allow_uppercase: bool) -> bool {
+/// delimiters such as `[OFFSET[+|-]]`) or uppercase placeholders (`TIME`, `UNIT…`,
+/// `UNIT|PATH...`, `KEY=VALUE`).
+fn is_command_args(args: &str) -> bool {
     let mut rest = args.trim();
     if rest.is_empty() {
         return false;
@@ -233,12 +233,15 @@ fn is_command_args(args: &str, allow_uppercase: bool) -> bool {
     while !rest.is_empty() {
         rest = if let Some(after) = consume_delimited(rest) {
             after
-        } else if allow_uppercase && let Some(after) = consume_uppercase_placeholder(rest) {
+        } else if let Some(after) = consume_uppercase_placeholder(rest) {
             after
         } else {
             return false;
         };
-        rest = rest.strip_prefix("...").unwrap_or(rest);
+        rest = rest
+            .strip_prefix("...")
+            .or_else(|| rest.strip_prefix('…'))
+            .unwrap_or(rest);
         // Placeholders can be joined directly (`[OFFSET][+/-]`) or by `=`, `|`, `:`, or `..`
         // (`<key>=<value>`, `UNIT|PATH...`, `<from>..<to>`), provided another placeholder follows.
         if let Some(after) = rest
@@ -285,7 +288,7 @@ fn consume_delimited(text: &str) -> Option<&str> {
 /// of `text`, returning the remainder.
 fn consume_uppercase_placeholder(text: &str) -> Option<&str> {
     let end = text
-        .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-')))
+        .find(|c: char| !is_placeholder_char(c))
         .unwrap_or(text.len());
     let word = &text[..end];
     let is_placeholder = !word.is_empty()
@@ -537,9 +540,7 @@ fn parse_value(text: &str) -> (Value, &str) {
             .unwrap_or(rest.len());
         let word = &rest[..end];
         let is_placeholder = !word.is_empty()
-            && (word
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+            && (word.chars().all(is_placeholder_char)
                 && word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                 || GO_TYPES.contains(&word));
         if is_placeholder {
@@ -547,6 +548,11 @@ fn parse_value(text: &str) -> (Value, &str) {
         }
     }
     (Value::None, text)
+}
+
+/// Whether `c` can appear in an uppercase argument placeholder such as `FILE` or `MAX_DEPTH`.
+fn is_placeholder_char(c: char) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-')
 }
 
 /// The value types that Go's `flag` and `pflag` packages print after a flag name.
@@ -1017,10 +1023,10 @@ Commands:
   set <key>=<value>    Set a config key
   mode {on,off}        Set mode
   show [KEY, ...]      Show keys
-  seek [OFFSET[+|-]]
-      Seek to offset
+  seek [OFFSET[+|-]]   Seek to offset
   set-time TIME        Set system time
   enable UNIT|PATH...  Enable unit files
+  start UNIT…          Start units
 ";
         assert_eq!(
             subcommands_of(other),
@@ -1034,6 +1040,7 @@ Commands:
                 ("pip seek", "Seek to offset"),
                 ("pip set-time", "Set system time"),
                 ("pip enable", "Enable unit files"),
+                ("pip start", "Start units"),
             ]
             .map(|(path, description)| (path.to_string(), description.to_string()))
         );
@@ -1043,9 +1050,23 @@ Commands:
             .collect::<Vec<_>>();
         assert_eq!(aliases, [("i".to_string(), "install".to_string())]);
 
+        let usage = "\
+COMMANDS
+  mytool <command> [<args>]
+
+    build    Build things
+    test     Run tests
+";
+        assert_eq!(
+            subcommands_of(usage),
+            [("pip build", "Build things"), ("pip test", "Run tests")]
+                .map(|(path, description)| (path.to_string(), description.to_string()))
+        );
+
         let prose = "\
 Commands:
   Configure AWS
+  See <https://example.com/docs>
   Check [OPTIONS] before running
   Use \"tool [command] --help\" for more information.
   broken [unclosed  Description
