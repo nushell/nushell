@@ -149,11 +149,21 @@ pub fn report_parse_error_with_help(
     error: &ParseError,
     extra_help: &str,
 ) {
-    let mut diag = crate::LabeledError::from_diagnostic(error);
-    diag.help = Some(match diag.help {
-        Some(base) => format!("{base}\n{extra_help}"),
-        None => extra_help.to_string(),
-    });
+    use miette::Diagnostic;
+
+    // `MietteDiagnostic` keeps each label's `primary` flag, so the snippet header still points at
+    // the label the parse error marks primary (for example the expected closer of `Unclosed`).
+    let diag = miette::MietteDiagnostic {
+        message: error.to_string(),
+        code: error.code().map(|code| code.to_string()),
+        severity: error.severity(),
+        help: Some(match error.help() {
+            Some(base) => format!("{base}\n{extra_help}"),
+            None => extra_help.to_string(),
+        }),
+        url: error.url().map(|url| url.to_string()),
+        labels: error.labels().map(Iterator::collect),
+    };
     report_error(stack, working_set, &diag, "nu::parser::error");
 }
 
