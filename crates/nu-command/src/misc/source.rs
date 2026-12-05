@@ -3,8 +3,10 @@ use nu_path::{absolute_with, is_windows_device_path};
 use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::io::IoError};
 use std::path::{Path, PathBuf};
 
-/// Returns the absolute path of the file the parser read for `source` or `source-env`, or a
-/// `FileNotFound` error at `span` if the file is gone by the time the command runs.
+/// Returns the absolute path of the file the parser read for `source` or `source-env`.
+///
+/// The parser compiled the file, so it doesn't have to exist any more, like the files of a
+/// pickled script.
 pub(crate) fn sourced_file_path(
     engine_state: &EngineState,
     stack: &Stack,
@@ -15,13 +17,7 @@ pub(crate) fn sourced_file_path(
     if is_windows_device_path(path) {
         return Ok(path.to_path_buf());
     }
-    let file_path =
-        absolute_with(path, cwd).map_err(|err| IoError::new(err, span, path.to_path_buf()))?;
-    match file_path.try_exists() {
-        Ok(true) => Ok(file_path),
-        Ok(false) => Err(IoError::new(ErrorKind::FileNotFound, span, path.to_path_buf()).into()),
-        Err(err) => Err(IoError::new(err, span, path.to_path_buf()).into()),
-    }
+    absolute_with(path, cwd).map_err(|err| IoError::new(err, span, path.to_path_buf()).into())
 }
 
 /// Include a script file in the current scope at parse time and run statements outside of custom commands.

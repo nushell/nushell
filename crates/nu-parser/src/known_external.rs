@@ -18,7 +18,7 @@ pub struct KnownExternal {
 }
 
 /// The `@structured` attribute of an extern (the record `attr structured` returns).
-#[derive(Clone, nu_protocol::FromValue)]
+#[derive(Clone, nu_protocol::FromValue, serde::Serialize, serde::Deserialize)]
 pub struct StructuredOutput {
     /// Arguments that make the command print structured output. They go right after the
     /// command's name words, so a `--` the user passes still comes after them.

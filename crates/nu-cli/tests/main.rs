@@ -4,6 +4,7 @@ mod commands;
 mod completions;
 mod highlight_use;
 mod last_result;
+mod pickle;
 mod validate_line;
 
 #[macro_use]

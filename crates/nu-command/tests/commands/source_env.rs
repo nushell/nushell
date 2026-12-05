@@ -163,11 +163,12 @@ fn source_env_file_vars_name_the_parsed_file_after_cd(playground: Playground) ->
         .expect_value_eq([true, true, false])
 }
 
-// Like `source`, `source-env` checks that the file it parsed still exists when it runs.
+// `source` and `source-env` run the file as the parser compiled it, so it doesn't have to exist
+// any more, like the files a pickled script carries.
 #[rstest]
 #[case::source_env("source-env")]
 #[case::source("source")]
-fn sourcing_a_file_removed_after_parsing_is_an_error(
+fn sourcing_a_file_removed_after_parsing_runs_it(
     #[ignore] playground: Playground,
     #[case] command: &str,
 ) -> Result {
@@ -175,8 +176,8 @@ fn sourcing_a_file_removed_after_parsing_is_an_error(
 
     test()
         .cwd(playground.path())
-        .run(format!("rm spam.nu; {command} spam.nu"))
-        .expect_error_code_eq("nu::shell::io::file_not_found")
+        .run(format!("rm spam.nu; {command} spam.nu; $env.FOO"))
+        .expect_value_eq("foo")
 }
 
 #[test]
