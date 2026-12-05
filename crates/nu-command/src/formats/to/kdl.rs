@@ -3,6 +3,7 @@ use crate::formats::kdl::{
     resolve_non_roundtrip, value_to_jik_document,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct ToKdl;
@@ -14,6 +15,7 @@ impl Command for ToKdl {
 
     fn signature(&self) -> Signature {
         Signature::build("to kdl")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .param(
                 Flag::new("spec")

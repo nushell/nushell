@@ -1,6 +1,7 @@
 // Credit to https://github.com/hulthe/nu_plugin_msgpack for the original idea, though the
 // implementation here is unique.
 
+use nu_protocol::Purity;
 use std::io;
 
 use byteorder::{BigEndian, WriteBytesExt};
@@ -23,6 +24,7 @@ impl Command for ToMsgpack {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_type(Type::Any, Type::Binary)
             .switch(
                 "serialize",

@@ -1,4 +1,5 @@
 use nu_engine::{column::get_columns, command_prelude::*};
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 use std::collections::HashMap;
 
@@ -21,6 +22,7 @@ impl Command for Transpose {
 
     fn signature(&self) -> Signature {
         Signature::build("transpose")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::table(), Type::Any),
                 (Type::record(), Type::table()),

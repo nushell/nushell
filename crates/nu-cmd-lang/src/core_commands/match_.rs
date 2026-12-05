@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::engine::CommandType;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for Match {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("match")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .required("value", SyntaxShape::Any, "Value to check.")
             .required(

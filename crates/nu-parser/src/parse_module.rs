@@ -578,7 +578,9 @@ pub fn parse_module_block(
                         match exportable {
                             Exportable::Decl { name, id } => {
                                 if &name == b"main" {
-                                    if module.main.is_some() {
+                                    // Additional readings of `export extern main` share the same
+                                    // `DeclId`; only a distinct `main` declaration is a duplicate.
+                                    if module.main.is_some_and(|main| main != id) {
                                         let err_span = if !pipe.elements.is_empty() {
                                             if let Expr::Call(call) = &pipe.elements[0].expr.expr {
                                                 call.head
@@ -713,6 +715,7 @@ pub fn parse_module_block(
         }
     }
 
+    crate::parse_shape_specs::check_block_types(working_set);
     recheck_module_examples(working_set);
 
     working_set.bracket_tables.truncate(bracket_tables);

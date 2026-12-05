@@ -2,6 +2,7 @@ use crate::math::utils::{
     NUMERIC_INPUT_TYPES, run_with_function_with_cell_paths, run_with_function_with_cell_paths_const,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use std::{cmp::Ordering, collections::HashMap};
 
 #[derive(Clone)]
@@ -37,6 +38,7 @@ impl Command for MathMode {
 
     fn signature(&self) -> Signature {
         Signature::build("math mode")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Number)),

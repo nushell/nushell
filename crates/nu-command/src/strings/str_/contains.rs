@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 use nu_utils::IgnoreCaseExt;
 
@@ -25,6 +26,7 @@ impl Command for StrContains {
 
     fn signature(&self) -> Signature {
         Signature::build("str contains")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::Bool),
                 // TODO figure out cell-path type behavior

@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct To;
@@ -14,6 +15,7 @@ impl Command for To {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("to")
+            .purity(Purity::Const)
             .category(Category::Formats)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }

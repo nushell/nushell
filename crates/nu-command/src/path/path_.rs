@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Path;
@@ -10,6 +11,7 @@ impl Command for Path {
 
     fn signature(&self) -> Signature {
         Signature::build("path")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Nothing, Type::String)])
             .category(Category::Path)
     }

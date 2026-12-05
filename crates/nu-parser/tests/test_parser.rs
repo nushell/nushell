@@ -722,8 +722,8 @@ pub fn parse_call_short_flag_batch_arg_disallowed_after_a_multibyte_flag() {
 }
 
 /// A known external's program reads the rest of `-j8` as the value of `-j`, so the word goes to
-/// it as written, and the next word stays an argument of its own. The word is a flag word, so
-/// the `int` rest parameter doesn't reject it.
+/// Every argument of a known external (including short flags with attached values) is parsed as
+/// a verbatim external argument (`Argument::Unknown`), matching `^cmd`.
 #[rstest]
 #[case::value_flag("-Zscript")]
 #[case::after_a_switch("-vj8")]
@@ -744,19 +744,15 @@ fn extern_forwards_a_short_flag_with_an_attached_value(#[case] word: &str) {
     let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
         panic!("expected a call");
     };
-    let [Argument::Unknown(flags), Argument::Positional(next)] = call.arguments.as_slice() else {
+    let [Argument::Unknown(flags), Argument::Unknown(next)] = call.arguments.as_slice() else {
         panic!("expected the word and `1`, got {:?}", call.arguments);
     };
-    assert!(
-        matches!(&flags.expr, Expr::String(s) if s == word),
-        "{:?}",
-        flags.expr
-    );
+    assert_eq!(working_set.get_span_contents(flags.span), word.as_bytes());
     assert_eq!(working_set.get_span_contents(next.span), b"1");
 }
 
-/// An attached value is checked against the flag's type, as `-j abc` is, even though the word
-/// goes to the program as written.
+/// Under `extern --strict`, an attached value is checked against the flag's type even though the
+/// word goes to the program verbatim as written.
 #[test]
 fn extern_checks_the_type_of_an_attached_value() {
     let engine_state = engine_with_def_and_extern();
@@ -764,7 +760,7 @@ fn extern_checks_the_type_of_an_attached_value() {
     parse(
         &mut working_set,
         None,
-        b"extern cmd [--jobs(-j): int, --verbose(-v), ...rest]; cmd -vjabc",
+        b"extern --strict cmd [--jobs(-j): int, --verbose(-v), ...rest]; cmd -vjabc",
         false,
     );
 
@@ -774,8 +770,7 @@ fn extern_checks_the_type_of_an_attached_value() {
     assert_eq!(working_set.get_span_contents(err.span()), b"abc");
 }
 
-/// `-inf` with a value flag `-i` is that flag and its value, as the program reads it, even where
-/// a number could go.
+/// `-inf` with a value flag `-i` is forwarded verbatim as `-inf`.
 #[test]
 fn extern_forwards_an_attached_value_that_spells_a_number() {
     let engine_state = engine_with_def_and_extern();
@@ -801,7 +796,8 @@ fn extern_forwards_an_attached_value_that_spells_a_number() {
     assert_eq!(working_set.get_span_contents(word.span), b"-inf");
 }
 
-/// `-1e5` starts with `1`, which isn't a flag, so it stays a number even though `-e` takes a value.
+/// `-1e5` starts with `1`, which isn't a flag, so it is forwarded verbatim and accepted under
+/// `extern --strict` even though `-e` takes a value.
 #[test]
 fn extern_number_with_a_value_flag_letter_stays_a_number() {
     let engine_state = engine_with_def_and_extern();
@@ -809,7 +805,7 @@ fn extern_number_with_a_value_flag_letter_stays_a_number() {
     let block = parse(
         &mut working_set,
         None,
-        b"extern cmd [-e: string, n: number]; cmd -1e5",
+        b"extern --strict cmd [-e: string, n: number]; cmd -1e5",
         false,
     );
 
@@ -821,10 +817,10 @@ fn extern_number_with_a_value_flag_letter_stays_a_number() {
     let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
         panic!("expected a call");
     };
-    let [Argument::Positional(n)] = call.arguments.as_slice() else {
+    let [Argument::Unknown(n)] = call.arguments.as_slice() else {
         panic!("expected only `n`, got {:?}", call.arguments);
     };
-    assert_eq!(n.expr, Expr::Float(-1e5));
+    assert_eq!(working_set.get_span_contents(n.span), b"-1e5");
 }
 
 /// A value that starts with `$` or `(` reads differently inside the word than on its own, so it
@@ -3068,6 +3064,7 @@ mod mock {
         fn signature(&self) -> nu_protocol::Signature {
             Signature::build("extern")
                 .input_output_types(vec![(Type::Nothing, Type::Nothing)])
+                .switch("strict", "Strict flag checking.", None)
                 .required("def_name", SyntaxShape::String, "Definition name.")
                 .required("params", SyntaxShape::ExternalSignature, "Parameters.")
                 .category(Category::Core)
@@ -5026,4 +5023,28 @@ fn unary_not_accepts_if_and_match_operand() {
         "expected BinaryOp(..., UnaryNot(Call)) for `{source}`, got {:?}",
         expr.expr
     );
+}
+
+/// `|` between a `type`'s alternatives is a part of the one statement, in its place.
+#[test]
+fn type_alternatives_are_one_command_in_source_order() {
+    let engine_state = EngineState::new();
+    let working_set = StateWorkingSet::new(&engine_state);
+    let source = b"type x = a | b c\n  | d";
+    let (tokens, _) = lex(source, 0, &[], &[], false);
+    let (block, error) = lite_parse(&tokens, &working_set);
+    assert!(error.is_none());
+    let [pipeline] = block.block.as_slice() else {
+        panic!("expected one pipeline, got {block:?}");
+    };
+    let [command] = pipeline.commands.as_slice() else {
+        panic!("expected one command, got {pipeline:?}");
+    };
+    let parts: Vec<_> = command
+        .parts
+        .iter()
+        .map(|span| String::from_utf8_lossy(&source[span.start..span.end]).into_owned())
+        .collect();
+    assert_eq!(parts, ["type", "x", "=", "a", "|", "b", "c", "|", "d"]);
+    assert!(command.pipe.is_none());
 }

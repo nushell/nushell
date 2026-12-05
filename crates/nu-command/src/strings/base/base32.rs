@@ -1,4 +1,5 @@
 use data_encoding::Encoding;
+use nu_protocol::Purity;
 
 use nu_engine::command_prelude::*;
 
@@ -16,6 +17,7 @@ impl Command for DecodeBase32 {
 
     fn signature(&self) -> Signature {
         Signature::build("decode base32")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .allow_variants_without_examples(true)
             .switch("nopad", "Do not pad the output.", None)
@@ -95,6 +97,7 @@ impl Command for EncodeBase32 {
 
     fn signature(&self) -> Signature {
         Signature::build("encode base32")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::Binary, Type::String),

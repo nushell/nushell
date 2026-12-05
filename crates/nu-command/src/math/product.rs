@@ -3,6 +3,7 @@ use crate::math::{
     utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct MathProduct;
@@ -14,6 +15,7 @@ impl Command for MathProduct {
 
     fn signature(&self) -> Signature {
         Signature::build("math product")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Number)), Type::Number),
                 (Type::Range, Type::Number),

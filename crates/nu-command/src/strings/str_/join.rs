@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{Signals, shell_error::io::IoError};
 
 use std::io::Write;
@@ -13,6 +14,7 @@ impl Command for StrJoin {
 
     fn signature(&self) -> Signature {
         Signature::build("str join")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::String),
                 (Type::String, Type::String),

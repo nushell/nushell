@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use sysinfo::Users;
 
 #[derive(Clone)]
@@ -12,8 +13,27 @@ impl Command for SysUsers {
 
     fn signature(&self) -> Signature {
         Signature::build("sys users")
+            .purity(Purity::Reads)
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        // Windows identifies a user by a string.
+                        (
+                            "id",
+                            if cfg!(windows) {
+                                Type::String
+                            } else {
+                                Type::Int
+                            },
+                        ),
+                        ("name", Type::String),
+                        ("groups", Type::list(Type::String)),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {

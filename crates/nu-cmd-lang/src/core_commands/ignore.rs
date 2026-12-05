@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 #[cfg(feature = "os")]
 use nu_protocol::{
     ByteStream,
@@ -27,6 +28,7 @@ impl Command for Ignore {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("ignore")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .switch(
                 "stderr",

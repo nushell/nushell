@@ -1,12 +1,12 @@
 use crate::{
-    lex::lex_signature,
     lite_parser::LiteCommand,
     parse_helpers::garbage_pipeline,
     parse_keywords::find_keyword_decl,
     parse_pipelines::redirecting_builtin_error,
-    parse_shape_specs::{BUILTIN_TYPE_NAMES, parse_shape_name},
+    parse_shape_specs::{BUILTIN_TYPE_NAMES, parse_type_alias_rhs},
     parser::{ArgumentParsingLevel, CallKind, ParsedInternalCall, parse_internal_call},
 };
+
 use nu_protocol::{
     ParseError, Span, SyntaxShape, Type, TypeAlias, TypeAliasId,
     ast::{Call, Expr, Expression, Keyword, Pipeline},
@@ -16,7 +16,7 @@ use nu_protocol::{
 /// Whether `name` can be used as a type alias name: a letter or `_`, then letters, digits, `_`
 /// and `-`. Other characters would be split off wherever the name is used: `@` starts a
 /// completer, `:` and `,` separate record fields, and `<` and `>` hold type parameters.
-fn is_valid_type_alias_name(name: &[u8]) -> bool {
+pub(crate) fn is_valid_type_alias_name(name: &[u8]) -> bool {
     let Ok(name) = std::str::from_utf8(name) else {
         return false;
     };
@@ -29,10 +29,12 @@ fn is_valid_type_alias_name(name: &[u8]) -> bool {
 
 /// Parse `[export] type <name> = <type>` and define the type alias in the current scope.
 ///
-/// The right-hand side is any type a parameter annotation accepts, without a `@completer`: a
-/// completer belongs to a parameter, so it is written there, as in `c: Color@[red green blue]`.
-/// A right-hand side that doesn't parse still defines the name, as `any`, so each mistake is
-/// reported once, here, and not again at every use.
+/// The right-hand side is any type a parameter annotation accepts, or one written in the
+/// completion language: a sequence `[ … ]`, alternatives `[a] | [b]`, or a type with a source
+/// (`int@procs.pid`). Such an alias was declared before its block was parsed (see
+/// [`crate::parse_def_predecl`]), so the statement fills that declaration in, and sequences may
+/// name each other in any order. A right-hand side that doesn't parse still defines the name,
+/// as `any`, so each mistake is reported once, here, and not again at every use.
 ///
 /// Returns the call to the `type` keyword and, unless the name was rejected, the new alias.
 pub fn parse_type_alias(
@@ -162,46 +164,18 @@ pub fn parse_type_alias(
         working_set.error(ParseError::MissingType(equals_span));
         (Span::point(equals_span.end), SyntaxShape::Any)
     } else {
-        // A generic type such as `record<a: int, b: string>` is split into several spans at its
-        // spaces. Join them and read them again as one type, as a `let` annotation does.
         let type_span = Span::concat(type_spans);
-        let type_bytes = working_set.get_span_contents(type_span).to_vec();
-        let (tokens, error) = lex_signature(&type_bytes, type_span.start, &[], b",", true);
-
-        let parsed = match (error, tokens.as_slice()) {
-            (Some(error), _) => {
-                working_set.error(error);
-                None
-            }
-            (None, [token]) => {
-                let bytes = working_set.get_span_contents(token.span).to_vec();
-                let starting_error_count = working_set.parse_errors.len();
-                let parsed = parse_shape_name(working_set, &bytes, token.span);
-                (working_set.parse_errors.len() == starting_error_count).then_some(parsed)
-            }
-            (None, [_, extra, ..]) => {
-                working_set.error(ParseError::ExtraTokens(Span::new(
-                    extra.span.start,
-                    type_span.end,
-                )));
-                None
-            }
-            (None, []) => {
-                working_set.error(ParseError::MissingType(type_span));
-                None
-            }
-        };
-        (type_span, parsed.unwrap_or(SyntaxShape::Any))
+        let shape = parse_type_alias_rhs(working_set, type_span).unwrap_or(SyntaxShape::Any);
+        (type_span, shape)
     };
 
-    let type_alias_id = working_set.add_type_alias(TypeAlias {
-        name: String::from_utf8_lossy(&name).into_owned(),
-        shape,
-        span: call_span,
-    });
+    let statement_span = Span::concat(lite_command.command_parts());
+    let alias_name = String::from_utf8_lossy(&name).into_owned();
+    let alias = TypeAlias::new(alias_name, shape, call_span);
+    let type_alias_id = working_set.finish_type_alias(name.clone(), statement_span, alias);
 
-    // Nothing reads these arguments at run time; they are there for `ast`, highlighting and
-    // `--help`, which show the statement as written.
+    // Nothing reads these arguments at run time; they are there for `ast`, highlighting, LSP
+    // and `--help`, which read the alias directly via `Expr::TypeAlias`.
     let mut call = Call::new(head);
     call.decl_id = decl_id;
     call.add_positional(Expression::new(
@@ -210,11 +184,9 @@ pub fn parse_type_alias(
         name_span,
         Type::String,
     ));
-    let type_text = Expression::new(
+    let type_expr = Expression::new(
         working_set,
-        Expr::String(
-            String::from_utf8_lossy(working_set.get_span_contents(type_span)).into_owned(),
-        ),
+        Expr::TypeAlias(type_alias_id),
         type_span,
         Type::String,
     );
@@ -223,7 +195,7 @@ pub fn parse_type_alias(
         Expr::Keyword(Box::new(Keyword {
             keyword: b"=".as_slice().into(),
             span: equals_span,
-            expr: type_text,
+            expr: type_expr,
         })),
         equals_span.merge(type_span),
         Type::String,

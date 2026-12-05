@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Into;
@@ -10,6 +11,7 @@ impl Command for Into {
 
     fn signature(&self) -> Signature {
         Signature::build("into")
+            .purity(Purity::Const)
             .category(Category::Conversions)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }

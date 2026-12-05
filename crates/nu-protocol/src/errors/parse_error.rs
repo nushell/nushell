@@ -508,6 +508,95 @@ pub enum ParseError {
     )]
     TypeAliasSelfReference(String, #[label("refers to itself")] Span),
 
+    /// Syntax of the completion language that only an `extern` (or a `type`) can use was written
+    /// in a `def`.
+    #[error("{what} are only available in `extern`.")]
+    #[diagnostic(
+        code(nu::parser::extern_only_syntax),
+        help("`def` parameters bind variables; declare another program's arguments with `extern`")
+    )]
+    ExternOnlySyntax {
+        what: &'static str,
+        #[label("only in `extern`")]
+        span: Span,
+    },
+
+    /// A table source names a column its table doesn't have.
+    #[error("`{source_name}` has no column `{column}`.")]
+    #[diagnostic(
+        code(nu::parser::unknown_source_column),
+        help("its columns are: {columns}")
+    )]
+    UnknownSourceColumn {
+        source_name: String,
+        column: String,
+        columns: String,
+        #[label("unknown column")]
+        span: Span,
+    },
+
+    /// A source column joins a named hole of another type.
+    #[error(
+        "Column `{column}` of `{source_name}` is {column_type}, but the hole `{column}` is {hole_type}."
+    )]
+    #[diagnostic(
+        code(nu::parser::join_type_mismatch),
+        help("rows are narrowed by the hole named like the column, so their types must agree")
+    )]
+    JoinTypeMismatch {
+        source_name: String,
+        column: String,
+        column_type: String,
+        hole_type: String,
+        #[label(primary, "this source")]
+        span: Span,
+        #[label("the hole")]
+        hole: Span,
+    },
+
+    /// A section's route names a flag its parent `extern` doesn't declare.
+    #[error("`{parent}` declares no flag `{flag}`.")]
+    #[diagnostic(
+        code(nu::parser::route_flag_not_declared),
+        help(
+            "a section such as `\"{parent} {flag} value\"` opens when its parent's flag has that value"
+        )
+    )]
+    RouteFlagNotDeclared {
+        parent: String,
+        flag: String,
+        #[label("not a flag of `{parent}`")]
+        span: Span,
+    },
+
+    /// A provider has a parameter that no hole or flag of the declaration binds.
+    #[error("Parameter `{param}` of `{provider}` is bound to nothing.")]
+    #[diagnostic(
+        code(nu::parser::unbound_provider_parameter),
+        help(
+            "a provider's parameters are bound by name to the holes and flags of the declaration and of its parent commands"
+        )
+    )]
+    UnboundProviderParameter {
+        provider: String,
+        param: String,
+        #[label("`{param}` has no hole or flag of that name")]
+        span: Span,
+    },
+
+    /// A sequence has two free-text holes in a row, which can't tell where one ends.
+    #[error("Two `text` holes in a row.")]
+    #[diagnostic(
+        code(nu::parser::adjacent_text),
+        help("put a literal between them, so the first one knows where it ends")
+    )]
+    AdjacentText(#[label("follows another `text`")] Span),
+
+    /// A part of the completion language that isn't written correctly.
+    #[error("{0}")]
+    #[diagnostic(code(nu::parser::invalid_sequence))]
+    InvalidSequence(String, #[label("{2}")] Span, String, #[help] Option<String>),
+
     /// A `type` statement tried to define a built-in type name, which the parser always reads as
     /// the built-in type.
     #[error("`{0}` is a built-in type.")]
@@ -952,6 +1041,13 @@ impl ParseError {
             ParseError::UnknownType(s) => *s,
             ParseError::TypeAliasUsedBeforeDefinition(_, s, _) => *s,
             ParseError::TypeAliasSelfReference(_, s) => *s,
+            ParseError::ExternOnlySyntax { span: s, .. } => *s,
+            ParseError::UnknownSourceColumn { span: s, .. } => *s,
+            ParseError::JoinTypeMismatch { span: s, .. } => *s,
+            ParseError::RouteFlagNotDeclared { span: s, .. } => *s,
+            ParseError::UnboundProviderParameter { span: s, .. } => *s,
+            ParseError::AdjacentText(s) => *s,
+            ParseError::InvalidSequence(_, s, _, _) => *s,
             ParseError::TypeAliasShadowsBuiltin(_, s) => *s,
             ParseError::TypeAliasNameNotValid(s) => *s,
             ParseError::TypeAliasWithParams(_, s) => *s,

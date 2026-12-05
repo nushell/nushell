@@ -1,6 +1,7 @@
 use crate::{generate_strftime_list, parse_date_from_string};
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 use pure_rust_locales::Locale;
 
@@ -14,6 +15,7 @@ impl Command for FormatDate {
 
     fn signature(&self) -> Signature {
         Signature::build("format date")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Date, Type::String),
                 (Type::String, Type::String),

@@ -1,5 +1,6 @@
 use bracoxide::{ExpansionError, expand_with};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{Signals, shell_error::generic::GenericError};
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ impl Command for StrExpand {
 
     fn signature(&self) -> Signature {
         Signature::build("str expand")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::List(Box::new(Type::String))),
                 (

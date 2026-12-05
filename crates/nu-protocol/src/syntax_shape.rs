@@ -1,4 +1,6 @@
-use crate::{CollectionColumns, Type};
+use crate::{
+    AttachedCompletion, CollectionColumns, Completion, Sequence, SequenceBuiltin, Type, TypeAliasId,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
@@ -9,7 +11,7 @@ use std::fmt::Display;
 /// e.g. [`SyntaxShape::GlobPattern`]/[`SyntaxShape::Filepath`] serve the completer,
 /// but don't have an associated [`Value`](crate::Value)
 /// There are additional `SyntaxShape`s that only make sense in particular expressions or keywords
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SyntaxShape {
     /// Any syntactic form is allowed
     Any,
@@ -127,6 +129,21 @@ pub enum SyntaxShape {
 
     /// A variable with optional type, `x` or `x: int`
     VarWithOptType,
+
+    /// A completion-language sequence `[ … ]` or alternatives `[a] | [b]`.
+    Sequence(Box<Sequence>),
+
+    /// A reference to a `type` alias kept by id (allows forward and recursive sequence types).
+    TypeRef(TypeAliasId),
+
+    /// A completion-language text builtin (`ws`, `text`, `quoted`).
+    SequenceBuiltin(SequenceBuiltin),
+
+    /// An extern command name inside `list<CMD>` (`-Wl,<args>: list<ld>`).
+    ExternArgv(String),
+
+    /// A shape annotated with a completion `@source` (`string@hosts`, `int@procs.pid`).
+    WithCompletion(Box<SyntaxShape>, Box<AttachedCompletion>),
 }
 
 impl SyntaxShape {
@@ -180,6 +197,60 @@ impl SyntaxShape {
             SyntaxShape::String => Type::String,
             SyntaxShape::Table(columns) => Type::Table(columns.map(SyntaxShape::to_type)),
             SyntaxShape::VarWithOptType => Type::Any,
+            SyntaxShape::Sequence(_)
+            | SyntaxShape::TypeRef(_)
+            | SyntaxShape::SequenceBuiltin(_)
+            | SyntaxShape::ExternArgv(_) => Type::String,
+            SyntaxShape::WithCompletion(inner, _) => inner.to_type(),
+        }
+    }
+
+    /// Unwrap [`SyntaxShape::WithCompletion`], returning the underlying shape.
+    pub fn strip_completion(&self) -> &Self {
+        match self {
+            Self::WithCompletion(inner, _) => inner.strip_completion(),
+            other => other,
+        }
+    }
+
+    /// The `@source` attached directly to this shape, if any.
+    pub fn completion(&self) -> Option<&AttachedCompletion> {
+        match self {
+            Self::WithCompletion(_, completion) => Some(completion),
+            _ => None,
+        }
+    }
+
+    /// The column a table source offers when it names one; for `list<T>`, `T`'s.
+    pub fn table_column(&self) -> Option<&str> {
+        match self {
+            Self::WithCompletion(inner, completion) => match &completion.item {
+                Completion::Table(table) => table.column.as_ref().map(|c| c.item.as_str()),
+                _ => inner.table_column(),
+            },
+            Self::List(inner) => inner.table_column(),
+            _ => None,
+        }
+    }
+
+    /// Whether this shape uses completion-language syntax (a sequence, sequence builtin,
+    /// `TypeRef`, `ExternArgv`, or `@source`).
+    pub fn has_completion_syntax(&self) -> bool {
+        match self {
+            Self::Sequence(_)
+            | Self::TypeRef(_)
+            | Self::SequenceBuiltin(_)
+            | Self::ExternArgv(_)
+            | Self::WithCompletion(_, _) => true,
+            Self::List(inner) => inner.has_completion_syntax(),
+            Self::Record(cols) | Self::Table(cols) => {
+                cols.iter().any(|(_, shape)| shape.has_completion_syntax())
+            }
+            Self::OneOf(shapes) | Self::Closure(Some(shapes)) => {
+                shapes.iter().any(Self::has_completion_syntax)
+            }
+            Self::Keyword(_, inner) => inner.has_completion_syntax(),
+            _ => false,
         }
     }
 
@@ -255,6 +326,11 @@ impl Display for SyntaxShape {
                 f.write_str(">")
             }
             SyntaxShape::Nothing => write!(f, "nothing"),
+            SyntaxShape::Sequence(_) => f.write_str("sequence"),
+            SyntaxShape::TypeRef(id) => write!(f, "type#{}", id.get()),
+            SyntaxShape::SequenceBuiltin(builtin) => write!(f, "{builtin}"),
+            SyntaxShape::ExternArgv(command) => f.write_str(command),
+            SyntaxShape::WithCompletion(inner, _) => write!(f, "{inner}"),
         }
     }
 }

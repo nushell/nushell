@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Hash;
@@ -10,6 +11,7 @@ impl Command for Hash {
 
     fn signature(&self) -> Signature {
         Signature::build("hash")
+            .purity(Purity::Const)
             .category(Category::Hash)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }

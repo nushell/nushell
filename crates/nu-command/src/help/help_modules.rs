@@ -1,6 +1,7 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, scope::ScopeData};
 use nu_protocol::DeclId;
+use nu_protocol::Purity;
 use std::fmt::Write;
 
 #[derive(Clone)]
@@ -23,6 +24,7 @@ are also available in the current scope. Commands/aliases that were imported und
 
     fn signature(&self) -> Signature {
         Signature::build("help modules")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .rest(
                 "rest",

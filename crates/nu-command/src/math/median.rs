@@ -3,6 +3,7 @@ use crate::math::{
     utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use std::cmp::Ordering;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for MathMedian {
 
     fn signature(&self) -> Signature {
         Signature::build("math median")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Number)), Type::Number),
                 (Type::List(Box::new(Type::Duration)), Type::Duration),

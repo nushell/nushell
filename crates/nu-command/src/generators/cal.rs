@@ -1,5 +1,6 @@
 use nu_color_config::StyleComputer;
 use nu_engine::{command_prelude::*, eval_ir_call};
+use nu_protocol::Purity;
 use nu_protocol::ir;
 
 use std::collections::VecDeque;
@@ -26,6 +27,7 @@ impl Command for Cal {
 
     fn signature(&self) -> Signature {
         Signature::build("cal")
+            .purity(Purity::Reads)
             .switch("year", "Display the year column.", Some('y'))
             .switch("quarter", "Display the quarter column.", Some('q'))
             .switch("month", "Display the month column.", Some('m'))

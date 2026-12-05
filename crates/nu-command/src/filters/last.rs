@@ -2,6 +2,7 @@
 use crate::database::QueryPlan;
 use crate::math::utils::ensure_bounded;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 use nu_protocol::{Signals, shell_error::bridge::ShellErrorBridge};
 use std::{collections::VecDeque, io::Read};
 
@@ -15,6 +16,8 @@ impl Command for Last {
 
     fn signature(&self) -> Signature {
         Signature::build("last")
+            .purity(Purity::Const)
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

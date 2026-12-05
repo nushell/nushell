@@ -1,6 +1,7 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, get_full_help};
 use nu_protocol::DeclId;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct HelpCommands;
@@ -16,6 +17,7 @@ impl Command for HelpCommands {
 
     fn signature(&self) -> Signature {
         Signature::build("help commands")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)
@@ -30,7 +32,36 @@ impl Command for HelpCommands {
                 "String to find in command names, descriptions, and search terms.",
                 Some('f'),
             )
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("category", Type::String),
+                        ("command_type", Type::String),
+                        ("description", Type::String),
+                        (
+                            "params",
+                            Type::Table(
+                                [
+                                    ("name", Type::String),
+                                    ("type", Type::String),
+                                    ("required", Type::Bool),
+                                    ("description", Type::String),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "input_output",
+                            Type::Table([("input", Type::String), ("output", Type::String)].into()),
+                        ),
+                        ("search_terms", Type::String),
+                        ("is_const", Type::Bool),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
     }
 

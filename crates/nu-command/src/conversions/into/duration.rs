@@ -3,6 +3,7 @@ use itertools::Itertools;
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_parser::{DURATION_UNIT_GROUPS, parse_unit_value};
+use nu_protocol::Purity;
 use nu_protocol::{
     ParseError, SUPPORTED_DURATION_UNITS, Unit, ast::Expr, shell_error::generic::GenericError,
 };
@@ -49,6 +50,7 @@ impl Command for IntoDuration {
 
     fn signature(&self) -> Signature {
         Signature::build("into duration")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Int, Type::Duration),
                 (Type::Float, Type::Duration),

@@ -10,6 +10,7 @@ use nu_protocol::{
     report_shell_error,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
+use nu_protocol::{Follows, Handed, Purity};
 use std::{
     io::{self, Read, Write},
     sync::{
@@ -38,6 +39,9 @@ use it in your pipeline."
 
     fn signature(&self) -> Signature {
         Signature::build("tee")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
+            .handed(Handed::Whole)
             .input_output_type(Type::Any, Type::Any)
             .switch(
                 "stderr",

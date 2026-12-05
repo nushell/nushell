@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::engine::CommandType;
+use nu_protocol::{Follows, Handed, Purity};
 
 #[derive(Clone)]
 pub struct Collect;
@@ -11,6 +12,9 @@ impl Command for Collect {
 
     fn signature(&self) -> Signature {
         Signature::build("collect")
+            .purity(Purity::Const)
+            .follows(Follows::Closure)
+            .handed(Handed::Whole)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .optional(
                 "closure",

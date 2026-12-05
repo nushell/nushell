@@ -3,6 +3,7 @@ use fancy_regex::Regex;
 use jiff::{ZonedDateTime, civil};
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
+use nu_protocol::Purity;
 use std::sync::LazyLock;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for DateFromHuman {
 
     fn signature(&self) -> Signature {
         Signature::build("date from-human")
+            .purity(Purity::Reads)
             .input_output_types(vec![
                 (Type::String, Type::Date),
                 (Type::Nothing, Type::table()),

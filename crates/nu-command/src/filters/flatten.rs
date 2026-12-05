@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::ast::PathMember;
 use std::collections::HashSet;
 
@@ -13,6 +14,7 @@ impl Command for Flatten {
 
     fn signature(&self) -> Signature {
         Signature::build("flatten")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

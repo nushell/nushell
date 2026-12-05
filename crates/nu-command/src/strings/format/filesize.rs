@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{
     FilesizeFormatter, FilesizeUnit, SUPPORTED_FILESIZE_UNITS, engine::StateWorkingSet,
 };
@@ -26,6 +27,7 @@ impl Command for FormatFilesize {
 
     fn signature(&self) -> Signature {
         Signature::build("format filesize")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Filesize, Type::String),
                 (Type::table(), Type::table()),

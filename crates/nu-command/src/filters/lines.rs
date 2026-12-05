@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::Signals;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for Lines {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("lines")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::List(Box::new(Type::String)))])
             .switch("skip-empty", "Skip empty lines.", Some('s'))
             .switch("strict", "Validate UTF-8 strictly.", None)

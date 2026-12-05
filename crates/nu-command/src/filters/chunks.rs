@@ -1,5 +1,6 @@
 use super::utils::list_or_error;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{
     ListStream,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
@@ -19,6 +20,7 @@ impl Command for Chunks {
 
     fn signature(&self) -> Signature {
         Signature::build("chunks")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::table(), Type::list(Type::table())),
                 (Type::list(Type::Any), Type::list(Type::list(Type::Any))),

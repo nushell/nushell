@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 use url::Url;
 
@@ -14,6 +15,7 @@ impl Command for UrlJoin {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("url join")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::record(), Type::String)])
             .category(Category::Network)
     }

@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::merge::{self, Merge as _, MergeStrategy};
+use nu_protocol::{Follows, Purity};
 
 #[derive(Clone)]
 pub struct Merge;
@@ -23,6 +24,8 @@ repeating this process with row 1, and so on."
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("merge")
+            .purity(Purity::Const)
+            .follows(Follows::Merge)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

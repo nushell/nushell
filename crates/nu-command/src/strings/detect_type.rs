@@ -3,6 +3,7 @@ use fancy_regex::Regex;
 use nu_engine::command_prelude::*;
 use nu_protocol::DateTime;
 use nu_protocol::PipelineMetadata;
+use nu_protocol::Purity;
 use std::sync::LazyLock;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for DetectType {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Any), (Type::Any, Type::Any)])
             .switch(
                 "prefer-filesize",

@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use sysinfo::Disks;
 
 #[derive(Clone)]
@@ -12,9 +13,24 @@ impl Command for SysDisks {
 
     fn signature(&self) -> Signature {
         Signature::build("sys disks")
+            .purity(Purity::Reads)
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("device", Type::String),
+                        ("type", Type::String),
+                        ("mount", Type::String),
+                        ("total", Type::Filesize),
+                        ("free", Type::Filesize),
+                        ("removable", Type::Bool),
+                        ("kind", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {

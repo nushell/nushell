@@ -1,5 +1,6 @@
 use super::utils;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Handed, Purity};
 
 #[derive(Clone)]
 pub struct All;
@@ -11,6 +12,8 @@ impl Command for All {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
+            .handed(Handed::Row)
             .input_output_types(vec![(Type::List(Box::new(Type::Any)), Type::Bool)])
             .required(
                 "predicate",

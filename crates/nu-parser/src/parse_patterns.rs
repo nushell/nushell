@@ -246,7 +246,11 @@ fn set_pattern_types(working_set: &mut StateWorkingSet, pattern: &MatchPattern, 
 
 /// Call `f` with each variable in `pattern`, the type of the part of a `ty` value it gets, and
 /// its span. Variables under `?` or a default are left out: they may get `null` or the default.
-fn visit_binding_types(pattern: &MatchPattern, ty: &Type, f: &mut impl FnMut(VarId, Type, Span)) {
+pub(crate) fn visit_binding_types(
+    pattern: &MatchPattern,
+    ty: &Type,
+    f: &mut impl FnMut(VarId, Type, Span),
+) {
     match &pattern.pattern {
         Pattern::Variable(var_id) => f(*var_id, ty.clone(), pattern.span),
         Pattern::Record(fields) => {

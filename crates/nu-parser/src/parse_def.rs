@@ -1,11 +1,16 @@
 use crate::{
-    known_external::{KnownExternal, StructuredOutput},
+    known_external::{KnownExternal, StructuredOutput, project_extern_signature},
     lite_parser::LiteCommand,
     parse_captures_compile::discover_closure_captures,
     parse_helpers::{SPREAD_OPERATOR, garbage},
     parse_keywords::{find_keyword_decl, is_uncallable_name, reject_parser_keyword_name},
     parse_patterns::check_binding_type,
     parse_pipelines::redirecting_builtin_error,
+    parse_sequence::{
+        check_declaration, check_route_flags, parse_route, project_elements_with_working_set,
+    },
+    parse_shape_specs::BUILTIN_TYPE_NAMES,
+    parse_type_alias::is_valid_type_alias_name,
     parser::{
         ArgumentParsingLevel, CallKind, ParsedInternalCall, compile_block_with_id, parse_attribute,
         parse_full_signature, parse_internal_call, parse_string,
@@ -15,15 +20,17 @@ use crate::{
 
 use itertools::Itertools;
 use nu_protocol::{
-    CommandWideCompleter, CustomExample, DeclId, FromValue, ParseError, PositionalArg, Signature,
+    Category, CommandWideCompleter, CustomExample, DeclId, ExternDecl, ExternReading, ExternRule,
+    ExternRuleKind, FromValue, GlobalFlags, ParseError, PositionalArg, RefreshPolicy, Signature,
     Span, Spanned, SyntaxShape, Type, Value,
-    ast::{AttributeBlock, Call, Expr, Expression, Pipeline},
+    ast::{Argument, AttributeBlock, Call, Expr, Expression, Pipeline},
     category_from_string,
+    engine::Command,
     engine::{CommandType, StateWorkingSet},
     eval_const::eval_constant,
     shell_error::generic::GenericError,
 };
-use std::collections::HashMap;
+use std::{any::Any, collections::HashMap, sync::Arc};
 
 fn rest_param_is_type_annotated(signature_source: &[u8], rest_name: &str) -> bool {
     let mut needle = Vec::with_capacity(rest_name.len() + 3);
@@ -72,13 +79,19 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
             b"def" => false,
             b"extern" => true,
             b"type" => {
-                // Only the name and position of a type alias are recorded, so that a use above
-                // the definition can be reported as such. Its type is parsed in order.
+                // Every valid `type` statement in the block is predeclared with a `TypeAliasId`
+                // before statements run; the statement fills its shape in, and the post-block
+                // check allows forward/recursive edges only through `Sequence`.
                 if let [name, equals, ..] = spans[pos..]
                     && working_set.get_span_contents(equals) == b"="
                 {
                     let name = working_set.get_span_contents(name).to_vec();
-                    working_set.add_type_predecl(name, Span::concat(spans));
+                    if is_valid_type_alias_name(&name)
+                        && !BUILTIN_TYPE_NAMES.contains(&name.as_slice())
+                    {
+                        let statement = Span::concat(spans);
+                        working_set.add_type_predecl(name, statement);
+                    }
                 }
                 return None;
             }
@@ -140,7 +153,11 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     working_set.parse_errors.truncate(starting_error_count);
     working_set.exit_scope();
 
-    let mut signature = sig.as_signature()?;
+    let mut signature = match sig.expr {
+        Expr::Signature(sig) => *sig,
+        Expr::ExternSignature(decl) => project_extern_signature(&decl, &[], Category::Default),
+        _ => return None,
+    };
 
     signature.name = name;
 
@@ -161,6 +178,15 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     } else {
         CommandType::Custom
     };
+
+    // Another `extern` of the same name in the same block is another reading of it, parsed in
+    // its turn (see `parse_extern_inner`).
+    if is_extern
+        && let Some(existing) = working_set.find_predecl_in_current_scope(signature.name.as_bytes())
+        && working_set.get_decl(existing).command_type() == CommandType::External
+    {
+        return None;
+    }
 
     let decl = signature.predeclare_with_command_type(command_type);
 
@@ -498,7 +524,7 @@ fn parse_def_inner(
     let (command_spans, rest_spans) = spans.split_at(split_id);
 
     if let Some(name_span) = decl_name_span(working_set, rest_spans)
-        && let Some(err) = detect_params_in_name(working_set, name_span, decl_id)
+        && let Some(err) = detect_params_in_name(working_set, name_span, decl_id, false)
     {
         working_set.error(err);
         return garbage_result(working_set);
@@ -690,14 +716,15 @@ rest.name
             signature.extra_description = extra_desc;
             signature.allows_unknown_args = has_wrapped;
 
-            let (attribute_vals, examples) =
+            let (attribute_vals, examples, refresh) =
                 handle_special_attributes(attributes, working_set, &mut signature);
 
             let declaration = working_set.get_decl_mut(decl_id);
 
-            *declaration = signature
-                .clone()
-                .into_block_command(block_id, attribute_vals, examples);
+            *declaration =
+                signature
+                    .clone()
+                    .into_block_command(block_id, attribute_vals, examples, refresh);
 
             let block = working_set.get_block_mut(block_id);
             block.signature = signature;
@@ -765,7 +792,7 @@ fn parse_extern_inner(
         return (garbage(working_set, Span::concat(spans)), None);
     }
 
-    let (call, call_span) = match find_keyword_decl(working_set, extern_call)
+    let (mut call, call_span) = match find_keyword_decl(working_set, extern_call)
         .or_else(|| working_set.permanent().find_decl(extern_call, &[]))
     {
         None => {
@@ -781,7 +808,7 @@ fn parse_extern_inner(
             let (command_spans, rest_spans) = spans.split_at(split_id);
 
             if let Some(name_span) = decl_name_span(working_set, rest_spans)
-                && let Some(err) = detect_params_in_name(working_set, name_span, decl_id)
+                && let Some(err) = detect_params_in_name(working_set, name_span, decl_id, true)
             {
                 working_set.error(err);
                 return (garbage(working_set, Span::concat(spans)), None);
@@ -808,6 +835,8 @@ fn parse_extern_inner(
     };
 
     let mut result = None;
+    // The route and attributes read below, kept on the call's `Expr::ExternSignature` for editors.
+    let mut written_decl = None;
 
     let (name_and_sig_exprs, body_expr) = {
         let mut positional_iter = call.positional_iter();
@@ -815,7 +844,9 @@ fn parse_extern_inner(
     };
 
     if let Some([name_expr, sig]) = name_and_sig_exprs {
-        if let (Some(name), Some(mut signature)) = (&name_expr.as_string(), sig.as_signature()) {
+        if let (Some(name), Some(mut decl)) =
+            (&name_expr.as_string(), sig.as_extern_signature().cloned())
+        {
             if reject_parser_keyword_name(working_set, name, "command", name_expr.span) {
                 return (
                     Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
@@ -839,7 +870,14 @@ fn parse_extern_inner(
                 );
             }
 
-            if let Some(decl_id) = working_set.find_predecl(name.as_bytes()) {
+            let predecl = working_set.find_predecl(name.as_bytes());
+            // A second `extern` of a name in the same scope appends a symmetric reading onto the
+            // same `KnownExternal` (`DeclId`).
+            let existing_id = predecl
+                .is_none()
+                .then(|| earlier_reading_id(working_set, name.as_bytes()))
+                .flatten();
+            if predecl.is_some() || existing_id.is_some() {
                 let external_name = if let Some(mod_name) = module_name {
                     if name.as_bytes() == b"main" {
                         String::from_utf8_lossy(mod_name).to_string()
@@ -850,11 +888,13 @@ fn parse_extern_inner(
                     name.clone()
                 };
 
-                signature.name = external_name;
-                signature.description = description;
-                signature.extra_description = extra_description;
-                signature.allows_unknown_args = true;
-                signature.rejects_unknown_flags = strict;
+                decl.name = external_name.clone();
+                if let Some(reading) = decl.readings.first_mut() {
+                    reading.span = call_span;
+                    reading.description = description;
+                    reading.extra_description = extra_description;
+                    reading.strict = strict;
+                }
 
                 // `@structured` belongs to a `KnownExternal`, so it is taken out before the
                 // attributes shared with `def`. When there is more than one, the last one wins.
@@ -877,47 +917,108 @@ fn parse_extern_inner(
                     }
                 }
 
-                let (attribute_vals, examples) =
-                    handle_special_attributes(attributes, working_set, &mut signature);
+                // The completion language's attributes describe the extern's arguments.
+                let (extern_attributes, attributes): (Vec<_>, Vec<_>) = attributes
+                    .into_iter()
+                    .partition(|(name, _)| EXTERN_ATTRIBUTES.contains(&name.as_str()));
+                decl.route = parse_route(working_set, name_expr.span);
+                apply_extern_attributes(working_set, extern_attributes, &mut decl);
+                let route_snapshot = decl.route.clone();
+                if let Some(reading) = decl.readings.first_mut() {
+                    reading.precompute(&route_snapshot, |span| {
+                        String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned()
+                    });
+                }
+                check_route_flags(working_set, &decl.route);
+                if let Some(reading) = decl.readings.first() {
+                    check_declaration(working_set, &reading.elements, Some(&decl.route));
+                }
 
-                let declaration = working_set.get_decl_mut(decl_id);
+                let mut attr_sig = Signature::new(external_name);
+                let (attribute_vals, examples, refresh) =
+                    handle_special_attributes(attributes, working_set, &mut attr_sig);
+                if refresh.is_some() {
+                    working_set.error(ParseError::LabeledError(
+                        "`@refresh` only applies to a `def`".into(),
+                        "an extern provides no rows".into(),
+                        name_expr.span,
+                    ));
+                }
+                if let Some(reading) = decl.readings.first_mut() {
+                    reading.complete = attr_sig.complete;
+                }
 
-                if let Some(block_id) = body_expr.and_then(|x| x.as_block()) {
-                    if signature.rest_positional.is_none() {
-                        working_set.error(ParseError::InternalError(
-                            "Extern block must have a rest positional argument".into(),
-                            name_expr.span,
-                        ));
-                    } else {
-                        *declaration = signature.clone().into_block_command(
-                            block_id,
-                            attribute_vals,
-                            examples,
-                        );
+                written_decl = Some(decl.clone());
 
-                        working_set.get_block_mut(block_id).signature = signature;
+                let block_id = body_expr.and_then(|x| x.as_block());
+                if block_id.is_some() && predecl.is_none() {
+                    working_set.error(ParseError::LabeledError(
+                        "An extern with a body has a single reading".into(),
+                        "declared earlier in this scope".into(),
+                        name_expr.span,
+                    ));
+                }
+
+                if let Some(block_id) = block_id {
+                    if let Some(decl_id) = predecl {
+                        let mut signature = attr_sig;
+                        signature.description = decl.description().to_owned();
+                        signature.extra_description = decl.extra_description().to_owned();
+                        signature.allows_unknown_args = true;
+                        signature.rejects_unknown_flags = strict;
+                        signature.input_output_types = decl.input_output_types.clone();
+                        if let Some(reading) = decl.readings.first() {
+                            project_elements_with_working_set(
+                                working_set,
+                                &reading.elements,
+                                &mut signature,
+                            );
+                        }
+                        if signature.rest_positional.is_none() {
+                            working_set.error(ParseError::InternalError(
+                                "Extern block must have a rest positional argument".into(),
+                                name_expr.span,
+                            ));
+                        } else {
+                            let declaration = signature.clone().into_block_command(
+                                block_id,
+                                attribute_vals,
+                                examples,
+                                None,
+                            );
+                            *working_set.get_block_mut(block_id).signature = signature;
+                            *working_set.get_decl_mut(decl_id) = declaration;
+                        }
+                        result = Some((name.as_bytes().to_vec(), decl_id));
                     }
-                } else {
-                    if signature.rest_positional.is_none() {
-                        *signature = signature.rest(
-                            "args",
-                            SyntaxShape::ExternalArgument,
-                            "All other arguments to the command.",
-                        );
-                    }
-
-                    let decl = KnownExternal {
-                        signature,
+                } else if let Some(decl_id) = predecl {
+                    let known = KnownExternal {
+                        decl: Arc::new(decl),
                         attributes: attribute_vals,
                         examples,
+                        search_terms: attr_sig.search_terms,
+                        category: attr_sig.category,
                         structured,
                         span: call_span,
                     };
-
-                    *declaration = Box::new(decl);
+                    *working_set.get_decl_mut(decl_id) = Box::new(known);
+                    result = Some((name.as_bytes().to_vec(), decl_id));
+                } else if let Some(existing_id) = existing_id {
+                    let cmd: &mut dyn Command = &mut **working_set.get_decl_mut(existing_id);
+                    if let Some(existing) = (cmd as &mut dyn Any).downcast_mut::<KnownExternal>() {
+                        Arc::make_mut(&mut existing.decl).merge_reading(decl);
+                        existing.attributes.extend(attribute_vals);
+                        existing.examples.extend(examples);
+                        existing.search_terms.extend(attr_sig.search_terms);
+                        if attr_sig.category != Category::Default {
+                            existing.category = attr_sig.category;
+                        }
+                        if structured.is_some() {
+                            existing.structured = structured;
+                        }
+                    }
+                    result = Some((name.as_bytes().to_vec(), existing_id));
                 }
-
-                result = Some((name.as_bytes().to_vec(), decl_id));
             } else {
                 working_set.error(ParseError::InternalError(
                     "Predeclaration failed to add declaration".into(),
@@ -935,6 +1036,22 @@ fn parse_extern_inner(
         }
     }
 
+    if let Some(decl) = written_decl {
+        let target = call
+            .arguments
+            .iter_mut()
+            .find_map(|argument| match argument {
+                Argument::Positional(Expression {
+                    expr: Expr::ExternSignature(stored),
+                    ..
+                }) => Some(stored),
+                _ => None,
+            });
+        if let Some(stored) = target {
+            **stored = decl;
+        }
+    }
+
     (
         Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
         result,
@@ -945,11 +1062,16 @@ fn handle_special_attributes(
     attributes: Vec<(String, Value)>,
     working_set: &mut StateWorkingSet<'_>,
     signature: &mut Signature,
-) -> (Vec<(String, Value)>, Vec<CustomExample>) {
+) -> (
+    Vec<(String, Value)>,
+    Vec<CustomExample>,
+    Option<RefreshPolicy>,
+) {
     let mut attribute_vals = vec![];
     let mut examples = vec![];
     let mut search_terms = vec![];
     let mut category = String::new();
+    let mut refresh = None;
 
     for (name, value) in attributes {
         let val_span = value.span();
@@ -1020,6 +1142,17 @@ fn handle_special_attributes(
                     working_set.error(e.wrap(working_set, val_span));
                 }
             },
+            "refresh" => match refresh_policy(&value) {
+                Ok(policy) => refresh = Some(policy),
+                Err(err) => working_set.error(err),
+            },
+            name if EXTERN_ATTRIBUTES.contains(&name) => {
+                working_set.error(ParseError::LabeledError(
+                    format!("`@{name}` only applies to an `extern`"),
+                    "not an extern".into(),
+                    val_span,
+                ))
+            }
             // `parse_extern_inner` takes `@structured` out before it gets here.
             "structured" => working_set.error(ParseError::LabeledError(
                 "`@structured` only applies to `extern`".into(),
@@ -1051,7 +1184,263 @@ fn handle_special_attributes(
     signature.search_terms = search_terms;
     signature.category = category_from_string(&category);
 
-    (attribute_vals, examples)
+    (attribute_vals, examples, refresh)
+}
+
+/// The attributes of the completion language that describe an `extern`'s arguments.
+const EXTERN_ATTRIBUTES: &[&str] = &[
+    "alias",
+    "prefix",
+    "no-terminator",
+    "global",
+    "expand",
+    "bundle",
+    "at-most-one",
+    "last-wins",
+    "requires",
+];
+
+/// The `DeclId` of the `KnownExternal` this block already declared under `name`, which a second
+/// `extern` of the same name joins as a symmetric reading.
+fn earlier_reading_id(working_set: &StateWorkingSet, name: &[u8]) -> Option<DeclId> {
+    let decl_id = working_set.find_decl_in_current_scope(name)?;
+    if decl_id.get() < working_set.permanent_state.num_decls() {
+        return None;
+    }
+    let decl = working_set.get_decl(decl_id);
+    (decl.as_extern().is_some() && decl.block_id().is_none()).then_some(decl_id)
+}
+
+/// Set the completion language's attributes (`@alias`, `@prefix`, `@global`, `@requires`, …) on
+/// an extern declaration.
+fn apply_extern_attributes(
+    working_set: &mut StateWorkingSet,
+    attributes: Vec<(String, Value)>,
+    decl: &mut ExternDecl,
+) {
+    let strings = |working_set: &StateWorkingSet,
+                   value: &Value|
+     -> Result<Vec<Spanned<String>>, ParseError> {
+        let span = value.span();
+        let items = match value {
+            Value::List { vals, .. } => vals.iter().collect(),
+            _ => vec![value],
+        };
+        items
+            .into_iter()
+            .map(|item| {
+                item.coerce_string()
+                    .map(|text| Spanned {
+                        item: text,
+                        span: item.span(),
+                    })
+                    .map_err(|err| err.wrap(working_set, span))
+            })
+            .collect()
+    };
+    let join_items = |flags: &[Spanned<String>]| -> String {
+        flags
+            .iter()
+            .map(|f| f.item.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    for (name, value) in attributes {
+        let span = value.span();
+        let applied = match name.as_str() {
+            "alias" => strings(working_set, &value).map(|names| decl.aliases.extend(names)),
+            "prefix" => {
+                decl.prefix = true;
+                Ok(())
+            }
+            "no-terminator" => {
+                decl.no_terminator = true;
+                Ok(())
+            }
+            "global" => match &value {
+                Value::Bool { val: true, .. } => {
+                    decl.global.merge(GlobalFlags::All);
+                    Ok(())
+                }
+                Value::Bool { val: false, .. } => Ok(()),
+                _ => strings(working_set, &value).and_then(|flags| {
+                    if let Some(reading) = decl.readings.first() {
+                        check_declared_flags(reading, &flags)?;
+                    }
+                    decl.global.merge(GlobalFlags::Flags(flags));
+                    Ok(())
+                }),
+            },
+            "bundle" => {
+                decl.bundle = true;
+                Ok(())
+            }
+            "expand" => strings(working_set, &value).and_then(|names| match names.as_slice() {
+                [provider] => match working_set.find_decl(provider.item.as_bytes()) {
+                    Some(decl_id) => {
+                        decl.expand = Some(Spanned {
+                            item: decl_id,
+                            span: provider.span,
+                        });
+                        Ok(())
+                    }
+                    None => Err(ParseError::UnknownCommand(provider.span)),
+                },
+                _ => Err(ParseError::Expected("a provider name", span)),
+            }),
+            "at-most-one" => strings(working_set, &value).and_then(|flags| {
+                if let Some(reading) = decl.readings.first_mut() {
+                    let canonical = canonical_declared_flags(reading, &flags)?;
+                    let label = format!("@at-most-one [{}]", join_items(&flags));
+                    reading.rules.push(ExternRule {
+                        kind: ExternRuleKind::AtMostOne(canonical),
+                        label,
+                        span: Some(span),
+                    });
+                }
+                Ok(())
+            }),
+            "requires" => {
+                let Value::Record { val: record, .. } = &value else {
+                    return working_set.error(ParseError::Expected(
+                        "a `@requires [when] [needs]` attribute",
+                        span,
+                    ));
+                };
+                match (record.get("when"), record.get("needs")) {
+                    (Some(when_val), Some(needs_val)) => {
+                        strings(working_set, when_val).and_then(|when_flags| {
+                            strings(working_set, needs_val).and_then(|needs_flags| {
+                                if let Some(reading) = decl.readings.first_mut() {
+                                    let when = canonical_declared_flags(reading, &when_flags)?;
+                                    let needs = canonical_declared_flags(reading, &needs_flags)?;
+                                    let label = format!(
+                                        "@requires [{}] [{}]",
+                                        join_items(&when_flags),
+                                        join_items(&needs_flags)
+                                    );
+                                    reading.rules.push(ExternRule {
+                                        kind: ExternRuleKind::Requires { when, needs },
+                                        label,
+                                        span: Some(when_val.span().merge(needs_val.span())),
+                                    });
+                                }
+                                Ok(())
+                            })
+                        })
+                    }
+                    _ => Err(ParseError::Expected(
+                        "`@requires [when] [needs]` flag lists",
+                        span,
+                    )),
+                }
+            }
+            "last-wins" => strings(working_set, &value).and_then(|flags| {
+                if let Some(reading) = decl.readings.first_mut() {
+                    check_declared_flags(reading, &flags)?;
+                    reading.last_wins.extend(flags);
+                }
+                Ok(())
+            }),
+            _ => Ok(()),
+        };
+        if let Err(err) = applied {
+            working_set.error(err);
+        }
+    }
+}
+
+/// Check that each spelling names a flag of `reading`.
+fn check_declared_flags(
+    reading: &ExternReading,
+    flags: &[Spanned<String>],
+) -> Result<(), ParseError> {
+    match flags.iter().find(|flag| reading.flag(&flag.item).is_none()) {
+        Some(flag) => Err(ParseError::LabeledError(
+            format!("No flag `{}` in this extern", flag.item),
+            "not declared in the body".into(),
+            flag.span,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Check that each spelling names a flag of `reading` and normalize aliases (`-s` -> `--long`).
+fn canonical_declared_flags(
+    reading: &ExternReading,
+    flags: &[Spanned<String>],
+) -> Result<Vec<String>, ParseError> {
+    flags
+        .iter()
+        .map(|flag| {
+            reading
+                .flag(&flag.item)
+                .and_then(|spec| spec.canonical_spelling(&flag.item))
+                .ok_or_else(|| {
+                    ParseError::LabeledError(
+                        format!("No flag `{}` in this extern", flag.item),
+                        "not declared in the body".into(),
+                        flag.span,
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The policy an `@refresh` attribute gives: the record `attr refresh` returns, with `when`
+/// (`once`, `live` or a duration) and `watch` (paths).
+fn refresh_policy(value: &Value) -> Result<RefreshPolicy, ParseError> {
+    let span = value.span();
+    let invalid = |label: &str| {
+        ParseError::LabeledErrorWithHelp {
+            error: "Invalid `@refresh`".into(),
+            label: label.into(),
+            help: "`@refresh once`, `@refresh live`, `@refresh 30sec`, `@refresh --watch [paths]`, or a duration with `--watch`".into(),
+            span,
+        }
+    };
+    let Value::Record { val: record, .. } = value else {
+        return Err(invalid("Is `attr refresh` shadowed?"));
+    };
+    let paths = match record.get("watch") {
+        None | Some(Value::Nothing { .. }) => None,
+        Some(Value::List { vals, .. }) => Some(
+            vals.iter()
+                .map(|path| {
+                    path.coerce_string()
+                        .map(std::path::PathBuf::from)
+                        .map_err(|_| invalid("not a path"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Some(_) => return Err(invalid("`--watch` takes a list of paths")),
+    };
+    let ttl = match record.get("when") {
+        None | Some(Value::Nothing { .. }) => None,
+        Some(Value::String { val, .. }) if val == "once" && paths.is_none() => {
+            return Ok(RefreshPolicy::Once);
+        }
+        Some(Value::String { val, .. }) if val == "live" && paths.is_none() => {
+            return Ok(RefreshPolicy::Live);
+        }
+        // Once a session, or whenever the files change: the files decide.
+        Some(Value::String { val, .. }) if val == "once" => None,
+        Some(Value::String { val, .. }) if val == "live" => {
+            return Err(invalid(
+                "a live source is never cached, so it watches nothing",
+            ));
+        }
+        Some(Value::Duration { val, .. }) if *val > 0 => {
+            Some(std::time::Duration::from_nanos(*val as u64))
+        }
+        Some(_) => return Err(invalid("expected `once`, `live` or a positive duration")),
+    };
+    match (ttl, paths) {
+        (ttl, Some(paths)) => Ok(RefreshPolicy::Watch { paths, ttl }),
+        (Some(ttl), None) => Ok(RefreshPolicy::Ttl(ttl)),
+        (None, None) => Err(invalid("says nothing about when to refresh")),
+    }
 }
 
 /// The span of the name in the words after `def` or `extern`, which follows any flags, as in
@@ -1067,10 +1456,35 @@ fn detect_params_in_name(
     working_set: &StateWorkingSet,
     name_span: Span,
     decl_id: DeclId,
+    is_extern: bool,
 ) -> Option<ParseError> {
     let name = working_set.get_span_contents(name_span);
-    for (offset, char) in name.iter().enumerate() {
-        if *char == b'[' || *char == b'(' {
+    // Quoted extern route names (`"z import <s: string@[a b]>"`) and route holes may hold
+    // brackets; only unquoted `[` or `(` outside quotes/holes indicates missing whitespace.
+    let mut in_hole = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (offset, &byte) in name.iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if q == b'"' && byte == b'\\' {
+                escaped = true;
+            } else if byte == q {
+                quote = None;
+            }
+            continue;
+        }
+        if is_extern && matches!(byte, b'"' | b'\'' | b'`') {
+            quote = Some(byte);
+            continue;
+        }
+        match byte {
+            b'<' if is_extern => in_hole += 1,
+            b'>' => in_hole = in_hole.saturating_sub(1),
+            _ => {}
+        }
+        if in_hole == 0 && (byte == b'[' || byte == b'(') {
             return Some(ParseError::LabeledErrorWithHelp {
                 error: "no space between name and parameters".into(),
                 label: "expected space".into(),

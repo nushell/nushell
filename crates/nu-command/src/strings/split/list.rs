@@ -1,6 +1,7 @@
 use crate::filters::utils::{closure_result, list_or_error};
 use fancy_regex::Regex;
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::Purity;
 use nu_protocol::{FromValue, Signals};
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for SubCommand {
 
     fn signature(&self) -> Signature {
         Signature::build("split list")
+            .purity(Purity::Const)
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::List(Box::new(Type::Any)))),

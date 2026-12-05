@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_utils::terminal_size;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for TermSize {
 
     fn signature(&self) -> Signature {
         Signature::build("term size")
+            .purity(Purity::Reads)
             .category(Category::Platform)
             .input_output_types(vec![(
                 Type::Nothing,

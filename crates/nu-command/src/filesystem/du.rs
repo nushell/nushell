@@ -1,6 +1,7 @@
 use crate::{DirBuilder, DirInfo, ExcludeGlob, FileInfo, SeenSet};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
+use nu_protocol::Purity;
 use nu_protocol::{
     DeprecationEntry, DeprecationType, NuGlob, PipelineMetadata, ReportMode, Signals,
 };
@@ -39,12 +40,31 @@ impl Command for Du {
 
     fn signature(&self) -> Signature {
         Signature::build("du")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .purity(Purity::Reads)
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("path", Type::String),
+                        ("apparent", Type::Filesize),
+                        ("physical", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
-            .rest(
-                "path",
-                SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
-                "Starting directory.",
+            .param(
+                PositionalArg::new(
+                    "path",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("Starting directory.")
+                .completion(Completion::Builtin(BuiltinCompletion::Path {
+                    exists: true,
+                    dirs: false,
+                    last_is_target: false,
+                }))
+                .rest(),
             )
             .switch(
                 "deref",

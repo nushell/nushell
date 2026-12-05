@@ -1,5 +1,6 @@
 use crate::filters::find_internal;
 use nu_engine::{command_prelude::*, get_full_help, scope::ScopeData};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct HelpExterns;
@@ -15,6 +16,7 @@ impl Command for HelpExterns {
 
     fn signature(&self) -> Signature {
         Signature::build("help externs")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)

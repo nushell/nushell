@@ -1,6 +1,7 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::endian::Endian;
+use nu_protocol::Purity;
 
 struct Arguments {
     cell_paths: Option<Vec<CellPath>>,
@@ -24,6 +25,7 @@ impl Command for IntoBinary {
 
     fn signature(&self) -> Signature {
         Signature::build("into binary")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (Type::Int, Type::Binary),
