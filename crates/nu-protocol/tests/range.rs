@@ -147,6 +147,18 @@ fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> R
     Bound::Included(29.0),
     &[28.6, 28.7, 28.8, 28.9, 29.0],
 )]
+#[case::subtracted_start_small(
+    10.1 - 10.0,
+    0.2,
+    Bound::Included(0.5),
+    &[0.1, 0.2, 0.3, 0.4, 0.5],
+)]
+#[case::repeating_decimal_step(
+    0.0,
+    1.0 / 3.0,
+    Bound::Included(1.0),
+    &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0],
+)]
 #[case::step_below_tolerance(
     10_000_000_000_000.0,
     10_000_000_000_000.002,
@@ -190,4 +202,33 @@ fn float_range_one_ulp_step_does_not_repeat_start() {
     assert!(values.len() < 200);
     assert_eq!(values[0], start);
     assert_ne!(values[1], start);
+}
+
+#[test]
+fn float_range_subtracted_and_loop_summed_starts() {
+    let collect = |start: f64, next: f64, end: f64| -> Vec<f64> {
+        Range::new_float(start, next, Bound::Included(end))
+            .into_range_iter(Span::test_data(), Signals::empty())
+            .map(|value| value.as_float().unwrap())
+            .collect()
+    };
+
+    let sub_hundred = collect(100.1 - 99.9, 0.3, 5.0);
+    assert_eq!(sub_hundred.len(), 49);
+    assert_eq!(sub_hundred.first(), Some(&0.2));
+    assert_eq!(sub_hundred.last(), Some(&5.0));
+
+    let sub_thousand = collect(1000.3 - 999.9, 0.5, 2.0);
+    assert_eq!(sub_thousand.len(), 17);
+    assert_eq!(sub_thousand.first(), Some(&0.4));
+    assert_eq!(sub_thousand.last(), Some(&2.0));
+
+    let mut sum = 0.0_f64;
+    for _ in 0..100 {
+        sum += 0.1;
+    }
+    assert_eq!(
+        collect(sum, 10.1, 10.5),
+        [10.0, 10.1, 10.2, 10.3, 10.4, 10.5]
+    );
 }

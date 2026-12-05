@@ -476,22 +476,22 @@ mod float_range {
             } else {
                 let next = self.start + self.step;
                 // A few ULPs, so a start or next built by a short sum still finds its decimal.
-                let tolerance = 4.0 * f64::EPSILON * self.start.abs().max(next.abs());
-                match (
-                    decimal_places(self.start, tolerance),
-                    decimal_places(next, tolerance),
-                ) {
-                    (Some(a), Some(b)) => {
-                        let factor = 10.0_f64.powi(a.max(b));
-                        // A step lost in the tolerance would round every value back to `start`.
-                        if (next * factor).round() == (self.start * factor).round() {
-                            0.0
-                        } else {
-                            factor
-                        }
-                    }
-                    _ => 0.0,
-                }
+                let tight_tol = 4.0 * f64::EPSILON * self.start.abs().max(next.abs());
+                // Prefer a clean decimal representation well below f64's ~15-digit precision floor,
+                // then fall back to a step-relative tolerance for starts/nexts carrying larger
+                // cancellation or loop-accumulation drift (e.g. `(100.1 - 99.9)..0.3..5.0`).
+                scale_for_range(self.start, next, tight_tol, 0.0, CLEAN_DECIMAL_LIMIT)
+                    .or_else(|| {
+                        let loose_tol = 1e-6 * self.step.abs();
+                        scale_for_range(
+                            self.start,
+                            next,
+                            tight_tol,
+                            loose_tol,
+                            MAX_FRACTIONAL_FLOAT,
+                        )
+                    })
+                    .unwrap_or(0.0)
             };
             Iter {
                 start: self.start,
@@ -506,22 +506,45 @@ mod float_range {
 
     // At 2^52 and above every finite f64 is already an integer (no fractional bits left).
     const MAX_FRACTIONAL_FLOAT: f64 = 4_503_599_627_370_496.0; // 2^52
+    // 12 significant digits: keeps intentional high-precision literals intact in the tight pass,
+    // while sending 13-15-digit accumulation artifacts (e.g. repeated `+ 0.1`) to the loose pass.
+    const CLEAN_DECIMAL_LIMIT: f64 = 1_000_000_000_000.0; // 10^12
 
-    /// The fewest decimal places, at most 15, that give back `x` within `tolerance`.
-    fn decimal_places(x: f64, tolerance: f64) -> Option<i32> {
+    fn scale_for_range(
+        start: f64,
+        next: f64,
+        tight_tol: f64,
+        loose_tol: f64,
+        max_scaled: f64,
+    ) -> Option<f64> {
+        let a = decimal_places(start, tight_tol, loose_tol, max_scaled)?;
+        let b = decimal_places(next, tight_tol, loose_tol, max_scaled)?;
+        let factor = 10.0_f64.powi(a.max(b));
+        // A step lost in the tolerance would round every value back to `start`.
+        if (next * factor).round() == (start * factor).round() {
+            Some(0.0)
+        } else {
+            Some(factor)
+        }
+    }
+
+    /// The fewest decimal places, at most 15, that give back `x` within tolerance.
+    fn decimal_places(x: f64, tight_tol: f64, loose_tol: f64, max_scaled: f64) -> Option<i32> {
         (0..=15).find(|&places| {
             let factor = 10.0_f64.powi(places);
             let scaled = x * factor;
-            if scaled.abs() >= MAX_FRACTIONAL_FLOAT {
+            if scaled.abs() >= max_scaled {
                 return false;
             }
-            // Only apply roundoff tolerance when it is small relative to 1/factor, so a coarse
-            // ULP at large magnitudes cannot snap distinct binary fractions onto a decimal grid.
-            let tol = if tolerance * factor < 0.01 {
-                tolerance
-            } else {
-                0.0
-            };
+            // Only apply each tolerance when it is small relative to 1/factor, so a coarse
+            // ULP at large magnitudes or a repeating fraction cannot snap onto a decimal grid.
+            let mut tol = 0.0_f64;
+            if tight_tol * factor < 0.01 {
+                tol = tol.max(tight_tol);
+            }
+            if loose_tol * factor < 1e-4 {
+                tol = tol.max(loose_tol);
+            }
             (scaled.round() / factor - x).abs() <= tol
         })
     }
