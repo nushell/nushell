@@ -109,14 +109,16 @@ pub trait LegacyInput {
 
         let default_val: Option<String> = call.get_flag(engine_state, stack, "default")?;
 
-        // Close the unused pipe first so an upstream command gets EOF/SIGPIPE, then check
-        // `require_stdin` (for detached stacks like completions or MCP) and wait for the
-        // foreground process group before touching raw mode.
-        drop(input);
-        stack.require_stdin(call.head)?;
-        engine_state.wait_for_foreground();
-        let raw_mode = RawModeGuard::enter(call.head)?;
+        // Acquire the guard (and its `require_stdin` check) before writing anything, so a
+        // detached stack (completion worker or MCP) errors out before the prompt is printed.
+        let raw_mode = RawModeGuard::acquire(stack, input, call.head)?;
         let job_output = HeldJobOutput::hold(engine_state);
+
+        // clear terminal events before printing the prompt
+        while crossterm::event::poll(Duration::from_secs(0)).map_err(&from_io_error)? {
+            // If there's an event, read it to remove it from the queue
+            let _ = crossterm::event::read().map_err(&from_io_error)?;
+        }
 
         if let Some(prompt) = &prompt {
             match &default_val {
@@ -127,12 +129,6 @@ pub trait LegacyInput {
         }
 
         let mut buf = String::new();
-
-        // clear terminal events
-        while crossterm::event::poll(Duration::from_secs(0)).map_err(&from_io_error)? {
-            // If there's an event, read it to remove it from the queue
-            let _ = crossterm::event::read().map_err(&from_io_error)?;
-        }
 
         loop {
             if i64::try_from(buf.len()).unwrap_or(0) >= numchar.item {

@@ -324,11 +324,11 @@ pub fn run(
     let mut session = prepare_session(app, engine_state, stack, cwd)?;
     // Raw mode is already on under a nested run; its guard would switch it
     // off and on again when the run ends.
+    stack.require_stdin(opts.span)?;
     let _raw = if running.nested {
-        stack.require_stdin(opts.span)?;
         None
     } else {
-        Some(RawModeGuard::acquire(stack, opts.span)?)
+        Some(RawModeGuard::enter(opts.span)?)
     };
     let (term_w, term_h) = crossterm::terminal::size()
         .map_err(|e| io_error("failed to read terminal size", e.to_string(), opts.span))?;

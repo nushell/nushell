@@ -107,6 +107,10 @@ fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Resul
     Ok(())
 }
 
+fn has_line(text: &str, expected: &str) -> bool {
+    text.lines().any(|line| line == expected)
+}
+
 #[test]
 #[deps(NU)]
 fn ctrl_c_interrupts_both_external_commands() -> Result {
@@ -139,17 +143,21 @@ fn ctrl_c_interrupts_abandoned_producer_in_repl() -> Result {
         "-e",
         "$env.config.shell_integration.osc2 = false",
     ];
+
     with_nu(&args, |terminal, output| {
         read_until(output, |buf| buf.contains(PROMPT_END))?;
 
-        let cmd = "^sh -c 'trap \"echo producer >&2; exit 0\" INT; echo ready >&2; read -r _' | get foo\r";
+        let cmd = concat!(
+            "^sh -c 'trap \"echo producer >&2; exit 0\" INT; echo ready >&2; read -r _'",
+            " | get foo\r",
+        );
         terminal.write_all(cmd.as_bytes())?;
 
         read_until(output, |buf| {
             let Some((_, out)) = buf.split_once(CMD_START) else {
                 return false;
             };
-            out.lines().any(|line| line == "ready") && out.contains("incompatible_path_access")
+            has_line(out, "ready") && out.contains("incompatible_path_access")
         })?;
 
         terminal.write_all(b"\x03")?;
@@ -158,12 +166,48 @@ fn ctrl_c_interrupts_abandoned_producer_in_repl() -> Result {
             let Some((out, rest)) = buf.split_once(CMD_END) else {
                 return false;
             };
-            out.lines().any(|line| line == "producer") && rest.contains(PROMPT_END)
+            has_line(out, "producer") && rest.contains(PROMPT_END)
         })?;
 
         terminal.write_all(b"exit\r")?;
         io::copy(output, &mut io::sink())?;
         Ok(())
     })?;
+
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_interrupts_abandoned_producer_before_input() -> Result {
+    for flag in ["", "--reedline"] {
+        let code = format!(
+            r#"
+                ^sh -c 'trap "echo producer >&2; exit 0" INT; echo ready >&2; read -r _'
+                | input {flag} (do {{ print waiting; 'ask: ' }})
+                | print
+            "#
+        );
+
+        with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+            read_until(output, |buf| {
+                has_line(buf, "ready") && has_line(buf, "waiting")
+            })?;
+
+            terminal.write_all(b"\x03")?;
+
+            read_until(output, |buf| {
+                has_line(buf, "producer") && buf.contains("ask: ")
+            })?;
+
+            terminal.write_all(b"hello\r")?;
+
+            let mut rest = String::new();
+            output.read_to_string(&mut rest)?;
+            assert!(has_line(&rest, "hello"), "{rest:?}");
+            Ok(())
+        })?;
+    }
+
     Ok(())
 }

@@ -101,10 +101,7 @@ focus out of --types, for example `input listen --types [key mouse paste resize]
         let add_raw = call.has_flag(engine_state, stack, "raw")?;
         let config = stack.get_config(engine_state);
 
-        drop(input);
-        stack.require_stdin(head)?;
-        engine_state.wait_for_foreground();
-        let _raw_mode = RawModeGuard::enter(head)?;
+        let _raw_mode = RawModeGuard::acquire(stack, input, head)?;
         // Turns off what is turned on below when dropped, on every return path. Declared after
         // `_raw_mode` so it drops first, while the terminal is still in raw mode.
         let mut console_state = DeferredConsoleRestore::default();
