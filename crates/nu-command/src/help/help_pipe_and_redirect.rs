@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct HelpPipeAndRedirect;
@@ -19,6 +20,7 @@ https://www.nushell.sh/lang-guide/chapters/pipelines.html"
 
     fn signature(&self) -> Signature {
         Signature::build("help pipe-and-redirect")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .allow_variants_without_examples(true)

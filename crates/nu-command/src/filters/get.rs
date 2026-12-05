@@ -1,3 +1,4 @@
+use nu_protocol::{Follows, Purity};
 use std::borrow::Cow;
 
 use nu_engine::command_prelude::*;
@@ -25,6 +26,8 @@ Strings in a spread are single column names: `...[a.b]` looks for a column named
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("get")
+            .purity(Purity::Const)
+            .follows(Follows::Get)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

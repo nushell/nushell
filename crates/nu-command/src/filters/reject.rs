@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 use nu_protocol::{ast::PathMember, casing::Casing, shell_error::generic::GenericError};
 use nu_utils::IgnoreCaseExt;
 use std::{cmp::Reverse, collections::HashSet};
@@ -13,6 +14,8 @@ impl Command for Reject {
 
     fn signature(&self) -> Signature {
         Signature::build("reject")
+            .purity(Purity::Const)
+            .follows(Follows::Reject)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

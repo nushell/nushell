@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{Config, shell_error::generic::GenericError};
 use std::{
     cmp::max,
@@ -47,6 +48,7 @@ impl Command for Join {
 
     fn signature(&self) -> Signature {
         Signature::build("join")
+            .purity(Purity::Const)
             .required(
                 "right-table",
                 SyntaxShape::table(),

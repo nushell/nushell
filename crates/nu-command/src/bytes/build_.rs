@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct BytesBuild;
@@ -18,6 +19,7 @@ impl Command for BytesBuild {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("bytes build")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Nothing, Type::Binary)])
             .rest("rest", SyntaxShape::Any, "List of bytes.")
             .category(Category::Bytes)

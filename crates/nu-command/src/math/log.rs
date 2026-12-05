@@ -1,5 +1,6 @@
 use crate::math::utils::run_with_elementwise;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct MathLog;
@@ -11,6 +12,7 @@ impl Command for MathLog {
 
     fn signature(&self) -> Signature {
         Signature::build("math log")
+            .purity(Purity::Const)
             .required(
                 "base",
                 SyntaxShape::Number,

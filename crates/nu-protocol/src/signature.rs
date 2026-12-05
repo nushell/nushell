@@ -185,8 +185,13 @@ pub enum CommandWideCompleter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuiltinCompletion {
     /// A `.nu` file or directory (`use`, `overlay use`, `source-env`); `std_virtual_path`
-    /// also offers the virtual `std/` modules (disabled for `source-env`).
-    NuFile { std_virtual_path: bool },
+    /// also offers the virtual `std/` modules (disabled for `source-env`). `exists` says the
+    /// argument must name a file that exists (`source-env`), unlike a module that may be
+    /// found by name or be virtual.
+    NuFile {
+        std_virtual_path: bool,
+        exists: bool,
+    },
     /// The exported members of an already-named module (`use spam <tab>`).
     ModuleExports,
     /// An environment variable name (`hide-env`).
@@ -196,6 +201,54 @@ pub enum BuiltinCompletion {
     /// A command name; `internal_only` restricts to internal commands (`attr complete`),
     /// and completes subsequent rest arguments as subcommands of earlier words (`help`).
     Command { internal_only: bool },
+    /// A column of the table or record piped into the command (`move`, `uniq-by`).
+    Column,
+    /// The id of a running process, found by its name too (`kill`).
+    Process,
+    /// A filesystem path. `exists` says the argument must name something that exists for the
+    /// command to work, which lets a history hint skip a line naming a missing path. With
+    /// `dirs` it must be a directory, and completion offers directories only. Without `dirs`
+    /// any file or directory will do and completion offers paths.
+    ///
+    /// When `last_is_target` is set on a rest parameter, its last argument names a destination
+    /// that need not exist (`cp`, `mv`): only the sources before it are required.
+    Path {
+        exists: bool,
+        dirs: bool,
+        last_is_target: bool,
+    },
+}
+
+/// What a command needs of a path argument that must exist, see
+/// [`BuiltinCompletion::required_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequiredPath {
+    /// The path must be a directory.
+    pub dirs: bool,
+    /// The last argument of a rest parameter is a destination, so it is exempt.
+    pub last_is_target: bool,
+}
+
+impl BuiltinCompletion {
+    /// The requirement this completion places on its argument's path, when it says the
+    /// argument must exist.
+    pub fn required_path(&self) -> Option<RequiredPath> {
+        match *self {
+            BuiltinCompletion::Path {
+                exists: true,
+                dirs,
+                last_is_target,
+            } => Some(RequiredPath {
+                dirs,
+                last_is_target,
+            }),
+            BuiltinCompletion::NuFile { exists: true, .. } => Some(RequiredPath {
+                dirs: false,
+                last_is_target: false,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +279,10 @@ impl Completion {
                     BuiltinCompletion::EnvVar => "<env-var>",
                     BuiltinCompletion::Overlay => "<overlay-name>",
                     BuiltinCompletion::Command { .. } => "<command-name>",
+                    BuiltinCompletion::Column => "<column>",
+                    BuiltinCompletion::Process => "<process>",
+                    BuiltinCompletion::Path { dirs: true, .. } => "<directory>",
+                    BuiltinCompletion::Path { dirs: false, .. } => "<path>",
                 },
                 span,
             ),
@@ -359,6 +416,72 @@ pub fn category_from_string(category: &str) -> Category {
     }
 }
 
+/// Purity lattice for commands, used by speculative completion evaluation.
+///
+/// Ordered from purest to least constrained (`Const < Reads < Env < Unknown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub enum Purity {
+    /// Pure computation over its arguments and pipeline input.
+    Const,
+    /// Reads filesystem, environment, or system state without mutating anything.
+    Reads,
+    /// Reads or mutates shell/environment state.
+    Env,
+    /// Unclassified or side-effecting (default for unannotated commands and externals).
+    #[default]
+    Unknown,
+}
+
+/// How a command's output type relates to its piped input type for static pipeline typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Follows {
+    /// Output type is determined solely by `input_output_types`.
+    #[default]
+    Declared,
+    /// Output keeps the input type (`where`, `sort-by`, `reverse`, `skip`, `take`, `uniq`, `compact`, `tee`).
+    Input,
+    /// Output is one element/row of the input (`first`, `last`).
+    Row,
+    /// Output projects to the cell-path arguments (`select`).
+    Select,
+    /// Output drops the cell-path arguments (`reject`).
+    Reject,
+    /// Output extracts the value at a cell-path argument (`get`).
+    Get,
+    /// Output renames columns (`rename`).
+    Rename,
+    /// Output inserts a column (`insert`).
+    Insert,
+    /// Output updates a column (`update`).
+    Update,
+    /// Output upserts a column (`upsert`).
+    Upsert,
+    /// Output merges a record or table (`merge`).
+    Merge,
+    /// Output wraps rows in `{index: int, item: <row>}` (`enumerate`).
+    Enumerate,
+    /// Output is a list of the closure argument's return type (`each`, `par-each`).
+    Each,
+    /// Output is the closure argument's return type (`collect`, `do`, `reduce`).
+    Closure,
+}
+
+/// What value a command pipes into its closure/block argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Handed {
+    /// No special piping into closure arguments.
+    #[default]
+    None,
+    /// Each row/element of the piped input (`each`, `where`, `sort-by`, `group-by`, ...).
+    Row,
+    /// The whole piped input (`collect`, `tee`).
+    Whole,
+    /// `(key, value)` of a record (`items`).
+    Item,
+    /// `(acc, row)` (`reduce`).
+    Fold,
+}
+
 /// Signature information of a [`Command`]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signature {
@@ -382,6 +505,18 @@ pub struct Signature {
     pub complete: Option<CommandWideCompleter>,
     // Signature category used to classify commands stored in the list of declarations
     pub category: Category,
+    /// Purity classification for speculative completion evaluation.
+    #[serde(default)]
+    pub purity: Purity,
+    /// How this command transforms its piped input type.
+    #[serde(default)]
+    pub follows: Follows,
+    /// What value this command hands into its closure argument.
+    #[serde(default)]
+    pub handed: Handed,
+    /// Flag-dependent output type overrides (flag long name -> output type when set).
+    #[serde(default)]
+    pub flag_outputs: Vec<(String, Type)>,
 }
 
 impl PartialEq for Signature {
@@ -452,6 +587,47 @@ impl Signature {
             allows_unknown_args: false,
             rejects_unknown_flags: false,
             complete: None,
+            purity: Purity::Unknown,
+            follows: Follows::Declared,
+            handed: Handed::None,
+            flag_outputs: vec![],
+        }
+    }
+
+    /// Declare the command's purity level (for speculative completion evaluation).
+    pub fn purity(mut self, purity: Purity) -> Signature {
+        self.purity = purity;
+        self
+    }
+
+    /// Declare how this command's output type follows its piped input type.
+    pub fn follows(mut self, follows: Follows) -> Signature {
+        self.follows = follows;
+        self
+    }
+
+    /// Declare what value this command hands to its closure argument.
+    pub fn handed(mut self, handed: Handed) -> Signature {
+        self.handed = handed;
+        self
+    }
+
+    /// Declare a flag-dependent output type override (when `--<flag>` is passed).
+    pub fn flag_output(mut self, flag: impl Into<String>, output: Type) -> Signature {
+        self.flag_outputs.push((flag.into(), output));
+        self
+    }
+
+    /// Look up a flag by [`crate::ast::FlagRef`].
+    pub fn flag(&self, r: crate::ast::FlagRef<'_>) -> Option<&Flag> {
+        match r {
+            crate::ast::FlagRef::Long(name) => {
+                (!name.is_empty()).then(|| self.named.iter().find(|f| f.long == name))?
+            }
+            crate::ast::FlagRef::Short(s) => {
+                let ch = s.chars().next()?;
+                self.named.iter().find(|f| f.short == Some(ch))
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+use nu_protocol::Purity;
 use std::io::Write;
 
 use nu_engine::command_prelude::*;
@@ -19,6 +20,7 @@ impl Command for ToMsgpackz {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_type(Type::Any, Type::Binary)
             .named(
                 "quality",

@@ -1,6 +1,7 @@
 // Credit to https://github.com/hulthe/nu_plugin_msgpack for the original idea, though the
 // implementation here is unique.
 
+use nu_protocol::Purity;
 use std::{
     error::Error,
     io::{self, Cursor, ErrorKind},
@@ -29,6 +30,7 @@ impl Command for FromMsgpack {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_type(Type::Binary, Type::Any)
             .switch("objects", "Read multiple objects from input.", None)
             .category(Category::Formats)

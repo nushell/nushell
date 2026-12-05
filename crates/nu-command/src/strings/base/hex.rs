@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct DecodeHex;
@@ -10,6 +11,7 @@ impl Command for DecodeHex {
 
     fn signature(&self) -> Signature {
         Signature::build("decode hex")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .category(Category::Formats)
     }
@@ -68,6 +70,7 @@ impl Command for EncodeHex {
 
     fn signature(&self) -> Signature {
         Signature::build("encode hex")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::Binary, Type::String),

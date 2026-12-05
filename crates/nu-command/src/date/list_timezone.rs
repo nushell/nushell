@@ -1,5 +1,6 @@
 use crate::date::TIME_ZONE_NAMES;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct DateListTimezones;
@@ -11,6 +12,7 @@ impl Command for DateListTimezones {
 
     fn signature(&self) -> Signature {
         Signature::build("date list-timezone")
+            .purity(Purity::Const)
             .input_output_types(vec![(
                 Type::Nothing,
                 Type::Table(

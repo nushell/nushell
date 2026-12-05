@@ -1,3 +1,4 @@
+use nu_protocol::Purity;
 use std::borrow::Cow;
 
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
@@ -14,6 +15,7 @@ impl Command for IntoFloat {
 
     fn signature(&self) -> Signature {
         Signature::build("into float")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Int, Type::Float),
                 (Type::String, Type::Float),

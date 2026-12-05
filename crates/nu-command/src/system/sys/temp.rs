@@ -1,5 +1,6 @@
 use super::sysinfo_error;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use sysinfo::Components;
 
 #[derive(Clone)]
@@ -12,9 +13,21 @@ impl Command for SysTemp {
 
     fn signature(&self) -> Signature {
         Signature::build("sys temp")
+            .purity(Purity::Reads)
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            // `critical` is there for the components that report one.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("unit", Type::String),
+                        ("temp", Type::Float),
+                        ("high", Type::Float),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {

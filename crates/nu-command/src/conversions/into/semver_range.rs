@@ -1,6 +1,7 @@
 use crate::semver::parse;
 use crate::semver::range::SemverRangeValue;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for IntoSemverRange {
 
     fn signature(&self) -> Signature {
         Signature::build("into semver-range")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::Custom("semver-range".into())),
                 (

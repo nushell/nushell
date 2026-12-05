@@ -1,5 +1,6 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::engine::StateWorkingSet;
 use std::path::{Component, Path};
 
@@ -17,6 +18,7 @@ impl Command for PathSplit {
 
     fn signature(&self) -> Signature {
         Signature::build("path split")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::List(Box::new(Type::String))),
                 (

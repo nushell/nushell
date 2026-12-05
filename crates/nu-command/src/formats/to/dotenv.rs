@@ -1,6 +1,7 @@
 use crate::formats::is_dotenv_key;
 use nu_engine::command_prelude::*;
 use nu_engine::env::env_to_string;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ impl Command for ToDotenv {
 
     fn signature(&self) -> Signature {
         Signature::build("to dotenv")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::record(), Type::String)])
             .category(Category::Formats)
     }

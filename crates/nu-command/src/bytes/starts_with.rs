@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::bridge::ShellErrorBridge;
 use std::io::Read;
 
@@ -25,6 +26,7 @@ impl Command for BytesStartsWith {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes starts-with")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Bool),
                 (Type::table(), Type::table()),

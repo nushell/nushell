@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Format;
@@ -10,6 +11,7 @@ impl Command for Format {
 
     fn signature(&self) -> Signature {
         Signature::build("format")
+            .purity(Purity::Const)
             .category(Category::Strings)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }

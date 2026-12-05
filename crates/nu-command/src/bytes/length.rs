@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct BytesLen;
@@ -11,6 +12,7 @@ impl Command for BytesLen {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes length")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Int),
                 (

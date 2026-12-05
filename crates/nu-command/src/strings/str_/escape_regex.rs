@@ -1,4 +1,5 @@
 use nu_engine::CallExt;
+use nu_protocol::Purity;
 use nu_protocol::{
     Category, Example, PipelineData, ShellError, Signature, Span, SyntaxShape, Type, Value,
     ast::CellPath,
@@ -16,6 +17,7 @@ impl Command for StrEscapeRegex {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (

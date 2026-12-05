@@ -2,6 +2,7 @@
 use crate::database::QueryPlan;
 use crate::filters::utils::skip_keeping_errors;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 
 #[derive(Clone)]
 pub struct Skip;
@@ -13,6 +14,8 @@ impl Command for Skip {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (Type::Binary, Type::Binary),

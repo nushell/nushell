@@ -1,5 +1,6 @@
 use mq_markdown::{AttrValue, Markdown, Node};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct FromMd;
@@ -15,6 +16,7 @@ impl Command for FromMd {
 
     fn signature(&self) -> Signature {
         Signature::build("from md")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::table())])
             .switch(
                 "verbose",

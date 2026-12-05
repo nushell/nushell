@@ -1,8 +1,8 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
+    ParseError, ParseWarning, Purity, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
     SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
-    ast::Block,
+    ast::{Block, Expr},
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
         ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility, VisibilityStack,
@@ -222,6 +222,36 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn num_type_aliases(&self) -> usize {
         self.delta.num_type_aliases() + self.permanent_state.num_type_aliases()
+    }
+
+    /// Compute the upper-bound purity of `block`.
+    ///
+    /// Returns [`Purity::Const`] for pure expressions, [`Purity::Reads`] for pipelines
+    /// containing only read-only commands, and [`Purity::Unknown`] as soon as an external
+    /// command or unannotated command appears.
+    pub fn purity_of(&self, block: &Block) -> Purity {
+        use std::ops::ControlFlow;
+        fn walk(
+            ws: &StateWorkingSet,
+            expr: &crate::ast::Expression,
+            worst: &mut Purity,
+        ) -> ControlFlow<()> {
+            let eff = match &expr.expr {
+                Expr::ExternalCall(_, _) => Purity::Unknown,
+                Expr::Call(call) => ws.get_decl_signature_shared(call.decl_id).purity,
+                _ => Purity::Const,
+            };
+            if eff > *worst {
+                *worst = eff;
+            }
+            if *worst == Purity::Unknown {
+                return ControlFlow::Break(());
+            }
+            expr.each_child(ws, &mut |_, child| walk(ws, child, worst))
+        }
+        let mut worst = Purity::Const;
+        let _ = crate::ast::each_element(block, &mut |_, expr| walk(self, expr, &mut worst));
+        worst
     }
 
     pub fn unique_overlay_names(&self) -> HashSet<&[u8]> {

@@ -4,6 +4,7 @@ use crate::math::utils::{
     wrap_unit_f64,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct MathStddev;
@@ -15,6 +16,7 @@ impl Command for MathStddev {
 
     fn signature(&self) -> Signature {
         Signature::build("math stddev")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Number)), Type::Number),
                 (Type::List(Box::new(Type::Duration)), Type::Duration),

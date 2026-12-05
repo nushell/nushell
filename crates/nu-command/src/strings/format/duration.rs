@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 pub const SUPPORTED_UNITS: &[&str] = &[
     "ns", "us", "µs", "ms", "sec", "min", "hr", "day", "wk", "month", "yr", "dec",
@@ -27,6 +28,7 @@ impl Command for FormatDuration {
 
     fn signature(&self) -> Signature {
         Signature::build("format duration")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Duration, Type::String),
                 (

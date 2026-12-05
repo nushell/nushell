@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::ast::{Assignment, Bits, Boolean, Comparison, Math, NOT_PRECEDENCE, Operator};
 use strum::IntoEnumIterator;
 
@@ -16,6 +17,7 @@ impl Command for HelpOperators {
 
     fn signature(&self) -> Signature {
         Signature::build("help operators")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .input_output_types(vec![(Type::Nothing, Type::table())])
             .allow_variants_without_examples(true)

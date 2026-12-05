@@ -1,5 +1,6 @@
 use super::{sysinfo_error, trim_cstyle_null};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use sysinfo::{CpuRefreshKind, MINIMUM_CPU_UPDATE_INTERVAL, System};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for SysCpu {
 
     fn signature(&self) -> Signature {
         Signature::build("sys cpu")
+            .purity(Purity::Reads)
             .filter()
             .switch(
                 "long",
@@ -19,7 +21,19 @@ impl Command for SysCpu {
                 Some('l'),
             )
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("brand", Type::String),
+                        ("vendor_id", Type::String),
+                        ("freq", Type::Int),
+                        ("load_average", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {

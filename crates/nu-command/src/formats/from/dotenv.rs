@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_engine::env::env_to_string;
+use nu_protocol::Purity;
 use nu_protocol::{
     engine::{EnvName, env_var_eq},
     shell_error::generic::GenericError,
@@ -16,6 +17,7 @@ impl Command for FromDotenv {
 
     fn signature(&self) -> Signature {
         Signature::build("from dotenv")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::record())])
             .category(Category::Formats)
     }

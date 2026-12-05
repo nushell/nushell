@@ -1,6 +1,7 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
 use nu_protocol::engine::Closure;
+use nu_protocol::{Follows, Handed, Purity};
 
 #[derive(Clone)]
 pub struct Each;
@@ -49,6 +50,9 @@ they represent."#
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("each")
+            .purity(Purity::Const)
+            .follows(Follows::Each)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

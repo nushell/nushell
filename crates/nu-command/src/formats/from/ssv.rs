@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct FromSsv;
@@ -13,6 +14,7 @@ impl Command for FromSsv {
 
     fn signature(&self) -> Signature {
         Signature::build("from ssv")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::table())])
             .switch(
                 "noheaders",

@@ -1,6 +1,7 @@
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::Closure;
 use nu_protocol::shell_error::generic::GenericError;
+use nu_protocol::{Follows, Handed, Purity};
 
 #[derive(Clone)]
 pub struct Reduce;
@@ -12,6 +13,9 @@ impl Command for Reduce {
 
     fn signature(&self) -> Signature {
         Signature::build("reduce")
+            .purity(Purity::Const)
+            .follows(Follows::Closure)
+            .handed(Handed::Fold)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::Any),
                 (Type::table(), Type::Any),

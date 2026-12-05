@@ -1,6 +1,7 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
 use nu_path::expand_path_with;
+use nu_protocol::Purity;
 use nu_protocol::{engine::StateWorkingSet, shell_error::io::IoError};
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,7 @@ impl Command for PathExists {
 
     fn signature(&self) -> Signature {
         Signature::build("path exists")
+            .purity(Purity::Reads)
             .input_output_types(vec![
                 (Type::String, Type::Bool),
                 (

@@ -1,5 +1,6 @@
 use crate::matrix::MatrixValue;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct IntoMatrix;
@@ -11,6 +12,7 @@ impl Command for IntoMatrix {
 
     fn signature(&self) -> Signature {
         Signature::build("into matrix")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::table(), Type::Custom("matrix".into())),
                 (

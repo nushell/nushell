@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{FromValue, PipelineMetadata};
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ impl Command for ToJson {
 
     fn signature(&self) -> Signature {
         Signature::build("to json")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "raw",

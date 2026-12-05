@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct ToNuon;
@@ -10,6 +11,7 @@ impl Command for ToNuon {
 
     fn signature(&self) -> Signature {
         Signature::build("to nuon")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "raw",

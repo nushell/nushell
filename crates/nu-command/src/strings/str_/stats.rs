@@ -1,5 +1,6 @@
 use fancy_regex::Regex;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 use std::collections::BTreeMap;
 use std::{fmt, str};
@@ -18,6 +19,7 @@ impl Command for StrStats {
 
     fn signature(&self) -> Signature {
         Signature::build("str stats")
+            .purity(Purity::Const)
             .category(Category::Strings)
             .input_output_types(vec![(Type::String, Type::record())])
     }

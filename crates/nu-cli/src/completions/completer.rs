@@ -2236,9 +2236,9 @@ impl<'engine> CompletionEngine<'engine> {
         context: &Context,
     ) -> Fetched {
         match kind {
-            BuiltinCompletion::NuFile { std_virtual_path } => {
-                DotNuCompletion { std_virtual_path }.fetch(context)
-            }
+            BuiltinCompletion::NuFile {
+                std_virtual_path, ..
+            } => DotNuCompletion { std_virtual_path }.fetch(context),
             BuiltinCompletion::ModuleExports => {
                 arg_value.complete_module_exports(context, context.working_set)
             }
@@ -2300,6 +2300,10 @@ impl<'engine> CompletionEngine<'engine> {
                 };
                 CommandCompletion::quoted(scope).fetch(context)
             }
+            // Offered by the argument's type until the completion engine reads them.
+            BuiltinCompletion::Path { .. }
+            | BuiltinCompletion::Column
+            | BuiltinCompletion::Process => Fetched::declining(),
         }
     }
 

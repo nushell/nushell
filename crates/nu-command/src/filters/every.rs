@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Every;
@@ -10,6 +11,7 @@ impl Command for Every {
 
     fn signature(&self) -> Signature {
         Signature::build("every")
+            .purity(Purity::Const)
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::Any)),

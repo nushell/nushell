@@ -1,5 +1,6 @@
 use super::utils::list_or_error;
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Zip;
@@ -15,6 +16,7 @@ impl Command for Zip {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("zip")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

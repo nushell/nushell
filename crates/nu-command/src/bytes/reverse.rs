@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct BytesReverse;
@@ -11,6 +12,7 @@ impl Command for BytesReverse {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes reverse")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (Type::table(), Type::table()),

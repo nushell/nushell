@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 use uucore::{localized_help_template, translate};
 
@@ -16,6 +17,7 @@ impl Command for Whoami {
 
     fn signature(&self) -> Signature {
         Signature::build("whoami")
+            .purity(Purity::Reads)
             .input_output_types(vec![(Type::Nothing, Type::String)])
             .allow_variants_without_examples(true)
             .category(Category::Platform)

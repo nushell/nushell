@@ -3,6 +3,7 @@ use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::{
     Config, FromValue, ast::PathMember, engine::Closure, shell_error::generic::GenericError,
 };
+use nu_protocol::{Handed, Purity};
 use std::{
     borrow::Cow,
     hash::{Hash, Hasher},
@@ -18,6 +19,8 @@ impl Command for GroupBy {
 
     fn signature(&self) -> Signature {
         Signature::build("group-by")
+            .purity(Purity::Const)
+            .handed(Handed::Row)
             .input_output_types(vec![(Type::List(Box::new(Type::Any)), Type::Any)])
             .switch(
                 "to-table",

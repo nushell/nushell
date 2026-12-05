@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 
 #[derive(Clone)]
 pub struct Drop;
@@ -10,6 +11,8 @@ impl Command for Drop {
 
     fn signature(&self) -> Signature {
         Signature::build("drop")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (

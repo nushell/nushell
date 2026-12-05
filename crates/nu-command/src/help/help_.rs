@@ -1,5 +1,6 @@
 use crate::help::{help_aliases, help_commands, help_modules};
 use nu_engine::{HELP_DECL_ID_PARSER_INFO, command_prelude::*, find_builtin_decl, get_full_help};
+use nu_protocol::Purity;
 use nu_protocol::{DeclId, ir::ParserInfo};
 
 #[derive(Clone)]
@@ -12,6 +13,7 @@ impl Command for Help {
 
     fn signature(&self) -> Signature {
         Signature::build("help")
+            .purity(Purity::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)

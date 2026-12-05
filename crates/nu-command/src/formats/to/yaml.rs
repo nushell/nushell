@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::yaml::{NonRoundtrip, SerializeOptions};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct ToYamlLike(&'static str);
@@ -13,6 +14,7 @@ impl Command for ToYamlLike {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::String)])
             .switch(
                 "serialize",

@@ -1,6 +1,7 @@
 use crate::filters::utils::skip_by_closure;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::Closure;
+use nu_protocol::{Follows, Handed, Purity};
 
 #[derive(Clone)]
 pub struct SkipUntil;
@@ -12,6 +13,9 @@ impl Command for SkipUntil {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
+            .follows(Follows::Input)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (

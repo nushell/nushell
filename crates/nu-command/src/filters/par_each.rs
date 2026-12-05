@@ -1,5 +1,6 @@
 use super::utils::wrap_error_with_input;
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{Follows, Handed, Purity};
 use nu_protocol::{Signals, engine::Closure, shell_error::generic::GenericError};
 use rayon::prelude::*;
 use std::{
@@ -122,6 +123,9 @@ impl Command for ParEach {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("par-each")
+            .purity(Purity::Const)
+            .follows(Follows::Each)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

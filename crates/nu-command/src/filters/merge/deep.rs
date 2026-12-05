@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::merge::{self, ListMerge, Merge as _, MergeStrategy};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct MergeDeep;
@@ -28,6 +29,7 @@ The way lists and tables are merged is controlled by the `--strategy` flag:
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("merge deep")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

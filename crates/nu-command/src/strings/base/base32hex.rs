@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 const EXTRA_USAGE: &str =
     "This command uses an alternative Base32 alphabet, defined in RFC 4648, section 7.
@@ -15,6 +16,7 @@ impl Command for DecodeBase32Hex {
 
     fn signature(&self) -> Signature {
         Signature::build("decode base32hex")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .allow_variants_without_examples(true)
             .switch("nopad", "Reject input with padding.", None)
@@ -96,6 +98,7 @@ impl Command for EncodeBase32Hex {
 
     fn signature(&self) -> Signature {
         Signature::build("encode base32hex")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::Binary, Type::String),

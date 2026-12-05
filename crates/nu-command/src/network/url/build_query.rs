@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 use super::query::{record_to_query_string, table_to_query_string};
 
@@ -12,6 +13,7 @@ impl Command for UrlBuildQuery {
 
     fn signature(&self) -> Signature {
         Signature::build("url build-query")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::record(), Type::String),
                 (
