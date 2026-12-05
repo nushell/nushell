@@ -151,6 +151,10 @@ fn apply_record_diff<Container: TableLike>(
         match (original.get(key), container.get_mut(key)) {
             (Some(original_value), Some(item)) => {
                 let was_value = item.is_value();
+                // `key = value` keeps comments in the key's decor, `[key]` in the table's decor.
+                // Read the latter now, as it is dropped when the table is replaced by a value.
+                let header_comments =
+                    first_table(item).and_then(|table| prefix_comments(table.decor()));
                 apply_value_diff(
                     engine_state,
                     original_value,
@@ -165,10 +169,16 @@ fn apply_record_diff<Container: TableLike>(
                         decor.clear();
                         comments
                     });
-                    if let Some(comments) = key_comments
-                        && let Some(table) = container.get_mut(key).and_then(first_table)
+                    if was_value {
+                        if let Some(comments) = key_comments
+                            && let Some(table) = container.get_mut(key).and_then(first_table)
+                        {
+                            table.decor_mut().set_prefix(comments);
+                        }
+                    } else if let Some(comments) = header_comments
+                        && let Some(mut key_mut) = container.key_mut(key)
                     {
-                        table.decor_mut().set_prefix(comments);
+                        key_mut.leaf_decor_mut().set_prefix(comments);
                     }
                 }
             }
@@ -534,16 +544,67 @@ items = 1
         let span = Span::test_data();
 
         let source = "\
+a = 1
+
 [settings]
 verbose = true
 ";
 
         let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
             "settings" => Value::test_bool(true),
         });
 
         let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
-        assert_eq!(result, "settings = true\n");
+        assert_eq!(result, "a = 1\nsettings = true\n");
+    }
+
+    #[test]
+    fn table_replaced_by_value_keeps_header_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+# about settings
+[settings]
+verbose = true
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "settings" => Value::test_bool(true),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\n\n# about settings\nsettings = true\n");
+    }
+
+    #[test]
+    fn array_of_tables_replaced_by_value_keeps_first_header_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+# first item
+[[items]]
+name = \"alpha\"
+
+# second item
+[[items]]
+name = \"beta\"
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "items" => Value::test_int(5),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\n\n# first item\nitems = 5\n");
     }
 
     #[test]
