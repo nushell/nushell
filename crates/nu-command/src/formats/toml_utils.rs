@@ -1,7 +1,7 @@
 use crate::formats::nu_value_to_toml_value;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DataSource, PipelineMetadata};
-use toml_edit::{DocumentMut, Item, RawString, TableLike};
+use toml_edit::{DocumentMut, Item, TableLike};
 
 #[derive(Clone, Copy)]
 enum ContainerKind {
@@ -158,17 +158,17 @@ fn apply_record_diff<Container: TableLike>(
                     item,
                     container_kind,
                 )?;
-                let kind_changed = was_value != item.is_value();
-                // `key = value` and `[key]` place the key's whitespace differently.
-                if kind_changed && let Some(mut key_mut) = container.key_mut(key) {
-                    let decor = key_mut.leaf_decor_mut();
-                    let comments_above_key = decor
-                        .prefix()
-                        .and_then(RawString::as_str)
-                        .map(|prefix| prefix.trim_end_matches([' ', '\t']).to_owned());
-                    decor.clear();
-                    if let Some(comments) = comments_above_key {
-                        decor.set_prefix(comments);
+                if was_value != item.is_value() {
+                    let key_comments = container.key_mut(key).and_then(|mut key_mut| {
+                        let decor = key_mut.leaf_decor_mut();
+                        let comments = prefix_comments(decor);
+                        decor.clear();
+                        comments
+                    });
+                    if let Some(comments) = key_comments
+                        && let Some(table) = container.get_mut(key).and_then(first_table)
+                    {
+                        table.decor_mut().set_prefix(comments);
                     }
                 }
             }
@@ -289,6 +289,24 @@ fn apply_array_of_tables_diff(
     }
 
     Ok(())
+}
+
+/// Returns the table of `[key]`, or the first table of `[[key]]`.
+fn first_table(item: &mut Item) -> Option<&mut toml_edit::Table> {
+    match item {
+        Item::Table(table) => Some(table),
+        Item::ArrayOfTables(array) => array.get_mut(0),
+        _ => None,
+    }
+}
+
+/// Returns a decor's prefix without its trailing indentation, or `None` if it holds no comment.
+fn prefix_comments(decor: &toml_edit::Decor) -> Option<String> {
+    decor
+        .prefix()
+        .and_then(|prefix| prefix.as_str())
+        .filter(|prefix| prefix.contains('#'))
+        .map(|prefix| prefix.trim_end_matches([' ', '\t']).to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -470,13 +488,44 @@ value = 2
 ";
 
         let current = Value::test_record(record! {
-            "items" => Value::test_list(vec![Value::test_record(record! {
-                "name" => Value::test_string("alpha"),
-            })]),
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "name" => Value::test_string("alpha"),
+                }),
+                Value::test_record(record! {
+                    "name" => Value::test_string("beta"),
+                }),
+            ]),
         });
 
         let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
-        assert_eq!(result, "# about items\n[[items]]\nname = \"alpha\"\n");
+        assert_eq!(
+            result,
+            "# about items\n[[items]]\nname = \"alpha\"\n\n[[items]]\nname = \"beta\"\n"
+        );
+    }
+
+    #[test]
+    fn value_replaced_by_table_keeps_key_comment_next_to_header() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+# about items
+items = 1
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "items" => Value::test_record(record! {
+                "x" => Value::test_int(1),
+            }),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\n\n# about items\n[items]\nx = 1\n");
     }
 
     #[test]
