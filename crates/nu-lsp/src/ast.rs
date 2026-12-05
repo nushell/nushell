@@ -521,6 +521,33 @@ fn try_find_id_in_overlay(
     None
 }
 
+/// The variable a signature parameter declares, when `location` falls on that declaration.
+fn find_id_in_signature(
+    signature: &nu_protocol::Signature,
+    working_set: &StateWorkingSet,
+    location: usize,
+) -> Option<(Id, Span)> {
+    signature
+        .required_positional
+        .iter()
+        .chain(signature.optional_positional.iter())
+        .chain(signature.rest_positional.iter())
+        .filter_map(|param| param.var_id.map(|var_id| (var_id, param.name.as_str())))
+        .find_map(|(var_id, name)| {
+            let declaration_span = working_set.get_variable(var_id).declaration_span;
+            declaration_span.contains(location).then(|| {
+                // `x?` and `...rest` record the whole token, so the rename range is the bare name.
+                let content = working_set.get_span_contents(declaration_span);
+                let prefix = if content.starts_with(b"...") { 3 } else { 0 };
+                let start = declaration_span.start + prefix;
+                (
+                    Id::Variable(var_id, name.as_bytes().into()),
+                    Span::new(start, start + name.len()),
+                )
+            })
+        })
+}
+
 fn find_id_in_expr(
     expr: &Expression,
     working_set: &StateWorkingSet,
@@ -591,6 +618,13 @@ fn find_id_in_expr(
             ControlFlow::Break(Some((Id::Module(*module_id, [].into()), span)))
         }
         // terminal value expressions
+        // A parameter declaration carries no expression of its own, so it is matched by the span the engine
+        // recorded when it declared the variable. Without this, a positional parameter reads as a value and
+        // a rename started at the declaration is refused.
+        Expr::Signature(signature) => ControlFlow::Break(Some(
+            find_id_in_signature(signature, working_set, *location)
+                .unwrap_or_else(|| (Id::Value(expr.ty.clone()), span)),
+        )),
         Expr::Bool(_)
         | Expr::Binary(_)
         | Expr::DateTime(_)
@@ -602,7 +636,6 @@ fn find_id_in_expr(
         | Expr::Int(_)
         | Expr::Nothing
         | Expr::RawString(_)
-        | Expr::Signature(_)
         | Expr::String(_) => ControlFlow::Break(Some((Id::Value(expr.ty.clone()), span))),
         _ => ControlFlow::Continue(()),
     }
