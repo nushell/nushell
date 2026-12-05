@@ -5,9 +5,9 @@ use crate::{
     ast::{Block, Expr, Traverse},
     debugger::{Debugger, NoopDebugger},
     engine::{
-        CachedFile, Command, DEFAULT_OVERLAY_NAME, EnvName, EnvVars, JobOutput, JobOutputWriter,
-        OverlayFrame, PromptState, ScopeFrame, Stack, StateDelta, StateWorkingSet, Variable,
-        VisibilityStack,
+        CachedFile, Command, CompletionState, DEFAULT_OVERLAY_NAME, EnvName, EnvVars,
+        FileReadWatcher, JobOutput, JobOutputWriter, OverlayFrame, PromptState, ScopeFrame, Stack,
+        StateDelta, StateWorkingSet, Variable, VisibilityStack,
         description::{Doccomments, build_desc},
         signature_cache::SignatureCache,
     },
@@ -157,10 +157,22 @@ pub struct EngineState {
     pub(super) modules: Arc<Vec<Arc<Module>>>,
     #[debug("{:?}", type_aliases.iter().map(|alias| &alias.name))]
     pub(super) type_aliases: Arc<Vec<TypeAlias>>,
+    /// What completion keeps for the session: its sources' rows, and what it derives from the
+    /// declarations in scope.
+    pub completion: CompletionState,
+    /// Where the files this state's runs read are noted, while completion watches a provider
+    /// run (see [`EngineState::record_file_read`]).
+    #[debug(skip)]
+    file_reads: Option<FileReadWatcher>,
     pub spans: Arc<Vec<Span>>,
     doccomments: Doccomments,
     /// Use [`Arc::make_mut`] to change it.
     pub scope: Arc<ScopeFrame>,
+    /// Hidden fallback overlay holding shipped wrapper externs (`sudo`, `env`, `timeout`, …).
+    /// Consulted by [`StateWorkingSet::extern_family`] only when no active user extern owns the
+    /// requested head, so user declarations shadow it without polluting `scope commands` or
+    /// `overlay list`.
+    pub(super) fallback_externs: Option<Arc<OverlayFrame>>,
     signals: Signals,
     pub signal_handlers: Option<Handlers>,
     pub env_vars: Arc<EnvVars>,
@@ -309,6 +321,8 @@ impl EngineState {
                 DEFAULT_OVERLAY_NAME.as_bytes().to_vec(),
             ))]),
             type_aliases: Arc::new(vec![]),
+            completion: CompletionState::default(),
+            file_reads: None,
             spans: Arc::new(vec![Span::unknown()]),
             doccomments: Doccomments::new(),
             // make sure we have some default overlay:
@@ -317,6 +331,7 @@ impl EngineState {
                 ModuleId::new(0),
                 false,
             )),
+            fallback_externs: None,
             signal_handlers: None,
             signals: Signals::empty(),
             env_vars: Arc::new(
@@ -410,6 +425,104 @@ impl EngineState {
         self.signals = signals;
     }
 
+    /// Tell `watcher` every file that runs on this state read, as [`Self::record_file_read`]
+    /// is told.
+    pub fn watch_file_reads(&mut self, watcher: FileReadWatcher) {
+        self.file_reads = Some(watcher);
+    }
+
+    /// Note that `path` was read, by a command that reads files (`open`, `ls`, `glob`), for
+    /// whoever watches what this state's runs read: completion stamps them, and offers a
+    /// provider's rows again when one changes.
+    pub fn record_file_read(&self, path: &std::path::Path) {
+        if let Some(watcher) = &self.file_reads {
+            watcher(path, false);
+        }
+    }
+
+    /// Note that the whole tree below the directory `path` was read (`glob **/*`), as
+    /// [`Self::record_file_read`] notes a file or a directory's entries.
+    pub fn record_tree_read(&self, path: &std::path::Path) {
+        if let Some(watcher) = &self.file_reads {
+            watcher(path, true);
+        }
+    }
+
+    /// Whether anyone watches what this state's runs read, so commands need not work out what
+    /// they read when nobody does.
+    pub fn is_watching_file_reads(&self) -> bool {
+        self.file_reads.is_some()
+    }
+
+    /// Merge the non-scope tables (files, vars, decls, blocks, modules, type aliases, spans) of
+    /// `delta` into `self`.
+    fn merge_delta_tables(&mut self, delta: &mut StateDelta) {
+        // Take the mutable reference and extend the permanent state from the working set,
+        // avoiding potentially cloning the Arcs if we aren't adding anything.
+        if !delta.files.is_empty() {
+            Arc::make_mut(&mut self.files).extend(std::mem::take(&mut delta.files));
+        }
+        if !delta.virtual_paths.is_empty() {
+            Arc::make_mut(&mut self.virtual_paths).extend(std::mem::take(&mut delta.virtual_paths));
+        }
+        if !delta.vars.is_empty() {
+            Arc::make_mut(&mut self.vars).extend(std::mem::take(&mut delta.vars));
+        }
+        if !delta.spans.is_empty() {
+            Arc::make_mut(&mut self.spans).extend(std::mem::take(&mut delta.spans));
+        }
+        let doccomments = std::mem::take(&mut delta.doccomments);
+        self.doccomments.merge_with(doccomments);
+
+        if !delta.decls.is_empty() {
+            // Clones that share the signature cache must agree on every declaration it holds, so
+            // an engine that adds declarations the other clones don't have stops sharing it. It
+            // starts over with an empty cache rather than a copy. Copying would clone every
+            // signature and remembered output type, while later parses rebuild only the entries
+            // they use.
+            Arc::make_mut(&mut self.decls).extend(std::mem::take(&mut delta.decls));
+            match Arc::get_mut(&mut self.signature_cache) {
+                Some(cache) => cache.effective.resize_with(self.decls.len(), OnceLock::new),
+                None => self.signature_cache = Arc::new(SignatureCache::new(self.decls.len())),
+            }
+        }
+        if !delta.blocks.is_empty() {
+            Arc::make_mut(&mut self.blocks).extend(std::mem::take(&mut delta.blocks));
+        }
+        if !delta.modules.is_empty() {
+            Arc::make_mut(&mut self.modules).extend(std::mem::take(&mut delta.modules));
+        }
+        if !delta.type_aliases.is_empty() {
+            Arc::make_mut(&mut self.type_aliases).extend(std::mem::take(&mut delta.type_aliases));
+        }
+    }
+
+    /// Merge shipped wrapper externs parsed in `delta` into the hidden fallback overlay without
+    /// adding them to active scope or normal command lookup.
+    pub fn merge_fallback_externs(&mut self, mut delta: StateDelta) {
+        self.merge_delta_tables(&mut delta);
+        let Some(first) = delta.scope.into_iter().next() else {
+            return;
+        };
+        let fallback_arc = self
+            .fallback_externs
+            .get_or_insert_with(|| Arc::new(OverlayFrame::from_origin(ModuleId::new(0), false)));
+        let fallback = Arc::make_mut(fallback_arc);
+        for (_, delta_overlay) in first.overlays {
+            for (name, id) in delta_overlay.decls {
+                fallback.decls.insert(name, id);
+            }
+            fallback
+                .merge_extern_indices(delta_overlay.extern_families, delta_overlay.type_sections);
+            fallback.type_aliases.extend(delta_overlay.type_aliases);
+        }
+    }
+
+    /// The hidden fallback overlay holding shipped wrapper externs, if registered.
+    pub fn fallback_externs(&self) -> Option<&OverlayFrame> {
+        self.fallback_externs.as_deref()
+    }
+
     /// Merges a `StateDelta` onto the current state. These deltas come from a system, like the parser, that
     /// creates a new set of definitions and visible symbols in the current scope. We make this transactional
     /// as there are times when we want to run the parser and immediately throw away the results (namely:
@@ -418,43 +531,7 @@ impl EngineState {
     /// When we want to preserve what the parser has created, we can take its output (the `StateDelta`) and
     /// use this function to merge it into the global state.
     pub fn merge_delta(&mut self, mut delta: StateDelta) -> Result<(), ShellError> {
-        // Take the mutable reference and extend the permanent state from the working set,
-        // avoiding potentially cloning the Arcs if we aren't adding anything
-        if !delta.files.is_empty() {
-            Arc::make_mut(&mut self.files).extend(delta.files);
-        }
-        if !delta.virtual_paths.is_empty() {
-            Arc::make_mut(&mut self.virtual_paths).extend(delta.virtual_paths);
-        }
-        if !delta.vars.is_empty() {
-            Arc::make_mut(&mut self.vars).extend(delta.vars);
-        }
-        if !delta.spans.is_empty() {
-            Arc::make_mut(&mut self.spans).extend(delta.spans);
-        }
-        self.doccomments.merge_with(delta.doccomments);
-
-        if !delta.decls.is_empty() {
-            // Clones that share the signature cache must agree on every declaration it holds, so
-            // an engine that adds declarations the other clones don't have stops sharing it. It
-            // starts over with an empty cache rather than a copy. Copying would clone every
-            // signature and remembered output type, while later parses rebuild only the entries
-            // they use.
-            Arc::make_mut(&mut self.decls).extend(delta.decls);
-            match Arc::get_mut(&mut self.signature_cache) {
-                Some(cache) => cache.effective.resize_with(self.decls.len(), OnceLock::new),
-                None => self.signature_cache = Arc::new(SignatureCache::new(self.decls.len())),
-            }
-        }
-        if !delta.blocks.is_empty() {
-            Arc::make_mut(&mut self.blocks).extend(delta.blocks);
-        }
-        if !delta.modules.is_empty() {
-            Arc::make_mut(&mut self.modules).extend(delta.modules);
-        }
-        if !delta.type_aliases.is_empty() {
-            Arc::make_mut(&mut self.type_aliases).extend(delta.type_aliases);
-        }
+        self.merge_delta_tables(&mut delta);
 
         let first = delta.scope.remove(0);
         let scope = Arc::make_mut(&mut self.scope);
@@ -469,6 +546,10 @@ impl EngineState {
                 for item in delta_overlay.decls.into_iter() {
                     existing_overlay.decls.insert(item.0, item.1);
                 }
+                existing_overlay.merge_extern_indices(
+                    delta_overlay.extern_families,
+                    delta_overlay.type_sections,
+                );
                 for item in delta_overlay.vars.into_iter() {
                     existing_overlay.insert_variable(item.0, item.1);
                 }

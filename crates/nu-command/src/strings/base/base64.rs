@@ -1,4 +1,5 @@
 use data_encoding::Encoding;
+use nu_protocol::Purity;
 
 use nu_engine::command_prelude::*;
 
@@ -48,6 +49,7 @@ impl Command for DecodeBase64 {
 
     fn signature(&self) -> Signature {
         Signature::build("decode base64")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Binary)])
             .allow_variants_without_examples(true)
             .switch("url", "Decode the URL-safe Base64 version.", None)
@@ -120,6 +122,7 @@ impl Command for EncodeBase64 {
 
     fn signature(&self) -> Signature {
         Signature::build("encode base64")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (Type::Binary, Type::String),

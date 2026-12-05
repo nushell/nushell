@@ -23,6 +23,7 @@ use jiff::{
 };
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{DateParseError, DateTime, ParsedDate, time_zone_named};
 use std::{ops::Deref, sync::LazyLock};
 
@@ -113,6 +114,7 @@ impl Command for IntoDatetime {
 
     fn signature(&self) -> Signature {
         Signature::build("into datetime")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Date, Type::Date),
                 (Type::Int, Type::Date),

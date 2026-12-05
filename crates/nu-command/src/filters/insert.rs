@@ -1,3 +1,4 @@
+use nu_protocol::{Follows, Handed, Purity};
 use std::borrow::Cow;
 
 use nu_engine::{ClosureEval, ClosureEvalOnce, command_prelude::*};
@@ -13,6 +14,9 @@ impl Command for Insert {
 
     fn signature(&self) -> Signature {
         Signature::build("insert")
+            .purity(Purity::Const)
+            .follows(Follows::Insert)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

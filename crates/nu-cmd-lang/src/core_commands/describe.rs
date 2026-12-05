@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{
     ByteStreamSource, Category, PipelineMetadata, Signature, engine::StateWorkingSet,
 };
@@ -17,6 +18,7 @@ impl Command for Describe {
 
     fn signature(&self) -> Signature {
         Signature::build("describe")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .switch(
                 "no-collect",

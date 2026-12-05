@@ -1,6 +1,7 @@
 use fancy_regex::{Captures, NoExpand, Regex};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::Purity;
 use std::sync::Arc;
 
 enum ReplacementValue {
@@ -58,6 +59,7 @@ impl Command for StrReplace {
 
     fn signature(&self) -> Signature {
         Signature::build("str replace")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 // TODO: clarify behavior with cell-path-rest argument

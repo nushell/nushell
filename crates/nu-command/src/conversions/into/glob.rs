@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 struct Arguments {
     cell_paths: Option<Vec<CellPath>>,
@@ -21,6 +22,7 @@ impl Command for IntoGlob {
 
     fn signature(&self) -> Signature {
         Signature::build("into glob")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Glob, Type::Glob),
                 (Type::String, Type::Glob),

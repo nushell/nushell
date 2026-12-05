@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 struct Arguments {
     added_data: Vec<u8>,
@@ -25,6 +26,7 @@ impl Command for BytesAdd {
 
     fn signature(&self) -> Signature {
         Signature::build("bytes add")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (

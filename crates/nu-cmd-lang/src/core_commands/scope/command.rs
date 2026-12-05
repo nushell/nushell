@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Scope;
@@ -10,6 +11,7 @@ impl Command for Scope {
 
     fn signature(&self) -> Signature {
         Signature::build("scope")
+            .purity(Purity::Reads)
             .category(Category::Core)
             .input_output_types(vec![(Type::Nothing, Type::String)])
             .allow_variants_without_examples(true)

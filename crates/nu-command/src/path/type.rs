@@ -1,6 +1,7 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
 use nu_path::AbsolutePathBuf;
+use nu_protocol::Purity;
 use nu_protocol::{engine::StateWorkingSet, shell_error::io::IoError};
 use std::{io, path::Path};
 
@@ -20,6 +21,7 @@ impl Command for PathType {
 
     fn signature(&self) -> Signature {
         Signature::build("path type")
+            .purity(Purity::Reads)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (

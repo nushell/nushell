@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct DateNow;
@@ -10,6 +11,7 @@ impl Command for DateNow {
 
     fn signature(&self) -> Signature {
         Signature::build("date now")
+            .purity(Purity::Reads)
             .input_output_types(vec![(Type::Nothing, Type::Date)])
             .category(Category::Date)
     }

@@ -4,9 +4,12 @@ use crate::engine::Closure;
 
 #[derive(Clone, Copy, Debug, Default, IntoValue, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompletionAlgorithm {
-    #[default]
     Prefix,
+    /// Deprecated: `"substring"` in a config is read as [`CompletionAlgorithm::Fuzzy`], which
+    /// finds every substring match and ranks it higher. The variant stays so that old values keep
+    /// deserializing.
     Substring,
+    #[default]
     Fuzzy,
 }
 
@@ -16,9 +19,10 @@ impl FromStr for CompletionAlgorithm {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
             "prefix" => Ok(Self::Prefix),
-            "substring" => Ok(Self::Substring),
+            // Deprecated: a substring is a fuzzy match, and ranks first.
+            "substring" => Ok(Self::Fuzzy),
             "fuzzy" => Ok(Self::Fuzzy),
-            _ => Err("'prefix' or 'fuzzy' or 'substring'"),
+            _ => Err("'prefix' or 'fuzzy'"),
         }
     }
 }

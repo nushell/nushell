@@ -4,6 +4,7 @@ use super::delimited::{
 };
 use nu_engine::command_prelude::*;
 use nu_protocol::DeprecationEntry;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct FromCsv;
@@ -15,6 +16,7 @@ impl Command for FromCsv {
 
     fn signature(&self) -> Signature {
         Signature::build("from csv")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::table()),
             ])

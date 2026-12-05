@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 
 #[derive(Clone)]
 pub struct Wrap;
@@ -14,6 +15,8 @@ impl Command for Wrap {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("wrap")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::table()),
                 (Type::Range, Type::table()),

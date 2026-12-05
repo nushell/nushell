@@ -3,6 +3,7 @@ use nu_ansi_term::Style;
 use nu_color_config::StyleComputer;
 use nu_engine::command_prelude::*;
 use nu_protocol::Config;
+use nu_protocol::{Follows, Purity};
 
 #[derive(Clone)]
 pub struct Find;
@@ -14,6 +15,8 @@ impl Command for Find {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

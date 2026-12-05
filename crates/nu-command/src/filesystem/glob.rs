@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::{ListStream, Signals, shell_error::generic::GenericError};
 use wax::{
     Glob as WaxGlob, any, walk::DepthBehavior, walk::DepthMax, walk::Entry, walk::FileIterator,
@@ -15,6 +16,7 @@ impl Command for Glob {
 
     fn signature(&self) -> Signature {
         let signature = Signature::build("glob")
+            .purity(Purity::Reads)
             .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::String)))])
             .required(
                 "glob",
@@ -312,6 +314,12 @@ impl Command for Glob {
                 )
                 .with_help("add characters to the glob pattern"),
             ));
+        }
+
+        if engine_state.is_watching_file_reads()
+            && let Ok(cwd) = engine_state.cwd(Some(stack))
+        {
+            super::util::record_glob_read(engine_state, cwd.as_std_path(), &glob_pattern);
         }
 
         match nu_experimental::DC_GLOB.get() {

@@ -4,6 +4,8 @@ use std::{borrow::Cow, fmt::Write};
 
 use crate::{
     Id, LanguageServer,
+    ast::find_id,
+    language,
     signature::{display_flag, doc_for_arg, get_signature_label},
 };
 
@@ -125,8 +127,8 @@ impl LanguageServer {
     pub(crate) fn hover(&mut self, params: &HoverParams) -> Option<Hover> {
         let path_uri = &params.text_document_position_params.text_document.uri;
         let mut engine_state = self.new_engine_state(Some(path_uri));
-        let (working_set, id, _, _) = self
-            .parse_and_find(
+        let (working_set, block, location, _) = self
+            .parse_at(
                 &mut engine_state,
                 path_uri,
                 params.text_document_position_params.position,
@@ -143,6 +145,12 @@ impl LanguageServer {
                 range: None,
             })
         };
+
+        // A part of the completion language: a type, a source, a route.
+        if let Some((part, _)) = language::part_at(&working_set, &block, location) {
+            return markdown_hover(language::hover(&working_set, &part));
+        }
+        let (id, _) = find_id(&block, &working_set, &location)?;
 
         match id {
             Id::Variable(var_id, _) => {
@@ -240,7 +248,11 @@ mod hover_tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case::variable("var.nu", (2, 0), "```\ntable\n``` \n---\nimmutable")]
+    #[case::variable(
+        "var.nu",
+        (2, 0),
+        "```\ntable<name: string, type: string, size: filesize, modified: datetime>\n``` \n---\nimmutable"
+    )]
     #[case::custom_command(
         "command.nu", (3, 0),
         "Renders some greeting message\n\n---\n### Usage \n```nu\n  hello {flags}\n```\n\n### Flags\n\n  `-h`, `--help` - Display the help message for this command\n\n"
@@ -279,6 +291,34 @@ mod hover_tests {
             result_from_message(resp)["contents"]["value"],
             serde_json::json!(expected)
         );
+    }
+
+    /// Hovering the completion language: a type shows its sequence, a source its schema and
+    /// joins, a route what reading or section it is (and which of several), a flag its spellings.
+    #[rstest]
+    #[case::type_name((2, 8), "```nu\ntype ssh-target = [(user: string \"@\")? host: string]\n```\n---\nReads the characters of one word where a word is taken (a flag's value, a positional, a hole), and whole words as a rest (`...name: ssh-target`). Its parts come in the order written.")]
+    #[case::type_order((6, 26), "```nu\ntype ssh-target = [(user: string \"@\")? host: string]\n```\n---\nReads the characters of one word where a word is taken (a flag's value, a positional, a hole), and whole words as a rest (`...name: ssh-target`). Its parts come in the order written.")]
+    #[case::provider((5, 38), "Source `git-refs` (provider)\n\n```nu\ntable<name: string, kind: string>\n```\n\nOffers `name`, where `kind` = `branch`.")]
+    #[case::own_column((7, 28), "Source `$modes` (const table)\n\n```nu\ntable<name: string, kind: string>\n```\n\nOffers its only column, or the one named like the hole.")]
+    #[case::first_reading((8, 8), "```nu\nextern \"ps\"\n```\n---\nCommand `ps`. Reading 1 of 2: all readings stay live until the line rules one out. Flags come in any order, positionals in sequence.")]
+    #[case::second_reading((9, 8), "```nu\nextern \"ps\"\n```\n---\nCommand `ps`. Reading 2 of 2: all readings stay live until the line rules one out. Flags come in any order, positionals in sequence.")]
+    #[case::const_table((5, 98), "Source `$modes` (const table)\n\n```nu\ntable<name: string, kind: string>\n```\n\nOffers `name`.\n\nRows narrow to the values the line gives `kind`.")]
+    #[case::route_flag((4, 17), "Section of `iptables`, opened by its flag `--match`.")]
+    #[case::route((4, 9), "```nu\nextern \"iptables -m state\"\n```\n---\nSection of `iptables`, opened by `-m state`: its flags join the parent's once the line gives it. Flags come in any order, positionals in sequence.")]
+    #[case::flag((6, 45), "```nu\n--track, --no-track, -t\n```\n---\nnegatable: the last of the pair wins.")]
+    fn hover_on_the_completion_language(#[case] cursor: (u32, u32), #[case] expected: &str) {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let mut script = FIXTURES.clone();
+        script.push("lsp/language/spec.nu");
+        let script = path_to_uri(&script);
+        open_unchecked(&client_connection, script.clone());
+        let (line, character) = cursor;
+        let resp = send_hover_request(&client_connection, script, line, character);
+        let actual = result_from_message(resp)["contents"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('\r', "");
+        assert_eq!(actual, expected);
     }
 
     #[ignore = "long-tail disk IO fails the CI workflow"]

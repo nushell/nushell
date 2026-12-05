@@ -646,8 +646,11 @@ pub fn command_not_found(
     stack: &mut Stack,
     cwd: &AbsolutePath,
 ) -> ShellError {
-    // Run the `command_not_found` hook if there is one.
-    if let Some(hook) = &stack.get_config(engine_state).hooks.command_not_found {
+    // Run the `command_not_found` hook if there is one and we are not in a detached
+    // background context (completion worker, provider, hint closure, MCP).
+    if !stack.suppress_stdin
+        && let Some(hook) = &stack.get_config(engine_state).hooks.command_not_found
+    {
         // Set a special environment variable to avoid infinite loops when the
         // `command_not_found` hook triggers itself.
         const CANARY: &str = "ENTERED_COMMAND_NOT_FOUND";

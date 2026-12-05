@@ -1,6 +1,7 @@
 #[cfg(feature = "sqlite")]
 use crate::database::QueryPlan;
 use nu_engine::command_prelude::*;
+use nu_protocol::{Follows, Purity};
 use nu_protocol::{Signals, shell_error::bridge::ShellErrorBridge};
 use std::io::Read;
 
@@ -14,6 +15,8 @@ impl Command for First {
 
     fn signature(&self) -> Signature {
         Signature::build("first")
+            .purity(Purity::Const)
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

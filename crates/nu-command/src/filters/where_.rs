@@ -1,6 +1,7 @@
 use crate::filters::utils::closure_result;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::{Closure, CommandType};
+use nu_protocol::{Follows, Handed, Purity};
 
 #[derive(Clone)]
 pub struct Where;
@@ -34,6 +35,9 @@ Row conditions cannot be stored in a variable. To pass a condition with a variab
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("where")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

@@ -28,8 +28,10 @@ fn documented_completer_examples_declare_a_typed_token() -> Result {
         "no completer examples found at all — has the query gone stale?"
     );
 
+    // Only a completer declares one: `[token` or `|token`. `get inputs.token` reads one.
     let untyped: Vec<&String> = examples
         .iter()
+        .filter(|example| example.contains("[token") || example.contains("|token"))
         .filter(|example| !example.contains("token: record"))
         .collect();
 
@@ -109,7 +111,8 @@ fn commandline_complete_uses_config_set_in_the_same_script() -> Result {
         "git che" | commandline complete
     "#;
 
-    assert_eq!(test().run::<Vec<String>>(source)?, ["checkout "]);
+    // The space a completer ends a value with is the one that follows it, not part of it.
+    assert_eq!(test().run::<Vec<String>>(source)?, ["checkout"]);
     Ok(())
 }
 

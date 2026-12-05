@@ -1,5 +1,6 @@
 use fancy_regex::{Regex, escape};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 
 use super::split;
@@ -14,6 +15,7 @@ impl Command for SplitRow {
 
     fn signature(&self) -> Signature {
         Signature::build("split row")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::String, Type::List(Box::new(Type::String))),
                 (

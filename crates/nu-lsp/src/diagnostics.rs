@@ -80,6 +80,14 @@ mod tests {
         "message": "Variable not found.",
         "severity": 1
     }]))]
+    #[case::unknown_source_column("spec_column.nu", None, serde_json::json!([{
+        "range": {
+            "start": { "line": 1, "character": 37 },
+            "end": { "line": 1, "character": 40 }
+        },
+        "message": "`git-refs` has no column `nam`.",
+        "severity": 1
+    }]))]
     #[case::parse_time_eval_errors("parse_time_eval.nu", None, serde_json::json!([{
         "range": {
             "start": { "line": 1, "character": 7 },

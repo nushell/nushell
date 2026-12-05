@@ -2,6 +2,7 @@ use super::utils::{closure_result, list_or_error, wrap_error_with_input};
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::Signals;
 use nu_protocol::engine::Closure;
+use nu_protocol::{Handed, Purity};
 
 #[derive(Clone)]
 pub struct ChunkBy;
@@ -13,6 +14,8 @@ impl Command for ChunkBy {
 
     fn signature(&self) -> Signature {
         Signature::build("chunk-by")
+            .purity(Purity::Const)
+            .handed(Handed::Row)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

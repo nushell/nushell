@@ -1,4 +1,5 @@
 use nu_engine::{command_prelude::*, get_full_help};
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct Sys;
@@ -10,6 +11,7 @@ impl Command for Sys {
 
     fn signature(&self) -> Signature {
         Signature::build("sys")
+            .purity(Purity::Reads)
             .filter()
             .category(Category::System)
             .input_output_types(vec![(Type::Nothing, Type::record())])

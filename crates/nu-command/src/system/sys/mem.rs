@@ -1,5 +1,6 @@
 use super::sysinfo_error;
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use sysinfo::System;
 
 #[derive(Clone)]
@@ -12,9 +13,24 @@ impl Command for SysMem {
 
     fn signature(&self) -> Signature {
         Signature::build("sys mem")
+            .purity(Purity::Reads)
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::record())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Record(
+                    [
+                        ("total", Type::Filesize),
+                        ("free", Type::Filesize),
+                        ("used", Type::Filesize),
+                        ("available", Type::Filesize),
+                        ("swap total", Type::Filesize),
+                        ("swap free", Type::Filesize),
+                        ("swap used", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {

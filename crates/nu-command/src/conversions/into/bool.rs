@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 #[derive(Clone)]
 pub struct IntoBool;
@@ -11,6 +12,7 @@ impl Command for IntoBool {
 
     fn signature(&self) -> Signature {
         Signature::build("into bool")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::Int, Type::Bool),
                 (Type::Number, Type::Bool),

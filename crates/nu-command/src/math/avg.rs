@@ -3,6 +3,7 @@ use crate::math::{
     utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 const NS_PER_SEC: i64 = 1_000_000_000;
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for MathAvg {
 
     fn signature(&self) -> Signature {
         Signature::build("math avg")
+            .purity(Purity::Const)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Duration)), Type::Duration),
                 (Type::Duration, Type::Duration),

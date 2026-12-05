@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
@@ -15,6 +16,7 @@ impl Command for FromNuon {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("from nuon")
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .category(Category::Formats)
     }

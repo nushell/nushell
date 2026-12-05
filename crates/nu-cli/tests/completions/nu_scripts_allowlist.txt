@@ -1,0 +1,9 @@
+# Known failures of the nu_scripts conformance test (nu_scripts.rs), one per line:
+#
+#     <module>::<command> <reason>
+#
+# <module> is the path under custom-completions/ without `.nu`; <command> is the command's full
+# name (it may contain spaces); <reason> is one of panic, timeout, bad-span, empty-value,
+# newline-in-value, hang. The reason is the last word of the line.
+#
+# A new failure fails the test. An entry that now passes is reported, and should be removed.

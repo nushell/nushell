@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 use std::{fmt::Write, marker::PhantomData};
 
 pub trait HashDigest: digest::Digest + Clone {
@@ -53,6 +54,7 @@ where
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .category(Category::Hash)
             .input_output_types(vec![
                 (Type::String, Type::one_of([Type::String, Type::Binary])),

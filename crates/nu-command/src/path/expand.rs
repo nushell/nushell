@@ -1,6 +1,7 @@
 use super::PathSubcommandArguments;
 use nu_engine::command_prelude::*;
 use nu_path::{canonicalize_with, expand_path_with};
+use nu_protocol::Purity;
 use nu_protocol::engine::StateWorkingSet;
 use nu_protocol::shell_error::generic::GenericError;
 use std::path::Path;
@@ -23,6 +24,7 @@ impl Command for PathExpand {
 
     fn signature(&self) -> Signature {
         Signature::build("path expand")
+            .purity(Purity::Reads)
             .input_output_types(vec![
                 (Type::String, Type::String),
                 (

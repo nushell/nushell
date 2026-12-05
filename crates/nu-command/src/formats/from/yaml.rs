@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::yaml::ParseOptions;
+use nu_protocol::Purity;
 use nu_protocol::{ast::PathMember, casing::Casing};
 
 #[derive(Clone)]
@@ -14,6 +15,7 @@ impl Command for FromYamlLike {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .purity(Purity::Const)
             .input_output_types(vec![(Type::String, Type::Any)])
             .category(Category::Formats)
             .param(

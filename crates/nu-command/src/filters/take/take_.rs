@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::Signals;
+use nu_protocol::{Follows, Purity};
 
 #[derive(Clone)]
 pub struct Take;
@@ -11,6 +12,8 @@ impl Command for Take {
 
     fn signature(&self) -> Signature {
         Signature::build("take")
+            .purity(Purity::Const)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (

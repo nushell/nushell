@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::Purity;
 
 use super::query::query_string_to_table;
 
@@ -12,6 +13,7 @@ impl Command for UrlSplitQuery {
 
     fn signature(&self) -> Signature {
         Signature::build("url split-query")
+            .purity(Purity::Const)
             .input_output_types(vec![(
                 Type::String,
                 Type::Table(
