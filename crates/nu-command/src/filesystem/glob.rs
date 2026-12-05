@@ -714,7 +714,11 @@ fn glob_to_value(
         };
         let file_type = entry.file_type();
 
-        if !(no_dirs && file_type.is_dir()
+        // A symlink to a directory counts as a directory for `--no-dir`, even though
+        // the walk reports the link itself when it is not following symlinks.
+        let is_dir = file_type.is_dir() || (file_type.is_symlink() && entry.path().is_dir());
+
+        if !(no_dirs && is_dir
             || no_files && file_type.is_file()
             || no_symlinks && file_type.is_symlink())
         {
@@ -800,7 +804,11 @@ where
             }
         };
 
-        if !(no_dirs && file_type.is_dir()
+        // A symlink to a directory counts as a directory for `--no-dir`, even though
+        // the walk reports the link itself when it is not following symlinks.
+        let is_dir = file_type.is_dir() || (file_type.is_symlink() && abs_path.is_dir());
+
+        if !(no_dirs && is_dir
             || no_files && file_type.is_file()
             || no_symlinks && file_type.is_symlink())
         {

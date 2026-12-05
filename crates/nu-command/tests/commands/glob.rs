@@ -899,3 +899,27 @@ fn check_glob_relative_paths(playground: &Playground) -> Result {
 
     Ok(())
 }
+
+fn assert_glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
+    playground.empty_file("file.txt")?;
+    playground.dir("real_dir")?;
+    playground.symlink("real_dir", "dir_link")?;
+    playground.symlink("file.txt", "file_link")?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-dir * | path basename | sort")
+        .expect_value_eq(["file.txt", "file_link"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
+    assert_glob_no_dir_skips_dir_symlinks(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_no_dir_skips_dir_symlinks_dc_glob(playground: Playground) -> Result {
+    assert_glob_no_dir_skips_dir_symlinks(playground)
+}
