@@ -30,7 +30,7 @@ export def find [
 } --result 2
 @example "Try to find the index of an even element" {
     [3 5 13 91] | iter find-index {|x| $x mod 2 == 0}
-} --result -1
+} --result null
 export def find-index [
     fn: closure # the closure used to perform the search
 ]: [
