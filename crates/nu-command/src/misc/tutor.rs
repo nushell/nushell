@@ -118,6 +118,10 @@ fn tutor(
         ),
         (vec!["closure", "closures"], closure_tutor()),
         (
+            vec!["reduce", "fold", "aggregate", "aggregation"],
+            reduce_tutor(),
+        ),
+        (
             vec!["pipeline-input", "pipeline-inputs", "pipeline", "pipelines"],
             pipeline_input_tutor(),
         ),
@@ -656,6 +660,75 @@ Many commands also make the incoming pipeline value available as `$in` inside th
 You can continue to learn about working with pipeline input by running:
 ```
 tutor pipeline-input
+```
+
+You can also learn about aggregating values with `reduce` by running:
+```
+tutor reduce
+```
+"
+}
+
+fn reduce_tutor() -> &'static str {
+    "
+The `reduce` command combines all values in a list, table, or range into a
+single value from left to right using a closure.
+
+The closure usually takes two parameters: the current element (here `it`)
+first, and the accumulated result (here `acc`) second:
+```
+[1 2 3 4] | reduce { |it, acc| $acc + $it }
+```
+By default, the first element starts as the initial accumulator, and the
+closure runs on each remaining element.
+
+Because the element comes before the accumulator, parameter order matters for
+non-commutative operations like subtraction:
+```
+[1 2 3 4] | reduce { |it, acc| $acc - $it }
+```
+This evaluates `(((1 - 2) - 3) - 4)` and returns `-8`.
+
+Use `--fold` (or `-f`) to provide an explicit starting value:
+```
+[1 2 3 4] | reduce --fold 10 { |it, acc| $acc + $it }
+```
+With `--fold`, the closure runs on every element, including the first.
+
+Without `--fold`, passing an empty list `[]` to the `reduce` command raises an
+error. With `--fold`, `reduce` returns the starting value instead:
+```
+[] | reduce --fold 0 { |it, acc| $acc + $it }
+```
+
+Using `--fold` also lets the final result have a different type from the input
+elements, such as computing an order total across table rows:
+```
+let orders = [[item price qty]; [apple 2 3] [bread 3 1]]
+$orders | reduce --fold 0 { |row, total| $total + ($row.price * $row.qty) }
+```
+
+The accumulated value is also passed into the closure as pipeline input, so
+you can omit the second parameter and operate on the accumulator directly:
+```
+[{a: 1} {b: 2} {c: 3}] | reduce { |it| merge $it }
+```
+This combines all three records into `{a: 1, b: 2, c: 3}`.
+
+Unlike the `each` command, which transforms elements into a new list, `reduce`
+collapses the input into a single value. For common operations like summing
+numbers, built-in commands such as `math sum` are shorter; use `reduce` when
+you need custom aggregation logic.
+
+You can learn more about `each` and closures by running:
+```
+tutor each
+tutor closures
+```
+
+You can learn more about the `reduce` command with:
+```
+help reduce
 ```
 "
 }
