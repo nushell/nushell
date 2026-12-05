@@ -102,6 +102,52 @@ fn custom_flag_with_type_checking(
         .expect_error_code_eq("nu::parser::type_mismatch")
 }
 
+#[rstest]
+#[case::missing_field("--target", "{other: 1}")]
+#[case::empty_record("--target", "{}")]
+#[case::wrong_type("-t", "{url: 1}")]
+fn custom_flag_rejects_invalid_runtime_record(#[case] flag: &str, #[case] record: &str) -> Result {
+    let code = format!(
+        "
+        def target [] {{ {record} }}
+        def f [--target(-t): record<url: string>] {{ $target }}
+        f {flag} (target)
+        "
+    );
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::cant_convert")
+}
+
+#[test]
+fn custom_flag_accepts_valid_runtime_record() -> Result {
+    test()
+        .run(
+            "
+            def target [] { {url: 'ok', extra: 1} }
+            def f [--target: record<url: string>] { $target.url }
+            f --target (target)
+        ",
+        )
+        .expect_value_eq("ok")
+}
+
+#[cfg(feature = "sqlite")]
+#[rstest]
+#[case("record", "flag_record_test")]
+#[case("table", "flag_table_test")]
+#[case("list<any>", "flag_list_test")]
+fn custom_flag_accepts_sqlite_value(#[case] flag_type: &str, #[case] table: &str) -> Result {
+    let code = format!(
+        "
+        stor create --table-name {table} --columns {{a: int}} | ignore
+        def f [--target: {flag_type}] {{ '{table}' in ($target | columns) }}
+        f --target (stor open)
+        "
+    );
+    test().run(code).expect_value_eq(true)
+}
+
 /// `null` is intentionally allowed for optional named flags: it omits the flag
 /// (same as not passing it) rather than type-mismatching.
 #[rstest]
