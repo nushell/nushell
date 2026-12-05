@@ -1,10 +1,7 @@
 use std::collections::HashSet;
 
 use crate::completions::{Completer, Context, Fetched, to_reedline_span};
-use nu_protocol::{
-    Category, DeclId, SuggestionKind,
-    engine::{CommandType, StateWorkingSet},
-};
+use nu_protocol::{Category, DeclId, Span, SuggestionKind, engine::CommandType};
 use nu_utils::IgnoreCaseExt;
 use reedline::Suggestion;
 
@@ -81,18 +78,22 @@ impl CommandCompletion {
     }
 
     /// Lazily yields `(file name, path)` for each entry across `PATH`.
-    fn get_executable_files<'a>(
+    /// The files in the directories of `PATH` as the stack has it: a list, or the string the
+    /// environment gave it before it was converted.
+    fn get_executable_files(
         &self,
-        working_set: &'a StateWorkingSet,
-    ) -> impl Iterator<Item = (String, std::path::PathBuf)> + 'a {
-        working_set
-            .permanent_state
-            .get_env_var("path")
-            .and_then(|path_value| path_value.as_list().ok())
+        context: &Context,
+    ) -> impl Iterator<Item = (String, std::path::PathBuf)> {
+        let path = nu_engine::env::path_str(
+            context.working_set.permanent_state,
+            context.stack,
+            Span::unknown(),
+        )
+        .unwrap_or_default();
+        std::env::split_paths(&path)
+            .collect::<Vec<_>>()
             .into_iter()
-            .flatten()
-            .map(|path_value| path_value.coerce_str().unwrap_or_default())
-            .filter_map(|directory_path| std::fs::read_dir(directory_path.as_ref()).ok())
+            .filter_map(|directory_path| std::fs::read_dir(directory_path).ok())
             .flatten()
             .filter_map(Result::ok)
             .filter_map(|directory_entry| {
@@ -247,7 +248,7 @@ impl CommandCompletion {
         let mut external_commands: HashSet<String> = HashSet::new();
         let mut collisions: HashSet<String> = HashSet::new();
 
-        for (file_name, file_path) in self.get_executable_files(working_set) {
+        for (file_name, file_path) in self.get_executable_files(context) {
             let is_collision =
                 internal_names.contains(&file_name) && !collisions.contains(&file_name);
             let wants_suggestion = external_commands.len() < maximum_results

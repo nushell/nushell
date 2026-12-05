@@ -214,7 +214,11 @@ pub fn retrieve_tables(
 
     if inspect_mode {
         eprintln!("Passed in Column Headers = {:?}\n", cols);
-        eprintln!("First 2048 HTML chars = {}\n", &html[0..2047]);
+        // A shorter document, or one with a character across the cut, is shown whole.
+        eprintln!(
+            "First 2048 HTML chars = {}\n",
+            html.get(..2048).unwrap_or(html)
+        );
     }
 
     let tables = match WebTable::find_by_headers(html, &cols, inspect_mode) {
@@ -456,6 +460,13 @@ pub fn css(selector: &str, inspect: bool) -> ScraperSelector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspecting_html_shorter_than_its_preview_does_not_panic() {
+        let html = "<table><tr><th>Name</th></tr><tr><td>nu</td></tr></table>";
+        let columns = Value::test_list(vec![Value::test_string("Name")]);
+        assert!(retrieve_tables(html, &columns, true, Span::test_data()).is_ok());
+    }
 
     const SIMPLE_LIST: &str = r#"
          <ul>

@@ -19,13 +19,24 @@ pub struct ActiveCall<'a> {
 
 impl ActiveCall<'_> {
     /// How many positional arguments end before `pos`, which is the index of
-    /// the positional parameter an argument at `pos` fills.
+    /// the positional parameter an argument at `pos` fills. One that takes
+    /// more than it has is not over yet: a keyword awaiting its value, as
+    /// `catch ` of a `try`, and a row condition at the end of the call, which
+    /// goes on through `and`, `or` and whatever the cursor rests after.
     pub fn positionals_before(&self, pos: usize) -> usize {
-        self.call
-            .arguments
+        let arguments = &self.call.arguments;
+        arguments
             .iter()
-            .filter(|arg| !matches!(arg, Argument::Named(..)))
-            .take_while(|arg| arg.span().end < pos)
+            .enumerate()
+            .filter(|(_, arg)| !matches!(arg, Argument::Named(..)))
+            .take_while(|&(at, arg)| {
+                let open = match arg.expr().map(|expr| &expr.expr) {
+                    Some(Expr::Keyword(keyword)) => matches!(keyword.expr.expr, Expr::Garbage),
+                    Some(Expr::RowCondition(_)) => at + 1 == arguments.len(),
+                    _ => false,
+                };
+                arg.span().end < pos && !open
+            })
             .count()
     }
 
@@ -78,8 +89,14 @@ fn find_active_call_in<'a>(
     if !expr.span.contains(pos) {
         return ControlFlow::Break(None);
     }
-    let Expr::Call(call) = &expr.expr else {
-        return ControlFlow::Continue(());
+    let call = match &expr.expr {
+        Expr::Call(call) => call,
+        // An operator typed after a command goes on its last argument: the `=` that is on the
+        // way to the `==` of `where name ==` is not the end of `where`.
+        Expr::BinaryOp(lhs, ..) if matches!(lhs.expr, Expr::Call(_)) && lhs.span.end <= pos => {
+            return find_active_call_in(lhs, working_set, lhs.span.end.saturating_sub(1), on_name);
+        }
+        _ => return ControlFlow::Continue(()),
     };
     if call.head.contains(pos) {
         return ControlFlow::Break(on_name.then_some(ActiveCall {
@@ -167,5 +184,86 @@ impl SignatureLabel {
 impl fmt::Display for SignatureLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.parts.join(" "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    /// The name of the command that `find_active_call` finds around the last character of
+    /// `before`, in `line`, and the index of the positional parameter an argument at the end of
+    /// `before` fills.
+    fn call_at(line: &str, before: &str, on_name: bool) -> Option<(String, usize)> {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let offset = working_set.next_span_start();
+        let block = nu_parser::parse(&mut working_set, None, line.as_bytes(), false);
+        let search = offset + before.trim_end().len() - 1;
+        let active = find_active_call(&block, &working_set, search, on_name)?;
+        let name = working_set.get_decl(active.call.decl_id).name().to_owned();
+        Some((name, active.positionals_before(offset + before.len())))
+    }
+
+    #[rstest]
+    #[case::the_name_of_a_call("ls | each {|f| $f.name }", "ls | ea", true, Some("each"))]
+    #[case::the_name_is_the_call_around("ls | each {|f| $f.name }", "ls | ea", false, None)]
+    #[case::in_the_parameters("ls | each {|f| $f.name }", "ls | each {|f", false, Some("each"))]
+    #[case::in_unfinished_parameters("ls | each {|f", "ls | each {|f", false, Some("each"))]
+    #[case::in_the_body(
+        "ls | each {|f| $f.name | first 2 }",
+        "ls | each {|f| $f.name | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::in_a_try_block(
+        "try { ls | first 2 } catch { 1 }",
+        "try { ls | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::in_a_catch_block(
+        "try { ls } catch { ls | first 2 }",
+        "try { ls } catch { ls | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::around_the_blocks("try { ls } catch { 1 }", "try { ls } catch { 1", false, Some("try"))]
+    #[case::in_a_subexpression(
+        "if (ls | first 2) > 3 { 1 }",
+        "if (ls | first 2",
+        false,
+        Some("first")
+    )]
+    #[case::around_a_subexpression(
+        "if (ls | first 2) > 3 { 1 }",
+        "if (ls | first 2) > 3",
+        false,
+        Some("if")
+    )]
+    #[case::after_an_operator("ls | where name =", "ls | where name =", false, Some("where"))]
+    #[case::on_nothing("ls | each {|f| $f.name }", "l", false, None)]
+    fn the_innermost_call_around_a_position(
+        #[case] line: &str,
+        #[case] before: &str,
+        #[case] on_name: bool,
+        #[case] expected: Option<&str>,
+    ) {
+        let found = call_at(line, before, on_name).map(|(name, _)| name);
+        assert_eq!(found.as_deref(), expected, "{line:?} after {before:?}");
+    }
+
+    #[rstest]
+    #[case::block("try { ls } ", 1)]
+    #[case::keyword_awaiting_its_value("try { ls } catch ", 1)]
+    #[case::keyword_with_its_value("try { ls } catch { 1 } ", 2)]
+    #[case::keyword_with_its_value_typed("try { ls } catch { 1 }", 1)]
+    #[case::condition_with_trailing_space("ls | where size > 1kb ", 0)]
+    #[case::second_positional("def f [a, b] {}; f 1 ", 1)]
+    fn the_positional_parameter_an_argument_fills(#[case] line: &str, #[case] expected: usize) {
+        let (_, index) = call_at(line, line, false).expect("a call");
+        assert_eq!(index, expected, "{line:?}");
     }
 }

@@ -5177,3 +5177,20 @@ fn variables_complete_in_unfinished_module_example() {
     let suggestions = completer.complete_blocking(input, input.len());
     match_suggestions(&vec!["$foo_bar"], &suggestions);
 }
+
+/// External commands are found on `PATH` as the stack has it, a list or the string the
+/// environment gave, not only on a list in the engine's permanent state.
+#[rstest]
+#[case::a_list(Value::test_list(vec![Value::test_string(FIXTURES.join("external_completions").join("path").to_string_lossy())]))]
+#[case::a_string(Value::test_string(FIXTURES.join("external_completions").join("path").to_string_lossy()))]
+fn external_commands_are_read_from_the_stack_path(#[case] path: Value) {
+    let (_, _, engine, mut stack) = new_engine();
+    stack.add_env_var("PATH".into(), path);
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let suggestions = completer.complete_blocking("^sleep", 6);
+    #[cfg(windows)]
+    let expected: Vec<_> = vec!["sleep.exe"];
+    #[cfg(not(windows))]
+    let expected: Vec<_> = vec!["sleep"];
+    match_suggestions(&expected, &suggestions);
+}
