@@ -141,6 +141,12 @@ fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> R
     Bound::Included(8.0),
     &[6.9, 7.0, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 8.0],
 )]
+#[case::summed_start(
+    0.4 + 0.6 + 9.2 + 9.6 + 3.4 + 5.4,
+    28.7,
+    Bound::Included(29.0),
+    &[28.6, 28.7, 28.8, 28.9, 29.0],
+)]
 #[case::step_below_tolerance(
     10_000_000_000_000.0,
     10_000_000_000_000.002,

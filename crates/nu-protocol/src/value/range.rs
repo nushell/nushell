@@ -475,7 +475,8 @@ mod float_range {
                 0.0 // sentinel: no rounding
             } else {
                 let next = self.start + self.step;
-                let tolerance = f64::EPSILON * self.start.abs().max(next.abs());
+                // A few ULPs, so a start or next built by a short sum still finds its decimal.
+                let tolerance = 4.0 * f64::EPSILON * self.start.abs().max(next.abs());
                 match (
                     decimal_places(self.start, tolerance),
                     decimal_places(next, tolerance),
