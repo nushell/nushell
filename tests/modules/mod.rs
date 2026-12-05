@@ -1311,8 +1311,7 @@ fn hide_after_a_prefixed_reload_hides_earlier_bare_names(playground: Playground)
         .expect_error_code_eq("nu::shell::external_command")
 }
 
-// A bare module name isn't a path, so `FILE_PWD` has to come from the module's file. This one had
-// no `export-env` to leak `FILE_PWD` into the environment the first time.
+// A bare module name isn't a path, so `FILE_PWD` has to come from the module's file.
 #[test]
 fn use_by_name_reload_sets_file_pwd(playground: Playground) -> Result {
     playground.dir("mods")?;

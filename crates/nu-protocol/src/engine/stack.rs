@@ -704,26 +704,93 @@ impl Stack {
 
     pub fn add_env_var(&mut self, var: String, value: Value) {
         if let Some(last_overlay) = self.active_overlays.last().cloned() {
-            let env_name = EnvName::from(var);
-            self.clear_env_var_marks_in_active_overlay(&last_overlay, &env_name);
-
-            if let Some(scope) = self.env_vars.last_mut() {
-                let scope = Arc::make_mut(scope);
-                if let Some(env_vars) = scope.get_mut(&last_overlay) {
-                    env_vars.insert(env_name, value);
-                } else {
-                    scope.insert(last_overlay, [(env_name, value)].into_iter().collect());
-                }
-            } else {
-                self.env_vars.push(Arc::new(
-                    [(last_overlay, [(env_name, value)].into_iter().collect())]
-                        .into_iter()
-                        .collect(),
-                ));
-            }
+            self.add_env_var_to_overlay(last_overlay, EnvName::from(var), value);
         } else {
             // TODO: Remove panic
             panic!("internal error: no active overlay");
+        }
+    }
+
+    /// Sets `env_name` in `overlay` in the innermost scope.
+    fn add_env_var_to_overlay(&mut self, overlay: String, env_name: EnvName, value: Value) {
+        self.clear_env_var_marks_in_active_overlay(&overlay, &env_name);
+
+        if let Some(scope) = self.env_vars.last_mut() {
+            let scope = Arc::make_mut(scope);
+            if let Some(env_vars) = scope.get_mut(&overlay) {
+                env_vars.insert(env_name, value);
+            } else {
+                scope.insert(overlay, [(env_name, value)].into_iter().collect());
+            }
+        } else {
+            self.env_vars.push(Arc::new(
+                [(overlay, [(env_name, value)].into_iter().collect())]
+                    .into_iter()
+                    .collect(),
+            ));
+        }
+    }
+
+    /// Puts back a value of `name` saved while `overlay` was the topmost overlay, or removes
+    /// `name` when `value` is `None`.
+    ///
+    /// The value goes into `overlay`, and `name` is removed from every active overlay above it.
+    /// Overlays activated since the save (for example by `overlay use`) then don't hide the
+    /// restored value, and hiding them later doesn't take it away. If `overlay` is no longer
+    /// active, the topmost overlay is used instead, and `name` is also removed from `overlay`
+    /// so that activating it again doesn't bring back the value it held.
+    pub fn restore_env_var(
+        &mut self,
+        engine_state: &EngineState,
+        overlay: &str,
+        name: &str,
+        value: Option<Value>,
+    ) {
+        let saved_position = self
+            .active_overlays
+            .iter()
+            .position(|active| active == overlay);
+        let Some(position) = saved_position.or_else(|| self.active_overlays.len().checked_sub(1))
+        else {
+            return;
+        };
+        let env_name = EnvName::from(name);
+
+        // `overlay` and the overlays above it, plus `overlay` itself if it was hidden
+        let hidden_overlay = saved_position.is_none().then_some(overlay);
+        let active_overlays = &self.active_overlays[position..];
+        let overlays = || {
+            active_overlays
+                .iter()
+                .map(String::as_str)
+                .chain(hidden_overlay)
+        };
+        for scope in &mut self.env_vars {
+            // Checked first so scopes without the variable aren't copied by `make_mut`.
+            let holds_var = overlays().any(|overlay| {
+                scope
+                    .get(overlay)
+                    .is_some_and(|env_vars| env_vars.contains_key(&env_name))
+            });
+            if holds_var {
+                let scope = Arc::make_mut(scope);
+                for overlay in overlays() {
+                    if let Some(env_vars) = scope.get_mut(overlay) {
+                        env_vars.remove(&env_name);
+                    }
+                }
+            }
+        }
+
+        match value {
+            Some(value) => {
+                let overlay = self.active_overlays[position].clone();
+                self.add_env_var_to_overlay(overlay, env_name, value);
+            }
+            // A copy that is still visible lives below `overlay` or in `engine_state`.
+            None => {
+                self.remove_env_var(engine_state, name);
+            }
         }
     }
 
@@ -1138,8 +1205,11 @@ impl Stack {
         false
     }
 
-    /// Removes `name` from the stack. If it was not on the stack and lives in `engine_state`,
-    /// marks it hidden in `env_hidden`. Returns `true` if the variable was found and removed.
+    /// Removes the topmost copy of `name` on the stack, searching scopes from the innermost and
+    /// active overlays from the topmost. Copies further down stay, so `name` can still be
+    /// visible afterwards. If no active overlay on the stack holds `name` and it lives in
+    /// `engine_state`, marks it hidden in `env_hidden`. Returns `true` if it removed a copy or
+    /// newly hid the `engine_state` value.
     ///
     /// Use this for temporary bookkeeping removals (e.g. `FILE_PWD`, canary variables) where
     /// the goal is to clean up a stack-level value without necessarily hiding the engine-state
@@ -1152,8 +1222,9 @@ impl Stack {
             || self.hide_engine_state_env_var(engine_state, &env_name)
     }
 
-    /// Removes `env_name` from all stack scopes and returns `true` if it was found.
-    /// Does not affect `env_hidden`; use [`Self::hide_env_var`] for full hiding semantics.
+    /// Removes the topmost copy of `env_name` on the stack, searching scopes from the innermost
+    /// and overlays from the topmost, and returns `true` if it found one. Copies further down
+    /// stay. Does not affect `env_hidden`; use [`Self::hide_env_var`] for full hiding semantics.
     fn remove_env_var_from_stack(&mut self, env_name: &EnvName) -> bool {
         self.env_vars
             .iter_mut()
