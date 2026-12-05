@@ -914,6 +914,47 @@ mod tests {
         assert!(has_response);
     }
 
+    #[test]
+    // https://github.com/nushell/nushell/issues/19733
+    fn rename_prepares_at_a_positional_parameter_declaration() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        let mut script = FIXTURES.clone();
+        script.push("lsp/rename_param.nu");
+        let script = path_to_uri(&script);
+
+        let file_content = "def get_distance [waypoints: list<string>] { $waypoints }";
+        let _ = open(
+            &client_connection,
+            script.clone(),
+            Some(file_content.into()),
+        );
+
+        // The cursor sits on the declaration of `waypoints` inside the signature.
+        let character = file_content.find("waypoints").unwrap() as u32 + 2;
+        let messages =
+            send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
+        let response = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Response(response) => Some(response),
+                _ => None,
+            })
+            .expect("no response to prepareRename");
+
+        let value = match response.response_result {
+            Ok(value) => value,
+            Err(error) => panic!("prepareRename refused the parameter declaration: {error:?}"),
+        };
+        assert_json_eq!(
+            value,
+            serde_json::json!({
+                "start": { "line": 0, "character": 18 },
+                "end": { "line": 0, "character": 27 }
+            })
+        );
+    }
+
     #[rstest]
     #[case::quoted_command(
         "foo.nu", (6, 12), (6, 11),
