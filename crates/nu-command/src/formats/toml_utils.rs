@@ -1,7 +1,7 @@
 use crate::formats::nu_value_to_toml_value;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DataSource, PipelineMetadata};
-use toml_edit::{DocumentMut, Item, TableLike};
+use toml_edit::{DocumentMut, Item, RawString, TableLike};
 
 #[derive(Clone, Copy)]
 enum ContainerKind {
@@ -150,6 +150,7 @@ fn apply_record_diff<Container: TableLike>(
     for (key, current_value) in current {
         match (original.get(key), container.get_mut(key)) {
             (Some(original_value), Some(item)) => {
+                let was_value = item.is_value();
                 apply_value_diff(
                     engine_state,
                     original_value,
@@ -157,6 +158,19 @@ fn apply_record_diff<Container: TableLike>(
                     item,
                     container_kind,
                 )?;
+                let kind_changed = was_value != item.is_value();
+                // `key = value` and `[key]` place the key's whitespace differently.
+                if kind_changed && let Some(mut key_mut) = container.key_mut(key) {
+                    let decor = key_mut.leaf_decor_mut();
+                    let comments_above_key = decor
+                        .prefix()
+                        .and_then(RawString::as_str)
+                        .map(|prefix| prefix.trim_end_matches([' ', '\t']).to_owned());
+                    decor.clear();
+                    if let Some(comments) = comments_above_key {
+                        decor.set_prefix(comments);
+                    }
+                }
             }
             _ => {
                 container.insert(
@@ -426,6 +440,76 @@ value = 2
         );
         assert!(result.contains("value = 99"), "value updated");
         assert!(result.contains("value = 2"), "unchanged value preserved");
+    }
+
+    #[test]
+    fn value_replaced_by_array_of_tables_drops_key_whitespace() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "items = []\n";
+
+        let current = Value::test_record(record! {
+            "items" => Value::test_list(vec![Value::test_record(record! {
+                "name" => Value::test_string("alpha"),
+            })]),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "[[items]]\nname = \"alpha\"\n");
+    }
+
+    #[test]
+    fn value_replaced_by_array_of_tables_keeps_key_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+# about items
+  items = []
+";
+
+        let current = Value::test_record(record! {
+            "items" => Value::test_list(vec![Value::test_record(record! {
+                "name" => Value::test_string("alpha"),
+            })]),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "# about items\n[[items]]\nname = \"alpha\"\n");
+    }
+
+    #[test]
+    fn table_replaced_by_value_uses_default_key_spacing() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+[settings]
+verbose = true
+";
+
+        let current = Value::test_record(record! {
+            "settings" => Value::test_bool(true),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "settings = true\n");
+    }
+
+    #[test]
+    fn value_replaced_by_value_keeps_key_whitespace() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "value   = 1\n";
+
+        let current = Value::test_record(record! {
+            "value" => Value::test_int(2),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "value   = 2\n");
     }
 
     #[test]
