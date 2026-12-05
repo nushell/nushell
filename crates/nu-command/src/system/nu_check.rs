@@ -3,7 +3,7 @@ use nu_parser::{parse, parse_module_block, parse_module_file_or_dir, unescape_un
 use nu_protocol::{
     ParseError, ParseWarning,
     engine::{FileStack, StateWorkingSet},
-    report_parse_error,
+    report_parse_error, report_parse_error_with_help,
     shell_error::generic::GenericError,
     shell_error::io::IoError,
 };
@@ -260,7 +260,11 @@ fn check_parse(
     {
         if is_debug {
             // Print the real miette diagnostic (with file contents / labels) first.
-            report_parse_error(None, working_set, parse_err);
+            if let Some(ref extra_help) = help {
+                report_parse_error_with_help(None, working_set, parse_err, extra_help);
+            } else {
+                report_parse_error(None, working_set, parse_err);
+            }
 
             let msg = format!("Found : {}", parse_err.one_line_message());
             let mut err = GenericError::new("Failed to parse content", msg, error_span)

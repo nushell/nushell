@@ -142,6 +142,71 @@ pub fn report_parse_error(
     report_error(stack, working_set, error, "nu::parser::error");
 }
 
+pub fn report_parse_error_with_help(
+    stack: Option<&Stack>,
+    working_set: &StateWorkingSet,
+    error: &ParseError,
+    extra_help: &str,
+) {
+    let diag = DiagnosticWithExtraHelp { error, extra_help };
+    report_error(stack, working_set, &diag, "nu::parser::error");
+}
+
+#[derive(Debug)]
+struct DiagnosticWithExtraHelp<'a> {
+    error: &'a ParseError,
+    extra_help: &'a str,
+}
+
+impl std::fmt::Display for DiagnosticWithExtraHelp<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for DiagnosticWithExtraHelp<'_> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.error.source()
+    }
+}
+
+impl miette::Diagnostic for DiagnosticWithExtraHelp<'_> {
+    fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        self.error.code()
+    }
+
+    fn severity(&self) -> Option<Severity> {
+        self.error.severity()
+    }
+
+    fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        match self.error.help() {
+            Some(base) => Some(Box::new(format!("{base}\n{}", self.extra_help))),
+            None => Some(Box::new(self.extra_help)),
+        }
+    }
+
+    fn url<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        self.error.url()
+    }
+
+    fn source_code(&self) -> Option<&dyn SourceCode> {
+        self.error.source_code()
+    }
+
+    fn labels<'a>(&'a self) -> Option<Box<dyn Iterator<Item = LabeledSpan> + 'a>> {
+        self.error.labels()
+    }
+
+    fn related<'a>(&'a self) -> Option<Box<dyn Iterator<Item = &'a dyn miette::Diagnostic> + 'a>> {
+        self.error.related()
+    }
+
+    fn diagnostic_source(&self) -> Option<&dyn miette::Diagnostic> {
+        self.error.diagnostic_source()
+    }
+}
+
 pub fn report_parse_warning(
     stack: Option<&Stack>,
     working_set: &StateWorkingSet,

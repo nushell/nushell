@@ -678,5 +678,11 @@ fn debug_error_is_marked_already_reported(playground: Playground) -> Result {
         .expect_shell_error()?;
     assert!(!display_errors.should_show(&module_err));
 
+    let each_err = test()
+        .cwd(playground.path())
+        .run("ls bad.nu | each {|f| nu-check --debug $f.name }")
+        .expect_shell_error()?;
+    assert!(!display_errors.should_show(&each_err));
+
     Ok(())
 }
