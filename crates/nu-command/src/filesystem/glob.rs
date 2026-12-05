@@ -29,12 +29,12 @@ impl Command for Glob {
             )
             .switch(
                 "no-dir",
-                "Whether to filter out directories from the returned paths.",
+                "Whether to filter out directories, and symlinks to directories, from the returned paths.",
                 Some('D'),
             )
             .switch(
                 "no-file",
-                "Whether to filter out files from the returned paths.",
+                "Whether to filter out files, and symlinks to files, from the returned paths.",
                 Some('F'),
             )
             .switch(
@@ -694,6 +694,17 @@ fn convert_patterns(columns: &[Value]) -> Result<Vec<String>, ShellError> {
     Ok(res)
 }
 
+/// The type that `--no-dir` and `--no-file` check. A symlink counts as what it points to,
+/// so a link to a directory is a directory and a link to a file is a file; a broken link
+/// keeps its own type.
+fn target_file_type(file_type: std::fs::FileType, path: &std::path::Path) -> std::fs::FileType {
+    if file_type.is_symlink() {
+        std::fs::metadata(path).map_or(file_type, |meta| meta.file_type())
+    } else {
+        file_type
+    }
+}
+
 /// Filters legacy glob entries by file type and converts them into a `ListStream` of paths.
 ///
 /// When `relative_to` is `Some((prefix, walk_root))`, `walk_root` is stripped from each
@@ -714,12 +725,15 @@ fn glob_to_value(
         };
         let file_type = entry.file_type();
 
-        // A symlink to a directory counts as a directory for `--no-dir`, even though
-        // the walk reports the link itself when it is not following symlinks.
-        let is_dir = file_type.is_dir() || (file_type.is_symlink() && entry.path().is_dir());
+        // `--no-dir` and `--no-file` judge a symlink by its target; only stat when needed.
+        let target_type = if no_dirs || no_files {
+            target_file_type(file_type, entry.path())
+        } else {
+            file_type
+        };
 
-        if !(no_dirs && is_dir
-            || no_files && file_type.is_file()
+        if !(no_dirs && target_type.is_dir()
+            || no_files && target_type.is_file()
             || no_symlinks && file_type.is_symlink())
         {
             let path = entry.path();
@@ -804,12 +818,15 @@ where
             }
         };
 
-        // A symlink to a directory counts as a directory for `--no-dir`, even though
-        // the walk reports the link itself when it is not following symlinks.
-        let is_dir = file_type.is_dir() || (file_type.is_symlink() && abs_path.is_dir());
+        // `--no-dir` and `--no-file` judge a symlink by its target; only stat when needed.
+        let target_type = if no_dirs || no_files {
+            target_file_type(file_type, &abs_path)
+        } else {
+            file_type
+        };
 
-        if !(no_dirs && is_dir
-            || no_files && file_type.is_file()
+        if !(no_dirs && target_type.is_dir()
+            || no_files && target_type.is_file()
             || no_symlinks && file_type.is_symlink())
         {
             Some(make_value())

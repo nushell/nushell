@@ -900,16 +900,28 @@ fn check_glob_relative_paths(playground: &Playground) -> Result {
     Ok(())
 }
 
+/// Test cases for `glob --no-dir` and `glob --no-file` with symlinks, shared by both glob backends.
 fn assert_glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
     playground.empty_file("file.txt")?;
     playground.dir("real_dir")?;
     playground.symlink("real_dir", "dir_link")?;
     playground.symlink("file.txt", "file_link")?;
+    playground.symlink("does_not_exist", "broken_link")?;
 
     test()
         .cwd(playground.path())
         .run("glob --no-dir * | path basename | sort")
-        .expect_value_eq(["file.txt", "file_link"])
+        .expect_value_eq(["broken_link", "file.txt", "file_link"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-file * | path basename | sort")
+        .expect_value_eq(["broken_link", "dir_link", "real_dir"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-dir --no-file * | path basename | sort")
+        .expect_value_eq(["broken_link"])
 }
 
 #[test]
