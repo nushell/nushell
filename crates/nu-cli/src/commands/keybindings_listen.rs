@@ -36,8 +36,10 @@ impl Command for KeybindingsListen {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        _input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        drop(input);
+        engine_state.wait_for_foreground();
         println!("Type any key combination to see key details. Press ESC to abort.");
 
         match print_events(&stack.get_config(engine_state), call.head) {

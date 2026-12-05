@@ -92,7 +92,7 @@ The `prefix` is not included in the output."
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        _input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let query: Vec<u8> = call.req(engine_state, stack, 0)?;
         let keep = call.has_flag(engine_state, stack, "keep")?;
@@ -100,7 +100,10 @@ The `prefix` is not included in the output."
         let prefix = prefix.unwrap_or_default();
         let terminator: Option<Vec<u8>> = call.get_flag(engine_state, stack, "terminator")?;
 
-        let _raw_mode = RawModeGuard::acquire(stack, call.head)?;
+        drop(input);
+        stack.require_stdin(call.head)?;
+        engine_state.wait_for_foreground();
+        let _raw_mode = RawModeGuard::enter(call.head)?;
 
         // clear terminal events
         while crossterm::event::poll(Duration::from_secs(0))

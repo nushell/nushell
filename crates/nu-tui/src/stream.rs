@@ -9,8 +9,8 @@
 use crate::app::TuiApp;
 use nu_protocol::engine::EngineState;
 use nu_protocol::{ByteStreamSource, ListStream, PipelineData, Signals, Span, Value};
+use nu_system::ForegroundState;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -156,7 +156,7 @@ pub struct Readers {
     /// `None` once stopped.
     rx: Option<Receiver<(usize, StreamMsg)>>,
     /// The process group of the pipeline's external commands.
-    pipeline_group: Arc<(AtomicU32, AtomicU32)>,
+    pipeline_group: Arc<ForegroundState>,
 }
 
 impl Readers {
@@ -282,7 +282,7 @@ impl Readers {
         // that group. It is 0 elsewhere (scripts, `nu -c`, Windows): there
         // the command stops the next time it writes, as it would when any
         // command stops reading a pipe.
-        let group = self.pipeline_group.0.load(Ordering::SeqCst);
+        let group = self.pipeline_group.pgrp();
         if hidden && group != 0 && cfg!(unix) {
             kill(-i64::from(group));
         }

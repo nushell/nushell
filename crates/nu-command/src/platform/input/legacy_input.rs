@@ -85,7 +85,7 @@ pub trait LegacyInput {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        _input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let prompt: Option<String> = call.opt(engine_state, stack, 0)?;
         let bytes_until: Option<String> = call.get_flag(engine_state, stack, "bytes-until-any")?;
@@ -109,9 +109,13 @@ pub trait LegacyInput {
 
         let default_val: Option<String> = call.get_flag(engine_state, stack, "default")?;
 
-        // Acquire the guard (and its `require_stdin` check) before writing anything, so a
-        // detached stack (completion worker or MCP) errors out before the prompt is printed.
-        let raw_mode = RawModeGuard::acquire(stack, call.head)?;
+        // Close the unused pipe first so an upstream command gets EOF/SIGPIPE, then check
+        // `require_stdin` (for detached stacks like completions or MCP) and wait for the
+        // foreground process group before touching raw mode.
+        drop(input);
+        stack.require_stdin(call.head)?;
+        engine_state.wait_for_foreground();
+        let raw_mode = RawModeGuard::enter(call.head)?;
         let job_output = HeldJobOutput::hold(engine_state);
 
         if let Some(prompt) = &prompt {
