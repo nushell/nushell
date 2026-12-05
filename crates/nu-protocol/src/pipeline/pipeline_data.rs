@@ -856,6 +856,24 @@ impl PipelineData {
             },
         }
     }
+
+    /// Close this unused stream and wait for its direct child process (if any) to exit or freeze.
+    #[cfg(feature = "os")]
+    pub fn wait_for_child(self) {
+        let Some(guard) = self.clone_exit_status_future() else {
+            return;
+        };
+        let span = self.span().unwrap_or_default();
+
+        // Close the pipe first so an upstream writer gets SIGPIPE instead of blocking.
+        drop(self);
+
+        let mut future = guard
+            .exit_status_future
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = future.wait(span);
+    }
 }
 
 impl CompareTypes<Type> for PipelineData {

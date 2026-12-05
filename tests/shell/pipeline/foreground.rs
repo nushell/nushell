@@ -8,27 +8,41 @@ use nix::{
 use nu_test_support::prelude::*;
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream, unix::process::CommandExt},
     process::Command,
+    sync::Mutex,
     time::Duration,
 };
 
-/// Give interactive Nu its own controlling terminal. The pipeline prints "ready" once it
-/// can accept keystrokes. Capture output separately so terminal echo cannot satisfy assertions.
-fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
+// Don't let another test spawn between openpty and FD_CLOEXEC.
+static PTY_LOCK: Mutex<()> = Mutex::new(());
+
+// Put a controlling terminal on stdin and capture stdout/stderr on a socket
+// so terminal echo cannot satisfy assertions.
+fn with_nu<T>(
+    args: &[&str],
+    run: impl FnOnce(&mut File, &mut UnixStream) -> io::Result<T>,
+) -> io::Result<T> {
+    let lock = PTY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
     let pty = openpty(None, None)?;
     for fd in [&pty.master, &pty.slave] {
         fcntl(fd, F_SETFD(FdFlag::FD_CLOEXEC))?;
     }
-    let mut terminal = File::from(pty.master);
-    let (output, writer) = UnixStream::pair()?;
+
+    let (mut output, writer) = UnixStream::pair()?;
     output.set_read_timeout(Some(Duration::from_secs(15)))?;
+
     let mut nu = Command::new(NU.path());
-    nu.args(["-n", "-i", "-c", code])
+    // Keep reedline from querying cursor position, and keep Nu on OSC 133 if run inside VS Code.
+    nu.args(args)
+        .env("TERM", "dumb")
+        .env_remove("TERM_PROGRAM")
         .stdin(pty.slave)
         .stdout(OwnedFd::from(writer.try_clone()?))
         .stderr(OwnedFd::from(writer));
+
     // SAFETY: only set up the child's session and controlling terminal before exec.
     unsafe {
         nu.pre_exec(|| {
@@ -37,11 +51,26 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
             Ok(())
         });
     }
-    let mut child = nu.spawn()?;
-    drop(nu); // Close our copy of the output socket's write end.
 
-    let mut lines = BufReader::new(output).lines();
-    let result = (|| {
+    let mut child = nu.spawn()?;
+    drop(nu);
+    drop(lock);
+
+    let mut terminal = File::from(pty.master);
+    let result = run(&mut terminal, &mut output);
+    drop(terminal);
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let value = result?;
+    assert!(status.success(), "nu exited with {status}");
+    Ok(value)
+}
+
+fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
+    with_nu(&["-n", "-i", "-c", code], |terminal, output| {
+        let mut lines = BufReader::new(output).lines();
         let ready = lines.next().transpose()?;
         if ready.as_deref() != Some("ready") {
             return Err(io::Error::other(format!("expected ready, got {ready:?}")));
@@ -60,15 +89,26 @@ fn run_pipeline(code: &str, keys: &[u8]) -> io::Result<Vec<String>> {
             }
         }
         Ok(read)
-    })();
-    drop(terminal);
-    if result.is_err() {
-        let _ = child.kill();
+    })
+}
+
+fn read_until(output: &mut UnixStream, stop: impl Fn(&str) -> bool) -> io::Result<()> {
+    let mut buf = String::new();
+    let mut chunk = [0u8; 4096];
+
+    while !stop(&buf) {
+        let n = output.read(&mut chunk)?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "EOF"));
+        }
+        buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
     }
-    let status = child.wait()?;
-    let lines = result?;
-    assert!(status.success(), "nu exited with {status}: {lines:?}");
-    Ok(lines)
+
+    Ok(())
+}
+
+fn has_line(text: &str, expected: &str) -> bool {
+    text.lines().any(|line| line == expected)
 }
 
 #[test]
@@ -85,5 +125,89 @@ fn ctrl_c_interrupts_both_external_commands() -> Result {
     assert_eq!(lines.pop().as_deref(), Some("resumed"), "{lines:?}");
     lines.sort_unstable();
     assert_eq!(lines, ["consumer", "producer"]);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_interrupts_abandoned_producer_in_repl() -> Result {
+    const PROMPT_END: &str = "\x1b]133;B\x1b\\";
+    const CMD_START: &str = "\x1b]133;C\x1b\\";
+    const CMD_END: &str = "\x1b]133;D;";
+
+    // Disable OSC 2 window titles so they don't appear after CMD_START.
+    let args = [
+        "-n",
+        "--no-history",
+        "--no-std-lib",
+        "-e",
+        "$env.config.shell_integration.osc2 = false",
+    ];
+
+    with_nu(&args, |terminal, output| {
+        read_until(output, |buf| buf.contains(PROMPT_END))?;
+
+        let cmd = concat!(
+            "^sh -c 'trap \"echo producer >&2; exit 0\" INT; echo ready >&2; read -r _'",
+            " | get foo\r",
+        );
+        terminal.write_all(cmd.as_bytes())?;
+
+        read_until(output, |buf| {
+            let Some((_, out)) = buf.split_once(CMD_START) else {
+                return false;
+            };
+            has_line(out, "ready") && out.contains("incompatible_path_access")
+        })?;
+
+        terminal.write_all(b"\x03")?;
+
+        read_until(output, |buf| {
+            let Some((out, rest)) = buf.split_once(CMD_END) else {
+                return false;
+            };
+            has_line(out, "producer") && rest.contains(PROMPT_END)
+        })?;
+
+        terminal.write_all(b"exit\r")?;
+        io::copy(output, &mut io::sink())?;
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_interrupts_abandoned_producer_before_input() -> Result {
+    for flag in ["", "--reedline"] {
+        let code = format!(
+            r#"
+                ^sh -c 'trap "echo producer >&2; exit 0" INT; echo ready >&2; read -r _'
+                | input {flag} (do {{ print waiting; 'ask: ' }})
+                | print
+            "#
+        );
+
+        with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+            read_until(output, |buf| {
+                has_line(buf, "ready") && has_line(buf, "waiting")
+            })?;
+
+            terminal.write_all(b"\x03")?;
+
+            read_until(output, |buf| {
+                has_line(buf, "producer") && buf.contains("ask: ")
+            })?;
+
+            terminal.write_all(b"hello\r")?;
+
+            let mut rest = String::new();
+            output.read_to_string(&mut rest)?;
+            assert!(has_line(&rest, "hello"), "{rest:?}");
+            Ok(())
+        })?;
+    }
+
     Ok(())
 }

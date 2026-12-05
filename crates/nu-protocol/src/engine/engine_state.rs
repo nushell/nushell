@@ -20,6 +20,7 @@ use itertools::Either;
 use lru::LruCache;
 use nu_config::NushellConfigDirs;
 use nu_path::AbsolutePathBuf;
+use nu_system::ForegroundState;
 use nu_utils::time::Instant;
 use std::{
     borrow::Cow,
@@ -29,7 +30,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::Sender,
         mpsc::channel,
     },
@@ -176,7 +177,7 @@ pub struct EngineState {
     pub config: Arc<Config>,
     /// Incremented when [`Self::config`] is replaced (`set_config`, `merge_env`).
     config_epoch: u64,
-    pub pipeline_externals_state: Arc<(AtomicU32, AtomicU32)>,
+    pub pipeline_externals_state: Arc<ForegroundState>,
     pub repl_state: Arc<Mutex<ReplState>>,
     /// Shared source of truth for the interactive prompt's rendered content. The
     /// REPL fills it each cycle from `$env.config.prompt` and friends; a
@@ -328,7 +329,7 @@ impl EngineState {
             previous_env_vars: Arc::new(HashMap::new()),
             config: Arc::new(Config::default()),
             config_epoch: 0,
-            pipeline_externals_state: Arc::new((AtomicU32::new(0), AtomicU32::new(0))),
+            pipeline_externals_state: Arc::new(ForegroundState::new()),
             repl_state: Arc::new(Mutex::new(ReplState {
                 buffer: "".to_string(),
                 cursor_pos: 0,
@@ -1549,7 +1550,7 @@ impl EngineState {
     pub fn make_session_state_unique(&mut self) {
         let (send, recv) = channel();
 
-        self.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        self.pipeline_externals_state = Arc::new(ForegroundState::new());
         self.repl_state = Default::default();
         self.report_log = Default::default();
         self.prompt_state = Arc::new(PromptState::new());
@@ -1574,6 +1575,11 @@ impl EngineState {
     pub fn add_span(&mut self, span: Span) -> SpanId {
         Arc::make_mut(&mut self.spans).push(span);
         SpanId::new(self.num_spans() - 1)
+    }
+
+    /// Block until the current foreground process group exits or freezes and hands the terminal back.
+    pub fn wait_for_foreground(&self) {
+        self.pipeline_externals_state.wait();
     }
 
     // Determines whether the current state is being held by a background job

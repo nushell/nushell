@@ -116,7 +116,10 @@ impl Command for Input {
 
         let history_entries = match input {
             PipelineData::Value(Value::List { vals, .. }, ..) => Some(vals),
-            _ => None,
+            other => {
+                other.wait_for_child();
+                None
+            }
         };
 
         // If we either have history entries or history file, we create an history
