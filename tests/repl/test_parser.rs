@@ -176,7 +176,7 @@ fn range_iteration1() -> Result {
 #[test]
 fn range_iteration2() -> Result {
     test()
-        .run("4..1 | each { |y| $y + 100 } | get 3")
+        .run("1..4 | reverse | each { |y| $y + 100 } | get 3")
         .expect_value_eq(101)
 }
 

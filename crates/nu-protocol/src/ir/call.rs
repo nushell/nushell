@@ -169,6 +169,12 @@ impl Call {
             if spread {
                 match rest_val {
                     Value::List { vals, .. } => acc.extend(vals.iter().cloned()),
+                    Value::Range { .. } => acc.extend(
+                        rest_val
+                            .clone()
+                            .expand_bounded_range(self.head)?
+                            .into_list()?,
+                    ),
                     Value::Nothing { .. } => (),
                     Value::Error { error, .. } => return Err(ShellError::clone(error)),
                     _ => {

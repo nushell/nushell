@@ -78,3 +78,10 @@ fn generate_inf() -> Result {
         .run("random float 1.. | describe")
         .expect_value_eq("float")
 }
+
+#[test]
+fn descending_range_is_an_error() -> Result {
+    test()
+        .run("random float 2.0..1.0")
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}

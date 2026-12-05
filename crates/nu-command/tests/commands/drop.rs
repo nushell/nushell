@@ -1,5 +1,6 @@
 use nu_protocol::{ParseError, ShellError};
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn columns() -> Result {
@@ -219,4 +220,37 @@ fn drop_combination_of_two_unbounded_ranges() -> Result {
     let actual: Vec<u32> = test().run(code)?;
     assert_eq!(actual, expected);
     Ok(())
+}
+
+// A row goes when iterating the range gives its index.
+#[rstest]
+#[case::forward("drop nth 1..3", [0, 4, 5])]
+#[case::exclusive("drop nth 1..<3", [0, 3, 4, 5])]
+#[case::empty_exclusive("drop nth 0..<0", [0, 1, 2, 3, 4, 5])]
+#[case::unbounded("drop nth 3..", [0, 1, 2])]
+#[case::stepped("drop nth 0..2..4", [1, 3, 5])]
+#[case::stepped_unbounded("drop nth 1..4..", [0, 2, 3, 5])]
+// An end far past the input drops what's there. These used to panic.
+#[case::end_at_int_max("drop nth 0..9223372036854775807", [(); 0])]
+#[case::step_past_the_input("drop nth 1..9223372036854775807..9223372036854775807", [0, 2, 3, 4, 5])]
+fn nth_range(#[case] code: &str, #[case] expected: impl IntoValue) -> Result {
+    test()
+        .run_with_data(code, [0, 1, 2, 3, 4, 5])
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::descending("drop nth 3..1")]
+#[case::stepped_down("drop nth 5..3..0")]
+fn nth_range_counting_down_is_an_error(#[case] code: &str) -> Result {
+    test()
+        .run_with_data(code, [0, 1, 2, 3, 4, 5])
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}
+
+#[test]
+fn nth_rejects_negative_range_end() -> Result {
+    test()
+        .run_with_data("drop nth 1..-1", [0, 1, 2])
+        .expect_error_code_eq("nu::shell::unsupported_input")
 }

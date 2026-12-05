@@ -23,6 +23,10 @@ impl Command for RandomFloat {
         "Generate a random float within a range [min..max]."
     }
 
+    fn extra_description(&self) -> &str {
+        "Any float between the range's ends can come back, not only the numbers iterating the range gives: `random float 0.0..1.0` can return 0.37. A step in the range is ignored. Elsewhere, such as `in` and `random int`, a range means the numbers iterating it gives."
+    }
+
     fn search_terms(&self) -> Vec<&str> {
         vec!["generate"]
     }
@@ -74,6 +78,7 @@ fn float(
     match range {
         Some(range) => {
             let range_span = range.span;
+            range.item.check_countable(range_span)?;
             let range = FloatRange::from(range.item);
             let start = range.start();
 

@@ -10,7 +10,6 @@ use crate::{
 };
 use nu_utils::SplitRead as SplitReadInner;
 use serde::{Deserialize, Serialize};
-use std::ops::Bound;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 #[cfg(windows)]
@@ -280,41 +279,61 @@ impl ByteStream {
         }
     }
 
+    /// The bytes `range` selects, as [`IntRange::slice_window`] picks them, as a stream.
     pub fn slice(
         self,
         val_span: Span,
         call_span: Span,
         range: IntRange,
     ) -> Result<Self, ShellError> {
-        if let Some(len) = self.known_size {
-            let start = range.absolute_start(len);
-            let stream = self.skip(val_span, start);
-
-            match range.absolute_end(len) {
-                Bound::Unbounded => stream,
-                Bound::Included(end) | Bound::Excluded(end) if end < start => {
-                    stream.and_then(|s| s.take(val_span, 0))
-                }
-                Bound::Included(end) => {
-                    let distance = end - start + 1;
-                    stream.and_then(|s| s.take(val_span, distance.min(len)))
-                }
-                Bound::Excluded(end) => {
-                    let distance = end - start;
-                    stream.and_then(|s| s.take(val_span, distance.min(len)))
-                }
+        let len = match self.known_size {
+            Some(len) => usize::try_from(len).unwrap_or(usize::MAX),
+            None if range.is_relative() => {
+                return Err(ShellError::RelativeRangeOnInfiniteStream { span: call_span });
             }
-        } else if range.is_relative() {
-            Err(ShellError::RelativeRangeOnInfiniteStream { span: call_span })
+            // Without negative ends, the window doesn't depend on the length.
+            None => usize::MAX,
+        };
+        let window = range.slice_window(len);
+        let stream = self
+            .skip(val_span, window.span.start as u64)?
+            .take(val_span, window.span.len() as u64)?;
+        if window.is_contiguous() {
+            Ok(stream)
         } else {
-            let start = range.start() as u64;
-            let stream = self.skip(val_span, start);
-
-            match range.distance() {
-                Bound::Unbounded => stream,
-                Bound::Included(distance) => stream.and_then(|s| s.take(val_span, distance + 1)),
-                Bound::Excluded(distance) => stream.and_then(|s| s.take(val_span, distance)),
-            }
+            // Keep the bytes the window selects, counting positions from the input's start.
+            let known_size = stream
+                .known_size
+                .map(|size| size.div_ceil(window.step as u64));
+            let Some(mut reader) = stream.reader() else {
+                return Err(ShellError::TypeMismatch {
+                    err_message: "expected readable stream".into(),
+                    span: val_span,
+                });
+            };
+            let mut position = window.span.start;
+            let mut chunk = vec![0; 8192];
+            Ok(Self::from_fn(
+                val_span,
+                Signals::empty(),
+                ByteStreamType::Binary,
+                move |buf| {
+                    let read = reader
+                        .read(&mut chunk)
+                        .map_err(|err| IoError::new(err, val_span, None))?;
+                    let first = position;
+                    buf.extend(
+                        chunk[..read]
+                            .iter()
+                            .enumerate()
+                            .filter(|(offset, _)| window.contains(first + offset))
+                            .map(|(_, byte)| byte),
+                    );
+                    position += read;
+                    Ok(read > 0)
+                },
+            )
+            .with_known_size(known_size))
         }
     }
 

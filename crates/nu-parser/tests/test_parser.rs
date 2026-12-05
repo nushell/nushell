@@ -2476,7 +2476,10 @@ fn test_semi_open_brace(#[case] phrase: &[u8]) {
 
 mod range {
     use super::*;
-    use nu_protocol::ast::{RangeInclusion, RangeOperator};
+    use nu_protocol::{
+        ParseWarning,
+        ast::{RangeInclusion, RangeOperator},
+    };
 
     #[rstest]
     #[case(b"0..10", RangeInclusion::Inclusive, "inclusive")]
@@ -2542,6 +2545,34 @@ mod range {
         } else {
             panic!("{tag}: expression mismatch.")
         };
+    }
+
+    // A literal range that counts down gets a warning. It parses, and errors when it runs.
+    #[rstest]
+    #[case::descending(b"5..1", true)]
+    #[case::descending_exclusive(b"2..<1", true)]
+    #[case::descending_negative(b"-1..-3", true)]
+    #[case::step_down(b"5..4..1", true)]
+    #[case::unbounded_step_down(b"5..4..", true)]
+    #[case::float_descending(b"2.0..1.0", true)]
+    #[case::float_to_a_negative_end(b"1.0..-1.0", true)]
+    #[case::ascending(b"1..5", false)]
+    #[case::negative_end(b"1..-1", false)]
+    #[case::stepped_negative_end(b"0..2..-1", false)]
+    #[case::negative_ends(b"-3..-1", false)]
+    #[case::variable(b"$in..1", false)]
+    fn literal_range_counting_down_warns(#[case] phrase: &[u8], #[case] warns: bool) {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        parse(&mut working_set, None, phrase, true);
+
+        assert!(working_set.parse_errors.is_empty());
+        let warned = working_set
+            .parse_warnings
+            .iter()
+            .any(|warning| matches!(warning, ParseWarning::RangeCountsDown { .. }));
+        assert_eq!(warned, warns, "{:?}", working_set.parse_warnings);
     }
 
     #[rstest]

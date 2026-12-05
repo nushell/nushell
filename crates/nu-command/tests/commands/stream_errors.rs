@@ -207,6 +207,7 @@ fn item_that_never_ran_stays_unevaluated(
 #[rstest]
 // An error from the skipped items doesn't take the place of an item that wasn't skipped.
 #[case::slice("failing 1 | slice 1..2", test_value!(["caught", 2, 3]))]
+#[case::slice_stepped("failing 2 | slice 0..2..2", test_value!([1, "caught", 3]))]
 #[case::window_gap("failing 2 | window 1 --stride 2", test_value!([[1], "caught", [3]]))]
 // An error item doesn't end the skipping.
 #[case::skip_while("failing 1 | skip while {|x| true }", test_value!(["caught"]))]

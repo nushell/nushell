@@ -16,7 +16,7 @@ mod int_range {
         ops::Bound,
     };
 
-    use super::Range;
+    use super::{Range, SliceWindow};
 
     #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
     pub struct IntRange {
@@ -56,19 +56,23 @@ mod int_range {
 
             let end = to_int(end)?;
 
-            let step = match (next, end) {
-                (Some(next), Some(end)) => {
-                    if (next < start) != (end < start) {
-                        None
-                    } else {
-                        next.checked_sub(start)
-                    }
-                }
-                (Some(next), None) => next.checked_sub(start),
-                (None, Some(end)) => Some(if end < start { -1 } else { 1 }),
-                (None, None) => Some(1),
+            let step = match next {
+                Some(next) => next
+                    .checked_sub(start)
+                    .ok_or(ShellError::CannotCreateRange { span })?,
+                None => 1,
+            };
+            if step < 0 {
+                return Err(super::step_counts_down(span));
             }
-            .ok_or(ShellError::CannotCreateRange { span })?;
+            // An end below the start counts down, unless the end is negative and the start
+            // isn't: a slice reads `1..-1` as counting back from the end of its input.
+            if let Some(end) = end
+                && end < start
+                && (start < 0) == (end < 0)
+            {
+                return Err(super::end_below_start(span));
+            }
 
             let end = if let Some(end) = end {
                 match inclusion {
@@ -86,57 +90,99 @@ mod int_range {
             self.start
         }
 
-        // Resolves the absolute start position given the length of the input value
-        pub fn absolute_start(&self, len: u64) -> u64 {
-            match self.start {
-                start if start < 0 => len.saturating_sub(start.unsigned_abs()),
-                start => len.min(start.unsigned_abs()),
-            }
-        }
-
-        /// Returns the distance between the start and end of the range
-        /// The result will always be 0 or positive
-        pub fn distance(&self) -> Bound<u64> {
-            match self.end {
-                Bound::Unbounded => Bound::Unbounded,
-                Bound::Included(end) | Bound::Excluded(end) if self.start > end => {
-                    Bound::Excluded(0)
-                }
-                Bound::Included(end) => Bound::Included(end.abs_diff(self.start)),
-                Bound::Excluded(end) => Bound::Excluded(end.abs_diff(self.start)),
-            }
-        }
-
         pub fn end(&self) -> Bound<i64> {
             self.end
         }
 
-        pub fn absolute_end(&self, len: u64) -> Bound<u64> {
-            match self.end {
-                Bound::Unbounded => Bound::Unbounded,
-                Bound::Included(i) => match i {
-                    _ if len == 0 => Bound::Excluded(0),
-                    i if i < 0 => Bound::Excluded(len.saturating_sub((i + 1).unsigned_abs())),
-                    i => Bound::Included((len.saturating_sub(1)).min(i.unsigned_abs())),
-                },
-                Bound::Excluded(i) => Bound::Excluded(match i {
-                    i if i < 0 => len.saturating_sub(i.unsigned_abs()),
-                    i => len.min(i.unsigned_abs()),
-                }),
+        /// The positions this range selects from a sequence of `len` items, as `slice`,
+        /// `str substring` and `bytes at` use it.
+        ///
+        /// A negative end counts back from the end of the sequence: `-1` is position `len - 1`,
+        /// so `1..-1` takes every item but the first. The slice takes the positions from the
+        /// start position up to the end position, by the range's step, and skips any that fall
+        /// outside the sequence. With no negative end, those are exactly the numbers iterating
+        /// the range gives. When the end position comes before the start position, as `1..-2`
+        /// does on two items, the slice is empty.
+        ///
+        /// With `len` set to `usize::MAX`, the window of a range with no negative end fits any
+        /// input, however long.
+        pub fn slice_window(&self, len: usize) -> SliceWindow {
+            // Ranges count up. Only code that builds a range itself can give it another step,
+            // and such a range selects nothing.
+            if self.step <= 0 || len == 0 {
+                return SliceWindow::EMPTY;
+            }
+            let len = len as i128;
+            let step = i128::from(self.step);
+            let position = |index: i64| {
+                let index = i128::from(index);
+                if index < 0 { len + index } else { index }
+            };
+            let first = position(self.start);
+            let last = match self.end {
+                Bound::Unbounded => len - 1,
+                Bound::Included(end) => position(end).min(len - 1),
+                Bound::Excluded(end) => (position(end) - 1).min(len - 1),
+            };
+            if last < first {
+                return SliceWindow::EMPTY;
+            }
+
+            // The positions are `first + k * step`. Keep the `k` whose position lies in `0..len`
+            // and doesn't pass `last`.
+            let lowest_k = ((-first).max(0) + step - 1) / step;
+            let highest_k = (last - first).div_euclid(step);
+            if lowest_k > highest_k {
+                return SliceWindow::EMPTY;
+            }
+            let low = first + lowest_k * step;
+            let high = first + highest_k * step;
+            // `0 <= low <= high < len`, so both fit a `usize`. A step too large for a `usize` can
+            // only select one position.
+            SliceWindow {
+                span: low as usize..high as usize + 1,
+                step: usize::try_from(step).unwrap_or(usize::MAX),
             }
         }
 
-        pub fn absolute_bounds(&self, len: usize) -> (usize, Bound<usize>) {
-            let start = self.absolute_start(len as u64) as usize;
-            let end = self.absolute_end(len as u64).map(|e| e as usize);
-            match end {
-                Bound::Excluded(end) | Bound::Included(end) if end < start => {
-                    (start, Bound::Excluded(start))
+        /// Whether the range's end lies behind its start, the way the range counts, as in
+        /// `1..-1`. Such a range counts nothing, and counting it is an error: it is only built for
+        /// a slice, which reads its negative end as counting back from the end.
+        pub fn ends_below_start(&self) -> bool {
+            match self.end {
+                Bound::Included(end) | Bound::Excluded(end) => {
+                    (end < self.start && self.step > 0) || (end > self.start && self.step < 0)
                 }
-                Bound::Excluded(end) => (start, Bound::Excluded(end)),
-                Bound::Included(end) => (start, Bound::Included(end)),
-                Bound::Unbounded => (start, Bound::Unbounded),
+                Bound::Unbounded => false,
             }
+        }
+
+        /// How many items the range counts through. A range without an end stops at the last
+        /// item that fits an `i64`.
+        pub fn item_count(&self) -> u128 {
+            let start = i128::from(self.start);
+            let step = i128::from(self.step);
+            let last = match self.end {
+                Bound::Included(end) => i128::from(end),
+                Bound::Excluded(end) => i128::from(end) - step.signum(),
+                Bound::Unbounded if step > 0 => i128::from(i64::MAX),
+                Bound::Unbounded => i128::from(i64::MIN),
+            };
+            let distance = (last - start) * step.signum();
+            if distance < 0 {
+                0
+            } else {
+                (distance / step.abs()) as u128 + 1
+            }
+        }
+
+        /// The item at `index`, counting from 0, or `None` past the last item.
+        pub fn item(&self, index: u128) -> Option<i64> {
+            if index >= self.item_count() {
+                return None;
+            }
+            // The item lies between the start and the end, so it fits an `i64`.
+            Some((i128::from(self.start) + index as i128 * i128::from(self.step)) as i64)
         }
 
         pub fn step(&self) -> i64 {
@@ -329,6 +375,18 @@ mod float_range {
         ops::Bound,
     };
 
+    /// The step of a float range written without one, from `start` up to a higher `end`. A
+    /// difference under 1 steps by its order of magnitude, so that `0.1..0.3` gives 0.1, 0.2 and
+    /// 0.3.
+    fn default_step(start: f64, end: f64) -> f64 {
+        let diff = end - start;
+        if diff < 1.0 {
+            10.0_f64.powf(diff.log10().floor())
+        } else {
+            1.0
+        }
+    }
+
     #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
     pub struct FloatRange {
         pub(crate) start: f64,
@@ -382,30 +440,22 @@ mod float_range {
                 return Err(ShellError::CannotCreateRange { span: next_span });
             }
 
+            // Ranges count up. Float ranges have no slice to count back from the end of, so any
+            // end below the start counts down.
+            if next.is_some_and(|next| next < start) {
+                return Err(super::step_counts_down(span));
+            }
+            if end.is_some_and(|end| end < start) {
+                return Err(super::end_below_start(span));
+            }
+
             let step = match (next, end) {
-                (Some(next), Some(end)) => {
-                    if (next < start) != (end < start) {
-                        return Err(ShellError::CannotCreateRange { span });
-                    }
-                    next - start
-                }
-                (Some(next), None) => next - start,
+                (Some(next), _) => next - start,
                 (None, Some(end)) => {
-                    let diff = end - start;
-                    if diff == 0.0 {
+                    if end == start {
                         return Err(ShellError::CannotCreateRange { span });
                     }
-                    if diff.abs() < 1.0 {
-                        // For float ranges with small differences, compute a natural
-                        // step based on the order of magnitude of the difference,
-                        // so that `0.1..0.3` yields 0.1, 0.2, 0.3.
-                        let magnitude = 10.0_f64.powf(diff.abs().log10().floor());
-                        diff.signum() * magnitude
-                    } else if diff > 0.0 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
+                    default_step(start, end)
                 }
                 (None, None) => 1.0,
             };
@@ -442,48 +492,123 @@ mod float_range {
             self.end == Bound::Unbounded
         }
 
-        pub fn contains(&self, value: f64) -> bool {
-            if self.step < 0.0 {
-                // Decreasing range
-                if value > self.start {
-                    return false;
+        /// Whether the range's end lies behind its start, the way the range counts. Building a
+        /// float range never gives one, but code that builds the range itself can.
+        pub fn ends_below_start(&self) -> bool {
+            match self.end {
+                Bound::Included(end) | Bound::Excluded(end) => {
+                    (end < self.start && self.step > 0.0) || (end > self.start && self.step < 0.0)
                 }
-                match self.end {
-                    Bound::Included(end) if value < end => return false,
-                    Bound::Excluded(end) if value <= end => return false,
-                    _ => {}
-                };
-            } else {
-                // Increasing range
-                if value < self.start {
-                    return false;
-                }
-                match self.end {
-                    Bound::Included(end) if value > end => return false,
-                    Bound::Excluded(end) if value >= end => return false,
-                    _ => {}
-                };
+                Bound::Unbounded => false,
             }
-            ((value - self.start) % self.step).abs() < f64::EPSILON
+        }
+
+        /// Whether iterating the range gives `value`, comparing floats the way `==` does.
+        pub fn contains(&self, value: f64) -> bool {
+            // Items are close to `start + index * step`, so only the nearest index can match.
+            let index = ((value - self.start) / self.step).round();
+            if !(0.0..u64::MAX as f64).contains(&index) {
+                return false;
+            }
+            self.item(index as u64).is_some_and(|item| {
+                Value::float(item, Span::unknown()) == Value::float(value, Span::unknown())
+            })
+        }
+
+        /// How many items the range counts through, or `None` for a range without an end.
+        /// Iteration stops after this many items.
+        pub fn item_count(&self) -> Option<u64> {
+            let end = match self.end {
+                Bound::Included(end) | Bound::Excluded(end) => end,
+                Bound::Unbounded => return None,
+            };
+            let round_factor = self.round_factor();
+            let within = |index: u64| self.within_end(self.compute_item(round_factor, index));
+            if !within(0) {
+                return Some(0);
+            }
+            // Items move toward the end in order, so the ones within it come first. Search for
+            // the first one past it, starting near where the end lies.
+            let mut first_within = 1;
+            let mut past_end = (((end - self.start) / self.step) as u64).max(1);
+            while within(past_end) {
+                if past_end == u64::MAX {
+                    return Some(u64::MAX);
+                }
+                first_within = past_end + 1;
+                past_end = past_end.saturating_mul(2);
+            }
+            while first_within < past_end {
+                let middle = first_within + (past_end - first_within) / 2;
+                if within(middle) {
+                    first_within = middle + 1;
+                } else {
+                    past_end = middle;
+                }
+            }
+            Some(first_within)
+        }
+
+        /// The item at `index`, counting from 0, or `None` past the last item.
+        pub fn item(&self, index: u64) -> Option<f64> {
+            let item = self.compute_item(self.round_factor(), index);
+            match self.item_count() {
+                Some(count) => index < count,
+                None => self.within_end(item),
+            }
+            .then_some(item)
         }
 
         pub fn into_range_iter(self, signals: Signals) -> Iter {
-            // Determine rounding factor from the step's decimal precision.
-            // Only applies when step < 1.0 (fractional steps) to clean up
-            // floating-point artifacts like 0.30000000000000004.
-            let round_factor = if self.step.abs() >= 1.0 || self.step == 0.0 {
-                0.0 // sentinel: no rounding
+            Iter {
+                round_factor: self.round_factor(),
+                count: self.item_count(),
+                range: self,
+                iter: Some(0),
+                signals,
+            }
+        }
+
+        /// The factor iteration rounds items with, so that `0.1..0.3` gives `0.3`, not
+        /// `0.30000000000000004`. Only fractional steps round; 0.0 means no rounding.
+        fn round_factor(&self) -> f64 {
+            if self.step.abs() >= 1.0 || self.step == 0.0 {
+                0.0
             } else {
                 let precision = (-self.step.abs().log10()).max(0.0).ceil() as i32;
                 10.0_f64.powi(precision)
+            }
+        }
+
+        /// The item at `index`, as iteration computes it, before checking the end.
+        fn compute_item(&self, round_factor: f64, index: u64) -> f64 {
+            let current = self.start + self.step * index as f64;
+
+            // Snap only tiny floating-point drift (quotient very close to integer).
+            let quotient = current / self.step;
+            let value = if (quotient - quotient.round()).abs() < 1e-10 {
+                quotient.round() * self.step
+            } else {
+                current
             };
-            Iter {
-                start: self.start,
-                step: self.step,
-                end: self.end,
-                iter: Some(0),
-                round_factor,
-                signals,
+
+            if round_factor > 0.0 {
+                (value * round_factor).round() / round_factor
+            } else {
+                value
+            }
+        }
+
+        /// Whether `item` comes before the end. An epsilon tolerance handles floating-point
+        /// error in the comparison.
+        fn within_end(&self, item: f64) -> bool {
+            const EPS: f64 = f64::EPSILON * 100.0;
+            match (self.step < 0.0, self.end) {
+                (true, Bound::Included(end)) => item + EPS >= end,
+                (true, Bound::Excluded(end)) => item - EPS > end,
+                (false, Bound::Included(end)) => item <= end + EPS,
+                (false, Bound::Excluded(end)) => item < end - EPS,
+                (_, Bound::Unbounded) => item.is_finite(),
             }
         }
     }
@@ -560,7 +685,15 @@ mod float_range {
     impl Display for FloatRange {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             write!(f, "{}..", ObviousFloat(self.start))?;
-            if self.step != 1f64 {
+            // Leave out the step a range written without one would get, so `0.1..0.5` prints
+            // as written.
+            let default_step = match self.end {
+                Bound::Included(end) | Bound::Excluded(end) if end > self.start => {
+                    default_step(self.start, end)
+                }
+                _ => 1.0,
+            };
+            if self.step != default_step {
                 write!(f, "{}..", ObviousFloat(self.start + self.step))?;
             }
             match self.end {
@@ -595,11 +728,11 @@ mod float_range {
     }
 
     pub struct Iter {
-        start: f64,
-        step: f64,
-        end: Bound<f64>,
-        iter: Option<u64>,
+        range: FloatRange,
         round_factor: f64,
+        /// The range's [`FloatRange::item_count`], `None` without an end.
+        count: Option<u64>,
+        iter: Option<u64>,
         signals: Signals,
     }
 
@@ -607,49 +740,80 @@ mod float_range {
         type Item = f64;
 
         fn next(&mut self) -> Option<Self::Item> {
-            if let Some(iter) = self.iter {
-                let current = self.start + self.step * iter as f64;
-
-                // Snap only tiny floating-point drift (quotient very close to integer).
-                let quotient = current / self.step;
-                let value = if (quotient - quotient.round()).abs() < 1e-10 {
-                    quotient.round() * self.step
-                } else {
-                    current
-                };
-
-                // Round to step's decimal precision if applicable, to avoid
-                // displaying artifacts like 0.30000000000000004.
-                let value = if self.round_factor > 0.0 {
-                    (value * self.round_factor).round() / self.round_factor
-                } else {
-                    value
-                };
-
-                // Use an epsilon tolerance to handle floating-point precision
-                // issues in the end-bound comparison.
-                const EPS: f64 = f64::EPSILON * 100.0;
-                let not_end = match (self.step < 0.0, self.end) {
-                    (true, Bound::Included(end)) => value + EPS >= end,
-                    (true, Bound::Excluded(end)) => value - EPS > end,
-                    (false, Bound::Included(end)) => value <= end + EPS,
-                    (false, Bound::Excluded(end)) => value < end - EPS,
-                    (_, Bound::Unbounded) => value.is_finite(),
-                };
-
-                if not_end && !self.signals.interrupted() {
-                    self.iter = iter.checked_add(1);
-                    Some(value)
-                } else {
-                    self.iter = None;
-                    None
-                }
+            let iter = self.iter?;
+            let value = self.range.compute_item(self.round_factor, iter);
+            let more = match self.count {
+                Some(count) => iter < count,
+                None => self.range.within_end(value),
+            };
+            if more && !self.signals.interrupted() {
+                self.iter = iter.checked_add(1);
+                Some(value)
             } else {
+                self.iter = None;
                 None
             }
         }
     }
 }
+
+/// The positions an [`IntRange`] selects from a sequence, from [`IntRange::slice_window`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceWindow {
+    /// From the lowest selected position to one past the highest. Both ends are selected.
+    pub span: std::ops::Range<usize>,
+    /// The distance between selected positions, at least 1.
+    pub step: usize,
+}
+
+impl SliceWindow {
+    const EMPTY: Self = Self {
+        span: 0..0,
+        step: 1,
+    };
+
+    /// Whether the selected positions have no gaps between them.
+    pub fn is_contiguous(&self) -> bool {
+        self.step == 1 || self.span.len() <= 1
+    }
+
+    /// Whether the slice takes the item at `position`, counting from 0.
+    pub fn contains(&self, position: usize) -> bool {
+        self.span.contains(&position) && (position - self.span.start).is_multiple_of(self.step)
+    }
+
+    /// The items at the selected positions of `items`, which starts at position 0. Lazy, so it
+    /// reads no further into `items` than the window reaches. When `items` ends before the window
+    /// does, the slice takes the selected positions it has.
+    pub fn select<I: IntoIterator>(&self, items: I) -> impl Iterator<Item = I::Item> {
+        // The lowest position is selected, so stepping from it hits every selected position.
+        items
+            .into_iter()
+            .take(self.span.end)
+            .skip(self.span.start)
+            .step_by(self.step)
+    }
+}
+
+/// The error for a range whose step counts down, like `5..4..1`.
+fn step_counts_down(span: Span) -> ShellError {
+    ShellError::RangeCountsUp {
+        span,
+        label: "this range's step counts down".into(),
+        help: COUNT_DOWN_HELP.into(),
+    }
+}
+
+/// The error for a range whose end is below its start, like `5..1`.
+fn end_below_start(span: Span) -> ShellError {
+    ShellError::RangeCountsUp {
+        span,
+        label: "this range ends below its start".into(),
+        help: COUNT_DOWN_HELP.into(),
+    }
+}
+
+const COUNT_DOWN_HELP: &str = "To count down, count up and reverse: `1..5 | reverse`.";
 
 pub use float_range::FloatRange;
 pub use int_range::IntRange;
@@ -686,11 +850,7 @@ impl Range {
     ) -> Self {
         let start = start.into().unwrap_or(0);
         let end = end.into().unwrap_or(Bound::Unbounded);
-        let step = next.into().map(|next| next - start).unwrap_or(match end {
-            Bound::Unbounded => 1,
-            Bound::Included(end) | Bound::Excluded(end) if start <= end => 1,
-            _ => -1,
-        });
+        let step = next.into().map_or(1, |next| next - start);
         Range::IntRange(IntRange { start, step, end })
     }
 
@@ -701,12 +861,63 @@ impl Range {
     ) -> Self {
         let start = start.into().unwrap_or(0.0);
         let end = end.into().unwrap_or(Bound::Unbounded);
-        let step = next.into().map(|next| next - start).unwrap_or(match end {
-            Bound::Unbounded => 1.0,
-            Bound::Included(end) | Bound::Excluded(end) if start <= end => 1.0,
-            _ => -1.0,
-        });
+        let step = next.into().map_or(1.0, |next| next - start);
         Range::FloatRange(FloatRange { start, step, end })
+    }
+
+    /// Whether `s` is written as a range of number literals, like `-2..` or `-1..-3`, whether or
+    /// not those numbers make a range. `-1..-3` is no range, since it counts down, but it is
+    /// still written as one.
+    pub fn is_literal(s: &str) -> bool {
+        parse::is_range_literal(s)
+    }
+
+    /// Whether the range's end lies behind its start, as in `1..-1`. Such a range is only built
+    /// for a slice, which reads its negative end as counting back from the end, and counting it
+    /// is an error (see [`Range::check_countable`]).
+    pub fn ends_below_start(&self) -> bool {
+        match self {
+            Range::IntRange(range) => range.ends_below_start(),
+            Range::FloatRange(range) => range.ends_below_start(),
+        }
+    }
+
+    /// Whether the range's step is positive. Every range [`Range::new`] makes has one, but a
+    /// range built another way, such as one a plugin sends, may not.
+    fn steps_up(&self) -> bool {
+        match self {
+            Range::IntRange(range) => range.step() > 0,
+            Range::FloatRange(range) => range.step() > 0.0,
+        }
+    }
+
+    /// Whether the range can be counted: its step is positive and its end isn't below its start.
+    pub fn is_countable(&self) -> bool {
+        self.steps_up() && !self.ends_below_start()
+    }
+
+    /// Whether the range stands for the list of numbers it counts through: it has an end, and
+    /// it can be counted.
+    pub fn is_list(&self) -> bool {
+        self.is_bounded() && self.is_countable()
+    }
+
+    /// An error when the range can't be counted, because its end is below its start, as in
+    /// `0..-1`, or because its step isn't positive. `span` is where the range came from.
+    pub fn check_countable(&self, span: Span) -> Result<(), ShellError> {
+        if !self.steps_up() {
+            Err(step_counts_down(span))
+        } else if self.ends_below_start() {
+            Err(ShellError::RangeCountsUp {
+                span,
+                label: "this range ends below its start, so it can't be counted".into(),
+                help: "A negative end only counts back from the end in a slice, as in \
+                       `$list | slice 1..-1`. To count to one less than `$n`, use `0..<$n`."
+                    .into(),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     pub fn contains(&self, value: &Value) -> bool {
@@ -728,10 +939,81 @@ impl Range {
         }
     }
 
-    pub fn into_range_iter(self, span: Span, signals: Signals) -> Iter {
+    /// Compare the items two ranges count through the way lists compare, item by item and then
+    /// by length, with `==` for each item, so `1..3` and `1.0..3.0` are equal. Two ranges without
+    /// an end compare by their ends and step, since counting through both could go on forever.
+    /// A range that can't be counted, like `0..-1`, comes after every range that can, and two of
+    /// them compare by their ends and step.
+    pub fn cmp_items(&self, other: &Range) -> Option<Ordering> {
+        match (!self.is_countable(), !other.is_countable()) {
+            (true, true) => return Some(self.cmp(other)),
+            (true, false) => return Some(Ordering::Greater),
+            (false, true) => return Some(Ordering::Less),
+            (false, false) => {}
+        }
+        match (self, other) {
+            (Range::IntRange(lhs), Range::IntRange(rhs)) => {
+                // The first two items fix the step, so after them only the count can differ.
+                for index in 0..2 {
+                    match (lhs.item(index), rhs.item(index)) {
+                        (None, None) => return Some(Ordering::Equal),
+                        (lhs, rhs) if lhs != rhs => return Some(lhs.cmp(&rhs)),
+                        _ => {}
+                    }
+                }
+                Some(lhs.item_count().cmp(&rhs.item_count()))
+            }
+            _ if !self.is_bounded() && !other.is_bounded() => Some(self.cmp(other)),
+            // Ranges with the same start and step compute the same items, so only the count can
+            // differ.
+            (lhs, rhs)
+                if let (Some(lhs), Some(rhs)) = (lhs.as_exact_float(), rhs.as_exact_float())
+                    && lhs.start == rhs.start
+                    && lhs.step == rhs.step =>
+            {
+                match (lhs.item_count(), rhs.item_count()) {
+                    (Some(lhs), Some(rhs)) => Some(lhs.cmp(&rhs)),
+                    // Only one has an end, so it runs out first.
+                    (Some(_), None) => Some(Ordering::Less),
+                    (None, _) => Some(Ordering::Greater),
+                }
+            }
+            _ => {
+                let items =
+                    |range: &Range| range.into_range_iter(Span::unknown(), Signals::empty());
+                items(self).partial_cmp(items(other))
+            }
+        }
+    }
+
+    /// The float range that computes exactly this range's items: a float range itself, or an
+    /// int range whose items and step are small enough that float arithmetic on them is exact.
+    fn as_exact_float(&self) -> Option<FloatRange> {
         match self {
-            Range::IntRange(range) => Iter::IntIter(range.into_range_iter(signals), span),
-            Range::FloatRange(range) => Iter::FloatIter(range.into_range_iter(signals), span),
+            Range::FloatRange(range) => Some(*range),
+            Range::IntRange(range) => {
+                // Up to 2^52, a float holds each item and the quotient by the step closely enough
+                // that iterating the float range neither rounds nor snaps an item.
+                const EXACT: u64 = 1 << 52;
+                let last = range.item(range.item_count().checked_sub(1)?)?;
+                (range.start().unsigned_abs() <= EXACT
+                    && last.unsigned_abs() <= EXACT
+                    && range.step().unsigned_abs() <= 1 << 32)
+                    .then(|| FloatRange::from(*range))
+            }
+        }
+    }
+
+    /// The numbers the range counts through. A range that can't be counted (see
+    /// [`Range::check_countable`]) gives its error as the only item, so a consumer that can't
+    /// return an error still doesn't take it for an empty list.
+    pub fn into_range_iter(self, span: Span, signals: Signals) -> Iter {
+        if let Err(error) = self.check_countable(span) {
+            return Iter::Error(Some(Value::error(error, span)));
+        }
+        match self {
+            Range::IntRange(range) => Iter::Int(range.into_range_iter(signals), span),
+            Range::FloatRange(range) => Iter::Float(range.into_range_iter(signals), span),
         }
     }
 
@@ -827,9 +1109,12 @@ impl From<FloatRange> for Range {
     }
 }
 
+/// Iterates a [`Range`] as [`Value`]s.
 pub enum Iter {
-    IntIter(int_range::Iter, Span),
-    FloatIter(float_range::Iter, Span),
+    Int(int_range::Iter, Span),
+    Float(float_range::Iter, Span),
+    /// The error of a range that can't be counted, given once.
+    Error(Option<Value>),
 }
 
 impl Iterator for Iter {
@@ -837,8 +1122,9 @@ impl Iterator for Iter {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Iter::IntIter(iter, span) => iter.next().map(|val| Value::int(val, *span)),
-            Iter::FloatIter(iter, span) => iter.next().map(|val| Value::float(val, *span)),
+            Iter::Int(iter, span) => iter.next().map(|val| Value::int(val, *span)),
+            Iter::Float(iter, span) => iter.next().map(|val| Value::float(val, *span)),
+            Iter::Error(error) => error.take(),
         }
     }
 }
@@ -930,6 +1216,14 @@ mod parse {
             end,
             exclusive: false,
         })
+    }
+
+    /// Whether `s` is written as a range of number literals, like `-2..` or `-1..-3`, whether or
+    /// not those numbers make a range.
+    pub(super) fn is_range_literal(s: &str) -> bool {
+        components
+            .parse(s)
+            .is_ok_and(|components| components.start.is_some() || components.end.is_some())
     }
 
     pub fn range(input: &mut &str) -> Result<Range> {
@@ -1125,37 +1419,435 @@ mod tests {
         assert!(!min_step.contains(i64::MIN));
     }
 
-    #[test]
-    fn int_range_distance_no_overflow() {
-        let neg_to_max = IntRange {
-            start: -1,
-            step: 1,
-            end: Bound::Included(i64::MAX),
+    fn int_range(source: &str) -> IntRange {
+        match source.parse::<Range>() {
+            Ok(Range::IntRange(range)) => range,
+            other => panic!("{source} is not an int range: {other:?}"),
+        }
+    }
+
+    /// A float range counts its items without iterating, and the count is what iterating gives.
+    #[rstest::rstest]
+    #[case("0.1..0.5", 5)]
+    #[case("0.1..<0.5", 4)]
+    #[case("0.0..0.3..2.0", 7)]
+    #[case("0.0..0.25..1.0", 5)]
+    #[case("0.0..0.5..<2.0", 4)]
+    #[case("0.0..1.5..<2.0", 2)]
+    #[case("0.0..1.0", 2)]
+    #[case("1.0..3.0", 3)]
+    #[case("0.1..0.2..<0.5", 4)]
+    #[case("-1.0..-0.9..0.0", 11)]
+    fn float_range_item_count(#[case] source: &str, #[case] expected: u64) {
+        let Ok(Range::FloatRange(range)) = source.parse::<Range>() else {
+            panic!("{source} is not a float range");
         };
+        assert_eq!(range.item_count(), Some(expected));
         assert_eq!(
-            neg_to_max.distance(),
-            Bound::Included(9_223_372_036_854_775_808)
+            range.into_range_iter(Signals::empty()).count() as u64,
+            expected
         );
+        if let Some(last) = expected.checked_sub(1) {
+            assert_eq!(
+                range.item(last),
+                range.into_range_iter(Signals::empty()).last()
+            );
+        }
+        assert_eq!(range.item(expected), None);
+    }
 
-        let full_inc = IntRange {
+    /// An int range compared with a float range takes a shortcut when float arithmetic on its
+    /// items is exact. Near the limits of that shortcut, it agrees with comparing the items.
+    #[rstest::rstest]
+    #[case(0, 1, 3)]
+    #[case((1 << 52) - 6, 1, 3)]
+    #[case((1 << 52) - 3, 1, 4)]
+    #[case(1, 1 << 32, 3)]
+    #[case(1 + (1 << 32) * ((1 << 20) - 3), 1 << 32, 3)]
+    #[case(7, 3, 5)]
+    #[case(-(1 << 52), 3, 4)]
+    #[case(-(1 << 52) - 3, 3, 4)]
+    fn int_and_float_ranges_compare_like_their_items(
+        #[case] start: i64,
+        #[case] step: i64,
+        #[case] count: i64,
+    ) {
+        let last = start + step * (count - 1);
+        let int = Range::new_int(start, start + step, Bound::Included(last));
+        let items = |range: &Range| -> Vec<Value> {
+            range
+                .into_range_iter(Span::unknown(), Signals::empty())
+                .collect()
+        };
+        // The same items, one fewer, one more, and starting one step later, as floats.
+        for (from, to) in [(0, 0), (0, -1), (0, 1), (1, 0)] {
+            let float = Range::new_float(
+                (start + step * from) as f64,
+                (start + step * (from + 1)) as f64,
+                Bound::Included((last + step * to) as f64),
+            );
+            for (lhs, rhs) in [(&int, &float), (&float, &int)] {
+                assert_eq!(
+                    lhs.cmp_items(rhs),
+                    items(lhs).partial_cmp(&items(rhs)),
+                    "{lhs:?} and {rhs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn float_range_item_count_does_not_iterate() {
+        let Range::FloatRange(range) = Range::new_float(0.0, None, Bound::Included(1e12)) else {
+            panic!("not a float range");
+        };
+        assert_eq!(range.item_count(), Some(1_000_000_000_001));
+        assert_eq!(range.item(1_000_000_000_000), Some(1e12));
+    }
+
+    /// Build a range the way a range literal does: `start..next..end`, or `start..end` without
+    /// a `next`.
+    fn build(
+        start: Option<f64>,
+        next: Option<f64>,
+        end: Option<f64>,
+        float: bool,
+    ) -> Result<Range, ShellError> {
+        let value = |number: Option<f64>| match number {
+            Some(number) if float => Value::test_float(number),
+            Some(number) => Value::test_int(number as i64),
+            None => Value::test_nothing(),
+        };
+        Range::new(
+            value(start),
+            value(next),
+            value(end),
+            RangeInclusion::Inclusive,
+            Span::test_data(),
+        )
+    }
+
+    /// Ranges count up. A range that counts down is an error, except for a negative end after a
+    /// start that isn't negative, which a slice counts back from the end of its input.
+    #[rstest::rstest]
+    #[case(Some(1.0), None, Some(5.0), false, Ok(false))]
+    #[case(Some(1.0), None, Some(1.0), false, Ok(false))]
+    #[case(Some(0.0), Some(2.0), Some(8.0), false, Ok(false))]
+    #[case(Some(-3.0), None, Some(-1.0), false, Ok(false))]
+    #[case(Some(-1.0), None, Some(0.0), false, Ok(false))]
+    #[case(Some(5.0), None, Some(1.0), false, Err(()))]
+    #[case(Some(1.0), None, Some(0.0), false, Err(()))]
+    #[case(Some(-1.0), None, Some(-3.0), false, Err(()))]
+    #[case(Some(5.0), Some(4.0), Some(1.0), false, Err(()))]
+    #[case(Some(5.0), Some(4.0), None, false, Err(()))]
+    #[case(Some(0.0), Some(-1.0), Some(-5.0), false, Err(()))]
+    // Built for a slice, but it can't be counted.
+    #[case(Some(1.0), None, Some(-1.0), false, Ok(true))]
+    #[case(Some(0.0), None, Some(-1.0), false, Ok(true))]
+    #[case(None, None, Some(-3.0), false, Ok(true))]
+    #[case(Some(0.0), Some(2.0), Some(-1.0), false, Ok(true))]
+    // Float ranges have no slice to count back from the end of.
+    #[case(Some(0.5), None, Some(2.0), true, Ok(false))]
+    #[case(Some(2.0), None, Some(1.0), true, Err(()))]
+    #[case(Some(1.0), None, Some(-1.0), true, Err(()))]
+    #[case(Some(1.0), Some(0.5), Some(0.0), true, Err(()))]
+    fn ranges_count_up(
+        #[case] start: Option<f64>,
+        #[case] next: Option<f64>,
+        #[case] end: Option<f64>,
+        #[case] float: bool,
+        #[case] expected: Result<bool, ()>,
+    ) {
+        match (build(start, next, end, float), expected) {
+            (Ok(range), Ok(ends_below_start)) => {
+                assert_eq!(range.ends_below_start(), ends_below_start, "{range:?}");
+                assert_eq!(
+                    range.check_countable(Span::test_data()).is_err(),
+                    ends_below_start
+                );
+            }
+            (Err(ShellError::RangeCountsUp { .. }), Err(())) => {}
+            (built, expected) => {
+                panic!("{start:?}..{next:?}..{end:?}: {built:?}, not {expected:?}")
+            }
+        }
+    }
+
+    /// Iterating a range that can't be counted gives its error, not an empty list.
+    #[test]
+    fn uncountable_range_iterates_to_its_error() {
+        let Ok(range) = build(Some(0.0), None, Some(-1.0), false) else {
+            panic!("`0..-1` builds");
+        };
+        let items: Vec<Value> = range
+            .into_range_iter(Span::test_data(), Signals::empty())
+            .collect();
+        assert!(
+            matches!(items.as_slice(), [Value::Error { .. }]),
+            "{items:?}"
+        );
+    }
+
+    /// `Range` deserializes from its text, through `Range::new`, so a range that counts down is
+    /// refused there.
+    #[test]
+    fn deserializing_range_text_that_counts_down_is_refused() {
+        for text in ["5..1", "5..4..1", "2.0..1.0"] {
+            let json = format!("{text:?}");
+            assert!(serde_json::from_str::<Range>(&json).is_err(), "{text}");
+        }
+        assert!(serde_json::from_str::<Range>(r#""1..-1""#).is_ok());
+    }
+
+    /// `Range::new_int`, `Range::new_float` and the field-by-field `Deserialize` of `IntRange`
+    /// take any step. A range whose step isn't positive can't be counted, and isn't a list.
+    #[rstest::rstest]
+    #[case::int_step_down(Range::new_int(5, Some(4), Some(Bound::Included(1))))]
+    #[case::int_step_down_past_end(Range::new_int(1, Some(0), Some(Bound::Included(5))))]
+    #[case::int_step_zero(Range::new_int(1, Some(1), Some(Bound::Included(5))))]
+    #[case::unbounded_step_down(Range::new_int(5, Some(4), None))]
+    #[case::float_step_down(Range::new_float(2.0, Some(1.5), Some(Bound::Included(0.0))))]
+    #[case::deserialized_fields(Range::IntRange(
+        serde_json::from_str(r#"{"start":5,"step":-1,"end":{"Included":1}}"#)
+            .expect("the fields deserialize")
+    ))]
+    fn range_stepping_down_cant_be_counted(#[case] range: Range) {
+        assert!(!range.is_countable(), "{range:?}");
+        assert!(!range.is_list(), "{range:?}");
+        assert!(matches!(
+            range.check_countable(Span::test_data()),
+            Err(ShellError::RangeCountsUp { .. })
+        ));
+        let items: Vec<Value> = range
+            .into_range_iter(Span::test_data(), Signals::empty())
+            .collect();
+        assert!(
+            matches!(items.as_slice(), [Value::Error { .. }]),
+            "{items:?}"
+        );
+    }
+
+    /// The letters of `input` that `range` selects as a slice.
+    fn slice_letters(input: &str, range: &str) -> String {
+        let letters: Vec<char> = input.chars().collect();
+        int_range(range)
+            .slice_window(letters.len())
+            .select(letters)
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case("1..3", "bcd")]
+    #[case("3..3", "d")]
+    #[case("0..<0", "")]
+    #[case("3..10", "de")]
+    #[case("7..9", "")]
+    #[case("2..", "cde")]
+    #[case("..2", "abc")]
+    #[case("-2..", "de")]
+    #[case("-3..-1", "cde")]
+    #[case("-10..-4", "ab")]
+    #[case("-9..-7", "")]
+    // A negative end counts back from the end.
+    #[case("1..-1", "bcde")]
+    #[case("1..<-1", "bcd")]
+    #[case("0..-1", "abcde")]
+    #[case("..-3", "abc")]
+    #[case("-3..4", "cde")]
+    // Ends that resolve to a start after the end select nothing.
+    #[case("-1..0", "")]
+    #[case("-1..<0", "")]
+    #[case("3..-4", "")]
+    // Steps pick every step-th position from the start, and positions outside the input are
+    // skipped, not moved inside it.
+    #[case("0..2..4", "ace")]
+    #[case("1..3..9", "bd")]
+    #[case("-8..-6..", "bd")]
+    #[case("0..2..-1", "ace")]
+    #[case("-5..-3..-1", "ace")]
+    fn int_range_slice_window(#[case] range: &str, #[case] expected: &str) {
+        assert_eq!(slice_letters("abcde", range), expected);
+    }
+
+    /// With no negative end, a slice takes exactly the positions iterating the range gives
+    /// that exist in the input.
+    #[rstest::rstest]
+    #[case("0..4")]
+    #[case("1..<3")]
+    #[case("0..2..4")]
+    #[case("1..3..9")]
+    #[case("7..9")]
+    #[case("2..")]
+    #[case("0..<0")]
+    fn int_range_slice_window_agrees_with_iteration(#[case] range: &str) {
+        let letters: Vec<char> = "abcde".chars().collect();
+        let iterated: String = int_range(range)
+            .into_range_iter(Signals::empty())
+            .take(20)
+            .filter_map(|index| usize::try_from(index).ok().and_then(|i| letters.get(i)))
+            .collect();
+        assert_eq!(slice_letters("abcde", range), iterated);
+    }
+
+    /// Int ranges of every shape a range literal can build: each start and end from -7 to 7,
+    /// inclusive and exclusive, and no end, with steps from 1 to 3.
+    fn every_int_range() -> impl Iterator<Item = IntRange> {
+        (-7..=7).flat_map(|start| {
+            (1..=3).flat_map(move |step| {
+                (-7..=7)
+                    .flat_map(|end| [Bound::Included(end), Bound::Excluded(end)])
+                    .chain([Bound::Unbounded])
+                    .filter_map(move |end| {
+                        let value = |number: Option<i64>| {
+                            number.map_or_else(Value::test_nothing, Value::test_int)
+                        };
+                        let (end_value, inclusion) = match end {
+                            Bound::Included(end) => (Some(end), RangeInclusion::Inclusive),
+                            Bound::Excluded(end) => (Some(end), RangeInclusion::RightExclusive),
+                            Bound::Unbounded => (None, RangeInclusion::Inclusive),
+                        };
+                        IntRange::new(
+                            value(Some(start)),
+                            value(Some(start + step)),
+                            value(end_value),
+                            inclusion,
+                            Span::test_data(),
+                        )
+                        .ok()
+                    })
+            })
+        })
+    }
+
+    /// The positions a slice of `len` items takes, from iteration alone: resolve negative ends
+    /// against `len`, iterate from the start position up to the end position by the step, and
+    /// keep the positions inside the input. With no negative end, that is iterating the range.
+    fn positions_by_iteration(range: IntRange, len: usize) -> Vec<usize> {
+        let position = |index: i64| if index < 0 { len as i64 + index } else { index };
+        let resolved = IntRange {
+            start: position(range.start),
+            step: range.step,
+            end: range.end.map(position),
+        };
+        resolved
+            .into_range_iter(Signals::empty())
+            // Far enough to pass every position of a short input.
+            .take(64)
+            .filter_map(|index| usize::try_from(index).ok().filter(|index| *index < len))
+            .collect()
+    }
+
+    /// `select` and `contains` both take the positions iteration gives, for ranges of every
+    /// shape and short inputs.
+    #[test]
+    fn slice_window_takes_the_positions_iteration_gives() {
+        for range in every_int_range() {
+            for len in 0..=6 {
+                let window = range.slice_window(len);
+                let expected = positions_by_iteration(range, len);
+                assert_eq!(
+                    window.select(0..len).collect::<Vec<_>>(),
+                    expected,
+                    "{range:?} on {len} items"
+                );
+                let contained: Vec<usize> = (0..len).filter(|p| window.contains(*p)).collect();
+                assert_eq!(contained, expected, "{range:?} on {len} items");
+                assert_eq!(
+                    window.is_contiguous(),
+                    expected.windows(2).all(|pair| pair[1] - pair[0] == 1),
+                    "{range:?} on {len} items"
+                );
+
+                // Without negative ends, the window doesn't depend on the length.
+                if !range.is_relative() {
+                    assert_eq!(
+                        range
+                            .slice_window(usize::MAX)
+                            .select(0..len)
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "{range:?} on {len} items"
+                    );
+                }
+            }
+        }
+    }
+
+    #[rstest::rstest]
+    #[case("xy", "1..-2", "")]
+    #[case("a", "1..-1", "")]
+    #[case("ab", "1..<-1", "")]
+    #[case("\"\"", "1..-2", "")]
+    #[case("", "0..-1", "")]
+    #[case("", "-3..-1", "")]
+    fn int_range_slice_window_short_input(
+        #[case] input: &str,
+        #[case] range: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(slice_letters(input, range), expected);
+    }
+
+    #[test]
+    fn int_range_slice_window_no_overflow() {
+        let window = |start, step, end| IntRange { start, step, end }.slice_window(5);
+        assert_eq!(window(i64::MIN, 1, Bound::Included(i64::MAX)).span, 0..5);
+        assert_eq!(window(0, i64::MAX, Bound::Included(i64::MAX)).span, 0..1);
+        assert_eq!(window(i64::MIN, i64::MAX, Bound::Unbounded).span, 4..5);
+        assert!(window(i64::MAX, 1, Bound::Included(-1)).span.is_empty());
+        assert!(window(0, 1, Bound::Included(i64::MIN)).span.is_empty());
+        let everything = IntRange {
+            start: 0,
+            step: 1,
+            end: Bound::Unbounded,
+        };
+        assert_eq!(everything.slice_window(usize::MAX).span, 0..usize::MAX);
+    }
+
+    /// Only code that builds a range itself can give it a step that doesn't count up, and the
+    /// slice then selects nothing.
+    #[test]
+    fn int_range_slice_window_step_not_counting_up_is_empty() {
+        for (start, step, end) in [(4, -1, 0), (0, -1, -1), (-1, -1, -5), (0, 0, 3)] {
+            let range = IntRange {
+                start,
+                step,
+                end: Bound::Included(end),
+            };
+            assert!(range.slice_window(5).span.is_empty(), "{range:?}");
+        }
+    }
+
+    #[rstest::rstest]
+    #[case("1..5", 5)]
+    #[case("1..<5", 4)]
+    #[case("1..<1", 0)]
+    #[case("0..2..9", 5)]
+    #[case("1..-1", 0)]
+    #[case("0..", i64::MAX as u128 + 1)]
+    fn int_range_item_count(#[case] range: &str, #[case] expected: u128) {
+        assert_eq!(int_range(range).item_count(), expected);
+    }
+
+    #[test]
+    fn int_range_item_count_full_span() {
+        let full = IntRange {
             start: i64::MIN,
             step: 1,
             end: Bound::Included(i64::MAX),
         };
-        assert_eq!(full_inc.distance(), Bound::Included(u64::MAX));
+        assert_eq!(full.item_count(), u64::MAX as u128 + 1);
+    }
 
-        let full_exc = IntRange {
-            start: i64::MIN,
-            step: 1,
-            end: Bound::Excluded(i64::MAX),
-        };
-        assert_eq!(full_exc.distance(), Bound::Excluded(u64::MAX));
-
-        let empty = IntRange {
-            start: 5,
-            step: -1,
-            end: Bound::Included(1),
-        };
-        assert_eq!(empty.distance(), Bound::Excluded(0));
+    #[rstest::rstest]
+    #[case("-2..", true)]
+    #[case("-1..-3", true)]
+    #[case("5..1", true)]
+    #[case("0.5..-1.0", true)]
+    #[case("-x..", false)]
+    #[case("..", false)]
+    #[case("-1", false)]
+    fn range_literal_syntax(#[case] word: &str, #[case] expected: bool) {
+        assert_eq!(Range::is_literal(word), expected);
     }
 }

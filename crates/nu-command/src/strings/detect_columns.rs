@@ -955,36 +955,28 @@ fn merge_record(record: Record, range: &Range, input_span: Span) -> Value {
     }
 }
 
+/// The columns `range` combines, as a start and an exclusive end, or `None` when it selects
+/// none. A negative end counts back from the last column. A stepped range picks separate
+/// columns, which can't be combined into one.
 fn process_range(
     range: &Range,
     length: usize,
     input_span: Span,
 ) -> Result<Option<(usize, usize)>, ShellError> {
-    match nu_cmd_base::util::process_range(range) {
-        Ok((l_idx, r_idx)) => {
-            let l_idx = if l_idx < 0 {
-                length as isize + l_idx
-            } else {
-                l_idx
-            };
-
-            let r_idx = if r_idx < 0 {
-                length as isize + r_idx
-            } else {
-                r_idx
-            };
-
-            if !(l_idx <= r_idx && (r_idx >= 0 || l_idx < (length as isize))) {
-                return Ok(None);
-            }
-
-            Ok(Some((
-                l_idx.max(0) as usize,
-                (r_idx as usize + 1).min(length),
-            )))
-        }
-        Err(processing_error) => Err(processing_error("could not find range index", input_span)),
+    let Range::IntRange(range) = range else {
+        return Err(ShellError::TypeMismatch {
+            err_message: "could not find range index".into(),
+            span: input_span,
+        });
+    };
+    let columns = range.slice_window(length);
+    if !columns.is_contiguous() {
+        return Err(ShellError::TypeMismatch {
+            err_message: "a stepped range picks separate columns, which can't be combined".into(),
+            span: input_span,
+        });
     }
+    Ok((!columns.span.is_empty()).then_some((columns.span.start, columns.span.end)))
 }
 
 fn merge_record_impl(

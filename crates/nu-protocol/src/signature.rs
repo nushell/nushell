@@ -477,6 +477,8 @@ impl Signature {
     /// - Custom values are assignable to list/table/record. Those fallback pairs are ignored
     ///   when a lattice match exists (so `semver | into string` is `string`).
     /// - [Union](TypeSet::union) of remaining outputs is returned.
+    /// - When no pair takes a `range` input, the pairs that take it as a list of numbers are
+    ///   used (see [`Type::takes_range_as_list`]).
     /// - If there are no valid IO pairs for the given `input`, [`None`] is returned.
     // XXX: remove?
     pub fn get_output_type(&self, input_type: Option<&Type>) -> Option<Type> {
@@ -484,6 +486,50 @@ impl Signature {
             return Some(Type::Any);
         }
         let input = input_type.unwrap_or(&Type::Any);
+        self.declared_output_type(input).or_else(|| {
+            // A range goes as a list of numbers to a command that takes one but no range.
+            let has_range = match input {
+                Type::Range => true,
+                Type::OneOf(types) => types.iter().any(|ty| *ty == Type::Range),
+                _ => false,
+            };
+            if !has_range {
+                return None;
+            }
+            self.input_output_types
+                .iter()
+                .filter(|(in_ty, _)| in_ty.takes_range_as_list())
+                .map(|(_, out)| out.clone())
+                .reduce(Type::union)
+        })
+    }
+
+    /// Whether a range sent to this command arrives as the stream of numbers it counts through:
+    /// the command takes a list of numbers (see [`Type::takes_range_as_list`]) and no input type
+    /// it has fits a range as it is.
+    pub fn takes_range_as_list(&self) -> bool {
+        let inputs = || self.input_output_types.iter().map(|(input, _)| input);
+        inputs().any(Type::takes_range_as_list) && !inputs().any(Type::holds_range)
+    }
+
+    /// Whether this command counts a range sent to it: some input type it has is `range` or a
+    /// list of numbers. A command that takes only `any`, like `describe`, may not count it.
+    pub fn counts_range_input(&self) -> bool {
+        fn counts(ty: &Type) -> bool {
+            match ty {
+                Type::Range => true,
+                Type::OneOf(types) => types.iter().any(counts),
+                ty => ty.takes_range_as_list(),
+            }
+        }
+        self.input_output_types
+            .iter()
+            .any(|(input, _)| counts(input))
+    }
+
+    /// The output type of the entries whose input type accepts `input`, as
+    /// [`Signature::get_output_type`] gives it before it counts a range as a list.
+    fn declared_output_type(&self, input: &Type) -> Option<Type> {
         // Entries whose input type accepts `input` are the candidates; among those, the ones
         // that are not merely a structured-type fallback for a custom value are preferred. Two
         // passes without temporary collections: this runs for every call the parser

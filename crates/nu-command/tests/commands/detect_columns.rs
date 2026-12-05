@@ -1,5 +1,6 @@
 use indoc::indoc;
 use nu_test_support::prelude::*;
+use pretty_assertions::assert_matches;
 use rstest::rstest;
 
 #[test]
@@ -25,6 +26,24 @@ fn detect_columns_with_legacy() -> Result {
     ["c1", "c2", "c3"];
     ["a", "b", "c d e"]
 ])]
+#[case::negative_end("3..-1", test_table![
+    ["c1", "c2", "c3", "c4"];
+    ["a", "b", "c", "d e"]
+])]
+// Ends that cross combine nothing.
+#[case::ends_cross("(-1)..0", test_table![
+    ["c1", "c2", "c3", "c4", "c5"];
+    ["a", "b", "c", "d", "e"]
+])]
+// A range that ends before the first column combines nothing. These used to panic.
+#[case::before_the_first_column("(-6)..(-6)", test_table![
+    ["c1", "c2", "c3", "c4", "c5"];
+    ["a", "b", "c", "d", "e"]
+])]
+#[case::up_to_before_the_first_column("(-9)..(-6)", test_table![
+    ["c1", "c2", "c3", "c4", "c5"];
+    ["a", "b", "c", "d", "e"]
+])]
 fn detect_columns_with_legacy_and_flag_c(
     #[case] range: &str,
     #[case] expected: impl IntoValue,
@@ -35,6 +54,33 @@ fn detect_columns_with_legacy_and_flag_c(
             "c1 c2 c3 c4 c5\na b c d e",
         )
         .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::descending("1..0")]
+#[case::descending_exclusive("3..<1")]
+#[case::descending_negative("(-1)..(-2)")]
+fn detect_columns_range_counting_down_is_an_error(#[case] range: &str) -> Result {
+    test()
+        .run_with_data(
+            format!("$in | detect columns --combine-columns {range}"),
+            "c1 c2 c3 c4 c5\na b c d e",
+        )
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}
+
+// Range errors come back as an error value in the row, as on main.
+#[test]
+fn detect_columns_rejects_stepped_range() -> Result {
+    let row: Value = test().run_with_data(
+        "$in | detect columns --combine-columns 0..2..4 | first",
+        "c1 c2 c3 c4 c5\na b c d e",
+    )?;
+    let Value::Error { error, .. } = row else {
+        panic!("expected an error value, got {row:?}");
+    };
+    assert_matches!(*error, ShellError::TypeMismatch { .. });
+    Ok(())
 }
 
 #[test]

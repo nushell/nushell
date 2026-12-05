@@ -776,6 +776,13 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::StoreVariable { var_id, src } => {
             let value = ctx.collect_reg(*src, *span)?;
+            // A range stored in a variable typed as a list becomes the list it counts through.
+            let variable_ty = &ctx.engine_state.get_var(*var_id).ty;
+            let value = if variable_ty.takes_range_as_list() {
+                value.expand_bounded_range(*span)?
+            } else {
+                value
+            };
             // Perform runtime type checking and conversion for variable assignment
             if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
                 let variable = ctx.engine_state.get_var(*var_id);
@@ -1110,7 +1117,9 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::ListSpread { src_dst, items } => {
             let list_value = ctx.collect_reg(*src_dst, *span)?;
-            let items = ctx.collect_reg(*items, *span)?;
+            let items = ctx
+                .collect_reg(*items, *span)?
+                .expand_bounded_range(*span)?;
             let list_span = list_value.span();
             let items_span = items.span();
             let items = match items {
@@ -1564,8 +1573,11 @@ fn literal_value(
             let start = ctx.collect_reg(*start, span)?;
             let step = ctx.collect_reg(*step, span)?;
             let end = ctx.collect_reg(*end, span)?;
-            let range = Range::new(start, step, end, *inclusion, span)?;
-            Value::range(range, span)
+            let mut range = Value::range(Range::new(start, step, end, *inclusion, span)?, span);
+            // Counting through the range later, as a spread or a list parameter does, then stops
+            // on Ctrl-C.
+            range.inject_signals(ctx.engine_state);
+            range
         }
         Literal::List { capacity } => Value::list(Vec::with_capacity(*capacity), span),
         Literal::Record { capacity } => Value::record(Record::with_capacity(*capacity), span),
@@ -1856,6 +1868,7 @@ fn eval_call_frame<D: DebugContext>(
         let block = engine_state.get_block(block_id);
 
         // check types after acquiring block to avoid unnecessarily cloning Signature
+        input = input.prepare_range_input(&block.signature, engine_state)?;
         check_input_types(&input, &block.signature, head)?;
 
         // Expand record spreads into named flags; drop null named values.
@@ -1912,6 +1925,7 @@ fn eval_call_frame<D: DebugContext>(
                 .find_decl(b"ignore", &[])
                 .is_some_and(|ignore_decl_id| ignore_decl_id == decl_id);
         if !allow_error_input {
+            input = input.prepare_range_input(&signature, engine_state)?;
             check_input_types(&input, &signature, head)?;
         }
 
@@ -2001,7 +2015,7 @@ fn normalize_call_arguments(
     args_base: usize,
     args_len: usize,
 ) -> Result<usize, ShellError> {
-    // Only spreads and null named values are rewritten. Most calls have neither, so leave
+    // Only spreads, null named values and ranges are rewritten. Most calls have none, so leave
     // their arguments in place instead of moving them out and back.
     let needs_rewrite = stack
         .arguments
@@ -2012,7 +2026,11 @@ fn normalize_call_arguments(
                 arg,
                 Argument::Spread { .. }
                     | Argument::Named {
-                        val: Value::Nothing { .. },
+                        val: Value::Nothing { .. } | Value::Range { .. },
+                        ..
+                    }
+                    | Argument::Positional {
+                        val: Value::Range { .. },
                         ..
                     }
             )
@@ -2696,6 +2714,10 @@ fn eval_iterate(
             Ok(InstructionResult::Branch(end_index))
         }
     } else {
+        // A `for` loop counts a range, so one that can't be counted is an error.
+        if let PipelineData::Value(value @ Value::Range { val, .. }, _) = &data.body {
+            val.check_countable(value.span())?;
+        }
         // Convert the PipelineData to an iterator, and wrap it in a ListStream so it can be
         // iterated on
         let metadata = data.body.take_metadata();

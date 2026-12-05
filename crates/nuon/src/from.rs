@@ -315,10 +315,11 @@ fn convert_to_value(
                 Value::nothing(expr.span)
             };
 
-            Ok(Value::range(
-                Range::new(from, next, to, range.operator.inclusion, expr.span)?,
-                expr.span,
-            ))
+            // The range's own error has a span in the nuon text, so it gets that text as its
+            // source, like the other errors here.
+            let range = Range::new(from, next, to, range.operator.inclusion, expr.span)
+                .map_err(|err| truncated_nuon_error(original_text, expr.span, err.to_string()))?;
+            Ok(Value::range(range, expr.span))
         }
         Expr::Record(key_vals) => {
             let mut record = Record::with_capacity(key_vals.len());
@@ -537,6 +538,20 @@ mod tests {
             "1e30sec",
             "the label should cover the literal that overflowed"
         );
+    }
+
+    #[test]
+    fn range_error_points_at_the_range() {
+        // A range that counts down can't be made. Its error needs the nuon text as its source,
+        // since its span is in that text.
+        let input = "[1..5, 5..1]";
+        let err = from_nuon(input, Some(Span::new(0, 4096)))
+            .expect_err("a range that counts down must not decode");
+        let ShellError::OutsideSpannedLabeledError { src, span, msg, .. } = &err else {
+            panic!("expected a labeled span error, got {err:?}");
+        };
+        assert_eq!(&src[span.start..span.end], "5..1");
+        assert_eq!(msg, "Ranges count up");
     }
 
     #[test]

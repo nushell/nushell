@@ -2,7 +2,7 @@
 use crate::process::ExitStatusGuard;
 use crate::{
     ByteStream, ByteStreamSource, ByteStreamType, CompareTypes, Config, ListStream, OutDest,
-    PipelineMetadata, Range, ShellError, Signals, Span, Type, TypeRelation, Value,
+    PipelineMetadata, Range, ShellError, Signals, Signature, Span, Type, TypeRelation, Value,
     ast::PathMember,
     engine::{EngineState, Stack},
     ir,
@@ -176,6 +176,31 @@ impl PipelineData {
             PipelineData::ListStream(stream, ..) => stream.into_value(),
             PipelineData::ByteStream(stream, ..) => stream.into_value(),
         }
+    }
+
+    /// Prepares a range sent to a command with `signature`. A command that takes a range or a
+    /// list counts it (see [`Signature::counts_range_input`]), so a range that can't be counted,
+    /// like `0..-1`, is an error. When the command takes a list of numbers but no range, the range
+    /// arrives as the stream of numbers it counts through (see
+    /// [`Signature::takes_range_as_list`]), so the command runs on it without collecting it. Any
+    /// other input comes back as it is.
+    pub fn prepare_range_input(
+        self,
+        signature: &Signature,
+        engine_state: &EngineState,
+    ) -> Result<Self, ShellError> {
+        let PipelineData::Value(value @ Value::Range { val, .. }, _) = &self else {
+            return Ok(self);
+        };
+        if signature.counts_range_input() {
+            val.check_countable(value.span())?;
+        }
+        Ok(if signature.takes_range_as_list() {
+            self.try_into_stream(engine_state)
+                .unwrap_or_else(|input| input)
+        } else {
+            self
+        })
     }
 
     /// Converts any `Value` variant that can be represented as a stream into its stream variant.
@@ -707,6 +732,8 @@ impl PipelineData {
                                 }
                             }
                         }
+                        // A range like `0..-1` can't be counted, so it can't become a list.
+                        val.check_countable(span)?;
                         let range_values: Vec<Value> = val
                             .into_range_iter(span, signals.unwrap_or_else(Signals::empty))
                             .collect();

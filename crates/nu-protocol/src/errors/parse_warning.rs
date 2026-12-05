@@ -39,6 +39,18 @@ pub enum ParseWarning {
         /// The error itself, which `nu-check` reports as an error.
         error: Box<ParseError>,
     },
+    /// A range written with number literals that counts down, like `10..1` or `5..4..1`. Ranges
+    /// count up, so building it is an error when it runs. Scripts written when ranges could count
+    /// down get this warning when they're parsed, before the error.
+    #[error("Ranges count up")]
+    #[diagnostic(code(nu::parser::range_counts_up))]
+    RangeCountsDown {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
 }
 
 impl ParseWarning {
@@ -68,9 +80,9 @@ impl ParseWarning {
 
     pub fn span(&self) -> Span {
         match self {
-            ParseWarning::Deprecated { span, .. } | ParseWarning::InvalidExample { span, .. } => {
-                *span
-            }
+            ParseWarning::Deprecated { span, .. }
+            | ParseWarning::InvalidExample { span, .. }
+            | ParseWarning::RangeCountsDown { span, .. } => *span,
         }
     }
 }
@@ -81,6 +93,8 @@ impl Reportable for ParseWarning {
             ParseWarning::Deprecated { report_mode, .. } => *report_mode,
             // A module that hasn't changed isn't parsed again, so this comes up once per edit.
             ParseWarning::InvalidExample { .. } => ReportMode::EveryUse,
+            // Each literal is its own warning, reported whenever its code is parsed.
+            ParseWarning::RangeCountsDown { .. } => ReportMode::EveryUse,
         }
     }
 }
@@ -95,7 +109,8 @@ impl Hash for ParseWarning {
                 dep_type.hash(state);
                 label.hash(state);
             }
-            ParseWarning::InvalidExample { span, label, .. } => {
+            ParseWarning::InvalidExample { span, label, .. }
+            | ParseWarning::RangeCountsDown { span, label, .. } => {
                 span.start.hash(state);
                 span.end.hash(state);
                 label.hash(state);

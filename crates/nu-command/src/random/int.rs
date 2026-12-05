@@ -63,6 +63,11 @@ impl Command for RandomInt {
                 example: "random int (-10)..10",
                 result: None,
             },
+            Example {
+                description: "Generate a random even integer between 0 and 10, one of the numbers `0..2..10` counts through.",
+                example: "random int 0..2..10",
+                result: None,
+            },
         ]
     }
 }
@@ -78,24 +83,28 @@ fn integer(
     match range {
         Some(range) => {
             let range_span = range.span;
+            range.item.check_countable(range_span)?;
             match range.item {
                 Range::IntRange(range) => {
-                    if range.step() < 0 {
-                        return Err(ShellError::InvalidRange {
-                            left_flank: range.start().to_string(),
-                            right_flank: match range.end() {
-                                Bound::Included(end) | Bound::Excluded(end) => end.to_string(),
-                                Bound::Unbounded => "".into(),
-                            },
-                            span: range_span,
-                        });
-                    }
-
-                    let value = match range.end() {
-                        Bound::Included(end) => random_range(range.start()..=end),
-                        Bound::Excluded(end) => random_range(range.start()..end),
-                        Bound::Unbounded => random_range(range.start()..=i64::MAX),
+                    let invalid_range = || ShellError::InvalidRange {
+                        left_flank: range.start().to_string(),
+                        right_flank: match range.end() {
+                            Bound::Included(end) => end.to_string(),
+                            Bound::Excluded(end) => format!("<{end}"),
+                            Bound::Unbounded => "".into(),
+                        },
+                        span: range_span,
                     };
+
+                    // The result is one of the numbers iterating the range gives, each as likely
+                    // as the others: `0..2..10` picks an even number.
+                    let count = range.item_count();
+                    if count == 0 {
+                        return Err(invalid_range());
+                    }
+                    let value = range
+                        .item(random_range(0..count))
+                        .ok_or_else(invalid_range)?;
 
                     Ok(PipelineData::value(Value::int(value, span), None))
                 }
