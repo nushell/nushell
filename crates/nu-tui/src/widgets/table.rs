@@ -6,7 +6,8 @@ use crate::widget::{Caps, Effect, ListState, Size, TuiWidget, WidgetState};
 use nu_protocol::{Record, Span, Value};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::text::Text;
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Cell, Row, Table, TableState};
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,13 @@ pub struct TableWidget {
     pub multi: bool,
     /// Return row indexes instead of rows.
     pub index: bool,
+    /// Put each path cell's file icon before it (`table --icons`).
+    #[serde(default)]
+    pub icons: bool,
+    /// `--path-columns`: columns to color (and icon) as paths, besides
+    /// those the data marks.
+    #[serde(default)]
+    pub path_columns: Vec<String>,
 }
 
 /// Chords `--capture-keys` leaves alone: list navigation, and the global
@@ -235,6 +243,11 @@ impl TuiWidget for TableWidget {
         rec.insert("capture_keys", Value::bool(self.capture_keys, span));
         rec.insert("multi", Value::bool(self.multi, span));
         rec.insert("index", Value::bool(self.index, span));
+        rec.insert("icons", Value::bool(self.icons, span));
+        rec.insert(
+            "path_columns",
+            crate::app::string_list(&self.path_columns, span),
+        );
     }
 
     fn handle_key(
@@ -307,16 +320,26 @@ impl TuiWidget for TableWidget {
         let computer = session.style_computer();
         let rows_data = session.rows(id);
         let count = rows_data.len();
+        let name = super::custom_title(session, id, "table");
+        let title = if self.multi && !list.checked.is_empty() {
+            format!("{name} ({count}, {} checked)", list.checked.len())
+        } else {
+            format!("{name} ({count})")
+        };
+        let block = super::framed(&title, focused, session, id);
+        let inner = super::capped(block.inner(area), theme);
+        frame.render_widget(block, area);
         // Only the rows on screen are built and styled; a list of a hundred
         // thousand rows must not cost a hundred thousand cells a frame.
-        let height = area.height.saturating_sub(3).max(1) as usize;
+        let height = inner.height.saturating_sub(1).max(1) as usize;
         let highlight = list.position(&rows_data);
         let scroll = list.scroll_for(&rows_data, height);
         let mut header_cells: Vec<Cell> = Vec::new();
         let mut widths: Vec<Constraint> = Vec::new();
+        let check = &theme.glyphs.check;
         if self.multi {
             header_cells.push(Cell::from(" ").style(theme.header()));
-            widths.push(Constraint::Length(3));
+            widths.push(Constraint::Length(check.width() as u16));
         }
         let n = columns.len().max(1);
         for (k, c) in columns.iter().enumerate() {
@@ -329,58 +352,89 @@ impl TuiWidget for TableWidget {
                     .map_or(Constraint::Fill(1), |s| s.to_constraint())
             });
         }
+        // The colors the highlighted row shows: its path cell's, else plain.
+        // The cell's attributes, as an archive's underline, stay on the cell.
+        let path_columns = &self.path_columns;
+        let base_style = |row: &Value| {
+            columns
+                .iter()
+                .find(|c| session.is_path_column(c, row, path_columns))
+                .map_or(theme.text(), |col| {
+                    let style = session
+                        .styled_cell(row, col, computer.as_ref(), path_columns)
+                        .1;
+                    Style {
+                        fg: style.fg,
+                        bg: style.bg,
+                        ..Style::default()
+                    }
+                })
+        };
         let rows: Vec<Row> = rows_data
             .iter()
             .enumerate()
             .skip(scroll)
             .take(height)
             .map(|(i, row)| {
+                // The highlighted row is one color, as yazi draws its hovered
+                // line: every cell, the icon included, takes the path cell's
+                // colors, and `selected` (reversed by default) goes over it all.
+                let row_style = (highlight == Some(i)).then(|| base_style(row));
                 let mut cells: Vec<Cell> = Vec::new();
                 if self.multi {
                     let checked = rows_data
                         .source(i)
                         .is_some_and(|source| list.checked.contains(&source));
-                    let mark = if checked { "[x]" } else { "[ ]" };
-                    cells.push(Cell::from(mark).style(theme.highlight()));
+                    let mark = check.get(checked).to_string();
+                    cells.push(Cell::from(mark).style(row_style.unwrap_or(theme.highlight())));
                 }
                 for col in &columns {
-                    let (text, style) = session.styled_cell(row, col, computer.as_ref());
+                    let (text, style) =
+                        session.styled_cell(row, col, computer.as_ref(), path_columns);
+                    let mut line = Line::default();
+                    if self.icons
+                        && let Some(icon) = session.path_icon(row, col, path_columns)
+                    {
+                        line.push_span(match row_style {
+                            Some(_) => icon.style(Style::default()),
+                            None => icon,
+                        });
+                    }
+                    let style = match row_style {
+                        Some(row_style) if session.is_path_column(col, row, path_columns) => {
+                            row_style.add_modifier(style.add_modifier)
+                        }
+                        Some(row_style) => row_style,
+                        None => style,
+                    };
                     // ANSI colors in a cell (`ansi`, `nu-highlight`) draw over
                     // its own style; with colors off they are dropped.
                     let text = super::colored_text(&text, style, theme.colored);
-                    cells.push(Cell::from(text).style(style));
+                    line.extend(text.lines.into_iter().next().unwrap_or_default());
+                    cells.push(Cell::from(line).style(style));
                 }
-                Row::new(cells).height(1)
+                // The row's style also fills the gaps between the columns.
+                Row::new(cells)
+                    .height(1)
+                    .style(row_style.unwrap_or_default())
             })
             .collect();
-        let name = super::custom_title(session, id, "table");
-        let title = if self.multi && !list.checked.is_empty() {
-            format!("{name} ({count}, {} checked)", list.checked.len())
-        } else {
-            format!("{name} ({count})")
-        };
-        let block = super::framed(&title, focused, session, id);
-        let highlight_symbol = Text::raw("▶ ");
-        let selection_width = if highlight.is_some() {
-            highlight_symbol.width() as u16
-        } else {
-            0
-        };
-        // Pin within the frame, after the row marker, using Table's one-cell column spacing.
-        let widths = pin_fills(
-            widths,
-            1,
-            block.inner(area).width.saturating_sub(selection_width),
-        );
+        // Pin within the frame, using Table's one-cell column spacing.
+        let widths = pin_fills(widths, 1, inner.width);
         let table = Table::new(rows, widths)
             .header(Row::new(header_cells).height(1))
             .style(theme.text())
-            .block(block)
-            .row_highlight_style(theme.selected())
-            .highlight_symbol(highlight_symbol);
+            .row_highlight_style(theme.selected());
         let mut table_state = TableState::default();
         table_state.select(highlight.map(|pos| pos.saturating_sub(scroll)));
-        frame.render_stateful_widget(table, area, &mut table_state);
+        frame.render_stateful_widget(table, inner, &mut table_state);
+        if let Some(pos) = highlight
+            && let Some(row) = rows_data.get(pos)
+        {
+            // Below the header row.
+            let y = inner.top() + 1 + pos.saturating_sub(scroll) as u16;
+            super::draw_selected_caps(frame, inner, y, base_style(row), theme);
+        }
         super::scrollbar(frame, area, 1, scroll, count, height, theme.border(focused));
     }
 
