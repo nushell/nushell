@@ -802,7 +802,12 @@ fn parse_module_file(
         return None;
     };
 
-    let file_id = working_set.add_file(&path.path().to_string_lossy(), &contents);
+    // Record one spelling for a module file however it was imported: importing the file
+    // directly used to keep the raw path (backslashes on Windows) while importing its
+    // directory kept a forward-slash path, so `view files` showed two names for the same
+    // module.
+    let normalized_path = path.clone().normalize_slashes_forward();
+    let file_id = working_set.add_file(&normalized_path.path().to_string_lossy(), &contents);
     let new_span = working_set.get_span_for_file(file_id);
 
     let previous = working_set.find_module(module_name.as_bytes());
