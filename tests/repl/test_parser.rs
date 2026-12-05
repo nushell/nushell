@@ -1895,6 +1895,23 @@ fn extern_allows_default_value_in_signature() -> Result {
     test().run("extern cmd [in: bool=true]").expect_value_eq(())
 }
 
+#[rstest]
+#[case::block("extern cmd [...args] { print ignored }")]
+#[case::exported("module m { export extern cmd [] {} }")]
+#[case::word("extern cmd [] unexpected")]
+fn extern_rejects_extra_positionals(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::parser::extra_positional")
+}
+
+#[rstest]
+#[case::attached("extern cmd []: nothing -> string")]
+#[case::separate("extern cmd [] : [nothing -> string, string -> string]")]
+fn extern_allows_input_output_types(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(())
+}
+
 #[test]
 fn duration_with_underscores_1() -> Result {
     test()

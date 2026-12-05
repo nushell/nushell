@@ -1010,10 +1010,17 @@ pub fn parse_multispan_value(
         SyntaxShape::ExternalSignature => {
             trace!("parsing: external signature");
 
-            let sig = crate::parser::parse_full_signature(working_set, &spans[*spans_idx..], true);
-            *spans_idx = spans.len().saturating_sub(1);
-
-            sig
+            let remaining = &spans[*spans_idx..];
+            if let [params, next, ..] = remaining
+                && !working_set.get_span_contents(*params).ends_with(b":")
+                && working_set.get_span_contents(*next) != b":"
+            {
+                // Without input/output types, leave the next argument to the call parser.
+                crate::parser::parse_signature(working_set, *params, true)
+            } else {
+                *spans_idx = spans.len().saturating_sub(1);
+                crate::parser::parse_full_signature(working_set, remaining, true)
+            }
         }
         SyntaxShape::Keyword(keyword, arg) => {
             trace!(
