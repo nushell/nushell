@@ -242,25 +242,16 @@ fn action(input: &Value, arg: &Arguments, head: Span) -> Value {
 }
 
 fn trim(s: &str, char_: Option<char>, trim_side: &TrimSide) -> String {
-    let delimiters = match char_ {
-        Some(c) => vec![c],
-        // Trying to make this trim work like rust default trim()
-        // which uses is_whitespace() as a default
-        None => vec![
-            ' ',    // space
-            '\x09', // horizontal tab
-            '\x0A', // new line, line feed
-            '\x0B', // vertical tab
-            '\x0C', // form feed, new page
-            '\x0D', // carriage return
-        ], //whitespace
-    };
-
-    match trim_side {
-        TrimSide::Left => s.trim_start_matches(&delimiters[..]).to_string(),
-        TrimSide::Right => s.trim_end_matches(&delimiters[..]).to_string(),
-        TrimSide::Both => s.trim_matches(&delimiters[..]).to_string(),
+    match (char_, trim_side) {
+        (Some(c), TrimSide::Left) => s.trim_start_matches(c),
+        (Some(c), TrimSide::Right) => s.trim_end_matches(c),
+        (Some(c), TrimSide::Both) => s.trim_matches(c),
+        // Without a character, trim all Unicode whitespace like Rust's `trim`
+        (None, TrimSide::Left) => s.trim_start(),
+        (None, TrimSide::Right) => s.trim_end(),
+        (None, TrimSide::Both) => s.trim(),
     }
+    .to_string()
 }
 
 #[cfg(test)]
@@ -379,6 +370,32 @@ mod tests {
         };
         let actual = action(&word, &args, Span::test_data());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn trims_unicode_whitespace() {
+        // no-break space, em space, ideographic space, next line, line separator
+        let word = Value::test_string(
+            "\u{a0}\u{2003}\u{3000}\u{85}\u{2028}andres\u{a0}\u{2003}\u{3000}\u{85}\u{2028}",
+        );
+
+        for (side, expected) in [
+            (TrimSide::Both, "andres"),
+            (TrimSide::Left, "andres\u{a0}\u{2003}\u{3000}\u{85}\u{2028}"),
+            (
+                TrimSide::Right,
+                "\u{a0}\u{2003}\u{3000}\u{85}\u{2028}andres",
+            ),
+        ] {
+            let args = Arguments {
+                to_trim: None,
+                trim_side: side,
+                cell_paths: None,
+                mode: ActionMode::Local,
+            };
+            let actual = action(&word, &args, Span::test_data());
+            assert_eq!(actual, Value::test_string(expected));
+        }
     }
 
     #[test]
