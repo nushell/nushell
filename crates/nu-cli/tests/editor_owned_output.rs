@@ -11,7 +11,7 @@ use nu_parser::parse;
 use nu_protocol::{
     Config, OutDest, PipelineData, ShellError, Signature, Span, UseAnsiColoring, Value,
     debugger::WithoutDebug,
-    engine::{Call, Command, EngineState, Stack, StateWorkingSet},
+    engine::{Call, Command, EngineState, Redirection, Stack, StateWorkingSet},
 };
 use nu_utils::time::Instant;
 use reedline::{Completer, CompletionStatus};
@@ -556,6 +556,7 @@ fn save_uncaptured_child_stderr_routes_or_discards_according_to_out_dest() {
 
     let out_a = dir.path().join("out_a.txt");
     let out_b = dir.path().join("out_b.txt");
+    let out_c = dir.path().join("out_c.txt");
     let emit_cmd = if cfg!(windows) {
         r#"^cmd /c "echo save-out & echo save-err 1>&2""#
     } else {
@@ -581,8 +582,9 @@ fn save_uncaptured_child_stderr_routes_or_discards_according_to_out_dest() {
     );
 
     // (b) With suppress_output() (OutDest::Null): child stderr is discarded to io::sink().
-    let mut null_stack = stack.reset_pipes().suppress_output();
+    let mut null_stack = stack.clone().reset_pipes().suppress_output();
     assert!(matches!(null_stack.stderr(), OutDest::Null));
+    assert!(null_stack.is_stderr_suppressed());
     eval_code(
         &mut engine_state,
         &mut null_stack,
@@ -593,5 +595,29 @@ fn save_uncaptured_child_stderr_routes_or_discards_according_to_out_dest() {
         engine_state.job_output.drain(),
         None,
         "OutDest::Null must discard child stderr instead of queueing it"
+    );
+
+    // (c) With OutDest::Inherit wrapped in Pipe(OutDest::Null) (mirroring `job spawn`'s
+    // return-value drain): child stderr still routes through job_output instead of being discarded.
+    let mut job_like_stack = stack.reset_pipes();
+    let mut job_like_guard = job_like_stack.push_redirection(
+        Some(Redirection::Pipe(OutDest::Null)),
+        Some(Redirection::Pipe(OutDest::Null)),
+    );
+    assert!(matches!(job_like_guard.stderr(), OutDest::Null));
+    assert!(!job_like_guard.is_stderr_suppressed());
+    eval_code(
+        &mut engine_state,
+        &mut job_like_guard,
+        &format!("{emit_cmd} | save -f '{}'", out_c.display()),
+    )
+    .expect("save with Pipe(OutDest::Null) drain should succeed");
+    let drained = engine_state
+        .job_output
+        .drain()
+        .expect("Pipe(OutDest::Null) drain must not discard uncaptured child stderr");
+    assert!(
+        drained.contains("save-err"),
+        "expected save-err in drained job_output, got: {drained:?}"
     );
 }

@@ -54,8 +54,8 @@ impl Command for Clear {
                     call.head,
                 )
                 .with_help(
-                    "this stack is detached from the terminal (completion worker, non-interactive \
-                     menu source, hint closure, or MCP), so `clear` cannot run here",
+                    "this stack is detached from the terminal (completion worker, hint closure, \
+                     or MCP), so `clear` cannot run here",
                 ),
             ));
         }

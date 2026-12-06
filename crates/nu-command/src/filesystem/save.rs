@@ -82,8 +82,8 @@ impl Command for Save {
         let append = call.has_flag(engine_state, stack, "append")?;
         let force = call.has_flag(engine_state, stack, "force")?;
         let progress = call.has_flag(engine_state, stack, "progress")?
-            && !engine_state.routes_output_to_job_output()
-            && !matches!(stack.stderr(), OutDest::Null);
+            && !engine_state.is_editor_owned_output()
+            && !stack.is_stderr_suppressed();
 
         let span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
@@ -96,7 +96,7 @@ impl Command for Save {
             .get_flag::<Spanned<PathBuf>>(engine_state, stack, "stderr")?
             .map(|arg| arg.map(|p| expand_path_with(p, cwd, true)));
 
-        let stderr_dest = stack.stderr().clone();
+        let suppress_stderr = stack.is_stderr_suppressed();
         let job_output = engine_state
             .routes_output_to_job_output()
             .then(|| Arc::clone(&engine_state.job_output));
@@ -109,7 +109,7 @@ impl Command for Save {
                     path: &path,
                     stderr_path: stderr_path.as_ref(),
                     engine_state,
-                    stderr_dest: stderr_dest.clone(),
+                    suppress_stderr,
                     job_output: job_output.clone(),
                     append,
                     force,
@@ -570,7 +570,7 @@ fn get_files(
 fn write_or_consume_stderr(
     stderr: ChildPipe,
     file: Option<File>,
-    stderr_dest: OutDest,
+    suppress_stderr: bool,
     job_output: Option<Arc<JobOutput>>,
     span: Span,
     signals: &Signals,
@@ -590,9 +590,11 @@ fn write_or_consume_stderr(
         }
 
         // Preserve existing `save` semantics (`parent_redirection_doesnt_affect_save`):
-        // only `OutDest::Null` (e.g. detached completion/hinter stacks) discards child stderr;
-        // all other destinations write to stderr routed through `JobOutputWriter`.
-        if matches!(stderr_dest, OutDest::Null) {
+        // only suppressed stacks (`Stack::suppress_output`, e.g. detached completion/hinter
+        // stacks) discard child stderr; all other destinations (including `job spawn`'s
+        // `Pipe(OutDest::Null)` return-value drain) write to stderr routed through
+        // `JobOutputWriter`.
+        if suppress_stderr {
             copy_child_pipe(stderr, &mut io::sink())
         } else {
             let mut writer =
@@ -609,7 +611,7 @@ struct ByteStreamSaveContext<'a> {
     path: &'a Spanned<PathBuf>,
     stderr_path: Option<&'a Spanned<PathBuf>>,
     engine_state: &'a EngineState,
-    stderr_dest: OutDest,
+    suppress_stderr: bool,
     job_output: Option<Arc<JobOutput>>,
     append: bool,
     force: bool,
@@ -653,7 +655,7 @@ fn stream_byte_stream_to_file(
         }
         #[cfg(feature = "os")]
         ByteStreamSource::Child(mut child) => {
-            let stderr_dest = context.stderr_dest;
+            let suppress_stderr = context.suppress_stderr;
             let job_output = context.job_output;
             match (child.stdout.take(), child.stderr.take()) {
                 (Some(stdout), stderr) => {
@@ -666,7 +668,7 @@ fn stream_byte_stream_to_file(
                                     write_or_consume_stderr(
                                         stderr,
                                         stderr_file,
-                                        stderr_dest,
+                                        suppress_stderr,
                                         job_output,
                                         span,
                                         &signals,
@@ -698,7 +700,7 @@ fn stream_byte_stream_to_file(
                     write_or_consume_stderr(
                         stderr,
                         stderr_file,
-                        stderr_dest,
+                        suppress_stderr,
                         job_output,
                         span,
                         signals,

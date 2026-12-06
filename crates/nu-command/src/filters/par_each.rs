@@ -260,9 +260,7 @@ impl Command for ParEach {
                             }))
                         } else {
                             let par_iter = vals.into_owned().into_par_iter();
-                            let running = engine_state
-                                .routes_output_to_job_output()
-                                .then(|| engine_state.job_output.job_running());
+                            let running = engine_state.routed_running_job();
                             Ok(stream_parallel_values(
                                 closure_eval,
                                 pool,
@@ -287,9 +285,7 @@ impl Command for ParEach {
                             }))
                         } else {
                             let par_iter = val.into_range_iter(span, signals.clone()).par_bridge();
-                            let running = engine_state
-                                .routes_output_to_job_output()
-                                .then(|| engine_state.job_output.job_running());
+                            let running = engine_state.routed_running_job();
                             Ok(stream_parallel_values(
                                 closure_eval,
                                 pool,
@@ -315,9 +311,7 @@ impl Command for ParEach {
                     }))
                 } else {
                     let par_iter = stream.into_iter().par_bridge();
-                    let running = engine_state
-                        .routes_output_to_job_output()
-                        .then(|| engine_state.job_output.job_running());
+                    let running = engine_state.routed_running_job();
                     Ok(stream_parallel_values(
                         closure_eval,
                         pool,
@@ -346,9 +340,7 @@ impl Command for ParEach {
                         let par_iter = chunks
                             .map(move |val| val.unwrap_or_else(|err| Value::error(err, head)))
                             .par_bridge();
-                        let running = engine_state
-                            .routes_output_to_job_output()
-                            .then(|| engine_state.job_output.job_running());
+                        let running = engine_state.routed_running_job();
                         Ok(stream_parallel_values(
                             closure_eval,
                             pool,

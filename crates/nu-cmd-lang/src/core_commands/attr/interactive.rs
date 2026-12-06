@@ -22,11 +22,10 @@ impl Command for AttrInteractive {
         "An interactive completer runs on the line-editor thread, with the terminal to \
 itself, instead of on the background completion worker. Commands that read from or control \
 the terminal (`fzf`, `input*`, `term query`, `explore`, `keybindings listen`, `rm -i`, \
-`cp -i`, `mv -i`, `exec`, `clear`) require `@interactive`, both in completers and in menu \
-`source` closures. Every other completer stays on the worker, so it never blocks the line \
-editor and its result can be cached; output printed from non-interactive completers, menu \
-sources, highlighters, and hinters is printed above the prompt. Only completers and menu \
-sources that must own the terminal should opt in.
+`cp -i`, `mv -i`, `exec`, `clear`) require `@interactive` in completers. Every other \
+completer stays on the worker, so it never blocks the line editor and its result can be \
+cached; output printed from non-interactive completers, menu sources, highlighters, and \
+hinters is printed above the prompt. Only completers that must own the terminal should opt in.
 
 The attribute only chooses where a completer runs; it does not make the command one. Attach \
 it as usual, `arg: type@name` or `@complete 'name'`; and the completion engine calls it \

@@ -65,14 +65,6 @@ pub fn format_json_tree(
     }
 }
 
-/// Print a JSON tree structure to stdout (for CLI mode)
-#[allow(dead_code)]
-pub fn print_json_tree(value: &Value, prefix: &str, is_tail: bool, key: Option<&str>) {
-    let mut buf = String::new();
-    format_json_tree(value, prefix, is_tail, key, &mut buf);
-    print!("{buf}");
-}
-
 /// Filter tree items based on a search query.
 /// Returns a new tree with only items (and their ancestors) that match the query.
 /// The search is case-insensitive and matches against the item's identifier (path).

@@ -139,9 +139,7 @@ use it in your pipeline."
                         return stderr_misuse(span, head);
                     }
 
-                    let running = engine_state
-                        .routes_output_to_job_output()
-                        .then(|| engine_state.job_output.job_running());
+                    let running = engine_state.routed_running_job();
                     let tee_thread = spawn_tee(info, running, eval_block)?;
                     let tee = IoTee::new(read, tee_thread);
 
@@ -155,9 +153,7 @@ use it in your pipeline."
                         return stderr_misuse(span, head);
                     }
 
-                    let running = engine_state
-                        .routes_output_to_job_output()
-                        .then(|| engine_state.job_output.job_running());
+                    let running = engine_state.routed_running_job();
                     let tee_thread = spawn_tee(info, running, eval_block)?;
                     let tee = IoTee::new(file, tee_thread);
 
@@ -170,9 +166,7 @@ use it in your pipeline."
                 ByteStreamSource::Child(mut child) => {
                     let stderr_thread = if use_stderr {
                         let stderr_thread = if let Some(stderr) = child.stderr.take() {
-                            let running = engine_state
-                                .routes_output_to_job_output()
-                                .then(|| engine_state.job_output.job_running());
+                            let running = engine_state.routed_running_job();
                             let tee_thread = spawn_tee(info.clone(), running, eval_block)?;
                             let tee = IoTee::new(stderr, tee_thread);
                             match stack.stderr() {
@@ -239,9 +233,7 @@ use it in your pipeline."
                         };
 
                         if let Some(stdout) = child.stdout.take() {
-                            let running = engine_state
-                                .routes_output_to_job_output()
-                                .then(|| engine_state.job_output.job_running());
+                            let running = engine_state.routed_running_job();
                             let tee_thread = spawn_tee(info.clone(), running, eval_block)?;
                             let tee = IoTee::new(stdout, tee_thread);
                             match stack.stdout() {
@@ -289,9 +281,7 @@ use it in your pipeline."
                 // to preserve errors as much as possible, and only the stream implementations can
                 // really do that
                 let signals = engine_state.signals().clone();
-                let running = engine_state
-                    .routes_output_to_job_output()
-                    .then(|| engine_state.job_output.job_running());
+                let running = engine_state.routed_running_job();
 
                 Ok(tee(input.into_iter(), running, move |rx| {
                     let input = rx.into_pipeline_data_with_metadata(span, signals, metadata_clone);
@@ -423,9 +413,7 @@ fn tee_once(
     engine_state: Arc<EngineState>,
     on_thread: impl FnOnce() -> Result<(), ShellError> + Send + 'static,
 ) -> Result<JoinHandle<()>, std::io::Error> {
-    let running = engine_state
-        .routes_output_to_job_output()
-        .then(|| engine_state.job_output.job_running());
+    let running = engine_state.routed_running_job();
     thread::Builder::new().name("tee".into()).spawn(move || {
         let _running = running;
         if let Err(err) = on_thread() {

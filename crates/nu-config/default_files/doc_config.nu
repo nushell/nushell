@@ -1055,10 +1055,6 @@ $env.config.abbreviations = {}
 # that needs the whole line declares `{|buffer|}` the same way a completer does.
 # It returns what a completer returns, so one source can serve as either; the `options` of a
 # {completions, options} record name engine behaviour a menu has no say in and are ignored.
-# Menu `source` closures follow the same `@interactive` opt-in rule as
-# `completions.external.completer`: non-interactive sources run detached from the terminal
-# (with printed output appearing above the prompt). To drive an interactive picker such as
-# `fzf` or `input list`, have the closure's terminal call invoke an `@interactive` command.
 #
 # Default: completion_menu, ide_completion_menu, history_menu, help_menu.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults

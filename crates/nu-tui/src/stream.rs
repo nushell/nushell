@@ -188,9 +188,7 @@ impl Readers {
                 Source::Stream { producer, .. } => *producer,
                 Source::Replay(_) => Producer::Nothing,
             };
-            let running = engine_state
-                .routes_output_to_job_output()
-                .then(|| engine_state.job_output.job_running());
+            let running = engine_state.routed_running_job();
             let started = spawn_reader(readers.len(), source, feed, cap, tx.clone(), running);
             readers.push(Reader {
                 shared,

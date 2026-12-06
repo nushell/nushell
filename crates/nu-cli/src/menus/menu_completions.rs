@@ -37,15 +37,7 @@ impl NuMenuCompleter {
         line: MenuLine,
     ) -> Self {
         let interactive = block_is_interactive(&StateWorkingSet::new(&engine_state), block_id);
-        let stack = if interactive {
-            stack.reset_out_dest().collect_value()
-        } else {
-            stack
-                .reset_out_dest()
-                .suppress_output()
-                .suppress_stdin()
-                .collect_value()
-        };
+        let stack = stack.reset_out_dest().collect_value();
         Self {
             block_id,
             span,
@@ -60,7 +52,7 @@ impl NuMenuCompleter {
 
 impl Completer for NuMenuCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
-        if !self.interactive && !self.engine_state.routes_output_to_job_output() {
+        if !self.interactive && !self.engine_state.is_editor_owned_output() {
             Arc::make_mut(&mut self.engine_state).set_editor_owned_output(true);
         }
 
@@ -763,11 +755,19 @@ mod tests {
     }
 
     #[test]
-    fn non_interactive_menu_source_routes_output_and_isolates_stdin() {
+    fn non_interactive_menu_source_routes_output_and_keeps_terminal_io() {
         let (mut completer, engine_state) = cli_menu(
             "",
             r#"{|token| print "menu"; 1..2 | each {|x| print $x; $"item($x)" }}"#,
         );
+        assert!(!completer.interactive);
+        assert!(!completer.stack.suppress_stdin);
+        assert!(matches!(
+            completer.stack.stderr(),
+            nu_protocol::OutDest::Inherit
+        ));
+        assert!(!completer.stack.is_stderr_suppressed());
+
         engine_state.job_output.hold_for_test();
 
         let suggestions = values(completer.complete("a", 1));
@@ -776,31 +776,6 @@ mod tests {
             engine_state.job_output.drain().as_deref(),
             Some("menu\n1\n2\n")
         );
-
-        let (mut stdin_completer, _) = cli_menu(
-            "",
-            "{|token| try { input; ['read'] } catch {|e| [$e.msg] }}",
-        );
-        assert_eq!(
-            values(stdin_completer.complete("a", 1)),
-            ["Interactive input is unavailable in this context"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_interactive_menu_source_detaches_external_stdio() {
-        let (mut stdout_completer, _) = cli_menu(
-            "",
-            "{|token| ^sh -c 'test /dev/fd/1 -ef /dev/null'; [($env.LAST_EXIT_CODE | into string)]}",
-        );
-        assert_eq!(values(stdout_completer.complete("a", 1)), ["0"]);
-
-        let (mut stderr_completer, _) = cli_menu(
-            "",
-            "{|token| ^sh -c 'test /dev/fd/2 -ef /dev/null'; [($env.LAST_EXIT_CODE | into string)]}",
-        );
-        assert_eq!(values(stderr_completer.complete("a", 1)), ["0"]);
     }
 
     #[test]

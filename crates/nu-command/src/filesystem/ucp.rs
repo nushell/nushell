@@ -1,7 +1,7 @@
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_protocol::{
-    NuGlob, OutDest,
+    NuGlob,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
@@ -166,12 +166,11 @@ impl Command for UCp {
         let force = call.has_flag(engine_state, stack, "force")?;
         let no_clobber = call.has_flag(engine_state, stack, "no-clobber")?;
         let progress = call.has_flag(engine_state, stack, "progress")?
-            && !engine_state.routes_output_to_job_output()
-            && !matches!(stack.stderr(), OutDest::Null);
+            && !engine_state.is_editor_owned_output()
+            && !stack.is_stderr_suppressed();
         let recursive = call.has_flag(engine_state, stack, "recursive")?;
         let no_dereference = call.has_flag(engine_state, stack, "no-dereference")?;
-        let suppress_stdout =
-            engine_state.routes_output_to_job_output() || matches!(stack.stdout(), OutDest::Null);
+        let suppress_stdout = engine_state.is_editor_owned_output() || stack.is_stdout_suppressed();
         let verbose = call.has_flag(engine_state, stack, "verbose")? && !suppress_stdout;
         let preserve: Option<Value> = call.get_flag(engine_state, stack, "preserve")?;
         let all = call.has_flag(engine_state, stack, "all")?;
