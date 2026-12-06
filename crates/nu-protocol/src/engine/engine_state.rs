@@ -179,10 +179,12 @@ pub struct EngineState {
     /// Incremented in [`Self::merge_delta`] whenever command resolution may change
     /// (declarations, modules, declaration visibility, or active overlay stack).
     /// Variables and type-alias-only changes are intentionally excluded because
-    /// [`Self::display_output_cache`] only stores variable-free stock parses; a future
+    /// [`crate::Hooks::DEFAULT_DISPLAY_OUTPUT`] has no variable or type-alias tokens of its own,
+    /// and any captures or type annotations inside custom `def`/`alias` definitions are fixed at
+    /// definition time (and retained on the stack by [`Self::cleanup_stack_variables`]); a future
     /// generic string-hook cache would need a separate variable-scope epoch.
     decl_scope_epoch: u64,
-    /// Cached compiled block for the stock default `display_output` string hook,
+    /// Cached compiled block for a clean parse of the default `display_output` string hook,
     /// tagged with the [`Self::decl_scope_epoch`] at which it was parsed.
     #[debug(skip)]
     display_output_cache: Option<(u64, Arc<Block>)>,
@@ -1160,7 +1162,7 @@ impl EngineState {
         self.decl_scope_epoch
     }
 
-    /// Cached compiled block for the stock default `display_output` hook, if it was parsed
+    /// Cached compiled block for the default `display_output` hook, if a clean parse was cached
     /// at the current [`Self::decl_scope_epoch`].
     pub fn display_output_cache(&self) -> Option<&Arc<Block>> {
         self.display_output_cache
@@ -1168,7 +1170,7 @@ impl EngineState {
             .and_then(|(epoch, block)| (*epoch == self.decl_scope_epoch).then_some(block))
     }
 
-    /// Stores a compiled stock default `display_output` hook block tagged with the
+    /// Stores a compiled default `display_output` hook block tagged with the
     /// current [`Self::decl_scope_epoch`].
     pub fn set_display_output_cache(&mut self, block: Arc<Block>) {
         self.display_output_cache = Some((self.decl_scope_epoch, block));

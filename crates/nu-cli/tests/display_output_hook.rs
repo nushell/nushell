@@ -1,4 +1,4 @@
-//! Integration tests for caching the compiled stock default `display_output` hook.
+//! Integration tests for caching the compiled default `display_output` hook.
 
 use nu_cmd_base::hook::{eval_env_change_hook, eval_hook};
 use nu_engine::eval_block;
@@ -6,6 +6,7 @@ use nu_parser::parse;
 use nu_protocol::{
     ByteStream, ByteStreamType, DateTime, Hooks, PipelineData, PipelineMetadata, ShellError,
     Signals, Span, Value,
+    ast::Block,
     debugger::WithoutDebug,
     engine::{EngineState, EnvName, Stack, StateWorkingSet},
     record,
@@ -37,6 +38,16 @@ fn uncached_hook() -> Value {
         format!("{} ", Hooks::DEFAULT_DISPLAY_OUTPUT),
         Span::test_data(),
     )
+}
+
+/// Runs `hook` as the `display_output` hook on `input`.
+fn run_display_output(
+    engine: &mut EngineState,
+    stack: &mut Stack,
+    hook: &Value,
+    input: PipelineData,
+) -> std::result::Result<PipelineData, ShellError> {
+    eval_hook(engine, stack, Some(input), &[], hook, "display_output")
 }
 
 /// Parse and evaluate a REPL-like line, merging its delta, deletions, and env into `engine_state`.
@@ -202,14 +213,7 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
         let mut stack = Stack::new();
 
         // Call 1: cache miss
-        let miss_out = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(make_input()),
-            &[],
-            &hook,
-            "display_output",
-        )?;
+        let miss_out = run_display_output(&mut engine, &mut stack, &hook, make_input())?;
         assert!(
             engine.display_output_cache().is_some(),
             "{label}: call 1 should populate display_output_cache"
@@ -220,14 +224,7 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
         for call_idx in 2..=3 {
             let blocks_before = engine.num_blocks();
             let spans_before = engine.num_spans();
-            let hit_out = eval_hook(
-                &mut engine,
-                &mut stack,
-                Some(make_input()),
-                &[],
-                &hook,
-                "display_output",
-            )?;
+            let hit_out = run_display_output(&mut engine, &mut stack, &hook, make_input())?;
             assert_eq!(
                 engine.num_blocks(),
                 blocks_before,
@@ -248,13 +245,11 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
         // Uncached control (trailing space bypasses cache gate)
         let mut uncached_engine = new_engine();
         let mut uncached_stack = Stack::new();
-        let uncached_out = eval_hook(
+        let uncached_out = run_display_output(
             &mut uncached_engine,
             &mut uncached_stack,
-            Some(make_input()),
-            &[],
             &uncached,
-            "display_output",
+            make_input(),
         )?;
         assert!(
             uncached_engine.display_output_cache().is_none(),
@@ -280,40 +275,24 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
     {
         let mut engine = new_engine();
         let mut stack = Stack::new();
-        let miss_err = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(make_err_input()),
-            &[],
-            &hook,
-            "display_output",
-        )
-        .expect_err("Value::Error must propagate on cache miss");
+        let miss_err = run_display_output(&mut engine, &mut stack, &hook, make_err_input())
+            .expect_err("Value::Error must propagate on cache miss");
         assert!(engine.display_output_cache().is_some());
 
         let blocks_before = engine.num_blocks();
         let spans_before = engine.num_spans();
-        let hit_err = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(make_err_input()),
-            &[],
-            &hook,
-            "display_output",
-        )
-        .expect_err("Value::Error must propagate on cache hit");
+        let hit_err = run_display_output(&mut engine, &mut stack, &hook, make_err_input())
+            .expect_err("Value::Error must propagate on cache hit");
         assert_eq!(engine.num_blocks(), blocks_before);
         assert_eq!(engine.num_spans(), spans_before);
 
         let mut uncached_engine = new_engine();
         let mut uncached_stack = Stack::new();
-        let uncached_err = eval_hook(
+        let uncached_err = run_display_output(
             &mut uncached_engine,
             &mut uncached_stack,
-            Some(make_err_input()),
-            &[],
             &uncached,
-            "display_output",
+            make_err_input(),
         )
         .expect_err("Value::Error must propagate on uncached hook");
 
@@ -337,13 +316,11 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
         r#"$env.config.datetime_format.normal = "%Y""#,
     );
     assert_eq!(miss_engine.get_config().datetime_format.normal, None);
-    let miss_date_out = eval_hook(
+    let miss_date_out = run_display_output(
         &mut miss_engine,
         &mut miss_stack,
-        Some(PipelineData::value(date_val.clone(), None)),
-        &[],
         &hook,
-        "display_output",
+        PipelineData::value(date_val.clone(), None),
     )?;
     assert_eq!(
         miss_engine.get_config().datetime_format.normal.as_deref(),
@@ -358,13 +335,11 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
     // Hit with pending config update
     let mut hit_engine = new_engine();
     let mut hit_stack = Stack::new();
-    let _ = eval_hook(
+    let _ = run_display_output(
         &mut hit_engine,
         &mut hit_stack,
-        Some(PipelineData::value(Value::test_int(1), None)),
-        &[],
         &hook,
-        "display_output",
+        PipelineData::value(Value::test_int(1), None),
     )?;
     assert!(hit_engine.display_output_cache().is_some());
     eval_repl_line_without_merge_env(
@@ -375,13 +350,11 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
     assert_eq!(hit_engine.get_config().datetime_format.normal, None);
     let blocks_before = hit_engine.num_blocks();
     let spans_before = hit_engine.num_spans();
-    let hit_date_out = eval_hook(
+    let hit_date_out = run_display_output(
         &mut hit_engine,
         &mut hit_stack,
-        Some(PipelineData::value(date_val.clone(), None)),
-        &[],
         &hook,
-        "display_output",
+        PipelineData::value(date_val.clone(), None),
     )?;
     assert_eq!(hit_engine.num_blocks(), blocks_before);
     assert_eq!(hit_engine.num_spans(), spans_before);
@@ -400,13 +373,11 @@ fn cached_default_hook_matches_uncached_output_and_errors() -> Result {
         &mut uncached_stack,
         r#"$env.config.datetime_format.normal = "%Y""#,
     );
-    let uncached_date_out = eval_hook(
+    let uncached_date_out = run_display_output(
         &mut uncached_engine,
         &mut uncached_stack,
-        Some(PipelineData::value(date_val, None)),
-        &[],
         &uncached,
-        "display_output",
+        PipelineData::value(date_val, None),
     )?;
     assert_eq!(
         uncached_engine
@@ -431,13 +402,11 @@ fn warmed_hook_adds_no_blocks_or_spans_across_ordinary_repl_lines() -> Result {
     // Call 1 (miss): parses and caches the default display_output hook.
     let blocks_before = engine.num_blocks();
     let spans_before = engine.num_spans();
-    let _ = eval_hook(
+    let _ = run_display_output(
         &mut engine,
         &mut stack,
-        Some(PipelineData::value(Value::test_int(1), None)),
-        &[],
         &hook,
-        "display_output",
+        PipelineData::value(Value::test_int(1), None),
     )?;
     assert!(engine.num_blocks() > blocks_before);
     assert!(engine.num_spans() > spans_before);
@@ -450,15 +419,13 @@ fn warmed_hook_adds_no_blocks_or_spans_across_ordinary_repl_lines() -> Result {
     let assert_zero_growth_hit = |engine: &mut EngineState, stack: &mut Stack, label: &str| {
         let blocks_before = engine.num_blocks();
         let spans_before = engine.num_spans();
-        let out = eval_hook(
+        let out = run_display_output(
             engine,
             stack,
-            Some(PipelineData::value(Value::test_int(42), None)),
-            &[],
             &hook,
-            "display_output",
+            PipelineData::value(Value::test_int(42), None),
         )
-        .unwrap_or_else(|err| panic!("{label}: eval_hook failed: {err}"));
+        .unwrap_or_else(|err| panic!("{label}: run_display_output failed: {err}"));
         let val = out.into_value(Span::test_data()).expect("output value");
         assert_eq!(val, Value::test_int(42), "{label}: unexpected hook output");
         assert_eq!(
@@ -528,23 +495,57 @@ fn warmed_hook_adds_no_blocks_or_spans_across_ordinary_repl_lines() -> Result {
 }
 
 #[test]
-fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playground) -> Result {
+fn overrides_and_hides_invalidate_cache_and_preserve_semantics(playground: Playground) -> Result {
     let hook = default_hook();
+    let uncached = uncached_hook();
+    let one = || PipelineData::value(Value::test_int(1), None);
 
-    // 1a. Multi-word `table -e` override with stock `term size`: stays uncached and recovers on hide.
-    {
+    let warm_engine = || -> std::result::Result<(EngineState, Stack), ShellError> {
         let mut engine = new_engine();
         let mut stack = Stack::new();
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
+        let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
         assert!(engine.display_output_cache().is_some());
+        Ok((engine, stack))
+    };
 
+    let assert_cached_hit = |engine: &mut EngineState,
+                             stack: &mut Stack,
+                             input: PipelineData,
+                             expected_ptr: *const Block,
+                             label: &str|
+     -> std::result::Result<PipelineData, ShellError> {
+        let blocks_before = engine.num_blocks();
+        let spans_before = engine.num_spans();
+        let out = run_display_output(engine, stack, &hook, input)?;
+        assert_eq!(engine.num_blocks(), blocks_before, "{label}: 0 blocks");
+        assert_eq!(engine.num_spans(), spans_before, "{label}: 0 spans");
+        assert_eq!(
+            engine.display_output_cache().map(Arc::as_ptr),
+            Some(expected_ptr),
+            "{label}: cache entry reused"
+        );
+        Ok(out)
+    };
+
+    let run_miss_then_hit = |engine: &mut EngineState,
+                             stack: &mut Stack,
+                             make_input: &dyn Fn() -> PipelineData,
+                             label: &str|
+     -> std::result::Result<(PipelineData, PipelineData), ShellError> {
+        let out1 = run_display_output(engine, stack, &hook, make_input())?;
+        let ptr = Arc::as_ptr(
+            engine
+                .display_output_cache()
+                .unwrap_or_else(|| panic!("{label}: call 1 should populate cache")),
+        );
+        let out2 = assert_cached_hit(engine, stack, make_input(), ptr, label)?;
+        Ok((out1, out2))
+    };
+
+    // 1a. Multi-word `table -e` override with stock `term size`: invalidates on define,
+    //     caches with zero growth, matches uncached output, and invalidates again on `hide`.
+    {
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(
             &mut engine,
             &mut stack,
@@ -552,45 +553,26 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
         );
         assert!(engine.display_output_cache().is_none());
 
-        for call_idx in 1..=2 {
-            let blocks_before = engine.num_blocks();
-            let _ = eval_hook(
-                &mut engine,
-                &mut stack,
-                Some(PipelineData::value(Value::test_int(1), None)),
-                &[],
-                &hook,
-                "display_output",
-            )?;
-            assert!(
-                engine.display_output_cache().is_none(),
-                "table -e override call {call_idx} must remain uncached"
-            );
-            assert!(
-                engine.num_blocks() > blocks_before,
-                "table -e override call {call_idx} must re-parse and grow blocks"
-            );
-        }
+        let (miss_out, hit_out) = run_miss_then_hit(&mut engine, &mut stack, &one, "1a override")?;
+        let miss_norm = normalize_output(miss_out, &engine)?;
+        let hit_norm = normalize_output(hit_out, &engine)?;
+        let uncached_out = run_display_output(&mut engine, &mut stack, &uncached, one())?;
+        let uncached_norm = normalize_output(uncached_out, &engine)?;
+        assert_eq!(miss_norm, uncached_norm);
+        assert_eq!(hit_norm, uncached_norm);
 
         let _ = eval_repl_line(&mut engine, &mut stack, r#"hide "table -e""#);
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
-        assert!(
-            engine.display_output_cache().is_some(),
-            "cache must recover after `hide \"table -e\"`"
-        );
+        assert!(engine.display_output_cache().is_none());
+
+        let (rec1, rec2) = run_miss_then_hit(&mut engine, &mut stack, &one, "1a hide recovery")?;
+        assert_eq!(rec1.into_value(Span::test_data())?, Value::test_int(1));
+        assert_eq!(rec2.into_value(Span::test_data())?, Value::test_int(1));
     }
 
-    // 1b. Both `term size` (>= 100 cols) and `table -e` overrides: deterministically returns wide override.
+    // 1b. Both `term size` (>= 100 cols) and `table -e` overrides: invalidates, returns wide
+    //     override, and caches with zero block/span growth.
     {
-        let mut engine = new_engine();
-        let mut stack = Stack::new();
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(
             &mut engine,
             &mut stack,
@@ -599,76 +581,58 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
                 def "table -e" [] { "wide override" }
             "#,
         );
-        let out = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
         assert!(engine.display_output_cache().is_none());
+
+        let (out1, out2) = run_miss_then_hit(&mut engine, &mut stack, &one, "1b override")?;
         assert_eq!(
-            out.into_value(Span::test_data())?,
+            out1.into_value(Span::test_data())?,
+            Value::test_string("wide override")
+        );
+        assert_eq!(
+            out2.into_value(Span::test_data())?,
             Value::test_string("wide override")
         );
     }
 
-    // 2. `def table [--expand (-e)] { "custom table" }`
+    // 2. `def table [--expand (-e)] { "custom table" }`: invalidates and caches with zero growth.
     {
-        let mut engine = new_engine();
-        let mut stack = Stack::new();
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(
             &mut engine,
             &mut stack,
             r#"def table [--expand (-e)] { "custom table" }"#,
         );
-        let out = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
         assert!(engine.display_output_cache().is_none());
+
+        let (out1, out2) = run_miss_then_hit(&mut engine, &mut stack, &one, "case 2 def table")?;
         assert_eq!(
-            out.into_value(Span::test_data())?,
+            out1.into_value(Span::test_data())?,
+            Value::test_string("custom table")
+        );
+        assert_eq!(
+            out2.into_value(Span::test_data())?,
             Value::test_string("custom table")
         );
     }
 
-    // 3. `alias table = table -w 40` (alias expansion must not fool `is_stock_display_output`)
+    // 3. `alias table = table -w 40`: invalidates, caches with zero growth, and matches uncached.
     {
-        let mut engine = new_engine();
-        let mut stack = Stack::new();
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(&mut engine, &mut stack, "alias table = table -w 40");
-        let blocks_before = engine.num_blocks();
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(make_ls_table()),
-            &[],
-            &hook,
-            "display_output",
-        )?;
         assert!(engine.display_output_cache().is_none());
-        assert!(engine.num_blocks() > blocks_before);
 
-        let blocks_before_second = engine.num_blocks();
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(make_ls_table()),
-            &[],
-            &hook,
-            "display_output",
-        )?;
-        assert!(engine.display_output_cache().is_none());
-        assert!(engine.num_blocks() > blocks_before_second);
+        let (miss_out, hit_out) =
+            run_miss_then_hit(&mut engine, &mut stack, &make_ls_table, "case 3 alias")?;
+        let miss_norm = normalize_output(miss_out, &engine)?;
+        let hit_norm = normalize_output(hit_out, &engine)?;
+        let uncached_out = run_display_output(&mut engine, &mut stack, &uncached, make_ls_table())?;
+        let uncached_norm = normalize_output(uncached_out, &engine)?;
+        assert_eq!(miss_norm, uncached_norm);
+        assert_eq!(hit_norm, uncached_norm);
     }
 
-    // 4. `def "term size" [] { {columns: 200, rows: 50} }` evaluates the wide `table -e` branch
+    // 4. `def "term size" [] { {columns: 200, rows: 50} }`: invalidates, evaluates the wide
+    //    `table -e` branch, and caches with zero block/span growth.
     {
         let nested_table = Value::test_list(vec![Value::test_record(record! {
             "a" => Value::test_int(1),
@@ -677,90 +641,65 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
                 "y" => Value::test_int(20),
             }),
         })]);
+        let make_nested = || PipelineData::value(nested_table.clone(), None);
 
-        let mut engine = new_engine();
-        let mut stack = Stack::new();
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(
             &mut engine,
             &mut stack,
             r#"def "term size" [] { {columns: 200, rows: 50} }"#,
         );
-        let hook_out = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(nested_table.clone(), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
         assert!(engine.display_output_cache().is_none());
+
+        let (hook_out, hit_out) =
+            run_miss_then_hit(&mut engine, &mut stack, &make_nested, "case 4 term size")?;
         let hook_norm = normalize_output(hook_out, &engine)?;
+        let hit_norm = normalize_output(hit_out, &engine)?;
 
         let mut ref_engine = new_engine();
         let mut ref_stack = Stack::new();
         let explicit_hook = Value::string("table -e", Span::test_data());
-        let explicit_out = eval_hook(
+        let explicit_out = run_display_output(
             &mut ref_engine,
             &mut ref_stack,
-            Some(PipelineData::value(nested_table, None)),
-            &[],
             &explicit_hook,
-            "display_output",
+            make_nested(),
         )?;
         let explicit_norm = normalize_output(explicit_out, &ref_engine)?;
         assert_eq!(hook_norm, explicit_norm);
+        assert_eq!(hit_norm, explicit_norm);
     }
 
-    // 5. Overlay shadowing `table` and recovering after `overlay hide`
+    // 5. Overlay shadowing `table` invalidates, caches overlay version, and recovers on `overlay hide`.
     {
-        let mut engine = new_engine();
-        let mut stack = Stack::new();
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
-        assert!(engine.display_output_cache().is_some());
-
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(
             &mut engine,
             &mut stack,
             r#"overlay new tmp; def table [--expand (-e)] { "overlay table" }"#,
         );
-        let out = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
         assert!(engine.display_output_cache().is_none());
+
+        let (out1, out2) = run_miss_then_hit(&mut engine, &mut stack, &one, "case 5 overlay")?;
         assert_eq!(
-            out.into_value(Span::test_data())?,
+            out1.into_value(Span::test_data())?,
+            Value::test_string("overlay table")
+        );
+        assert_eq!(
+            out2.into_value(Span::test_data())?,
             Value::test_string("overlay table")
         );
 
         let _ = eval_repl_line(&mut engine, &mut stack, "overlay hide tmp");
         assert!(engine.display_output_cache().is_none());
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
-        assert!(
-            engine.display_output_cache().is_some(),
-            "cache must recover after `overlay hide tmp`"
-        );
+
+        let (rec1, rec2) = run_miss_then_hit(&mut engine, &mut stack, &one, "case 5 hide")?;
+        assert_eq!(rec1.into_value(Span::test_data())?, Value::test_int(1));
+        assert_eq!(rec2.into_value(Span::test_data())?, Value::test_int(1));
     }
 
-    // 6. File-backed overlay reload via aliases: editing `m.nu` between calls updates `export-env`
+    // 6. Overlay keyword aliases (`overlay use` and `overlay hide`) never cache:
+    //    `overlay use` stays uncached across repeated calls before and after editing `m.nu`.
     {
         playground.file("m.nu", "export-env { $env.RELOADED = 'v1' }\n")?;
         let module_path = playground.path().join("m.nu");
@@ -774,32 +713,23 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
         let mut stack = Stack::new();
         let _ = eval_repl_line(&mut engine, &mut stack, &setup_aliases);
 
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
-        assert!(engine.display_output_cache().is_none());
-        assert_eq!(
-            stack
-                .get_env_var(&engine, "RELOADED")
-                .and_then(|v| v.as_str().ok()),
-            Some("v1")
-        );
+        for call_idx in 1..=2 {
+            let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
+            assert!(
+                engine.display_output_cache().is_none(),
+                "overlay use alias call {call_idx} must remain uncached"
+            );
+            assert_eq!(
+                stack
+                    .get_env_var(&engine, "RELOADED")
+                    .and_then(|v| v.as_str().ok()),
+                Some("v1")
+            );
+        }
 
         std::fs::write(&module_path, "export-env { $env.RELOADED = 'v2' }\n")?;
 
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
+        let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
         assert!(engine.display_output_cache().is_none());
         assert_eq!(
             stack
@@ -807,60 +737,41 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
                 .and_then(|v| v.as_str().ok()),
             Some("v2")
         );
+
+        // `overlay hide` alias also stays uncached.
+        let (mut engine, mut stack) = warm_engine()?;
+        let _ = eval_repl_line(
+            &mut engine,
+            &mut stack,
+            r#"overlay new tmp; alias table = overlay hide tmp; alias "table -e" = overlay hide tmp"#,
+        );
+        assert!(engine.display_output_cache().is_none());
+        let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
+        assert!(
+            engine.display_output_cache().is_none(),
+            "overlay hide alias must remain uncached"
+        );
     }
 
     // 7. `overlay new no_if; hide if` fails (matching uncached behavior) and stays uncached;
     //    recovers after `overlay hide no_if`.
     {
-        let mut engine = new_engine();
-        let mut stack = Stack::new();
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
-        assert!(engine.display_output_cache().is_some());
-
+        let (mut engine, mut stack) = warm_engine()?;
         let _ = eval_repl_line(&mut engine, &mut stack, "overlay new no_if; hide if");
         assert!(engine.display_output_cache().is_none());
 
-        let hidden_err = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )
-        .expect_err("hidden `if` must fail instead of reusing the cached block");
+        let hidden_err = run_display_output(&mut engine, &mut stack, &hook, one())
+            .expect_err("hidden `if` must fail instead of reusing the cached block");
         assert!(engine.display_output_cache().is_none());
 
         // Compare against uncached control to confirm identical failure semantics.
-        let uncached = uncached_hook();
-        let uncached_err = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &uncached,
-            "display_output",
-        )
-        .expect_err("hidden `if` must also fail on uncached hook");
+        let uncached_err = run_display_output(&mut engine, &mut stack, &uncached, one())
+            .expect_err("hidden `if` must also fail on uncached hook");
         assert_eq!(hidden_err.to_string(), uncached_err.to_string());
         assert!(engine.display_output_cache().is_none());
 
         let _ = eval_repl_line(&mut engine, &mut stack, "overlay hide no_if");
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
+        let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
         assert!(
             engine.display_output_cache().is_some(),
             "cache must recover after `overlay hide no_if`"
@@ -874,15 +785,8 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
             r#"overlay new bad_table; def table [] { "bad" }"#,
         );
         assert!(engine.display_output_cache().is_none());
-        let parse_err = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )
-        .expect_err("incompatible `table` override must produce a hook parse error");
+        let parse_err = run_display_output(&mut engine, &mut stack, &hook, one())
+            .expect_err("incompatible `table` override must produce a hook parse error");
         assert!(
             parse_err
                 .to_string()
@@ -892,18 +796,61 @@ fn overrides_and_hides_bypass_cache_and_recover_when_removed(playground: Playgro
         assert!(engine.display_output_cache().is_none());
 
         let _ = eval_repl_line(&mut engine, &mut stack, "overlay hide bad_table");
-        let _ = eval_hook(
-            &mut engine,
-            &mut stack,
-            Some(PipelineData::value(Value::test_int(1), None)),
-            &[],
-            &hook,
-            "display_output",
-        )?;
+        let _ = run_display_output(&mut engine, &mut stack, &hook, one())?;
         assert!(
             engine.display_output_cache().is_some(),
             "cache must recover after `overlay hide bad_table`"
         );
+    }
+
+    // 8. Custom `def table` capturing an outer `let` across shadowing + `$in`-using alias:
+    //    both cache cleanly with zero block/span growth and match uncached semantics.
+    {
+        let (mut engine, mut stack) = warm_engine()?;
+        let _ = eval_repl_line(
+            &mut engine,
+            &mut stack,
+            r#"let tag = "v1"; def table [--expand (-e)] { $tag }"#,
+        );
+        assert!(engine.display_output_cache().is_none());
+
+        let (out1, out2) = run_miss_then_hit(&mut engine, &mut stack, &one, "8a capture")?;
+        let cached_ptr = Arc::as_ptr(engine.display_output_cache().expect("8a cached"));
+        assert_eq!(
+            out1.into_value(Span::test_data())?,
+            Value::test_string("v1")
+        );
+        assert_eq!(
+            out2.into_value(Span::test_data())?,
+            Value::test_string("v1")
+        );
+
+        let _ = eval_repl_line(&mut engine, &mut stack, r#"let tag = "v2""#);
+        let out3 = assert_cached_hit(&mut engine, &mut stack, one(), cached_ptr, "8a shadow")?;
+        assert_eq!(
+            out3.into_value(Span::test_data())?,
+            Value::test_string("v1")
+        );
+
+        let uncached_out = run_display_output(&mut engine, &mut stack, &uncached, one())?;
+        assert_eq!(
+            uncached_out.into_value(Span::test_data())?,
+            Value::test_string("v1")
+        );
+
+        // `$in`-using alias caches cleanly with zero block/span growth.
+        let (mut engine, mut stack) = warm_engine()?;
+        let _ = eval_repl_line(
+            &mut engine,
+            &mut stack,
+            r#"alias table = echo $in; alias "table -e" = echo $in"#,
+        );
+        assert!(engine.display_output_cache().is_none());
+
+        let input42 = || PipelineData::value(Value::test_int(42), None);
+        let (out1, out2) = run_miss_then_hit(&mut engine, &mut stack, &input42, "8b $in alias")?;
+        assert_eq!(out1.into_value(Span::test_data())?, Value::test_int(42));
+        assert_eq!(out2.into_value(Span::test_data())?, Value::test_int(42));
     }
 
     Ok(())
@@ -920,25 +867,21 @@ fn cache_respects_hook_role_and_hook_shapes() -> Result {
         let record_hook = Value::test_record(record! {
             "code" => hook.clone(),
         });
-        let _ = eval_hook(
+        let _ = run_display_output(
             &mut engine,
             &mut stack,
-            Some(PipelineData::value(Value::test_int(7), None)),
-            &[],
             &record_hook,
-            "display_output",
+            PipelineData::value(Value::test_int(7), None),
         )?;
         assert!(engine.display_output_cache().is_some());
 
         let blocks_before = engine.num_blocks();
         let spans_before = engine.num_spans();
-        let out = eval_hook(
+        let out = run_display_output(
             &mut engine,
             &mut stack,
-            Some(PipelineData::value(Value::test_int(7), None)),
-            &[],
             &record_hook,
-            "display_output",
+            PipelineData::value(Value::test_int(7), None),
         )?;
         assert_eq!(out.into_value(Span::test_data())?, Value::test_int(7));
         assert_eq!(engine.num_blocks(), blocks_before);
@@ -950,13 +893,11 @@ fn cache_respects_hook_role_and_hook_shapes() -> Result {
         let mut engine = new_engine();
         let mut stack = Stack::new();
         let list_hook = Value::test_list(vec![hook.clone()]);
-        let _ = eval_hook(
+        let _ = run_display_output(
             &mut engine,
             &mut stack,
-            Some(PipelineData::value(Value::test_int(7), None)),
-            &[],
             &list_hook,
-            "display_output",
+            PipelineData::value(Value::test_int(7), None),
         )?;
         assert!(engine.display_output_cache().is_none());
     }

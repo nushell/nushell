@@ -5,7 +5,7 @@ use nu_protocol::{
     Hooks, PipelineData, PositionalArg, ShellError, Span, Type, Value,
     ast::{Block, Expr, Traverse},
     debugger::WithoutDebug,
-    engine::{Closure, CommandType, EngineState, EnvName, Stack, StateWorkingSet},
+    engine::{Closure, EngineState, EnvName, Stack, StateWorkingSet},
     report_error::report_parse_error,
     shell_error::generic::GenericError,
 };
@@ -256,7 +256,7 @@ fn eval_string_hook(
         .map(|p| p.body);
     }
 
-    let (block, delta, vars, is_stock) = {
+    let (block, delta, vars, cacheable) = {
         let mut working_set = StateWorkingSet::new(engine_state);
 
         let vars = arguments
@@ -297,13 +297,13 @@ fn eval_string_hook(
             )));
         }
 
-        let is_stock = cache_eligible && is_stock_display_output(&block, &working_set);
-        (block, working_set.render(), vars, is_stock)
+        let cacheable = cache_eligible && is_cacheable_display_output(&block, &working_set);
+        (block, working_set.render(), vars, cacheable)
     };
 
     let epoch_before = engine_state.decl_scope_epoch();
     engine_state.merge_delta(delta)?;
-    if is_stock && engine_state.decl_scope_epoch() == epoch_before {
+    if cacheable && engine_state.decl_scope_epoch() == epoch_before {
         engine_state.set_display_output_cache(Arc::clone(&block));
     }
 
@@ -331,60 +331,29 @@ fn eval_string_hook(
     result
 }
 
-/// Returns `true` iff `block` is a clean, capture-free stock parse of
-/// [`Hooks::DEFAULT_DISPLAY_OUTPUT`] whose command heads resolve to stock `if`, `term size`,
-/// and `table` (with no `table -e` override) and whose AST contains only the expected
-/// expression kinds with empty `Call::parser_info`.
-fn is_stock_display_output(block: &Block, working_set: &StateWorkingSet) -> bool {
-    if !working_set.parse_errors.is_empty()
-        || !working_set.compile_errors.is_empty()
-        || block.ir_block.is_none()
-        || !block.captures.is_empty()
-    {
-        return false;
-    }
-
-    let find_stock_decl = |name: &[u8], expected_type: CommandType, expected_name: &str| {
-        let decl_id = working_set.find_decl(name)?;
-        let decl = working_set.get_decl(decl_id);
-        (decl.command_type() == expected_type && decl.name() == expected_name).then_some(decl_id)
-    };
-
-    let Some(if_id) = find_stock_decl(b"if", CommandType::Keyword, "if") else {
-        return false;
-    };
-    let Some(term_size_id) = find_stock_decl(b"term size", CommandType::Builtin, "term size")
-    else {
-        return false;
-    };
-    let Some(table_id) = find_stock_decl(b"table", CommandType::Builtin, "table") else {
-        return false;
-    };
-    if working_set.find_decl(b"table -e").is_some() {
-        return false;
-    }
-
-    block
-        .find_map(working_set, &|expr| match &expr.expr {
-            Expr::Call(call) => {
-                if !call.parser_info.is_empty()
-                    || ![if_id, term_size_id, table_id].contains(&call.decl_id)
-                {
-                    ControlFlow::Break(Some(()))
-                } else {
-                    ControlFlow::Continue(())
+/// Returns `true` when `block` is a clean compiled parse of [`Hooks::DEFAULT_DISPLAY_OUTPUT`]
+/// whose semantics depend only on command/overlay scope (tracked by
+/// [`EngineState::decl_scope_epoch`]), with no parse-time keyword side effects or `parser_info`.
+fn is_cacheable_display_output(block: &Block, working_set: &StateWorkingSet) -> bool {
+    working_set.parse_errors.is_empty()
+        && working_set.compile_errors.is_empty()
+        && block.ir_block.is_some()
+        && working_set.find_decl(b"if").is_some()
+        && block
+            .find_map(working_set, &|expr| match &expr.expr {
+                Expr::Call(call) => {
+                    let decl = working_set.get_decl(call.decl_id);
+                    if !call.parser_info.is_empty()
+                        || (decl.is_keyword() && !matches!(decl.name(), "if" | "match" | "try"))
+                    {
+                        ControlFlow::Break(Some(()))
+                    } else {
+                        ControlFlow::Continue(())
+                    }
                 }
-            }
-            Expr::Block(_)
-            | Expr::Subexpression(_)
-            | Expr::Keyword(_)
-            | Expr::FullCellPath(_)
-            | Expr::BinaryOp(..)
-            | Expr::Operator(_)
-            | Expr::Int(_) => ControlFlow::Continue(()),
-            _ => ControlFlow::Break(Some(())),
-        })
-        .is_none()
+                _ => ControlFlow::Continue(()),
+            })
+            .is_none()
 }
 
 fn run_hook(

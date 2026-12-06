@@ -730,7 +730,7 @@ fn bench_eval_default_prompts() -> impl IntoBenchmarks {
     )
 }
 
-/// Benchmark `eval_hook` on the stock default `display_output` hook: warmed cache hit vs uncached
+/// Benchmark `eval_hook` on the default `display_output` hook: warmed cache hit vs uncached
 /// re-parse/compile/merge control, cloning a pre-warmed shell engine and stack per iteration so
 /// uncached block/span growth stays bounded and shared-`Arc` CoW overhead matches the REPL.
 fn bench_display_output_default() -> impl IntoBenchmarks {
