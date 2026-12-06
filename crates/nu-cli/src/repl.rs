@@ -885,7 +885,8 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     // From here until `read_line` returns the line editor owns the terminal: the kitty protocol
     // probe in the builder below does a round trip in raw mode, then `read_line` draws the prompt.
-    // Hold what background jobs write until the line editor can print it.
+    // Let any hook-spawned foreground command finish first, then hold background job output.
+    engine_state.wait_for_foreground();
     engine_state.job_output.hold();
     let engine_reference = Arc::new(engine_state.clone());
     let config = stack.get_config(engine_state);
@@ -1101,6 +1102,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     line_editor =
         line_editor.with_external_printer(JobOutputPrinter(Arc::clone(&engine_state.job_output)));
     let interactive_prompt = build_interactive_prompt(engine_state, &mut line_editor);
+    engine_state.wait_for_foreground();
     let input = line_editor.read_line(&interactive_prompt);
     write_released_job_output(engine_state);
 
@@ -1453,6 +1455,10 @@ fn do_run_cmd(
         }
         Ok(failed) => set_last_exit_code_after_source(stack, failed),
     }
+
+    // Make sure no external command still owns the foreground process group (for example,
+    // an upstream stage left running after a downstream error) before reedline enters raw mode.
+    engine_state.wait_for_foreground();
 
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.

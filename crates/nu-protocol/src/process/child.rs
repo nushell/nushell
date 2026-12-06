@@ -377,6 +377,9 @@ impl ChildProcess {
                     Err(err) => Err(err),
                 };
 
+                // Drop `ForegroundChild` before signaling exit so the terminal is already
+                // back with Nu when a waiter unblocks.
+                drop(child);
                 exit_status_sender.send(matched)
             })
             .map_err(|err| {

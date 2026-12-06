@@ -586,8 +586,11 @@ fn ide_flags_accept_values() -> TestResult {
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
 
+    // No script is given, so the first IDE command fails reading the empty path. That has to be
+    // the same reported error in debug and release builds, not a debug assertion going off.
     assert!(!output.status.success());
-    assert!(stderr.contains("ide") || stderr.contains("panicked"));
+    assert!(stderr.contains("Could not read file"));
+    assert!(!stderr.contains("panicked"));
 
     Ok(())
 }
@@ -2280,5 +2283,78 @@ fn mixed_long_and_short_flags_work() -> TestResult {
 
     assert!(output.status.success());
     assert_eq!(stdout.trim(), "ok");
+    Ok(())
+}
+
+#[test]
+fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("bad.nu");
+    std::fs::write(&script, "if $foo { print 2 }\n")?;
+
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug bad.nu",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("Variable not found"), "stderr: {stderr}");
+    assert!(stderr.contains("bad.nu"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in stderr: {stderr}"
+    );
+
+    let each_output = Command::new(cargo_bin!())
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "ls bad.nu | each {|f| nu-check --debug $f.name }",
+        ])
+        .output()?;
+    let each_stderr = String::from_utf8_lossy(&each_output.stderr);
+
+    assert!(!each_output.status.success());
+    assert!(
+        each_stderr.contains("Variable not found"),
+        "stderr: {each_stderr}"
+    );
+    assert!(
+        !each_stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in each stderr: {each_stderr}"
+    );
+
+    let script_path = dir.path().join("script.nu");
+    std::fs::write(&script_path, "greet \"world\"\n")?;
+    let module_output = Command::new(cargo_bin!())
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug --as-module script.nu",
+        ])
+        .output()?;
+    let module_stderr = String::from_utf8_lossy(&module_output.stderr);
+
+    assert!(!module_output.status.success());
+    assert!(
+        module_stderr.contains("If the content is intended to be a script"),
+        "missing --as-module hint in stderr: {module_stderr}"
+    );
+    assert!(
+        !module_stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in --as-module stderr: {module_stderr}"
+    );
+
     Ok(())
 }
