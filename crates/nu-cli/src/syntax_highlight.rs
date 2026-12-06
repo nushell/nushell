@@ -62,15 +62,6 @@ pub(crate) struct ParsedHighlight {
     pub(crate) global_span_offset: usize,
 }
 
-impl ParsedHighlight {
-    /// A working set that sees what the parse added, for walking `block`.
-    pub(crate) fn working_set<'a>(&self, engine_state: &'a EngineState) -> StateWorkingSet<'a> {
-        let mut working_set = StateWorkingSet::new(engine_state);
-        working_set.delta = StateDelta::clone(&self.delta);
-        working_set
-    }
-}
-
 struct HighlightCache {
     line: String,
     engine: HighlightEngineKey,

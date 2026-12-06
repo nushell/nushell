@@ -157,6 +157,16 @@ impl CustomTypeNames {
 
 impl<'a> StateWorkingSet<'a> {
     pub fn new(permanent_state: &'a EngineState) -> Self {
+        Self::with_delta(permanent_state, StateDelta::new(permanent_state))
+    }
+
+    /// Creates a working set initialized with an existing `delta`.
+    ///
+    /// `delta` must have been created against `permanent_state` (for example via
+    /// [`StateDelta::new(permanent_state)`](StateDelta::new) or an earlier
+    /// `StateWorkingSet` over the same `permanent_state`), preserving its non-empty
+    /// `scope` and ID/span offsets.
+    pub fn with_delta(permanent_state: &'a EngineState, delta: StateDelta) -> Self {
         // Initialize the file stack with the top-level file.
         let files = if let Some(file) = permanent_state.file.clone() {
             FileStack::with_file(file)
@@ -165,7 +175,7 @@ impl<'a> StateWorkingSet<'a> {
         };
 
         Self {
-            delta: StateDelta::new(permanent_state),
+            delta,
             permanent_state,
             files,
             search_predecls: true,

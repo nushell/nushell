@@ -1110,6 +1110,9 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .with_highlighter(Box::<NoOpHighlighter>::default())
         // CLEAR STACK-REFERENCE 2
         .with_completer(Box::<DefaultCompleter>::default())
+        // Drop NuStatusLine so its preview worker exits and releases its cloned EngineState
+        // before running the next command.
+        .disable_status_line()
         // Ensure immediately accept is always cleared
         .with_immediately_accept(false);
 
