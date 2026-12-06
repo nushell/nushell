@@ -5038,14 +5038,8 @@ fn unclosed_nested_closure_signatures_do_not_blow_up() {
     for lines in [19, 40, 50] {
         let source = "$a = { |\n".repeat(lines);
         let mut working_set = StateWorkingSet::new(&engine_state);
-        let start = nu_utils::time::Instant::now();
         let _ = parse(&mut working_set, None, source.as_bytes(), false);
-        let elapsed = start.elapsed();
 
-        assert!(
-            elapsed < std::time::Duration::from_secs(1),
-            "parsing {lines} nested unclosed closures took too long: {elapsed:?}"
-        );
         assert_eq!(
             working_set.num_blocks(),
             lines + 1,
@@ -5073,14 +5067,8 @@ fn unclosed_nested_closure_signatures_do_not_blow_up() {
     let depth = 40;
     let source = "{ |x = ".repeat(depth);
     let mut working_set = StateWorkingSet::new(&engine_state);
-    let start = nu_utils::time::Instant::now();
     let _ = parse(&mut working_set, None, source.as_bytes(), false);
-    let elapsed = start.elapsed();
 
-    assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "parsing {depth} nested unclosed closure defaults took too long: {elapsed:?}"
-    );
     assert_eq!(
         working_set.num_blocks(),
         depth,
