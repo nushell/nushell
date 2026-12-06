@@ -211,3 +211,36 @@ fn ctrl_c_interrupts_abandoned_producer_before_input() -> Result {
 
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn non_interactive_input_does_not_wait_for_producer() -> Result {
+    for flag in ["", "--reedline"] {
+        let dir = tempfile::tempdir()?;
+        let done = dir.path().join("done");
+        let done_path = done.to_str().expect("tempdir path should be UTF-8");
+
+        // The producer stays alive until the test creates `done`, so this times out
+        // if non-interactive `input` waits for it before prompting.
+        let code = format!(
+            r#"
+                ^sh -c 'while [ ! -e "$1" ]; do sleep 0.05; done' _ '{done_path}'
+                | input {flag} 'ask: '
+                | print
+            "#
+        );
+
+        with_nu(&["-n", "-c", &code], |terminal, output| {
+            read_until(output, |buf| buf.contains("ask: "))?;
+
+            terminal.write_all(b"hello\r")?;
+            read_until(output, |buf| has_line(buf, "hello"))?;
+
+            std::fs::write(&done, "")?;
+            io::copy(output, &mut io::sink())?;
+            Ok(())
+        })?;
+    }
+
+    Ok(())
+}

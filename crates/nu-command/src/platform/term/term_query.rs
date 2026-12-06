@@ -100,7 +100,7 @@ The `prefix` is not included in the output."
         let prefix = prefix.unwrap_or_default();
         let terminator: Option<Vec<u8>> = call.get_flag(engine_state, stack, "terminator")?;
 
-        let _raw_mode = RawModeGuard::acquire(stack, input, call.head)?;
+        let _raw_mode = RawModeGuard::acquire(engine_state, stack, input, call.head)?;
 
         // clear terminal events
         while crossterm::event::poll(Duration::from_secs(0))

@@ -1,4 +1,8 @@
-use nu_protocol::{PipelineData, ShellError, Span, engine::Stack, shell_error::io::IoError};
+use nu_protocol::{
+    PipelineData, ShellError, Span,
+    engine::{EngineState, Stack},
+    shell_error::io::IoError,
+};
 
 /// RAII guard for crossterm raw mode: [`acquire`](Self::acquire) checks
 /// [`Stack::require_stdin`], waits for any direct child behind unused `input`,
@@ -17,11 +21,16 @@ pub struct RawModeGuard {
 }
 
 impl RawModeGuard {
-    /// Check [`Stack::require_stdin`], wait for any direct child behind unused `input`,
+    /// Check [`Stack::require_stdin`], wait for any direct foreground child behind unused `input`,
     /// and enter raw mode. `span` points at the offending call.
-    pub fn acquire(stack: &Stack, input: PipelineData, span: Span) -> Result<Self, ShellError> {
+    pub fn acquire(
+        engine_state: &EngineState,
+        stack: &Stack,
+        input: PipelineData,
+        span: Span,
+    ) -> Result<Self, ShellError> {
         stack.require_stdin(span)?;
-        input.wait_for_child();
+        input.wait_for_child(engine_state);
         Self::enter(span)
     }
 

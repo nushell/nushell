@@ -117,7 +117,7 @@ impl Command for Input {
         let history_entries = match input {
             PipelineData::Value(Value::List { vals, .. }, ..) => Some(vals),
             other => {
-                other.wait_for_child();
+                other.wait_for_child(engine_state);
                 None
             }
         };

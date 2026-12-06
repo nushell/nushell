@@ -111,7 +111,7 @@ pub trait LegacyInput {
 
         // Acquire the guard (and its `require_stdin` check) before writing anything, so a
         // detached stack (completion worker or MCP) errors out before the prompt is printed.
-        let raw_mode = RawModeGuard::acquire(stack, input, call.head)?;
+        let raw_mode = RawModeGuard::acquire(engine_state, stack, input, call.head)?;
         let job_output = HeldJobOutput::hold(engine_state);
 
         // clear terminal events before printing the prompt
