@@ -1,14 +1,15 @@
 use miette::Result;
 use nu_engine::{eval_block, eval_block_with_early_return, redirect_env};
-use nu_parser::parse;
+use nu_parser::{parse, parse_fresh};
 use nu_protocol::{
-    PipelineData, PositionalArg, ShellError, Span, Type, Value,
+    Hooks, PipelineData, PositionalArg, ShellError, Span, Type, Value,
+    ast::{Block, Expr, Traverse},
     debugger::WithoutDebug,
-    engine::{Closure, EngineState, EnvName, Stack, StateWorkingSet},
+    engine::{Closure, CommandType, EngineState, EnvName, Stack, StateWorkingSet},
     report_error::report_parse_error,
     shell_error::generic::GenericError,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
 
 pub fn eval_env_change_hook(
     env_change_hook: &HashMap<EnvName, Vec<Value>>,
@@ -240,7 +241,22 @@ fn eval_string_hook(
     span: Span,
     hook_name: &str,
 ) -> Result<PipelineData, ShellError> {
-    let (block, delta, vars) = {
+    let cache_eligible = hook_name == "display_output"
+        && arguments.is_empty()
+        && code == Hooks::DEFAULT_DISPLAY_OUTPUT;
+
+    if cache_eligible && let Some(cached) = engine_state.display_output_cache() {
+        return eval_block::<WithoutDebug>(
+            engine_state,
+            // Clear pipe redirections, so the hook's output goes where a statement's would.
+            &mut stack.push_redirection(None, None),
+            cached,
+            input.unwrap_or_else(PipelineData::empty),
+        )
+        .map(|p| p.body);
+    }
+
+    let (block, delta, vars, is_stock) = {
         let mut working_set = StateWorkingSet::new(engine_state);
 
         let vars = arguments
@@ -256,12 +272,21 @@ fn eval_string_hook(
             })
             .collect::<Vec<_>>();
 
-        let block = parse(
-            &mut working_set,
-            Some(&format!("{hook_name} hook")),
-            code.as_bytes(),
-            false,
-        );
+        let block = if cache_eligible {
+            parse_fresh(
+                &mut working_set,
+                Some("display_output hook"),
+                code.as_bytes(),
+                false,
+            )
+        } else {
+            parse(
+                &mut working_set,
+                Some(&format!("{hook_name} hook")),
+                code.as_bytes(),
+                false,
+            )
+        };
 
         if let Some(err) = working_set.parse_errors.first() {
             report_parse_error(Some(stack), &working_set, err);
@@ -272,10 +297,15 @@ fn eval_string_hook(
             )));
         }
 
-        (block, working_set.render(), vars)
+        let is_stock = cache_eligible && is_stock_display_output(&block, &working_set);
+        (block, working_set.render(), vars, is_stock)
     };
 
+    let epoch_before = engine_state.decl_scope_epoch();
     engine_state.merge_delta(delta)?;
+    if is_stock && engine_state.decl_scope_epoch() == epoch_before {
+        engine_state.set_display_output_cache(Arc::clone(&block));
+    }
 
     let var_ids = vars
         .into_iter()
@@ -299,6 +329,62 @@ fn eval_string_hook(
     }
 
     result
+}
+
+/// Returns `true` iff `block` is a clean, capture-free stock parse of
+/// [`Hooks::DEFAULT_DISPLAY_OUTPUT`] whose command heads resolve to stock `if`, `term size`,
+/// and `table` (with no `table -e` override) and whose AST contains only the expected
+/// expression kinds with empty `Call::parser_info`.
+fn is_stock_display_output(block: &Block, working_set: &StateWorkingSet) -> bool {
+    if !working_set.parse_errors.is_empty()
+        || !working_set.compile_errors.is_empty()
+        || block.ir_block.is_none()
+        || !block.captures.is_empty()
+    {
+        return false;
+    }
+
+    let find_stock_decl = |name: &[u8], expected_type: CommandType, expected_name: &str| {
+        let decl_id = working_set.find_decl(name)?;
+        let decl = working_set.get_decl(decl_id);
+        (decl.command_type() == expected_type && decl.name() == expected_name).then_some(decl_id)
+    };
+
+    let Some(if_id) = find_stock_decl(b"if", CommandType::Keyword, "if") else {
+        return false;
+    };
+    let Some(term_size_id) = find_stock_decl(b"term size", CommandType::Builtin, "term size")
+    else {
+        return false;
+    };
+    let Some(table_id) = find_stock_decl(b"table", CommandType::Builtin, "table") else {
+        return false;
+    };
+    if working_set.find_decl(b"table -e").is_some() {
+        return false;
+    }
+
+    block
+        .find_map(working_set, &|expr| match &expr.expr {
+            Expr::Call(call) => {
+                if !call.parser_info.is_empty()
+                    || ![if_id, term_size_id, table_id].contains(&call.decl_id)
+                {
+                    ControlFlow::Break(Some(()))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+            Expr::Block(_)
+            | Expr::Subexpression(_)
+            | Expr::Keyword(_)
+            | Expr::FullCellPath(_)
+            | Expr::BinaryOp(..)
+            | Expr::Operator(_)
+            | Expr::Int(_) => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(Some(())),
+        })
+        .is_none()
 }
 
 fn run_hook(

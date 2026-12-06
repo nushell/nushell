@@ -2,6 +2,7 @@
 
 mod commands;
 mod completions;
+mod display_output_hook;
 mod highlight_use;
 mod last_result;
 mod validate_line;
