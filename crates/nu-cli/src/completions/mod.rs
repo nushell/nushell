@@ -25,7 +25,7 @@ pub use base::{Completer, Fetched, SemanticSuggestion};
 pub use cell_path_completions::CellPathCompletion;
 pub use command_completions::{CommandCompletion, CommandScope};
 pub(crate) use completer::{
-    Buffer, Context, NarrowingCache, block_is_interactive, pending_flag_value,
+    Buffer, Context, NarrowingCache, TerminalTaken, block_is_interactive, pending_flag_value,
 };
 pub use completer::{CompletionEngine, NuCompleter};
 pub use completion_options::{CompletionOptions, MatchAlgorithm, NuMatcher};

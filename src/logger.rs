@@ -1,8 +1,8 @@
-use log::{Level, LevelFilter, SetLoggerError};
+use log::{Level, LevelFilter};
 use nu_protocol::ShellError;
 use nu_protocol::shell_error::generic::GenericError;
 use simplelog::{
-    Color, ColorChoice, Config, ConfigBuilder, LevelPadding, TermLogger, TerminalMode, WriteLogger,
+    Color, ColorChoice, ConfigBuilder, LevelPadding, TermLogger, TerminalMode, WriteLogger,
     format_description,
 };
 
@@ -27,57 +27,84 @@ impl From<&str> for LogTarget {
     }
 }
 
+#[derive(Debug)]
+enum LoggerSink {
+    Term {
+        mode: TerminalMode,
+        fallback_from_file: bool,
+    },
+    File(File),
+}
+
+impl LoggerSink {
+    fn resolve(target: LogTarget, custom_file: Option<&str>) -> Result<Self, ShellError> {
+        match target {
+            LogTarget::Stdout => Ok(Self::Term {
+                mode: TerminalMode::Stdout,
+                fallback_from_file: false,
+            }),
+            LogTarget::Stderr => Ok(Self::Term {
+                mode: TerminalMode::Stderr,
+                fallback_from_file: false,
+            }),
+            LogTarget::Mixed => Ok(Self::Term {
+                mode: TerminalMode::Mixed,
+                fallback_from_file: false,
+            }),
+            LogTarget::File => {
+                // The configuration routine should already have enforced that a file path exists whenever the target is `File`.
+                // But we should double-check and turn a missing path into an error rather than panic.
+                let Some(file_path) = custom_file else {
+                    return Err(ShellError::Generic(GenericError::new_internal(
+                        "logger misconfigured",
+                        "log target is file but no path was provided",
+                    )));
+                };
+
+                match File::create(Path::new(file_path)) {
+                    Ok(file) => Ok(Self::File(file)),
+                    // Fall back to TermLogger on stderr if WriteLogger cannot create the file.
+                    Err(_) => Ok(Self::Term {
+                        mode: TerminalMode::Stderr,
+                        fallback_from_file: true,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn is_terminal(&self) -> bool {
+        matches!(self, Self::Term { .. })
+    }
+}
+
+/// Initialize the global logger and return `true` iff a terminal logger (`TermLogger`)
+/// was installed (writing directly to stdout/stderr).
 pub fn logger(
     f: impl FnOnce(&mut ConfigBuilder) -> Result<(LevelFilter, LogTarget, Option<String>), ShellError>,
-) -> Result<(), ShellError> {
+) -> Result<bool, ShellError> {
     let mut builder = ConfigBuilder::new();
     let (level, target, custom_file) = f(&mut builder)?;
 
     let config = builder.build();
-    let _ = match target {
-        LogTarget::Stdout => {
-            TermLogger::init(level, config, TerminalMode::Stdout, ColorChoice::Auto)
+    let sink = LoggerSink::resolve(target, custom_file.as_deref())?;
+    let is_terminal = sink.is_terminal();
+
+    let installed = match sink {
+        LoggerSink::Term {
+            mode,
+            fallback_from_file,
+        } => {
+            let res = TermLogger::init(level, config, mode, ColorChoice::Auto);
+            if res.is_ok() && fallback_from_file {
+                log::warn!("failed to init WriteLogger, use TermLogger instead");
+            }
+            res.is_ok()
         }
-        LogTarget::Mixed => TermLogger::init(level, config, TerminalMode::Mixed, ColorChoice::Auto),
-        LogTarget::File => {
-            // The configuration routine should already have enforced that a file path exists whenever the target is `File`.
-            // But we should double‑check and turn a missing path into an error rather than panic.
-            let file_path = if let Some(p) = custom_file.as_ref() {
-                p
-            } else {
-                return Err(ShellError::Generic(GenericError::new_internal(
-                    "logger misconfigured",
-                    "log target is file but no path was provided",
-                )));
-            };
-
-            let path = Path::new(file_path).to_path_buf();
-
-            // ensure the file exists immediately
-            let _ = std::fs::File::create(&path);
-
-            set_write_logger(level, config, &path)
-        }
-        _ => TermLogger::init(level, config, TerminalMode::Stderr, ColorChoice::Auto),
+        LoggerSink::File(file) => WriteLogger::init(level, config, file).is_ok(),
     };
 
-    Ok(())
-}
-
-fn set_write_logger(level: LevelFilter, config: Config, path: &Path) -> Result<(), SetLoggerError> {
-    // Use TermLogger instead if WriteLogger is not available
-    if let Ok(file) = File::create(path) {
-        WriteLogger::init(level, config, file)
-    } else {
-        let default_logger =
-            TermLogger::init(level, config, TerminalMode::Stderr, ColorChoice::Auto);
-
-        if default_logger.is_ok() {
-            log::warn!("failed to init WriteLogger, use TermLogger instead");
-        }
-
-        default_logger
-    }
+    Ok(installed && is_terminal)
 }
 
 pub struct Filters {
@@ -218,5 +245,79 @@ mod tests {
         };
         let res = configure("info", "file", Some("/tmp/foo"), filters, &mut builder);
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn resolve_sink_terminal_targets_are_terminal() {
+        for (target, expected_mode) in [
+            (LogTarget::Stdout, TerminalMode::Stdout),
+            (LogTarget::Stderr, TerminalMode::Stderr),
+            (LogTarget::Mixed, TerminalMode::Mixed),
+        ] {
+            let sink = LoggerSink::resolve(target, None).expect("terminal target resolves");
+            assert!(sink.is_terminal());
+            match (sink, expected_mode) {
+                (
+                    LoggerSink::Term {
+                        mode: TerminalMode::Stdout,
+                        fallback_from_file: false,
+                    },
+                    TerminalMode::Stdout,
+                )
+                | (
+                    LoggerSink::Term {
+                        mode: TerminalMode::Stderr,
+                        fallback_from_file: false,
+                    },
+                    TerminalMode::Stderr,
+                )
+                | (
+                    LoggerSink::Term {
+                        mode: TerminalMode::Mixed,
+                        fallback_from_file: false,
+                    },
+                    TerminalMode::Mixed,
+                ) => {}
+                (other, mode) => panic!("unexpected sink {other:?} for {mode:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_sink_file_target_uses_file_when_writable() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let log_path = dir.path().join("nu.log");
+        let log_path_str = log_path.to_str().expect("temp path is utf-8");
+
+        let sink =
+            LoggerSink::resolve(LogTarget::File, Some(log_path_str)).expect("file target resolves");
+        assert!(!sink.is_terminal());
+        assert!(matches!(sink, LoggerSink::File(_)));
+        drop(sink);
+        assert!(log_path.exists());
+    }
+
+    #[test]
+    fn resolve_sink_file_target_falls_back_to_stderr_terminal_when_unwritable() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let unwritable = dir.path().join("missing-parent").join("nu.log");
+        let unwritable_str = unwritable.to_str().expect("temp path is utf-8");
+
+        let sink = LoggerSink::resolve(LogTarget::File, Some(unwritable_str))
+            .expect("unwritable file target falls back to stderr terminal");
+        assert!(sink.is_terminal());
+        assert!(matches!(
+            sink,
+            LoggerSink::Term {
+                mode: TerminalMode::Stderr,
+                fallback_from_file: true,
+            }
+        ));
+    }
+
+    #[test]
+    fn resolve_sink_file_target_errors_when_path_missing() {
+        let err = LoggerSink::resolve(LogTarget::File, None).unwrap_err();
+        assert!(err.to_string().contains("logger misconfigured"));
     }
 }

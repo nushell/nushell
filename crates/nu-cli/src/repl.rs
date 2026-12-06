@@ -7,7 +7,7 @@ use crate::prompt_update::{
 };
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
-    completions::{NarrowingCache, NuCompleter, flush_completion_warnings},
+    completions::{NarrowingCache, NuCompleter, TerminalTaken, flush_completion_warnings},
     hints::ExternalHinter,
     prompt_update,
     reedline_config::{KeybindingsMode, add_menus, create_keybindings},
@@ -47,7 +47,7 @@ use reedline::{
     Reedline, SemanticPromptMarkers, Vi,
 };
 use std::ffi::OsStr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
     env::temp_dir,
@@ -59,6 +59,18 @@ use std::{
 };
 use sysinfo::System;
 use url::Url;
+
+static TERMINAL_LOGGING: AtomicBool = AtomicBool::new(false);
+
+/// Record whether the process logger writes directly to the terminal (`TermLogger`),
+/// so the REPL skips taking reedline's `TerminalTakenSignal`.
+pub fn set_terminal_logging(enabled: bool) {
+    TERMINAL_LOGGING.store(enabled, Ordering::Relaxed);
+}
+
+fn wants_terminal_taken_signal(terminal_logging: bool) -> bool {
+    !terminal_logging
+}
 
 fn semantic_markers_from_config(
     config: &Config,
@@ -919,7 +931,12 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         stack_arc.clone(),
     );
     let parse_cache = highlighter.parse_cache();
-    let mut line_editor = line_editor
+    let mut line_editor = line_editor;
+    let terminal_taken = TerminalTaken::new(
+        wants_terminal_taken_signal(TERMINAL_LOGGING.load(Ordering::Relaxed))
+            .then(|| line_editor.terminal_taken_signal()),
+    );
+    line_editor = line_editor
         .use_kitty_keyboard_enhancement(config.use_kitty_protocol)
         // try to enable bracketed paste
         // It doesn't work on windows system: https://github.com/crossterm-rs/crossterm/issues/737
@@ -928,12 +945,15 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .with_validator(Box::new(NuValidator {
             engine_state: engine_reference.clone(),
         }))
-        .with_completer(Box::new(NuCompleter::with_cache(
-            engine_reference.clone(),
-            // STACK-REFERENCE 2
-            stack_arc.clone(),
-            completion_cache,
-        )))
+        .with_completer(Box::new(
+            NuCompleter::with_cache(
+                engine_reference.clone(),
+                // STACK-REFERENCE 2
+                stack_arc.clone(),
+                completion_cache,
+            )
+            .with_terminal_taken(terminal_taken.clone()),
+        ))
         .with_quick_completions(config.completions.quick)
         .with_partial_completions(config.completions.partial)
         .with_persistent_menus(config.completions.persistent_menus)
@@ -1016,11 +1036,17 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     start_time = Instant::now();
     trace!("adding menus");
-    line_editor =
-        add_menus(line_editor, engine_reference, &stack_arc, config).unwrap_or_else(|e| {
-            report_shell_error(None, engine_state, &e);
-            Reedline::create()
-        });
+    line_editor = add_menus(
+        line_editor,
+        engine_reference,
+        &stack_arc,
+        config,
+        &terminal_taken,
+    )
+    .unwrap_or_else(|e| {
+        report_shell_error(None, engine_state, &e);
+        Reedline::create()
+    });
 
     // The frame painter is off in reedline unless a host asks for it, and this is the only
     // place nushell does. Here and not where the editor is created, since the fallback above
@@ -3154,5 +3180,16 @@ mod test_recover_cwd {
             parent.as_std_path().to_string_lossy()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod terminal_taken_tests {
+    use super::*;
+
+    #[test]
+    fn wants_terminal_taken_signal_disabled_only_when_terminal_logging() {
+        assert!(!wants_terminal_taken_signal(true));
+        assert!(wants_terminal_taken_signal(false));
     }
 }

@@ -1,8 +1,8 @@
 use crate::{
     completions::{
-        CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, bind_declared_inputs,
-        block_is_interactive, catch_completion_panic, map_value_completions, panic_to_shell_error,
-        report,
+        CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, TerminalTaken,
+        bind_declared_inputs, block_is_interactive, catch_completion_panic, map_value_completions,
+        panic_to_shell_error, report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
@@ -25,6 +25,7 @@ pub struct NuMenuCompleter {
     mode: SourceMode,
     line: MenuLine,
     interactive: bool,
+    terminal_taken: TerminalTaken,
 }
 
 impl NuMenuCompleter {
@@ -46,7 +47,13 @@ impl NuMenuCompleter {
             mode,
             line,
             interactive,
+            terminal_taken: TerminalTaken::default(),
         }
+    }
+
+    pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
+        self.terminal_taken = terminal_taken;
+        self
     }
 }
 
@@ -113,6 +120,8 @@ impl Completer for NuMenuCompleter {
 
         let input = Value::nothing(self.span).into_pipeline_data();
 
+        // Mark unconditionally: bare menu sources also keep terminal access for pickers (`input list`, `^fzf`).
+        let _taken = self.terminal_taken.mark_on_drop();
         let res = catch_completion_panic(|| {
             eval_block::<WithoutDebug>(&self.engine_state, &mut self.stack, &block, input)
                 .map(|p| p.body)
@@ -794,5 +803,56 @@ mod tests {
         engine_state.job_output.hold_for_test();
         assert_eq!(values(completer.complete("a", 1)), ["picked"]);
         assert_eq!(engine_state.job_output.drain(), None);
+    }
+
+    #[test]
+    fn terminal_taken_marks_once_per_menu_source_call() {
+        let setup = "
+            @interactive
+            def pick-ok [token] { ['picked'] }
+
+            @interactive
+            def pick-err [token] { error make { msg: 'boom' } }
+
+            @interactive
+            def pick-panic [token] { panic 'boom' }
+        ";
+
+        let (taken, marks) = TerminalTaken::counted();
+
+        // Bare (non-@interactive) menu source -> +1 mark (keeps terminal access for pickers).
+        let (completer, _) = cli_menu(setup, "{|token| ['plain']}");
+        let mut plain = completer.with_terminal_taken(taken.clone());
+        assert!(!plain.interactive);
+        assert_eq!(values(plain.complete("a", 1)), ["plain"]);
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // @interactive Ok -> +1 mark.
+        let (completer, _) = cli_menu(setup, "{|token| pick-ok $token}");
+        let mut ok = completer.with_terminal_taken(taken.clone());
+        assert!(ok.interactive);
+        assert_eq!(values(ok.complete("a", 1)), ["picked"]);
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+        // @interactive runtime Err -> +1 mark.
+        let (completer, _) = cli_menu(setup, "{|token| pick-err $token}");
+        let mut err = completer.with_terminal_taken(taken.clone());
+        assert!(err.interactive);
+        assert!(values(err.complete("a", 1)).is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
+
+        // @interactive panic -> +1 mark.
+        let (completer, _) = cli_menu(setup, "{|token| pick-panic $token}");
+        let mut panicking = completer.with_terminal_taken(taken);
+        assert!(panicking.interactive);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            values(panicking.complete("a", 1))
+        }));
+        assert!(
+            result
+                .expect("menu source panic must be contained")
+                .is_empty()
+        );
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 4);
     }
 }

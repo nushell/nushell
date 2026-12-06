@@ -377,7 +377,9 @@ fn main() -> Result<()> {
         };
 
         // logger now expects the closure to return a `Result` so that we can surface configuration errors such as missing `--log-file` when the target is `file`.
-        logger(|builder| configure(&level, &target, file_opt.as_deref(), filters, builder))?;
+        let terminal_logging =
+            logger(|builder| configure(&level, &target, file_opt.as_deref(), filters, builder))?;
+        nu_cli::set_terminal_logging(terminal_logging);
         // info!("start logging {}:{}:{}", file!(), line!(), column!());
         perf!("start logging", start_time, use_color);
         // Phases that ran before the logger existed.
