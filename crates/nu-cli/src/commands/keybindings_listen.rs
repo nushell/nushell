@@ -38,6 +38,7 @@ impl Command for KeybindingsListen {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        stack.require_stdin(call.head)?;
         input.wait_for_child(engine_state);
         println!("Type any key combination to see key details. Press ESC to abort.");
 

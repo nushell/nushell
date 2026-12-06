@@ -165,17 +165,21 @@ impl Command for UCp {
 
         let force = call.has_flag(engine_state, stack, "force")?;
         let no_clobber = call.has_flag(engine_state, stack, "no-clobber")?;
-        let progress = call.has_flag(engine_state, stack, "progress")?;
+        let progress = call.has_flag(engine_state, stack, "progress")?
+            && !engine_state.is_editor_owned_output()
+            && !stack.is_stderr_suppressed();
         let recursive = call.has_flag(engine_state, stack, "recursive")?;
         let no_dereference = call.has_flag(engine_state, stack, "no-dereference")?;
-        let verbose = call.has_flag(engine_state, stack, "verbose")?;
+        let suppress_stdout = engine_state.is_editor_owned_output() || stack.is_stdout_suppressed();
+        let verbose = call.has_flag(engine_state, stack, "verbose")? && !suppress_stdout;
         let preserve: Option<Value> = call.get_flag(engine_state, stack, "preserve")?;
         let all = call.has_flag(engine_state, stack, "all")?;
 
-        let debug = call.has_flag(engine_state, stack, "debug")?;
+        let debug = call.has_flag(engine_state, stack, "debug")? && !suppress_stdout;
         let overwrite = if no_clobber {
             uu_cp::OverwriteMode::NoClobber
         } else if interactive {
+            stack.require_stdin(call.head)?;
             if force {
                 uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Force)
             } else {

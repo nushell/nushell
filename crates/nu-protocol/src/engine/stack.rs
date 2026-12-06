@@ -1532,6 +1532,20 @@ impl Stack {
         self
     }
 
+    /// Whether this stack's base stdout destination is suppressed ([`OutDest::Null`],
+    /// as set by [`Self::suppress_output`]), ignoring per-pipeline pipe redirections
+    /// such as `job spawn`'s return-value drain.
+    pub fn is_stdout_suppressed(&self) -> bool {
+        matches!(self.out_dest.stdout, OutDest::Null)
+    }
+
+    /// Whether this stack's base stderr destination is suppressed ([`OutDest::Null`],
+    /// as set by [`Self::suppress_output`]), ignoring per-pipeline pipe redirections
+    /// such as `job spawn`'s return-value drain.
+    pub fn is_stderr_suppressed(&self) -> bool {
+        matches!(self.out_dest.stderr, OutDest::Null)
+    }
+
     /// Causes external processes spawned from this stack to detach from the
     /// controlling terminal. Empty input also receives `/dev/null` for stdin
     /// instead of inheriting the terminal.
@@ -1548,10 +1562,11 @@ impl Stack {
     }
 
     /// Error if this stack is detached from the controlling terminal (see
-    /// [`suppress_stdin`](Self::suppress_stdin), set on completion threads and hint closures).
-    /// Commands that grab the terminal (`input`, `input list`, `input listen`, `term query`)
-    /// call this first so they decline instead of racing reedline for it; completers turn
-    /// the error into a fallback. `span` points at the offending call.
+    /// [`suppress_stdin`](Self::suppress_stdin), set on completion threads, syntax highlighters,
+    /// hint closures, and MCP). Commands that grab or control the terminal (`input`, `input list`,
+    /// `input listen`, `term query`, `explore`, `keybindings listen`, `rm -i`, `cp -i`, `mv -i`,
+    /// `exec`, `job unfreeze`) call this first so they decline instead of racing reedline for it;
+    /// completers turn the error into a fallback. `span` points at the offending call.
     pub fn require_stdin(&self, span: Span) -> Result<(), ShellError> {
         if self.suppress_stdin {
             Err(ShellError::Generic(
@@ -1561,9 +1576,9 @@ impl Stack {
                     span,
                 )
                 .with_help(
-                    "this stack is detached from the terminal (completion worker, hint closure or MCP), so \
-                     interactive commands like `input`, `input list`, `input listen`, and \
-                     `term query` cannot run here",
+                    "this stack is detached from the terminal (completion worker, hint closure, \
+                     or MCP), so interactive commands like `input`, `input list`, `input listen`, \
+                     `term query`, and `explore` cannot run here",
                 ),
             ))
         } else {
@@ -2050,5 +2065,32 @@ mod test {
         assert_eq!(key, EnvName::from("FOO"));
         assert_eq!(key.as_str(), "FOO");
         assert_eq!(value, Value::test_int(2));
+    }
+
+    #[test]
+    fn test_output_suppression_ignores_pipe_null_redirection() {
+        use crate::{OutDest, engine::Redirection};
+
+        let stack = Stack::new();
+        assert!(!stack.is_stdout_suppressed());
+        assert!(!stack.is_stderr_suppressed());
+
+        let suppressed = stack.clone().suppress_output();
+        assert!(suppressed.is_stdout_suppressed());
+        assert!(suppressed.is_stderr_suppressed());
+
+        let reset = suppressed.reset_out_dest();
+        assert!(!reset.is_stdout_suppressed());
+        assert!(!reset.is_stderr_suppressed());
+
+        let mut drained = Stack::new();
+        let guard = drained.push_redirection(
+            Some(Redirection::Pipe(OutDest::Null)),
+            Some(Redirection::Pipe(OutDest::Null)),
+        );
+        assert!(matches!(guard.stdout(), OutDest::Null));
+        assert!(matches!(guard.stderr(), OutDest::Null));
+        assert!(!guard.is_stdout_suppressed());
+        assert!(!guard.is_stderr_suppressed());
     }
 }

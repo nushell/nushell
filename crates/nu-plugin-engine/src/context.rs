@@ -57,6 +57,10 @@ pub trait PluginExecutionContext: Send + Sync {
         redirect_stdout: bool,
         redirect_stderr: bool,
     ) -> Result<PipelineData, ShellError>;
+    /// Error if the execution stack is detached from the controlling terminal.
+    fn require_stdin(&self) -> Result<(), ShellError> {
+        Ok(())
+    }
     /// Create an owned version of the context with `'static` lifetime
     fn boxed(&self) -> Box<dyn PluginExecutionContext>;
 }
@@ -98,6 +102,10 @@ impl PluginExecutionContext for PluginExecutionCommandContext<'_> {
 
     fn pipeline_externals_state(&self) -> Option<&Arc<ForegroundState>> {
         Some(&self.engine_state.pipeline_externals_state)
+    }
+
+    fn require_stdin(&self) -> Result<(), ShellError> {
+        self.stack.require_stdin(self.span())
     }
 
     fn get_config(&self) -> Result<Arc<Config>, ShellError> {
@@ -341,6 +349,10 @@ impl PluginExecutionContext for PluginGetDynamicCompletionContext<'_> {
 
     fn pipeline_externals_state(&self) -> Option<&Arc<ForegroundState>> {
         Some(&self.engine_state.pipeline_externals_state)
+    }
+
+    fn require_stdin(&self) -> Result<(), ShellError> {
+        self.stack.require_stdin(self.span())
     }
 
     fn get_config(&self) -> Result<Arc<Config>, ShellError> {
