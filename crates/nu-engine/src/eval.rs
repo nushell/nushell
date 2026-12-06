@@ -361,20 +361,38 @@ impl CallEval {
 
 /// Redirect the environment from callee to the caller.
 pub fn redirect_env(engine_state: &EngineState, caller_stack: &mut Stack, callee_stack: &Stack) {
-    // Grab all environment variables from the callee
+    // Grab all environment variables from the caller
     let caller_env_vars = caller_stack.get_env_var_names(engine_state);
 
     // remove env vars that are present in the caller but not in the callee
     // (the callee hid them)
     for var in caller_env_vars.iter() {
         if !callee_stack.has_env_var(engine_state, var) {
-            caller_stack.hide_env_var(engine_state, var);
+            while caller_stack.hide_env_var(engine_state, var) {}
         }
     }
 
-    // add new env vars from callee to caller
-    for (var, value) in callee_stack.get_stack_env_vars() {
-        caller_stack.add_env_var(var, value);
+    // Propagate per-overlay hides (e.g. hiding a shadowed var in a top overlay
+    // so a lower overlay's value becomes visible in the caller as well).
+    for (overlay, hidden_vars) in callee_stack.env_hide_history.iter() {
+        for env_name in hidden_vars {
+            if !callee_stack.has_env_var_in_overlay(engine_state, overlay, env_name) {
+                caller_stack.hide_env_var_in_overlay(engine_state, overlay, env_name);
+            }
+        }
+    }
+
+    // Add env vars written by the callee to the caller.
+    // When the callee ran on a child frame created via `env_vars_for_callee`, only sync the
+    // callee's newly pushed frame(s) so inherited outer-overlay entries are not flattened into
+    // the caller's topmost overlay (which would undo per-overlay hides above).
+    let callee_scopes = if callee_stack.env_vars.len() > caller_stack.env_vars.len() {
+        &callee_stack.env_vars[caller_stack.env_vars.len()..]
+    } else {
+        &callee_stack.env_vars[..]
+    };
+    for (var, value) in callee_stack.get_env_vars_from_scopes(callee_scopes) {
+        caller_stack.add_env_var(var.into_string(), value);
     }
     caller_stack.last_exit_code_written |= callee_stack.last_exit_code_written;
 

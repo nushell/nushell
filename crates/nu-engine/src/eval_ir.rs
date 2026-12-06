@@ -24,6 +24,7 @@ use crate::env::{is_automatic_env_var, var};
 use crate::{
     convert_env_vars, eval_block_with_early_return,
     named_flags::{check_switch_value, normalize_engine_arguments},
+    redirect_env,
 };
 
 /// For `def --wrapped` and `known extern` rest params (`SyntaxShape::ExternalArgument`), convert
@@ -2717,30 +2718,6 @@ fn eval_iterate(
         );
         eval_iterate(ctx, dst, stream, end_index, span)
     }
-}
-
-/// Redirect environment from the callee stack to the caller stack
-fn redirect_env(engine_state: &EngineState, caller_stack: &mut Stack, callee_stack: &Stack) {
-    // TODO: make this more efficient
-    // Grab all environment variables from the callee
-    let caller_env_vars = caller_stack.get_env_var_names(engine_state);
-
-    // remove env vars that are present in the caller but not in the callee
-    // (the callee hid them)
-    for var in caller_env_vars.iter() {
-        if !callee_stack.has_env_var(engine_state, var) {
-            caller_stack.hide_env_var(engine_state, var);
-        }
-    }
-
-    // add new env vars from callee to caller
-    for (var, value) in callee_stack.get_stack_env_vars() {
-        caller_stack.add_env_var(var, value);
-    }
-    caller_stack.last_exit_code_written |= callee_stack.last_exit_code_written;
-
-    // set config to callee config, to capture any updates to that
-    caller_stack.config.clone_from(&callee_stack.config);
 }
 
 #[cfg(test)]
