@@ -30,6 +30,12 @@
   commitHash ? null,
   # Cargo profile for the packages. The checks always use `ci`, like CI.
   profile ? "release",
+  # Whether the plugins share one dependency build. Shared, the crates they
+  # have in common compile once, which is the cheapest way to build all of
+  # them. With `false` each plugin gets a dependency build of its own, so
+  # building one plugin does not compile the dependencies of the others,
+  # polars' above all.
+  sharedPluginDeps ? true,
 }:
 let
   cargoToml = lib.importTOML (nushellSrc + "/Cargo.toml");
@@ -112,7 +118,8 @@ let
 
   # Dependency builds for the packages. These skip `cargo check` and the test
   # build, which only the checks need. nu and the plugins get separate ones
-  # so that building nu alone does not compile polars.
+  # so that building nu alone does not compile polars; `sharedPluginDeps`
+  # decides whether the plugins are separated from each other too.
   depsOnly =
     args:
     craneLib.buildDepsOnly (
@@ -125,11 +132,25 @@ let
       // args
     );
   nuDeps = depsOnly { };
-  pluginDeps = depsOnly {
+
+  # The dependency build of each plugin, by plugin name: the same one for all
+  # of them, or one per plugin, see `sharedPluginDeps`.
+  sharedDeps = depsOnly {
     pname = "nushell-plugins";
     cargoExtraArgs = "--locked ${pluginPackages}";
     buildInputs = commonArgs.buildInputs ++ pluginBuildInputs;
   };
+  pluginDeps = lib.mapAttrs (
+    name: extra:
+    if sharedPluginDeps then
+      sharedDeps
+    else
+      depsOnly {
+        pname = "nu_plugin_${name}";
+        cargoExtraArgs = "--locked -p nu_plugin_${name}";
+        buildInputs = commonArgs.buildInputs ++ (extra.buildInputs or [ ]);
+      }
+  ) plugins;
 
   # Tests run in `checks`, against the `ci` profile, not in the packages.
   package =
@@ -160,7 +181,7 @@ let
     name: extra:
     package {
       pname = "nu_plugin_${name}";
-      cargoArtifacts = pluginDeps;
+      cargoArtifacts = pluginDeps.${name};
       cargoExtraArgs = "--locked -p nu_plugin_${name}";
       buildInputs = commonArgs.buildInputs ++ (extra.buildInputs or [ ]);
       meta = {

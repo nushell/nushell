@@ -112,7 +112,8 @@
       # The whole result of ./scripts/nix/crane.nix for a package set: `nushell`,
       # `plugins` and `checks`. It takes `.override`: `nushellSrc` builds another
       # checkout with this expression, `craneLib` swaps the toolchain, `profile`
-      # the cargo profile.
+      # the cargo profile, and `sharedPluginDeps = false` gives every plugin a
+      # dependency build of its own.
       craneFor =
         pkgs:
         pkgs.callPackage ./scripts/nix/crane.nix {
