@@ -5027,3 +5027,237 @@ fn unary_not_accepts_if_and_match_operand() {
         expr.expr
     );
 }
+
+#[test]
+fn unclosed_nested_closure_signatures_do_not_blow_up() {
+    let engine_state = EngineState::new();
+
+    // Regression test for #13944: repeated unclosed closure signatures used to re-parse the
+    // remaining tokens both as the closure signature and again as the closure body, causing
+    // exponential time and block-count blowup.
+    for lines in [19, 40, 50] {
+        let source = "$a = { |\n".repeat(lines);
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+        assert_eq!(
+            working_set.num_blocks(),
+            lines + 1,
+            "block count should grow linearly with nesting depth"
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|")),
+            "expected an unclosed `|` error, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+            "expected an unclosed `}}` error, got {:?}",
+            working_set.parse_errors
+        );
+    }
+
+    // Single-line nested default values in unclosed closure signatures should also stay linear.
+    let depth = 40;
+    let source = "{ |x = ".repeat(depth);
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert_eq!(
+        working_set.num_blocks(),
+        depth,
+        "block count should grow linearly with nesting depth"
+    );
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|")),
+        "expected an unclosed `|` error, got {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn unclosed_closure_signature_recovers_without_reparsing_body() {
+    let engine_state = EngineState::new();
+
+    // `{ |x`: unclosed `}` and `|`, parameter `x` is kept in the signature, body is empty.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x", false);
+
+        assert!(
+            working_set.parse_errors.iter().all(
+                |err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}" || delim == "|")
+            ),
+            "expected only unclosed `}}` and `|` errors, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}"))
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|"))
+        );
+
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert!(closure.pipelines.is_empty());
+    }
+
+    // `{ |x, y = 1`: should not re-parse `x, y = 1` as a body assignment.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x, y = 1", false);
+
+        assert!(
+            working_set.parse_errors.iter().all(
+                |err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}" || delim == "|")
+            ),
+            "expected only unclosed `}}` and `|` errors, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}"))
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "|"))
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert_eq!(closure.signature.optional_positional.len(), 1);
+        assert_eq!(closure.signature.optional_positional[0].name, "y");
+        assert!(matches!(
+            closure.signature.optional_positional[0].default_value,
+            Some(Value::Int { val: 1, .. })
+        ));
+        assert!(closure.pipelines.is_empty());
+    }
+
+    // `{ |x: int }`: closed braces, missing closing `|`.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x: int }", false);
+
+        assert_eq!(
+            working_set.parse_errors.len(),
+            1,
+            "expected only unclosed `|` error, got {:?}",
+            working_set.parse_errors
+        );
+        assert!(matches!(
+            &working_set.parse_errors[0],
+            ParseError::Unclosed(delim, ..) if delim == "|"
+        ));
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert_eq!(
+            closure.signature.required_positional[0].shape,
+            SyntaxShape::Int
+        );
+        assert!(closure.pipelines.is_empty());
+    }
+
+    // `{ |x: int = 1| $x + 1`: signature IS closed, only `}` is missing; body must still parse.
+    {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, b"{ |x: int = 1| $x + 1", false);
+
+        assert!(
+            !working_set.parse_errors.is_empty()
+                && working_set
+                    .parse_errors
+                    .iter()
+                    .all(|err| matches!(err, ParseError::Unclosed(delim, ..) if delim == "}")),
+            "expected only unclosed `}}` error, got {:?}",
+            working_set.parse_errors
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.optional_positional.len(), 1);
+        assert_eq!(closure.signature.optional_positional[0].name, "x");
+        assert_eq!(closure.pipelines.len(), 1);
+    }
+}
+
+#[test]
+fn valid_closure_signatures_parse_cleanly() {
+    let engine_state = EngineState::new();
+
+    // Multi-line closure signature with type annotations and defaults.
+    {
+        let source = "{ |\n    x: int\n    y: int = 1\n|\n    $x + $y\n}";
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors: {:?}",
+            working_set.parse_errors
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression");
+        };
+        let closure = working_set.get_block(block_id);
+        assert_eq!(closure.signature.required_positional.len(), 1);
+        assert_eq!(closure.signature.required_positional[0].name, "x");
+        assert_eq!(
+            closure.signature.required_positional[0].shape,
+            SyntaxShape::Int
+        );
+        assert_eq!(closure.signature.optional_positional.len(), 1);
+        assert_eq!(closure.signature.optional_positional[0].name, "y");
+        assert!(matches!(
+            closure.signature.optional_positional[0].default_value,
+            Some(Value::Int { val: 1, .. })
+        ));
+        assert_eq!(closure.pipelines.len(), 1);
+    }
+
+    for source in ["{ || 1 }", "{ | | 1 }", "{ |x, y: string = 'ok'| $x }"] {
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors for `{source}`: {:?}",
+            working_set.parse_errors
+        );
+        let Expr::Closure(block_id) = block.pipelines[0].elements[0].expr.expr else {
+            panic!("expected closure expression for `{source}`");
+        };
+        assert_eq!(working_set.get_block(block_id).pipelines.len(), 1);
+    }
+}
