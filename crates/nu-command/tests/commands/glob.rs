@@ -906,7 +906,17 @@ fn assert_glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
     playground.dir("real_dir")?;
     playground.symlink("real_dir", "dir_link")?;
     playground.symlink("file.txt", "file_link")?;
-    playground.symlink("does_not_exist", "broken_link")?;
+    // `Playground::symlink` stats the target on Windows, which fails for a broken link.
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(
+        playground.path().join("does_not_exist"),
+        playground.path().join("broken_link"),
+    )?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(
+        playground.path().join("does_not_exist"),
+        playground.path().join("broken_link"),
+    )?;
 
     test()
         .cwd(playground.path())
