@@ -27,6 +27,7 @@ impl From<&str> for LogTarget {
     }
 }
 
+/// Resolved output destination for the global logger.
 #[derive(Debug)]
 enum LoggerSink {
     Term {
@@ -37,6 +38,8 @@ enum LoggerSink {
 }
 
 impl LoggerSink {
+    /// Resolve the configured log target into a terminal mode or open file,
+    /// falling back to stderr if file creation fails.
     fn resolve(target: LogTarget, custom_file: Option<&str>) -> Result<Self, ShellError> {
         match target {
             LogTarget::Stdout => Ok(Self::Term {
@@ -73,6 +76,7 @@ impl LoggerSink {
         }
     }
 
+    /// Return `true` when this sink writes directly to a terminal.
     fn is_terminal(&self) -> bool {
         matches!(self, Self::Term { .. })
     }

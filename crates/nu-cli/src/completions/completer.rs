@@ -2453,6 +2453,7 @@ pub(crate) struct TerminalTaken {
 }
 
 impl TerminalTaken {
+    /// Wrap an optional reedline signal (or `None` when cursor queries should stay enabled).
     pub(crate) fn new(signal: Option<TerminalTakenSignal>) -> Self {
         Self {
             signal,
@@ -2473,13 +2474,8 @@ impl TerminalTaken {
         )
     }
 
-    /// Mark the terminal as taken when the returned guard drops (after the
-    /// interactive callback finishes, whether it returns normally or unwinds).
-    pub(crate) fn mark_on_drop(&self) -> TerminalTakenGuard<'_> {
-        TerminalTakenGuard(self)
-    }
-
-    fn mark(&self) {
+    /// Notify reedline that the terminal was taken so it re-anchors the prompt on the next paint.
+    pub(crate) fn mark(&self) {
         if let Some(signal) = &self.signal {
             signal.took_terminal();
         }
@@ -2487,15 +2483,6 @@ impl TerminalTaken {
         if let Some(marks) = &self.marks {
             marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-    }
-}
-
-#[must_use]
-pub(crate) struct TerminalTakenGuard<'a>(&'a TerminalTaken);
-
-impl Drop for TerminalTakenGuard<'_> {
-    fn drop(&mut self) {
-        self.0.mark();
     }
 }
 
@@ -2538,6 +2525,7 @@ impl NuCompleter {
         }
     }
 
+    /// Give this completer the signal it marks when an `@interactive` completer runs.
     pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
         self.terminal_taken = terminal_taken;
         self
@@ -2670,7 +2658,8 @@ impl ReedlineCompleter for NuCompleter {
         // Interactive completers run on UI thread to own terminal.
         let engine = CompletionEngine::isolated(&self.engine_state, Arc::clone(&self.stack), false);
         if engine.interactive_completer_at(line, pos) {
-            let _taken = self.terminal_taken.mark_on_drop();
+            // Reedline asks the terminal where the prompt is at its next paint.
+            self.terminal_taken.mark();
             let (suggestions, _cacheable) = engine.suggestions_for(&query);
             // An empty answer is a cancelled picker. Kept, it would answer the next
             // Tab on this line instead of relaunching the picker; the menu abandons

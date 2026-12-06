@@ -60,16 +60,13 @@ use std::{
 use sysinfo::System;
 use url::Url;
 
+/// Whether the process logger writes directly to the terminal (`TermLogger`).
 static TERMINAL_LOGGING: AtomicBool = AtomicBool::new(false);
 
 /// Record whether the process logger writes directly to the terminal (`TermLogger`),
 /// so the REPL skips taking reedline's `TerminalTakenSignal`.
 pub fn set_terminal_logging(enabled: bool) {
     TERMINAL_LOGGING.store(enabled, Ordering::Relaxed);
-}
-
-fn wants_terminal_taken_signal(terminal_logging: bool) -> bool {
-    !terminal_logging
 }
 
 fn semantic_markers_from_config(
@@ -933,8 +930,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let parse_cache = highlighter.parse_cache();
     let mut line_editor = line_editor;
     let terminal_taken = TerminalTaken::new(
-        wants_terminal_taken_signal(TERMINAL_LOGGING.load(Ordering::Relaxed))
-            .then(|| line_editor.terminal_taken_signal()),
+        (!TERMINAL_LOGGING.load(Ordering::Relaxed)).then(|| line_editor.terminal_taken_signal()),
     );
     line_editor = line_editor
         .use_kitty_keyboard_enhancement(config.use_kitty_protocol)
@@ -3180,16 +3176,5 @@ mod test_recover_cwd {
             parent.as_std_path().to_string_lossy()
         );
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod terminal_taken_tests {
-    use super::*;
-
-    #[test]
-    fn wants_terminal_taken_signal_disabled_only_when_terminal_logging() {
-        assert!(!wants_terminal_taken_signal(true));
-        assert!(wants_terminal_taken_signal(false));
     }
 }

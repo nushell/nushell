@@ -51,6 +51,7 @@ impl NuMenuCompleter {
         }
     }
 
+    /// Give this menu completer the signal it marks when a menu source runs.
     pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
         self.terminal_taken = terminal_taken;
         self
@@ -121,7 +122,7 @@ impl Completer for NuMenuCompleter {
         let input = Value::nothing(self.span).into_pipeline_data();
 
         // Mark unconditionally: bare menu sources also keep terminal access for pickers (`input list`, `^fzf`).
-        let _taken = self.terminal_taken.mark_on_drop();
+        self.terminal_taken.mark();
         let res = catch_completion_panic(|| {
             eval_block::<WithoutDebug>(&self.engine_state, &mut self.stack, &block, input)
                 .map(|p| p.body)
