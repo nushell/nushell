@@ -537,7 +537,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
                     #[cfg(feature = "os")]
-                    let collected = try_collect(data, span, ctx.stack.stderr());
+                    let collected = try_collect(data, span, ctx.engine_state, ctx.stack.stderr());
                     #[cfg(not(feature = "os"))]
                     let collected = collect(data, span);
                     unwind = match collected {
@@ -726,7 +726,7 @@ fn eval_instruction<D: DebugContext>(
         Instruction::TryCollect { src_dst } => {
             let data = ctx.take_reg(*src_dst);
             #[cfg(feature = "os")]
-            let value = try_collect(data, *span, ctx.stack.stderr())?;
+            let value = try_collect(data, *span, ctx.engine_state, ctx.stack.stderr())?;
             #[cfg(not(feature = "os"))]
             let value = collect(data, *span)?;
             raise_error_value(ctx, *src_dst, value)
@@ -2444,7 +2444,7 @@ fn collect(
 /// captured for the next command, so write that to `stderr`, where it would have gone
 /// uncaptured.
 #[cfg(feature = "os")]
-fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
+fn show_failed_stderr(data: PipelineData, engine_state: &EngineState, stderr: &OutDest) {
     let PipelineData::ByteStream(mut stream, ..) = data else {
         return;
     };
@@ -2455,7 +2455,14 @@ fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
         let mut bytes = Vec::new();
         // The error is what reaches `catch`, so a failure to show stderr isn't reported.
         if std::io::Read::read_to_end(&mut pipe, &mut bytes).is_ok() {
-            let _ = nu_protocol::write_to_out_dest(&bytes, stderr, child.span(), false, &signals);
+            let _ = nu_protocol::write_to_out_dest(
+                &bytes,
+                stderr,
+                child.span(),
+                false,
+                engine_state,
+                &signals,
+            );
         }
     }
 }
@@ -2501,6 +2508,7 @@ fn raise_error_value(
 fn try_collect(
     mut pipe: PipelineExecutionData,
     fallback_span: Span,
+    engine_state: &EngineState,
     stderr: &OutDest,
 ) -> Result<PipelineData, ShellError> {
     if let PipelineData::ByteStream(stream, ..) = &mut pipe.body
@@ -2514,7 +2522,7 @@ fn try_collect(
             checked = check_exit_status_future(pipe.exit);
         }
         if let Err(err) = checked {
-            show_failed_stderr(pipe.body, stderr);
+            show_failed_stderr(pipe.body, engine_state, stderr);
             return Err(err);
         }
         return Ok(pipe.body);

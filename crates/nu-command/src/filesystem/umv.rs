@@ -2,7 +2,7 @@ use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_path::expand_path_with;
 use nu_protocol::{
-    NuGlob, record,
+    NuGlob, OutDest, record,
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::{ffi::OsString, path::PathBuf};
@@ -115,12 +115,15 @@ impl Command for UMv {
 
         let interactive = call.has_flag(engine_state, stack, "interactive")?;
         let no_clobber = call.has_flag(engine_state, stack, "no-clobber")?;
-        let progress = call.has_flag(engine_state, stack, "progress")?;
+        let progress = call.has_flag(engine_state, stack, "progress")?
+            && !engine_state.routes_output_to_job_output()
+            && !matches!(stack.stderr(), OutDest::Null);
         let verbose = call.has_flag(engine_state, stack, "verbose")?;
         let all = call.has_flag(engine_state, stack, "all")?;
         let overwrite = if no_clobber {
             uu_mv::OverwriteMode::NoClobber
         } else if interactive {
+            stack.require_stdin(call.head)?;
             uu_mv::OverwriteMode::Interactive
         } else {
             uu_mv::OverwriteMode::Force

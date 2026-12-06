@@ -29,6 +29,7 @@ pub(crate) struct ExternalHinter {
     style: Style,
     current_hint: String,
     current_next_token: Option<String>,
+    last_query: Option<(String, usize, String)>,
 }
 
 impl ExternalHinter {
@@ -38,13 +39,16 @@ impl ExternalHinter {
         closure: Closure,
         style: Style,
     ) -> Self {
+        let mut routed_engine = (*engine_state).clone();
+        routed_engine.set_editor_owned_output(true);
         Self {
-            engine_state,
+            engine_state: Arc::new(routed_engine),
             stack,
             closure,
             style,
             current_hint: String::new(),
             current_next_token: None,
+            last_query: None,
         }
     }
 
@@ -127,21 +131,30 @@ impl Hinter for ExternalHinter {
         use_ansi_coloring: bool,
         cwd: &str,
     ) -> String {
-        match self.evaluate_external_hint(line, pos, cwd) {
-            Ok(Some(result)) => {
-                self.current_next_token = result.next_token;
-                self.current_hint = result.hint;
+        let same_query = self
+            .last_query
+            .as_ref()
+            .is_some_and(|(last_line, last_pos, last_cwd)| {
+                last_line == line && *last_pos == pos && last_cwd == cwd
+            });
+        if !same_query {
+            self.last_query = Some((line.to_string(), pos, cwd.to_string()));
+            match self.evaluate_external_hint(line, pos, cwd) {
+                Ok(Some(result)) => {
+                    self.current_next_token = result.next_token;
+                    self.current_hint = result.hint;
+                }
+                Ok(None) => {
+                    self.current_next_token = None;
+                    self.current_hint = String::new();
+                }
+                Err(err) => {
+                    error!("external_hinter: {err}");
+                    self.current_next_token = None;
+                    self.current_hint = String::new();
+                }
             }
-            Ok(None) => {
-                self.current_next_token = None;
-                self.current_hint = String::new();
-            }
-            Err(err) => {
-                error!("external_hinter: {err}");
-                self.current_next_token = None;
-                self.current_hint = String::new();
-            }
-        };
+        }
 
         if use_ansi_coloring && !self.current_hint.is_empty() {
             self.style.paint(&self.current_hint).to_string()
@@ -423,5 +436,50 @@ mod tests {
     #[test]
     fn first_hint_token_only_whitespace() {
         assert_eq!(super::first_hint_token("   "), "   ");
+    }
+
+    #[test]
+    fn printing_hinter_routes_output_and_memoizes_unchanged_repaints() {
+        let mut engine_state = crate::add_cli_context(nu_command::add_shell_command_context(
+            nu_cmd_lang::create_default_context(),
+        ));
+        engine_state.add_env_var(
+            "PWD".into(),
+            Value::test_string(
+                std::env::current_dir()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        );
+        let mut hinter =
+            create_hinter_with_engine(r#"{|ctx| print $"hint:($ctx.line)"; "ok" }"#, engine_state);
+        hinter.style = nu_ansi_term::Color::Red.normal();
+        let job_output = Arc::clone(&hinter.engine_state.job_output);
+        job_output.hold_for_test();
+        let history = history();
+
+        assert_eq!(hinter.handle("a", 1, &history, false, "/tmp"), "ok");
+        assert_eq!(job_output.drain().as_deref(), Some("hint:a\n"));
+
+        // Immediate repaint with the same (line, pos, cwd) hits the memo and prints nothing,
+        // while still applying use_ansi_coloring changes.
+        assert_eq!(hinter.handle("a", 1, &history, false, "/tmp"), "ok");
+        assert_eq!(job_output.drain(), None);
+        assert_eq!(
+            hinter.handle("a", 1, &history, true, "/tmp"),
+            nu_ansi_term::Color::Red.paint("ok").to_string()
+        );
+        assert_eq!(job_output.drain(), None);
+
+        // Changing line, pos, or cwd each re-evaluates once.
+        assert_eq!(hinter.handle("ab", 1, &history, false, "/tmp"), "ok");
+        assert_eq!(job_output.drain().as_deref(), Some("hint:ab\n"));
+
+        assert_eq!(hinter.handle("ab", 2, &history, false, "/tmp"), "ok");
+        assert_eq!(job_output.drain().as_deref(), Some("hint:ab\n"));
+
+        assert_eq!(hinter.handle("ab", 2, &history, false, "/var"), "ok");
+        assert_eq!(job_output.drain().as_deref(), Some("hint:ab\n"));
     }
 }

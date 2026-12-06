@@ -2,6 +2,7 @@
 
 mod commands;
 mod completions;
+mod editor_owned_output;
 mod highlight_use;
 mod last_result;
 mod validate_line;

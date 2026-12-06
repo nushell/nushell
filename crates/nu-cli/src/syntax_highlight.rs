@@ -12,7 +12,7 @@ use reedline::{AbbrExpandContext, AutoPairAction, AutoPairContext, Highlighter, 
 use std::{
     borrow::Cow,
     ffi::OsStr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// A highlighter that does nothing
@@ -111,6 +111,7 @@ pub struct NuHighlighter {
     pub engine_state: Arc<EngineState>,
     pub stack: Arc<Stack>,
     cache: LineParseCache,
+    resolved_path: OnceLock<Option<String>>,
 }
 
 impl NuHighlighter {
@@ -119,6 +120,7 @@ impl NuHighlighter {
             engine_state,
             stack,
             cache: LineParseCache::default(),
+            resolved_path: OnceLock::new(),
         }
     }
 
@@ -131,7 +133,25 @@ impl NuHighlighter {
 impl Highlighter for NuHighlighter {
     fn highlight(&self, line: &str, cursor: usize) -> StyledText {
         let parsed = self.parsed_line(line);
-        style_parsed(&self.engine_state, &self.stack, line, cursor, &parsed).text
+        style_parsed(
+            &self.engine_state,
+            &self.stack,
+            line,
+            cursor,
+            &parsed,
+            &self.resolved_path,
+            || {
+                let mut engine = (*self.engine_state).clone();
+                engine.set_editor_owned_output(true);
+                let stack = Stack::with_parent(self.stack.clone())
+                    .reset_out_dest()
+                    .suppress_output()
+                    .suppress_stdin()
+                    .collect_value();
+                env::path_str(&engine, &stack, Span::unknown()).ok()
+            },
+        )
+        .text
     }
 
     fn should_expand_abbr(&self, line: &str, cursor: usize, context: AbbrExpandContext) -> bool {
@@ -380,7 +400,16 @@ pub(crate) fn highlight_syntax(
     cursor: usize,
 ) -> HighlightResult {
     let parsed = parse_highlight_line(engine_state, line);
-    style_parsed(engine_state, stack, line, cursor, &parsed)
+    let resolved_path = OnceLock::new();
+    style_parsed(
+        engine_state,
+        stack,
+        line,
+        cursor,
+        &parsed,
+        &resolved_path,
+        || env::path_str(engine_state, stack, Span::unknown()).ok(),
+    )
 }
 
 fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
@@ -408,9 +437,12 @@ fn style_parsed(
     line: &str,
     cursor: usize,
     parsed: &ParsedHighlight,
+    resolved_path: &OnceLock<Option<String>>,
+    resolve_path: impl FnOnce() -> Option<String>,
 ) -> HighlightResult {
     let config = stack.get_config(engine_state);
     let highlight_resolved_externals = config.highlight_resolved_externals;
+    let mut resolve_path = Some(resolve_path);
     let global_span_offset = parsed.global_span_offset;
     let shapes = parsed.shapes.as_ref();
     let mut result = HighlightResult::default();
@@ -477,14 +509,19 @@ fn style_parsed(
             FlatShape::External(_) => {
                 // Highlighting externals has a config point because of concerns that using which to resolve
                 // externals may slow down things too much.
-                let resolved = highlight_resolved_externals
-                    && external_is_resolved(
+                let resolved = highlight_resolved_externals && {
+                    let paths = resolved_path
+                        .get_or_init(|| resolve_path.take().and_then(|f| f()))
+                        .as_deref();
+                    external_is_resolved(
                         engine_state,
                         stack,
                         line,
                         global_span_offset,
                         *raw_span,
-                    );
+                        paths,
+                    )
+                };
                 let shape = if resolved {
                     &FlatShape::ExternalResolved
                 } else {
@@ -609,11 +646,11 @@ fn external_is_resolved(
     line: &str,
     global_span_offset: usize,
     raw_span: Span,
+    paths: Option<&str>,
 ) -> bool {
     let word = span_text(line, global_span_offset, engine_state, raw_span);
-    let paths = env::path_str(engine_state, stack, raw_span).ok();
     let word_os = OsStr::new(word.as_ref());
-    let paths_os = paths.as_deref().map(OsStr::new);
+    let paths_os = paths.map(OsStr::new);
     if let Ok(cwd) = engine_state.cwd(Some(stack)) {
         which::which_in(word_os, paths_os, cwd).is_ok()
     } else {
@@ -1497,5 +1534,71 @@ mod tests {
 
         let h = NuHighlighter::new(Arc::new(EngineState::new()), Arc::new(Stack::new()));
         assert_eq!(h.hint_closer_offsets("[]", 1, "x]", "]"), Some(vec![1]));
+    }
+
+    #[test]
+    fn resolved_externals_path_conversion_routes_output_caches_and_isolates_stdin() {
+        use nu_engine::eval_block;
+        use nu_parser::parse;
+        use nu_protocol::{PipelineData, debugger::WithoutDebug, engine::StateWorkingSet};
+
+        let mut engine_state = crate::add_cli_context(nu_command::add_shell_command_context(
+            nu_cmd_lang::create_default_context(),
+        ));
+        engine_state.add_env_var(
+            "PWD".into(),
+            nu_protocol::Value::test_string(
+                std::env::current_dir()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        );
+        let config = Config {
+            highlight_resolved_externals: true,
+            ..Default::default()
+        };
+        engine_state.set_config(config);
+
+        let path_var = if cfg!(windows) { "Path" } else { "PATH" };
+        let setup = format!(
+            "$env.{path_var} = ['a']; $env.ENV_CONVERSIONS = {{ {path_var}: {{ to_string: {{|v| \
+             print 'path-conv'; \
+             let err = (try {{ input; 'read' }} catch {{|e| $e.msg }}); \
+             print $err; \
+             ($v | str join ':') \
+             }} }} }}"
+        );
+
+        let mut stack = Stack::new();
+        {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let block = parse(&mut working_set, None, setup.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "setup parse errors: {:?}",
+                working_set.parse_errors
+            );
+            engine_state.merge_delta(working_set.render()).unwrap();
+            eval_block::<WithoutDebug>(&engine_state, &mut stack, &block, PipelineData::empty())
+                .unwrap();
+        }
+
+        let engine_state = Arc::new(engine_state);
+        engine_state.job_output.hold_for_test();
+        let highlighter = NuHighlighter::new(Arc::clone(&engine_state), Arc::new(stack));
+
+        // First highlight with an external token evaluates the converter once, routed and isolated.
+        let _ = highlighter.highlight("^definitely_missing_cmd", 0);
+        let first = engine_state.job_output.drain();
+        assert_eq!(
+            first.as_deref(),
+            Some("path-conv\nInteractive input is unavailable in this context\n")
+        );
+
+        // Subsequent highlights reuse OnceLock without re-evaluating the converter.
+        let _ = highlighter.highlight("^definitely_missing_cmd", 0);
+        let _ = highlighter.highlight("^another_missing_cmd", 0);
+        assert_eq!(engine_state.job_output.drain(), None);
     }
 }

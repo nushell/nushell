@@ -15,8 +15,16 @@ pub fn render_leaf(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "<unserializable>".to_string())
 }
 
-/// Print a JSON tree structure to stdout (for CLI mode)
-pub fn print_json_tree(value: &Value, prefix: &str, is_tail: bool, key: Option<&str>) {
+/// Format a JSON tree structure into `out` (for CLI mode)
+pub fn format_json_tree(
+    value: &Value,
+    prefix: &str,
+    is_tail: bool,
+    key: Option<&str>,
+    out: &mut String,
+) {
+    use std::fmt::Write;
+
     if let Some(k) = key {
         let connector = if is_tail { "└── " } else { "├── " };
         let leaf_part = if is_leaf(value) {
@@ -24,7 +32,7 @@ pub fn print_json_tree(value: &Value, prefix: &str, is_tail: bool, key: Option<&
         } else {
             String::new()
         };
-        println!("{}{}{}:{}", prefix, connector, k, leaf_part);
+        let _ = writeln!(out, "{}{}{}:{}", prefix, connector, k, leaf_part);
     }
 
     if !is_leaf(value) {
@@ -42,19 +50,27 @@ pub fn print_json_tree(value: &Value, prefix: &str, is_tail: bool, key: Option<&
                 entries.sort_by_key(|(kk, _)| *kk);
                 for (idx, &(kk, vv)) in entries.iter().enumerate() {
                     let child_tail = idx == entries.len() - 1;
-                    print_json_tree(vv, &child_prefix, child_tail, Some(kk));
+                    format_json_tree(vv, &child_prefix, child_tail, Some(kk), out);
                 }
             }
             Value::Array(arr) => {
                 for (idx, vv) in arr.iter().enumerate() {
                     let child_tail = idx == arr.len() - 1;
                     let idx_str = idx.to_string();
-                    print_json_tree(vv, &child_prefix, child_tail, Some(&idx_str));
+                    format_json_tree(vv, &child_prefix, child_tail, Some(&idx_str), out);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Print a JSON tree structure to stdout (for CLI mode)
+#[allow(dead_code)]
+pub fn print_json_tree(value: &Value, prefix: &str, is_tail: bool, key: Option<&str>) {
+    let mut buf = String::new();
+    format_json_tree(value, prefix, is_tail, key, &mut buf);
+    print!("{buf}");
 }
 
 /// Filter tree items based on a search query.

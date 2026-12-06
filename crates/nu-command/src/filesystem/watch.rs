@@ -162,7 +162,13 @@ impl Command for Watch {
             .map(|glob| {
                 let absolute_path = path.join(glob.item);
                 if verbose {
-                    eprintln!("Absolute glob path: {absolute_path:?}");
+                    let _ = nu_protocol::write_all_and_flush(
+                        format!("Absolute glob path: {absolute_path:?}\n"),
+                        &mut engine_state.job_output_writer(std::io::stderr()),
+                        "stderr",
+                        Some(glob.span),
+                        engine_state.signals(),
+                    );
                 }
                 let path_str = absolute_path.to_string_lossy();
                 if nu_experimental::DC_GLOB.get() {

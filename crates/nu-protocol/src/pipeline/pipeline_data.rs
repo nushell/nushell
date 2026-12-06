@@ -960,6 +960,7 @@ pub fn write_to_out_dest(
     out_dest: &OutDest,
     span: Span,
     stdout_fallback: bool,
+    engine_state: &EngineState,
     signals: &Signals,
 ) -> Result<(), ShellError> {
     if bytes.is_empty() {
@@ -977,15 +978,9 @@ pub fn write_to_out_dest(
         | OutDest::Pipe
         | OutDest::PipeRaw
         | OutDest::PipeSeparate
-        | OutDest::Value => {
-            if stdout_fallback {
-                let mut stdout = std::io::stdout();
-                write_all_and_flush(bytes, &mut stdout, "stdout", Some(span), signals)
-            } else {
-                let mut stderr = std::io::stderr();
-                write_all_and_flush(bytes, &mut stderr, "stderr", Some(span), signals)
-            }
-        }
+        | OutDest::Value => write_std(engine_state, !stdout_fallback, |mut out, name| {
+            write_all_and_flush(bytes, &mut out, name, Some(span), signals)
+        }),
     }
 }
 
@@ -1240,5 +1235,52 @@ impl From<PipelineData> for PipelineExecutionData {
             body: value,
             early_return: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_to_out_dest_routes_through_job_output_when_editor_owned() {
+        let mut engine_state = EngineState::new();
+        engine_state.set_editor_owned_output(true);
+        engine_state.job_output.hold_for_test();
+
+        write_to_out_dest(
+            b"from value\n",
+            &OutDest::Value,
+            Span::test_data(),
+            true,
+            &engine_state,
+            &Signals::empty(),
+        )
+        .expect("writing to OutDest::Value should route to job_output");
+
+        write_to_out_dest(
+            b"from inherit\n",
+            &OutDest::Inherit,
+            Span::test_data(),
+            false,
+            &engine_state,
+            &Signals::empty(),
+        )
+        .expect("writing to OutDest::Inherit should route to job_output");
+
+        write_to_out_dest(
+            b"discarded\n",
+            &OutDest::Null,
+            Span::test_data(),
+            true,
+            &engine_state,
+            &Signals::empty(),
+        )
+        .expect("writing to OutDest::Null should discard");
+
+        assert_eq!(
+            engine_state.job_output.drain().as_deref(),
+            Some("from value\nfrom inherit\n")
+        );
     }
 }

@@ -1458,10 +1458,12 @@ impl Stack {
     }
 
     /// Error if this stack is detached from the controlling terminal (see
-    /// [`suppress_stdin`](Self::suppress_stdin), set on completion threads and hint closures).
-    /// Commands that grab the terminal (`input`, `input list`, `input listen`, `term query`)
-    /// call this first so they decline instead of racing reedline for it; completers turn
-    /// the error into a fallback. `span` points at the offending call.
+    /// [`suppress_stdin`](Self::suppress_stdin), set on completion threads, non-interactive menu
+    /// sources, syntax highlighters, hint closures, and MCP). Commands that grab or control the
+    /// terminal (`input`, `input list`, `input listen`, `term query`, `explore`, `keybindings listen`,
+    /// `rm -i`, `cp -i`, `mv -i`, `exec`, `job unfreeze`) call this first so they decline instead
+    /// of racing reedline for it; completers turn the error into a fallback. `span` points at the
+    /// offending call.
     pub fn require_stdin(&self, span: Span) -> Result<(), ShellError> {
         if self.suppress_stdin {
             Err(ShellError::Generic(
@@ -1471,9 +1473,9 @@ impl Stack {
                     span,
                 )
                 .with_help(
-                    "this stack is detached from the terminal (completion worker, hint closure or MCP), so \
-                     interactive commands like `input`, `input list`, `input listen`, and \
-                     `term query` cannot run here",
+                    "this stack is detached from the terminal (completion worker, non-interactive \
+                     menu source, hint closure, or MCP), so interactive commands like `input`, \
+                     `input list`, `input listen`, `term query`, and `explore` cannot run here",
                 ),
             ))
         } else {

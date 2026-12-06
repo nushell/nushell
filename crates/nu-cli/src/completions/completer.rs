@@ -14,7 +14,9 @@ use nu_protocol::{
         Argument, AttributeBlock, Block, Call, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, PipelineRedirection, RedirectionTarget, Traverse,
     },
-    engine::{ArgType, Closure, Command, EngineState, OverlayFrame, Stack, StateWorkingSet},
+    engine::{
+        ArgType, Closure, Command, EngineState, OverlayFrame, RunningJob, Stack, StateWorkingSet,
+    },
 };
 use nu_utils::time::Instant;
 use reedline::{
@@ -715,7 +717,7 @@ struct Completed {
 }
 
 struct CompletionWorker {
-    request_tx: mpsc::Sender<CompletionQuery>,
+    request_tx: mpsc::Sender<(CompletionQuery, RunningJob)>,
     result_rx: mpsc::Receiver<Completed>,
     pending: Option<CompletionQuery>,
 }
@@ -804,11 +806,9 @@ pub(crate) fn decl_is_interactive(working_set: &StateWorkingSet, decl_id: DeclId
     command_is_interactive(working_set.get_decl(decl_id))
 }
 
-/// Whether the configured external completer closure runs an `@interactive` command. A closure
-/// cannot carry the attribute itself, so we see through it to the command producing its result
-/// — the terminal call of its block — exactly as a named completer carries the attribute.
-pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
-    let block = working_set.get_block(closure.block_id);
+/// Whether a block's terminal call invokes an `@interactive` command.
+pub(crate) fn block_is_interactive(working_set: &StateWorkingSet, block_id: BlockId) -> bool {
+    let block = working_set.get_block(block_id);
     matches!(
         block
             .pipelines
@@ -817,6 +817,13 @@ pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Cl
             .map(|element| &element.expr.expr),
         Some(Expr::Call(call)) if decl_is_interactive(working_set, call.decl_id)
     )
+}
+
+/// Whether the configured external completer closure runs an `@interactive` command. A closure
+/// cannot carry the attribute itself, so we see through it to the command producing its result
+/// — the terminal call of its block — exactly as a named completer carries the attribute.
+pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
+    block_is_interactive(working_set, closure.block_id)
 }
 
 /// What the cursor is completing; each variant carries exactly the AST it needs.
@@ -2495,19 +2502,25 @@ impl NuCompleter {
     }
 
     fn spawn_worker(engine_state: Arc<EngineState>, stack: Arc<Stack>) -> CompletionWorker {
-        let (request_tx, request_rx) = mpsc::channel::<CompletionQuery>();
+        let (request_tx, request_rx) = mpsc::channel::<(CompletionQuery, RunningJob)>();
         let (result_tx, result_rx) = mpsc::channel::<Completed>();
 
         thread::spawn(move || {
             // The thread owns the state; nothing is cloned per query.
-            let engine = CompletionEngine::isolated(&engine_state, stack, true);
+            let mut worker_engine = (*engine_state).clone();
+            worker_engine.set_editor_owned_output(true);
+            let engine = CompletionEngine::isolated(&worker_engine, stack, true);
 
-            while let Ok(mut query) = request_rx.recv() {
+            while let Ok((mut query, mut running_job)) = request_rx.recv() {
                 while let Ok(newer) = request_rx.try_recv() {
-                    query = newer;
+                    // Drop superseded RunningJob guards immediately during coalescing.
+                    (query, running_job) = newer;
                 }
 
                 let (suggestions, cacheable) = engine.suggestions_for(&query);
+                // Release RunningJob before sending the result so partial lines drain immediately
+                // and `needs_polling()` returns `false` once the caller observes Ready.
+                drop(running_job);
                 let done = Completed {
                     query,
                     suggestions,
@@ -2612,7 +2625,8 @@ impl ReedlineCompleter for NuCompleter {
         });
 
         if worker.pending.as_ref() != Some(&query) {
-            if worker.request_tx.send(query.clone()).is_ok() {
+            let running_job = self.engine_state.job_output.job_running();
+            if worker.request_tx.send((query.clone(), running_job)).is_ok() {
                 worker.pending = Some(query);
             } else {
                 // Worker died (a user completer closure panicked); drop it so the next

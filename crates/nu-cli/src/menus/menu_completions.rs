@@ -1,7 +1,8 @@
 use crate::{
     completions::{
         CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, bind_declared_inputs,
-        catch_completion_panic, map_value_completions, panic_to_shell_error, report,
+        block_is_interactive, catch_completion_panic, map_value_completions, panic_to_shell_error,
+        report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
@@ -9,7 +10,7 @@ use nu_engine::eval_block;
 use nu_protocol::{
     BlockId, IntoPipelineData, Span, Value,
     debugger::WithoutDebug,
-    engine::{EngineState, Stack},
+    engine::{EngineState, Stack, StateWorkingSet},
 };
 use reedline::{Completer, CompletionResult, Suggestion, menu_functions::parse_selection_char};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ pub struct NuMenuCompleter {
     engine_state: Arc<EngineState>,
     mode: SourceMode,
     line: MenuLine,
+    interactive: bool,
 }
 
 impl NuMenuCompleter {
@@ -34,19 +36,34 @@ impl NuMenuCompleter {
         mode: SourceMode,
         line: MenuLine,
     ) -> Self {
+        let interactive = block_is_interactive(&StateWorkingSet::new(&engine_state), block_id);
+        let stack = if interactive {
+            stack.reset_out_dest().collect_value()
+        } else {
+            stack
+                .reset_out_dest()
+                .suppress_output()
+                .suppress_stdin()
+                .collect_value()
+        };
         Self {
             block_id,
             span,
-            stack: stack.reset_out_dest().collect_value(),
+            stack,
             engine_state,
             mode,
             line,
+            interactive,
         }
     }
 }
 
 impl Completer for NuMenuCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        if !self.interactive && !self.engine_state.routes_output_to_job_output() {
+            Arc::make_mut(&mut self.engine_state).set_editor_owned_output(true);
+        }
+
         let parsed = parse_selection_char(line, SELECTION_CHAR);
         let handed = parsed.remainder;
 
@@ -688,5 +705,119 @@ mod tests {
     fn cursor_prefix_menu_token_is_the_site_not_the_line() {
         let mut completer = menu_on_in(SourceMode::Live, "{|token| [$token.text]}", "ls -al");
         assert_eq!(values(completer.complete("ls -al", 6)), ["-al"]);
+    }
+
+    fn cli_menu(setup: &str, source: &str) -> (NuMenuCompleter, Arc<EngineState>) {
+        let mut engine_state = crate::add_cli_context(nu_command::add_shell_command_context(
+            nu_cmd_lang::create_default_context(),
+        ));
+        let cwd = std::env::current_dir().unwrap();
+        #[cfg(unix)]
+        crate::gather_parent_env_vars(&mut engine_state, &cwd);
+        engine_state.add_env_var(
+            "PWD".into(),
+            Value::test_string(cwd.to_string_lossy().into_owned()),
+        );
+
+        if !setup.is_empty() {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = parse(&mut working_set, None, setup.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "setup parse errors: {:?}",
+                working_set.parse_errors
+            );
+            engine_state.merge_delta(working_set.render()).unwrap();
+        }
+
+        let block_id = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let block = parse(&mut working_set, None, source.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "source parse errors: {:?}",
+                working_set.parse_errors
+            );
+            let closure = block
+                .pipelines
+                .first()
+                .and_then(|pipeline| pipeline.elements.first())
+                .expect("the source parses to one closure");
+            let nu_protocol::ast::Expr::Closure(block_id) = closure.expr.expr else {
+                panic!("the source is a closure");
+            };
+            engine_state.merge_delta(working_set.render()).unwrap();
+            block_id
+        };
+
+        let engine_state = Arc::new(engine_state);
+        let completer = NuMenuCompleter::new(
+            block_id,
+            Span::unknown(),
+            Stack::new(),
+            Arc::clone(&engine_state),
+            SourceMode::Live,
+            MenuLine::default(),
+        );
+        (completer, engine_state)
+    }
+
+    #[test]
+    fn non_interactive_menu_source_routes_output_and_isolates_stdin() {
+        let (mut completer, engine_state) = cli_menu(
+            "",
+            r#"{|token| print "menu"; 1..2 | each {|x| print $x; $"item($x)" }}"#,
+        );
+        engine_state.job_output.hold_for_test();
+
+        let suggestions = values(completer.complete("a", 1));
+        assert_eq!(suggestions, ["item1", "item2"]);
+        assert_eq!(
+            engine_state.job_output.drain().as_deref(),
+            Some("menu\n1\n2\n")
+        );
+
+        let (mut stdin_completer, _) = cli_menu(
+            "",
+            "{|token| try { input; ['read'] } catch {|e| [$e.msg] }}",
+        );
+        assert_eq!(
+            values(stdin_completer.complete("a", 1)),
+            ["Interactive input is unavailable in this context"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_interactive_menu_source_detaches_external_stdio() {
+        let (mut stdout_completer, _) = cli_menu(
+            "",
+            "{|token| ^sh -c 'test /dev/fd/1 -ef /dev/null'; [($env.LAST_EXIT_CODE | into string)]}",
+        );
+        assert_eq!(values(stdout_completer.complete("a", 1)), ["0"]);
+
+        let (mut stderr_completer, _) = cli_menu(
+            "",
+            "{|token| ^sh -c 'test /dev/fd/2 -ef /dev/null'; [($env.LAST_EXIT_CODE | into string)]}",
+        );
+        assert_eq!(values(stderr_completer.complete("a", 1)), ["0"]);
+    }
+
+    #[test]
+    fn interactive_menu_source_keeps_terminal_ownership() {
+        let setup = r#"
+            @interactive
+            def my-interactive [token] {
+                print "direct-menu"
+                ["picked"]
+            }
+        "#;
+        let (mut completer, engine_state) = cli_menu(setup, "{|token| my-interactive $token}");
+        assert!(completer.interactive);
+        assert!(!completer.stack.suppress_stdin);
+
+        engine_state.job_output.hold_for_test();
+        assert_eq!(values(completer.complete("a", 1)), ["picked"]);
+        assert_eq!(engine_state.job_output.drain(), None);
     }
 }

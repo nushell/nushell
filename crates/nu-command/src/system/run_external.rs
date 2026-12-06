@@ -241,7 +241,7 @@ If you create a custom command with this name, that will be used instead."
             command.stderr(writer);
             Some(reader)
         } else {
-            if engine_state.is_background_job()
+            if engine_state.routes_output_to_job_output()
                 && matches!(stdout, OutDest::Inherit | OutDest::Print)
             {
                 command.stdout(Stdio::null());
@@ -251,7 +251,7 @@ If you create a custom command with this name, that will be used instead."
                 );
             }
 
-            if engine_state.is_background_job()
+            if engine_state.routes_output_to_job_output()
                 && matches!(stderr, OutDest::Inherit | OutDest::Print)
             {
                 command.stderr(Stdio::null());
@@ -358,6 +358,9 @@ If you create a custom command with this name, that will be used instead."
         let mut stdin_failure = None;
         if let Some(data) = data_to_copy_into_stdin {
             let mut stdin = child.as_mut().stdin.take().expect("stdin is piped");
+            let running = engine_state
+                .routes_output_to_job_output()
+                .then(|| engine_state.job_output.job_running());
             let engine_state = engine_state.clone();
             let stack = stack.clone();
             let failure = Arc::new(OnceLock::new());
@@ -365,6 +368,7 @@ If you create a custom command with this name, that will be used instead."
             thread::Builder::new()
                 .name("external stdin worker".into())
                 .spawn(move || {
+                    let _running = running;
                     // Write through a reference, so that stdin stays open until the failure is set.
                     if let Err(err) = write_pipeline_data(engine_state, stack, data, &mut stdin)
                         && !is_expected_stdin_error(&err)

@@ -5,6 +5,7 @@ use nu_path::{expand_path_with, is_windows_device_path};
 use nu_protocol::{
     ByteStreamSource, DataSource, DeclId, OutDest, PipelineMetadata, Signals,
     byte_stream::copy_with_signals,
+    engine::{JobOutput, JobOutputWriter},
     ir,
     process::ChildPipe,
     shell_error::generic::GenericError,
@@ -12,9 +13,12 @@ use nu_protocol::{
 };
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{self, SyncSender},
+    sync::{
+        Arc,
+        mpsc::{self, SyncSender},
+    },
     thread,
     time::Duration,
 };
@@ -77,7 +81,9 @@ impl Command for Save {
         let raw = call.has_flag(engine_state, stack, "raw")?;
         let append = call.has_flag(engine_state, stack, "append")?;
         let force = call.has_flag(engine_state, stack, "force")?;
-        let progress = call.has_flag(engine_state, stack, "progress")?;
+        let progress = call.has_flag(engine_state, stack, "progress")?
+            && !engine_state.routes_output_to_job_output()
+            && !matches!(stack.stderr(), OutDest::Null);
 
         let span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
@@ -90,6 +96,10 @@ impl Command for Save {
             .get_flag::<Spanned<PathBuf>>(engine_state, stack, "stderr")?
             .map(|arg| arg.map(|p| expand_path_with(p, cwd, true)));
 
+        let stderr_dest = stack.stderr().clone();
+        let job_output = engine_state
+            .routes_output_to_job_output()
+            .then(|| Arc::clone(&engine_state.job_output));
         let from_io_error = IoError::factory(span, path.item.as_path());
         let save_byte_stream = |stream, metadata| {
             stream_byte_stream_to_file(
@@ -99,6 +109,8 @@ impl Command for Save {
                     path: &path,
                     stderr_path: stderr_path.as_ref(),
                     engine_state,
+                    stderr_dest: stderr_dest.clone(),
+                    job_output: job_output.clone(),
                     append,
                     force,
                     span,
@@ -558,6 +570,8 @@ fn get_files(
 fn write_or_consume_stderr(
     stderr: ChildPipe,
     file: Option<File>,
+    stderr_dest: OutDest,
+    job_output: Option<Arc<JobOutput>>,
     span: Span,
     signals: &Signals,
     progress: bool,
@@ -568,9 +582,22 @@ fn write_or_consume_stderr(
             ChildPipe::Tee(tee) => stream_to_file(tee, None, signals, file, span, progress),
         }?
     } else {
-        match stderr {
-            ChildPipe::Pipe(mut pipe) => io::copy(&mut pipe, &mut io::stderr()),
-            ChildPipe::Tee(mut tee) => io::copy(&mut tee, &mut io::stderr()),
+        fn copy_child_pipe(stderr: ChildPipe, dest: &mut impl Write) -> io::Result<u64> {
+            match stderr {
+                ChildPipe::Pipe(mut pipe) => io::copy(&mut pipe, dest),
+                ChildPipe::Tee(mut tee) => io::copy(&mut tee, dest),
+            }
+        }
+
+        // Preserve existing `save` semantics (`parent_redirection_doesnt_affect_save`):
+        // only `OutDest::Null` (e.g. detached completion/hinter stacks) discards child stderr;
+        // all other destinations write to stderr routed through `JobOutputWriter`.
+        if matches!(stderr_dest, OutDest::Null) {
+            copy_child_pipe(stderr, &mut io::sink())
+        } else {
+            let mut writer =
+                JobOutputWriter::new(job_output.as_deref(), io::stderr(), |s| s.is_terminal());
+            copy_child_pipe(stderr, &mut writer)
         }
         .map_err(|err| IoError::new(err, span, None))?;
     }
@@ -582,6 +609,8 @@ struct ByteStreamSaveContext<'a> {
     path: &'a Spanned<PathBuf>,
     stderr_path: Option<&'a Spanned<PathBuf>>,
     engine_state: &'a EngineState,
+    stderr_dest: OutDest,
+    job_output: Option<Arc<JobOutput>>,
     append: bool,
     force: bool,
     span: Span,
@@ -624,6 +653,8 @@ fn stream_byte_stream_to_file(
         }
         #[cfg(feature = "os")]
         ByteStreamSource::Child(mut child) => {
+            let stderr_dest = context.stderr_dest;
+            let job_output = context.job_output;
             match (child.stdout.take(), child.stderr.take()) {
                 (Some(stdout), stderr) => {
                     let handler = stderr
@@ -635,6 +666,8 @@ fn stream_byte_stream_to_file(
                                     write_or_consume_stderr(
                                         stderr,
                                         stderr_file,
+                                        stderr_dest,
+                                        job_output,
                                         span,
                                         &signals,
                                         progress,
@@ -662,7 +695,15 @@ fn stream_byte_stream_to_file(
                     res?;
                 }
                 (None, Some(stderr)) => {
-                    write_or_consume_stderr(stderr, stderr_file, span, signals, progress)?;
+                    write_or_consume_stderr(
+                        stderr,
+                        stderr_file,
+                        stderr_dest,
+                        job_output,
+                        span,
+                        signals,
+                        progress,
+                    )?;
                 }
                 (None, None) => {}
             };
