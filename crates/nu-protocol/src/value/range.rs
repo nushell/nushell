@@ -510,6 +510,9 @@ mod float_range {
     // while sending 13-15-digit accumulation artifacts (e.g. repeated `+ 0.1`) to the loose pass.
     const CLEAN_DECIMAL_LIMIT: f64 = 1_000_000_000_000.0; // 10^12
 
+    /// The rounding factor for `start` and `next`: `None` when either has no decimal form within
+    /// the tolerances, `Some(0.0)` when the step disappears on that grid and nothing gets rounded,
+    /// and `Some(factor)` otherwise.
     fn scale_for_range(
         start: f64,
         next: f64,
@@ -536,14 +539,16 @@ mod float_range {
             if scaled.abs() >= max_scaled {
                 return false;
             }
-            // Only apply each tolerance when it is small relative to 1/factor, so a coarse
-            // ULP at large magnitudes or a repeating fraction cannot snap onto a decimal grid.
+            // Keep tolerances small relative to 1/factor, so a coarse ULP at large magnitudes
+            // or a repeating fraction cannot snap onto a decimal grid.
             let mut tol = 0.0_f64;
             if tight_tol * factor < 0.01 {
                 tol = tol.max(tight_tol);
             }
-            if loose_tol * factor < 1e-4 {
-                tol = tol.max(loose_tol);
+            if loose_tol > 0.0 {
+                // Clamp the fallback tolerance instead of dropping it to zero at finer scales,
+                // so subtracted starts with more decimal places than the step still snap.
+                tol = tol.max(loose_tol.min(1e-6 / factor));
             }
             (scaled.round() / factor - x).abs() <= tol
         })

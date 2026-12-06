@@ -223,6 +223,16 @@ fn float_range_subtracted_and_loop_summed_starts() {
     assert_eq!(sub_thousand.first(), Some(&0.4));
     assert_eq!(sub_thousand.last(), Some(&2.0));
 
+    let sub_more_decimals = collect(10.001 - 10.0, 0.501, 30.001);
+    assert_eq!(sub_more_decimals.len(), 61);
+    assert_eq!(sub_more_decimals.first(), Some(&0.001));
+    assert_eq!(sub_more_decimals.last(), Some(&30.001));
+
+    let sub_three_decimals = collect(411.323 - 410.576, 1.577, 19.837);
+    assert_eq!(sub_three_decimals.len(), 24);
+    assert_eq!(sub_three_decimals.first(), Some(&0.747));
+    assert_eq!(sub_three_decimals.last(), Some(&19.837));
+
     let mut sum = 0.0_f64;
     for _ in 0..100 {
         sum += 0.1;
