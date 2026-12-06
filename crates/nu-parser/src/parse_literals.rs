@@ -670,26 +670,22 @@ pub fn parse_paren_expr(
     }
 }
 
-pub fn parse_brace_expr(
-    working_set: &mut StateWorkingSet,
-    span: Span,
-    shape: &SyntaxShape,
-    input_type: Option<&Type>,
-) -> Expression {
-    // Try to detect what kind of value we're about to parse
-    // FIXME: In the future, we should work over the token stream so we only have to do this once
-    // before parsing begins
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BraceKind {
+    Invalid,
+    Empty,
+    Closure,
+    RecordOrCellPath,
+    EmptyRecordCellPath,
+    SpreadRecord,
+    BlockOrClosure,
+}
 
-    // FIXME: we're still using the shape because we rely on it to know how to handle syntax where
-    // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
-    // and then revisit the parsing.
-
+/// Inspect the first two tokens inside a `{...}` span to determine what syntactic construct it
+/// represents. Used by both `parse_brace_expr` and `parse_oneof` so they stay in sync.
+pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> BraceKind {
     if span.end <= (span.start + 1) {
-        working_set.error(ParseError::ExpectedWithStringMsg(
-            format!("non-block value: {shape}"),
-            span,
-        ));
-        return Expression::garbage(working_set, span);
+        return BraceKind::Invalid;
     }
     let inner_span = Span::new(span.start + 1, span.end - 1);
     // Only the first two tokens decide the kind of value, so lex just those instead of the
@@ -715,53 +711,94 @@ pub fn parse_brace_expr(
     let tokens = lex_state.output;
 
     match tokens.as_slice() {
-        // If we're empty, that means an empty record or closure
-        [] => match shape {
-            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
-            _ => parse_record(working_set, span),
-        },
+        [] => BraceKind::Empty,
         [
             Token {
                 contents: TokenContents::Pipe | TokenContents::PipePipe,
                 ..
             },
             ..,
-        ] => {
+        ] => BraceKind::Closure,
+        [_, third, ..] if working_set.get_span_contents(third.span) == b":" => {
+            BraceKind::RecordOrCellPath
+        }
+        [second, ..] => {
+            let second_bytes = working_set.get_span_contents(second.span);
+            // For edge case of `{}.foo?`, #17896
+            if second_bytes == b"}" {
+                BraceKind::EmptyRecordCellPath
+            } else if extract_spread_record(second_bytes.into_spanned(second.span)).is_some() {
+                BraceKind::SpreadRecord
+            } else {
+                BraceKind::BlockOrClosure
+            }
+        }
+    }
+}
+
+pub fn parse_brace_expr(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    shape: &SyntaxShape,
+    input_type: Option<&Type>,
+) -> Expression {
+    // Try to detect what kind of value we're about to parse
+    // FIXME: In the future, we should work over the token stream so we only have to do this once
+    // before parsing begins
+
+    // FIXME: we're still using the shape because we rely on it to know how to handle syntax where
+    // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
+    // and then revisit the parsing.
+
+    match classify_brace_expr(working_set, span) {
+        BraceKind::Invalid => {
+            working_set.error(ParseError::ExpectedWithStringMsg(
+                format!("non-block value: {shape}"),
+                span,
+            ));
+            Expression::garbage(working_set, span)
+        }
+        // If we're empty, that means an empty record or closure
+        BraceKind::Empty => match shape {
+            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
+            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
+            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
+            _ => parse_record(working_set, span),
+        },
+        BraceKind::Closure => {
             if let SyntaxShape::Block = shape {
                 working_set.error(ParseError::Mismatch("block".into(), "closure".into(), span));
                 return Expression::garbage(working_set, span);
             }
             parse_closure_expression(working_set, shape, span, None)
         }
-        [_, third, ..] if working_set.get_span_contents(third.span) == b":" => {
-            parse_full_cell_path(working_set, None, span, None)
-        }
-        [second, ..] => {
-            let second_bytes = working_set.get_span_contents(second.span);
-            match shape {
-                SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-                SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-                SyntaxShape::MatchBlock => {
-                    parse_match_block_expression(working_set, span, input_type)
-                }
-                // For edge case of `{}.foo?`, #17896
-                _ if second_bytes == b"}" => parse_full_cell_path(working_set, None, span, None),
-                _ if extract_spread_record(second_bytes.into_spanned(second.span)).is_some() => {
-                    parse_record(working_set, span)
-                }
-                SyntaxShape::Any => parse_closure_expression(working_set, shape, span, None),
-                _ => {
-                    working_set.error(ParseError::ExpectedWithStringMsg(
-                        format!("non-block value: {shape}"),
-                        span,
-                    ));
+        BraceKind::RecordOrCellPath => parse_full_cell_path(working_set, None, span, None),
+        BraceKind::EmptyRecordCellPath => match shape {
+            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
+            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
+            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
+            _ => parse_full_cell_path(working_set, None, span, None),
+        },
+        BraceKind::SpreadRecord => match shape {
+            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
+            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
+            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
+            _ => parse_record(working_set, span),
+        },
+        BraceKind::BlockOrClosure => match shape {
+            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
+            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
+            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
+            SyntaxShape::Any => parse_closure_expression(working_set, shape, span, None),
+            _ => {
+                working_set.error(ParseError::ExpectedWithStringMsg(
+                    format!("non-block value: {shape}"),
+                    span,
+                ));
 
-                    Expression::garbage(working_set, span)
-                }
+                Expression::garbage(working_set, span)
             }
-        }
+        },
     }
 }
 
