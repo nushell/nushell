@@ -177,6 +177,18 @@ pub struct EngineState {
     pub config: Arc<Config>,
     /// Incremented when [`Self::config`] is replaced (`set_config`, `merge_env`).
     config_epoch: u64,
+    /// Incremented in [`Self::merge_delta`] whenever command resolution may change
+    /// (declarations, modules, declaration visibility, or active overlay stack).
+    /// Variables and type-alias-only changes are intentionally excluded because
+    /// [`crate::Hooks::DEFAULT_DISPLAY_OUTPUT`] has no variable or type-alias tokens of its own,
+    /// and any captures or type annotations inside custom `def`/`alias` definitions are fixed at
+    /// definition time (and retained on the stack by [`Self::cleanup_stack_variables`]); a future
+    /// generic string-hook cache would need a separate variable-scope epoch.
+    decl_scope_epoch: u64,
+    /// Cached compiled block for a clean parse of the default `display_output` string hook,
+    /// tagged with the [`Self::decl_scope_epoch`] at which it was parsed.
+    #[debug(skip)]
+    display_output_cache: Option<(u64, Arc<Block>)>,
     pub pipeline_externals_state: Arc<ForegroundState>,
     pub repl_state: Arc<Mutex<ReplState>>,
     /// Shared source of truth for the interactive prompt's rendered content. The
@@ -333,6 +345,8 @@ impl EngineState {
             previous_env_vars: Arc::new(HashMap::new()),
             config: Arc::new(Config::default()),
             config_epoch: 0,
+            decl_scope_epoch: 0,
+            display_output_cache: None,
             pipeline_externals_state: Arc::new(ForegroundState::new()),
             repl_state: Arc::new(Mutex::new(ReplState {
                 buffer: "".to_string(),
@@ -440,6 +454,8 @@ impl EngineState {
         }
         self.doccomments.merge_with(delta.doccomments);
 
+        let mut command_scope_changed = !delta.decls.is_empty() || !delta.modules.is_empty();
+
         if !delta.decls.is_empty() {
             // Clones that share the signature cache must agree on every declaration it holds, so
             // an engine that adds declarations the other clones don't have stops sharing it. It
@@ -463,9 +479,14 @@ impl EngineState {
         }
 
         let first = delta.scope.remove(0);
+        command_scope_changed |= !first.hidden_modules.is_empty();
         let scope = Arc::make_mut(&mut self.scope);
 
         for (delta_name, delta_overlay) in first.clone().overlays {
+            command_scope_changed |= !delta_overlay.decls.is_empty()
+                || !delta_overlay.modules.is_empty()
+                || !delta_overlay.visibility.is_decl_empty();
+
             if let Some((_, existing_overlay)) = scope
                 .overlays
                 .iter_mut()
@@ -527,6 +548,13 @@ impl EngineState {
             }
         }
 
+        // `scope.active_overlays` holds distinct OverlayIds. When nothing is removed and
+        // `active_overlays` already ends with `activated_ids` (the common case for
+        // `StateDelta::new`, which carries only the current top overlay), `retain` + `append`
+        // leaves the active overlay order identical.
+        command_scope_changed |=
+            !removed_ids.is_empty() || !scope.active_overlays.ends_with(&activated_ids);
+
         // Remove overlays removed in delta
         scope.active_overlays.retain(|id| !removed_ids.contains(id));
 
@@ -535,6 +563,11 @@ impl EngineState {
             .active_overlays
             .retain(|id| !activated_ids.contains(id));
         scope.active_overlays.append(&mut activated_ids);
+
+        if command_scope_changed {
+            self.decl_scope_epoch = self.decl_scope_epoch.wrapping_add(1);
+            self.display_output_cache = None;
+        }
 
         #[cfg(feature = "plugin")]
         if !delta.plugins.is_empty() {
@@ -1129,6 +1162,26 @@ impl EngineState {
         self.config_epoch
     }
 
+    /// Monotonic epoch incremented in [`Self::merge_delta`] whenever command resolution
+    /// (declarations, modules, declaration visibility, or active overlay stack) may change.
+    pub fn decl_scope_epoch(&self) -> u64 {
+        self.decl_scope_epoch
+    }
+
+    /// Cached compiled block for the default `display_output` hook, if a clean parse was cached
+    /// at the current [`Self::decl_scope_epoch`].
+    pub fn display_output_cache(&self) -> Option<&Arc<Block>> {
+        self.display_output_cache
+            .as_ref()
+            .and_then(|(epoch, block)| (*epoch == self.decl_scope_epoch).then_some(block))
+    }
+
+    /// Stores a compiled default `display_output` hook block tagged with the
+    /// current [`Self::decl_scope_epoch`].
+    pub fn set_display_output_cache(&mut self, block: Arc<Block>) {
+        self.display_output_cache = Some((self.decl_scope_epoch, block));
+    }
+
     fn replace_config(&mut self, conf: Arc<Config>) {
         self.config_epoch = self.config_epoch.wrapping_add(1);
         self.config = conf;
@@ -1575,6 +1628,7 @@ impl EngineState {
         )));
         self.is_debugging = IsDebugging::new(false);
         self.debugger = Arc::new(Mutex::new(Box::new(NoopDebugger)));
+        self.display_output_cache = None;
     }
 
     /// Add new span and return its ID
@@ -2051,6 +2105,173 @@ mod engine_state_tests {
             engine_state.get_plugin_config("example").is_some(),
             "Plugin configuration not found"
         );
+    }
+
+    #[test]
+    fn decl_scope_epoch_ignores_non_command_deltas() -> Result<(), ShellError> {
+        use crate::SyntaxShape;
+
+        let mut engine_state = EngineState::new();
+        let cached = Arc::new(Block::new());
+        engine_state.set_display_output_cache(Arc::clone(&cached));
+        let epoch0 = engine_state.decl_scope_epoch();
+        let assert_preserved = |engine: &EngineState, step: &str| {
+            assert_eq!(engine.decl_scope_epoch(), epoch0, "{step}: epoch changed");
+            let entry = engine
+                .display_output_cache()
+                .unwrap_or_else(|| panic!("{step}: cache unexpectedly cleared"));
+            assert!(Arc::ptr_eq(entry, &cached), "{step}: cached block replaced");
+        };
+
+        // Empty delta
+        let delta = StateWorkingSet::new(&engine_state).render();
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "empty delta");
+
+        // File, block, and span-only delta
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = working_set.add_file("scratch.nu", b"1 + 1");
+            working_set.add_block(Arc::new(Block::new()));
+            working_set.add_span(Span::new(0, 5));
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "file/block/span delta");
+
+        // Variable addition
+        let var_id = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let var_id = working_set.add_variable(b"x".to_vec(), Span::unknown(), Type::Int, false);
+            let delta = working_set.render();
+            engine_state.merge_delta(delta)?;
+            var_id
+        };
+        assert_preserved(&engine_state, "add_variable");
+
+        // Variable deletion via merge_deletions
+        let mut stack = Stack::new();
+        stack.deletions.push(var_id);
+        engine_state.merge_deletions(&mut stack);
+        assert_preserved(&engine_state, "merge_deletions");
+
+        // Type-alias addition
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            working_set.add_type_alias(TypeAlias {
+                name: "MyInt".to_string(),
+                shape: SyntaxShape::Int,
+                span: Span::unknown(),
+            });
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "add_type_alias");
+
+        // Type-alias hide (updates `Visibility::type_alias_ids` only)
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            assert!(working_set.hide_type_alias(b"MyInt").is_some());
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "hide_type_alias");
+
+        Ok(())
+    }
+
+    #[test]
+    fn decl_scope_epoch_bumps_and_clears_cache_on_command_changes() -> Result<(), ShellError> {
+        use crate::ResolvedImportPattern;
+
+        let mut engine_state = EngineState::new();
+        let assert_invalidates = |engine: &mut EngineState,
+                                  step: &str,
+                                  mutate: &dyn Fn(&mut StateWorkingSet)|
+         -> Result<(), ShellError> {
+            engine.set_display_output_cache(Arc::new(Block::new()));
+            assert!(engine.display_output_cache().is_some(), "{step}: warm");
+            let before = engine.decl_scope_epoch();
+            let delta = {
+                let mut working_set = StateWorkingSet::new(engine);
+                mutate(&mut working_set);
+                working_set.render()
+            };
+            engine.merge_delta(delta)?;
+            assert_eq!(
+                engine.decl_scope_epoch(),
+                before.wrapping_add(1),
+                "{step}: epoch must increment"
+            );
+            assert!(
+                engine.display_output_cache().is_none(),
+                "{step}: cache must be cleared"
+            );
+            Ok(())
+        };
+
+        // 1. add_decl
+        assert_invalidates(&mut engine_state, "add_decl", &|ws| {
+            ws.add_decl(Signature::new("foo").predeclare());
+        })?;
+
+        // 2. add_module
+        let module_id = {
+            engine_state.set_display_output_cache(Arc::new(Block::new()));
+            let before = engine_state.decl_scope_epoch();
+            let (module_id, delta) = {
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let module_id = ws.add_module("mod_a", Module::new(b"mod_a".to_vec()), vec![]);
+                (module_id, ws.render())
+            };
+            engine_state.merge_delta(delta)?;
+            assert_eq!(engine_state.decl_scope_epoch(), before.wrapping_add(1));
+            assert!(engine_state.display_output_cache().is_none());
+            module_id
+        };
+
+        // 3. hide_decl_id (declaration visibility)
+        assert_invalidates(&mut engine_state, "hide_decl_id", &|ws| {
+            assert!(ws.hide_decl(b"foo").is_some());
+        })?;
+
+        // 4. hidden_modules
+        assert_invalidates(&mut engine_state, "hidden_modules", &|ws| {
+            ws.hide_module(module_id);
+        })?;
+
+        // 5. overlay activate
+        assert_invalidates(&mut engine_state, "overlay activate", &|ws| {
+            ws.add_overlay(
+                b"extra".to_vec(),
+                ModuleId::new(0),
+                ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]),
+                false,
+            );
+        })?;
+
+        // 6. overlay reorder (bring `zero` back above `extra`)
+        assert_invalidates(&mut engine_state, "overlay reorder", &|ws| {
+            ws.add_overlay(
+                DEFAULT_OVERLAY_NAME.as_bytes().to_vec(),
+                ModuleId::new(0),
+                ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]),
+                false,
+            );
+        })?;
+
+        // 7. overlay remove
+        assert_invalidates(&mut engine_state, "overlay remove", &|ws| {
+            ws.remove_overlay(b"extra", false);
+        })?;
+
+        // 8. make_session_state_unique clears warmed cache
+        engine_state.set_display_output_cache(Arc::new(Block::new()));
+        assert!(engine_state.display_output_cache().is_some());
+        engine_state.make_session_state_unique();
+        assert!(engine_state.display_output_cache().is_none());
+
+        Ok(())
     }
 }
 

@@ -1180,6 +1180,8 @@ mod tests {
     #[case("echo `abc", Some(StringOrComment::String('`')))]
     #[case("echo r#'abc", Some(StringOrComment::String('\'')))]
     #[case("echo r#'abc'#", None)]
+    #[case("echo r#'#", Some(StringOrComment::String('\'')))]
+    #[case("echo r#'# x'#", None)]
     #[case("echo r##'abc'#", Some(StringOrComment::String('\'')))]
     #[case("echo \"a\nb", Some(StringOrComment::String('"')))]
     #[case("echo \"a\\\"b", Some(StringOrComment::String('"')))]
