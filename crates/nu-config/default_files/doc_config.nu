@@ -1055,6 +1055,8 @@ $env.config.abbreviations = {}
 # that needs the whole line declares `{|buffer|}` the same way a completer does.
 # It returns what a completer returns, so one source can serve as either; the `options` of a
 # {completions, options} record name engine behaviour a menu has no say in and are ignored.
+# A menu `source` whose last call is an `@interactive` command keeps its `print` output
+# inline with its picker. Other menu sources print above the prompt after the source returns.
 #
 # Default: completion_menu, ide_completion_menu, history_menu, help_menu.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults
