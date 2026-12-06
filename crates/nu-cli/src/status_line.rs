@@ -125,6 +125,8 @@ impl NuStatusLine {
             return vec![];
         };
         if line.trim().is_empty() {
+            // The REPL highlights the empty line first, which replaces the
+            // cached parse. This covers callers that skip the highlighter.
             self.preview.last = None;
             return vec![];
         }
