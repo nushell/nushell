@@ -541,7 +541,7 @@ impl FromValue for String {
                 to_type: Self::expected_type().to_string(),
                 from_type: v.get_type().to_string(),
                 span: v.span(),
-                help: None,
+                help: v.spread_hint(Self::expected_type()),
             }),
         }
     }
@@ -809,7 +809,7 @@ impl FromValue for NuGlob {
                 to_type: Self::expected_type().to_string(),
                 from_type: v.get_type().to_string(),
                 span: v.span(),
-                help: None,
+                help: v.spread_hint(Self::expected_type()),
             }),
         }
     }
@@ -910,7 +910,7 @@ fn int_too_large_error(int: impl fmt::Display, max: impl fmt::Display, span: Spa
 #[cfg(test)]
 mod tests {
     use crate::{
-        FromValue, IntoValue, Record, Span, Type, Value,
+        FromValue, IntoValue, Record, ShellError, Span, Type, Value,
         ast::{CellPath, PathMember},
         casing::Casing,
         engine::Closure,
@@ -986,5 +986,27 @@ mod tests {
             OsString::from_value(cp_val).unwrap(),
             OsString::from("$.hello")
         );
+    }
+
+    #[test]
+    fn list_of_strings_suggests_spread_operator() {
+        let span = Span::test_data();
+        let list_of_strings =
+            Value::test_list(vec![Value::test_string("a"), Value::test_string("b")]);
+
+        match String::from_value(list_of_strings) {
+            Err(ShellError::CantConvert { help, .. }) => {
+                let help = help.expect("a list of strings should suggest the spread operator");
+                assert!(help.contains("spread operator"), "unexpected help: {help}");
+            }
+            other => panic!("expected CantConvert, got {other:?}"),
+        }
+
+        // Spreading would not help when the items are not already strings.
+        let list_of_ints = Value::test_list(vec![1.into_value(span)]);
+        match String::from_value(list_of_ints) {
+            Err(ShellError::CantConvert { help, .. }) => assert!(help.is_none()),
+            other => panic!("expected CantConvert, got {other:?}"),
+        }
     }
 }

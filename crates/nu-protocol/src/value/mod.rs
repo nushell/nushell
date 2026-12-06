@@ -484,6 +484,24 @@ impl Value {
         })
     }
 
+    /// Suggestion to use the spread operator, when `self` is a non-empty list whose items
+    /// all already have the type the caller wanted. Spreading is then the fix, and saying
+    /// so beats leaving the user to work it out.
+    pub(crate) fn spread_hint(&self, expected: Type) -> Option<String> {
+        match self {
+            Value::List { vals, .. }
+                if !vals.is_empty() && vals.iter().all(|item| item.get_type() == expected) =>
+            {
+                Some(
+                    "To pass each item of the list individually, use the spread operator, \
+                     like so: ...$list"
+                        .to_string(),
+                )
+            }
+            _ => None,
+        }
+    }
+
     /// Returns the inner `bool` value or an error if this `Value` is not a bool
     pub fn as_bool(&self) -> Result<bool, ShellError> {
         if let Value::Bool { val, .. } = self {
