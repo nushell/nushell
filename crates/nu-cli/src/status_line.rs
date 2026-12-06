@@ -50,9 +50,6 @@ const GAP: &str = "   ";
 /// Ahead of the status, to set it apart from output.
 const INDENT: &str = "  ";
 
-/// Styled text segments returned by [`NuStatusLine::segments`] before width-aware rendering.
-type StatusSegments = Vec<(Style, String)>;
-
 /// The [`reedline::StatusLine`] of the REPL, built for each prompt.
 pub(crate) struct NuStatusLine {
     engine_state: Arc<EngineState>,
@@ -60,14 +57,6 @@ pub(crate) struct NuStatusLine {
     config: StatusLineConfig,
     styles: StatusStyles,
     preview: ConstPreview,
-    /// Memoized unrendered segments for the last settled paint of `(block, pos)`.
-    last_paint: Option<(Arc<Block>, usize, StatusSegments)>,
-    /// Reusable owned `StateDelta` for the current parse, avoiding per-cursor-move clones.
-    cached_delta: Option<(Arc<StateDelta>, StateDelta)>,
-    #[cfg(test)]
-    paint_memo_hits: usize,
-    #[cfg(test)]
-    delta_clones: usize,
 }
 
 /// How the parts of the status line are drawn.
@@ -125,12 +114,6 @@ impl NuStatusLine {
             config,
             styles,
             preview: ConstPreview::default(),
-            last_paint: None,
-            cached_delta: None,
-            #[cfg(test)]
-            paint_memo_hits: 0,
-            #[cfg(test)]
-            delta_clones: 0,
         }
     }
 
@@ -142,19 +125,10 @@ impl NuStatusLine {
             return vec![];
         };
         if line.trim().is_empty() {
+            self.preview.last = None;
             return vec![];
         }
         let parsed = self.parse_cache.parsed(&self.engine_state, line);
-        if let Some((cached_block, cached_pos, segments)) = &self.last_paint
-            && Arc::ptr_eq(cached_block, &parsed.block)
-            && *cached_pos == pos
-        {
-            #[cfg(test)]
-            {
-                self.paint_memo_hits += 1;
-            }
-            return segments.clone();
-        }
         let offset = parsed.global_span_offset;
         let cursor = offset + pos;
         // Where the text typed before the cursor ends, so a cursor resting
@@ -168,25 +142,13 @@ impl NuStatusLine {
             && imports_known
             && let Some(error) = first_error(&parsed, offset + typed, cursor)
         {
-            let segments = vec![(
+            return vec![(
                 self.styles.error,
                 format!("✗ {}", error.headline_and_label()),
             )];
-            self.last_paint = Some((Arc::clone(&parsed.block), pos, segments.clone()));
-            return segments;
         }
 
-        let delta = match self.cached_delta.take() {
-            Some((key, owned)) if Arc::ptr_eq(&key, &parsed.delta) => owned,
-            _ => {
-                #[cfg(test)]
-                {
-                    self.delta_clones += 1;
-                }
-                StateDelta::clone(&parsed.delta)
-            }
-        };
-        let working_set = StateWorkingSet::with_delta(&self.engine_state, delta);
+        let working_set = parsed.working_set(&self.engine_state);
         let mut segments = vec![];
         // The last character typed before the cursor.
         if let Some(search) = typed.checked_sub(1).map(|i| offset + i) {
@@ -199,24 +161,14 @@ impl NuStatusLine {
                 push_part(&mut segments, self.styles.text, format!("→ {ty}"));
             }
         }
-        let mut preview_deferred = false;
-        if self.config.preview && imports_known {
-            match self
+        if self.config.preview
+            && imports_known
+            && let Some(value) = self
                 .preview
-                .preview(line, &parsed, &working_set, &self.engine_state)
-            {
-                PreviewResult::Settled(Some(value)) => {
-                    push_part(&mut segments, self.styles.text, format!("= {value}"));
-                }
-                PreviewResult::Settled(None) => {}
-                PreviewResult::Deferred => {
-                    preview_deferred = true;
-                }
-            }
+                .preview(&parsed, &working_set, &self.engine_state)
+        {
+            push_part(&mut segments, self.styles.text, format!("= {value}"));
         }
-        self.cached_delta = Some((Arc::clone(&parsed.delta), working_set.delta));
-        self.last_paint =
-            (!preview_deferred).then(|| (Arc::clone(&parsed.block), pos, segments.clone()));
         segments
     }
 
@@ -470,267 +422,119 @@ fn one_line(text: &str) -> String {
     out
 }
 
-/// Evaluates lines built only from const commands on a single lazily spawned
-/// per-prompt worker thread, off the REPL thread, so a slow one doesn't stall
-/// the keystroke that asked for it. A paint waits `budget` for the value, then
-/// interrupts the evaluation: iterating a range stops there, as in
-/// `1..10000000000 | math sum`. A command that doesn't check for interrupts
-/// keeps running, and no other line is evaluated until it ends.
+/// Evaluates lines built only from const commands, off the REPL thread, so a
+/// slow one doesn't stall the keystroke that asked for it. A paint waits
+/// `budget` for the value, then interrupts the evaluation: iterating a range
+/// stops there, as in `1..10000000000 | math sum`. A command that doesn't
+/// check for interrupts keeps running, and no other line is evaluated until
+/// it ends.
 struct ConstPreview {
     /// How long a paint waits for the value: [`PREVIEW_BUDGET`].
     budget: Duration,
-    /// Persistent per-prompt worker thread, spawned on the first previewable line.
-    worker: Option<PreviewWorker>,
-    /// Set if spawning the worker failed, disabling further spawn attempts for this prompt.
-    spawn_failed: bool,
-    /// Last settled preview (evaluated value or non-previewable `None`), keyed by parse identity.
-    settled: Option<(Arc<Block>, Option<String>)>,
-    /// Line text whose evaluation timed out; suppressed while unchanged until another line is evaluated.
-    timed_out: Option<String>,
-    #[cfg(test)]
-    eval_jobs_sent: usize,
-    #[cfg(test)]
-    spawn_attempts: usize,
-    #[cfg(test)]
-    fail_spawn: bool,
-}
-
-/// Handle to the persistent per-prompt const-preview worker thread.
-struct PreviewWorker {
-    jobs: mpsc::Sender<PreviewJob>,
-    busy: Arc<AtomicBool>,
+    /// A copy of the REPL's engine state with an interrupt flag of its own,
+    /// made on the first preview of the prompt.
+    engine_state: Option<Arc<EngineState>>,
+    /// The interrupt flag of `engine_state`, set when a paint gives up.
     interrupt: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
-}
-
-impl Drop for PreviewWorker {
-    fn drop(&mut self) {
-        // Interrupt any in-flight evaluation so the worker exits promptly once `jobs` closes,
-        // without blocking the UI thread on `join()`.
-        self.interrupt.store(true, Ordering::Release);
-    }
-}
-
-/// Clears the worker's `busy` flag on drop so every job leaves the worker idle.
-struct BusyGuard(Arc<AtomicBool>);
-
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-enum PreviewJob {
-    Eval {
-        block: Arc<Block>,
-        delta: Arc<StateDelta>,
-        reply: mpsc::SyncSender<Option<String>>,
-    },
-    #[cfg(test)]
-    Exit,
-}
-
-enum PreviewResult {
-    Settled(Option<String>),
-    Deferred,
-}
-
-enum EvalOutcome {
-    Settled(Option<String>),
-    TimedOut,
-    Deferred,
+    /// The thread of the last evaluation, which may still run after the
+    /// paint stopped waiting for it.
+    worker: Option<JoinHandle<()>>,
+    /// The last parsed block asked about and its preview, compared by
+    /// [`Arc::ptr_eq`] so cursor moves on the same parse reuse it while
+    /// edits or clear/paste re-evaluate.
+    last: Option<(Arc<Block>, Option<String>)>,
 }
 
 impl Default for ConstPreview {
     fn default() -> Self {
         Self {
             budget: PREVIEW_BUDGET,
+            engine_state: None,
+            interrupt: Arc::default(),
             worker: None,
-            spawn_failed: false,
-            settled: None,
-            timed_out: None,
-            #[cfg(test)]
-            eval_jobs_sent: 0,
-            #[cfg(test)]
-            spawn_attempts: 0,
-            #[cfg(test)]
-            fail_spawn: false,
+            last: None,
         }
     }
 }
 
 impl ConstPreview {
-    /// The value of `line`, which parsed as `parsed`, when it is built from
-    /// const commands and evaluates within the budget.
+    /// The value of `parsed` when it is built from const commands and
+    /// evaluates within the budget.
     fn preview(
         &mut self,
-        line: &str,
         parsed: &ParsedHighlight,
         working_set: &StateWorkingSet,
         repl_engine_state: &EngineState,
-    ) -> PreviewResult {
-        if let Some((block, preview)) = &self.settled
-            && Arc::ptr_eq(block, &parsed.block)
+    ) -> Option<String> {
+        if let Some((last_block, preview)) = &self.last
+            && Arc::ptr_eq(last_block, &parsed.block)
         {
-            return PreviewResult::Settled(preview.clone());
+            return preview.clone();
         }
-        if self.timed_out.as_deref() == Some(line) {
-            return PreviewResult::Settled(None);
-        }
-        if !parsed.errors.is_empty() || !is_previewable(&parsed.block, working_set) {
-            self.settled = Some((Arc::clone(&parsed.block), None));
-            return PreviewResult::Settled(None);
-        }
-        if self.spawn_failed {
-            self.settled = Some((Arc::clone(&parsed.block), None));
-            return PreviewResult::Settled(None);
-        }
-        if self.is_busy() {
-            // An interrupted evaluation still runs: show nothing for now
-            // and evaluate this line on a later paint.
-            return PreviewResult::Deferred;
-        }
-        match self.evaluate(parsed, repl_engine_state) {
-            EvalOutcome::Settled(preview) => {
-                self.timed_out = None;
-                self.settled = Some((Arc::clone(&parsed.block), preview.clone()));
-                PreviewResult::Settled(preview)
+        let preview = if parsed.errors.is_empty() && is_previewable(&parsed.block, working_set) {
+            if self.is_busy() {
+                // An interrupted evaluation still runs: show nothing for now
+                // and evaluate this line on a later paint.
+                return None;
             }
-            EvalOutcome::TimedOut => {
-                self.settled = None;
-                self.timed_out = Some(line.to_string());
-                PreviewResult::Settled(None)
-            }
-            EvalOutcome::Deferred => PreviewResult::Deferred,
-        }
+            self.evaluate(parsed, repl_engine_state)
+        } else {
+            None
+        };
+        self.last = Some((Arc::clone(&parsed.block), preview.clone()));
+        preview
     }
 
-    /// Whether the worker is currently executing a job.
+    /// Whether the last evaluation still runs. One that panicked has ended.
     fn is_busy(&self) -> bool {
         self.worker
             .as_ref()
-            .is_some_and(|w| w.busy.load(Ordering::Acquire) && !w.handle.is_finished())
+            .is_some_and(|worker| !worker.is_finished())
     }
 
-    /// Returns the live worker, spawning one lazily on the first previewable line
-    /// or replacing a worker whose thread has already finished.
-    fn ensure_worker(&mut self, repl_engine_state: &EngineState) -> Option<&PreviewWorker> {
-        if self.worker.as_ref().is_some_and(|w| w.handle.is_finished()) {
-            self.worker = None;
-        }
-        if self.worker.is_some() {
-            return self.worker.as_ref();
-        }
-
-        #[cfg(test)]
-        {
-            self.spawn_attempts += 1;
-            if self.fail_spawn {
-                self.spawn_failed = true;
-                return None;
-            }
-        }
-
-        let (jobs_tx, jobs_rx) = mpsc::channel::<PreviewJob>();
-        let busy = Arc::new(AtomicBool::new(false));
-        let worker_busy = Arc::clone(&busy);
-        let interrupt = Arc::new(AtomicBool::new(false));
-        let mut engine_state = repl_engine_state.clone();
-        engine_state.set_signals(Signals::new(Arc::clone(&interrupt)));
-
-        let Ok(handle) = thread::Builder::new()
-            .name("status line preview".into())
-            .stack_size(PREVIEW_STACK_SIZE)
-            .spawn(move || {
-                while let Ok(job) = jobs_rx.recv() {
-                    let busy_guard = BusyGuard(Arc::clone(&worker_busy));
-                    match job {
-                        PreviewJob::Eval {
-                            block,
-                            delta,
-                            reply,
-                        } => {
-                            // A const command that panics must not reach the REPL's panic
-                            // hook, which takes the terminal out of raw mode mid-edit. Catch
-                            // it and send `None` so the worker stays alive for later previews.
-                            let preview = catch_completion_panic(|| {
-                                evaluate_const_line(&engine_state, &block, &delta)
-                            })
-                            .ok()
-                            .flatten();
-                            // Clear `busy` before replying so `is_busy()` is guaranteed `false`
-                            // once the UI receives the answer.
-                            drop(busy_guard);
-                            // The paint that asked may have stopped waiting.
-                            let _ = reply.send(preview);
-                        }
-                        #[cfg(test)]
-                        PreviewJob::Exit => {
-                            drop(busy_guard);
-                            break;
-                        }
-                    }
-                }
-            })
-        else {
-            self.spawn_failed = true;
-            return None;
-        };
-
-        self.worker = Some(PreviewWorker {
-            jobs: jobs_tx,
-            busy,
-            interrupt,
-            handle,
-        });
-        self.worker.as_ref()
-    }
-
-    /// Evaluates `parsed` on the persistent preview worker and waits `budget`
-    /// for the value, then interrupts the evaluation and gives up on it.
+    /// Evaluates `parsed` on a thread of its own and waits `budget` for the
+    /// value, then interrupts the evaluation and gives up on it.
     fn evaluate(
         &mut self,
         parsed: &ParsedHighlight,
         repl_engine_state: &EngineState,
-    ) -> EvalOutcome {
-        let Some(worker) = self.ensure_worker(repl_engine_state) else {
-            return EvalOutcome::Settled(None);
-        };
-        worker.interrupt.store(false, Ordering::Release);
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        worker.busy.store(true, Ordering::Release);
+    ) -> Option<String> {
+        self.interrupt.store(false, Ordering::Relaxed);
+        let engine_state = self
+            .engine_state
+            .get_or_insert_with(|| {
+                let mut engine_state = repl_engine_state.clone();
+                engine_state.set_signals(Signals::new(self.interrupt.clone()));
+                Arc::new(engine_state)
+            })
+            .clone();
 
-        let job = PreviewJob::Eval {
-            block: Arc::clone(&parsed.block),
-            delta: Arc::clone(&parsed.delta),
-            reply: reply_tx,
-        };
-        if worker.jobs.send(job).is_err() {
-            // Worker exited concurrently between `is_finished()` and `send()`.
-            worker.busy.store(false, Ordering::Release);
-            self.worker = None;
-            return EvalOutcome::Deferred;
-        }
-        #[cfg(test)]
-        {
-            self.eval_jobs_sent += 1;
-        }
+        let (sender, receiver) = mpsc::channel();
+        let block = parsed.block.clone();
+        let delta = parsed.delta.clone();
+        let worker = thread::Builder::new()
+            .name("status line preview".into())
+            .stack_size(PREVIEW_STACK_SIZE)
+            .spawn(move || {
+                // A const command that panics must not reach the REPL's panic
+                // hook, which takes the terminal out of raw mode mid-edit. The
+                // sender is dropped instead, and the paint gets no preview.
+                let Ok(preview) =
+                    catch_completion_panic(|| evaluate_const_line(&engine_state, &block, &delta))
+                else {
+                    return;
+                };
+                // The paint that asked may have stopped waiting.
+                let _ = sender.send(preview);
+            })
+            .ok()?;
+        self.worker = Some(worker);
 
-        match reply_rx.recv_timeout(self.budget) {
-            Ok(preview) => EvalOutcome::Settled(preview),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(worker) = self.worker.as_ref() {
-                    worker.interrupt.store(true, Ordering::Release);
-                }
-                EvalOutcome::TimedOut
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // Worker exited unexpectedly mid-job without sending a reply.
-                if let Some(worker) = self.worker.as_ref() {
-                    worker.busy.store(false, Ordering::Release);
-                }
-                self.worker = None;
-                EvalOutcome::Deferred
+        match receiver.recv_timeout(self.budget) {
+            Ok(preview) => preview,
+            Err(_) => {
+                self.interrupt.store(true, Ordering::Relaxed);
+                None
             }
         }
     }
@@ -746,7 +550,8 @@ fn evaluate_const_line(
     block: &Block,
     delta: &StateDelta,
 ) -> Option<String> {
-    let working_set = StateWorkingSet::with_delta(engine_state, delta.clone());
+    let mut working_set = StateWorkingSet::new(engine_state);
+    working_set.delta = delta.clone();
     let span = block.span.unwrap_or_else(Span::unknown);
     let value = eval_const_subexpression(&working_set, block, PipelineData::empty(), span)
         .and_then(|data| data.into_value(span))
@@ -809,52 +614,7 @@ mod tests {
         engine::{Call, Command, Stack},
         record,
     };
-    use nu_utils::time::Instant;
     use rstest::rstest;
-    use std::{sync::Mutex, thread::ThreadId};
-
-    impl ConstPreview {
-        fn wait_idle_for(&self, timeout: Duration) {
-            let deadline = Instant::now() + timeout;
-            while self.is_busy() {
-                assert!(
-                    Instant::now() < deadline,
-                    "preview worker did not become idle within {timeout:?}"
-                );
-                thread::sleep(Duration::from_millis(1));
-            }
-        }
-
-        fn exit_worker_for(&self, timeout: Duration) {
-            let Some(worker) = self.worker.as_ref() else {
-                return;
-            };
-            let _ = worker.jobs.send(PreviewJob::Exit);
-            let deadline = Instant::now() + timeout;
-            while !worker.handle.is_finished() {
-                assert!(
-                    Instant::now() < deadline,
-                    "preview worker did not exit within {timeout:?}"
-                );
-                thread::sleep(Duration::from_millis(1));
-            }
-        }
-
-        fn worker_thread_id(&self) -> Option<ThreadId> {
-            self.worker.as_ref().map(|w| w.handle.thread().id())
-        }
-    }
-
-    fn add_const_command(status_line: &mut NuStatusLine, command: Box<dyn Command>) {
-        let mut engine_state = (*status_line.engine_state).clone();
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        working_set.add_decl(command);
-        let delta = working_set.render();
-        engine_state
-            .merge_delta(delta)
-            .expect("the command is added");
-        status_line.engine_state = Arc::new(engine_state);
-    }
 
     /// A status line over the default commands, with every part on, colored
     /// hints and a preview that waits as long as the evaluation takes.
@@ -1014,153 +774,15 @@ mod tests {
         assert_eq!(status(only("preview"), line), expected);
     }
 
-    /// A const command that waits until interrupted via engine signals.
-    #[derive(Clone)]
-    struct WaitForInterrupt {
-        entered: Arc<Mutex<mpsc::Sender<()>>>,
-        saw_interrupt: Arc<AtomicBool>,
-    }
-
-    impl Command for WaitForInterrupt {
-        fn name(&self) -> &str {
-            "wait-for-interrupt"
-        }
-
-        fn signature(&self) -> Signature {
-            Signature::build("wait-for-interrupt").input_output_type(Type::Nothing, Type::Int)
-        }
-
-        fn description(&self) -> &str {
-            "Waits until interrupted by engine signals."
-        }
-
-        fn is_const(&self) -> bool {
-            true
-        }
-
-        fn run(
-            &self,
-            _: &EngineState,
-            _: &mut Stack,
-            call: &Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            Ok(PipelineData::value(Value::int(1, call.head), None))
-        }
-
-        fn run_const(
-            &self,
-            working_set: &StateWorkingSet,
-            _: &mut Stack,
-            call: &Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            if let Ok(tx) = self.entered.lock() {
-                let _ = tx.send(());
-            }
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while !working_set.permanent().signals().interrupted() {
-                if Instant::now() >= deadline {
-                    return Ok(PipelineData::value(Value::int(1, call.head), None));
-                }
-                thread::sleep(Duration::from_millis(1));
-            }
-            self.saw_interrupt.store(true, Ordering::Release);
-            Ok(PipelineData::value(Value::nothing(call.head), None))
-        }
-    }
-
-    /// A const command that ignores interrupts and blocks until released by a test token.
-    #[derive(Clone)]
-    struct GatedConst {
-        entered: Arc<Mutex<mpsc::Sender<()>>>,
-        release: Arc<Mutex<mpsc::Receiver<()>>>,
-    }
-
-    impl Command for GatedConst {
-        fn name(&self) -> &str {
-            "gated"
-        }
-
-        fn signature(&self) -> Signature {
-            Signature::build("gated").input_output_type(Type::Nothing, Type::Int)
-        }
-
-        fn description(&self) -> &str {
-            "Blocks until released by a test token."
-        }
-
-        fn is_const(&self) -> bool {
-            true
-        }
-
-        fn run(
-            &self,
-            _: &EngineState,
-            _: &mut Stack,
-            call: &Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            Ok(PipelineData::value(Value::int(999, call.head), None))
-        }
-
-        fn run_const(
-            &self,
-            _: &StateWorkingSet,
-            _: &mut Stack,
-            call: &Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            if let Ok(tx) = self.entered.lock() {
-                let _ = tx.send(());
-            }
-            if let Ok(rx) = self.release.lock() {
-                let _ = rx.recv_timeout(Duration::from_secs(30));
-            }
-            Ok(PipelineData::value(Value::int(999, call.head), None))
-        }
-    }
-
     #[test]
     fn preview_past_its_budget_is_not_shown() {
         let mut status_line = status_line(only("preview"));
-        let repl_interrupt = Arc::new(AtomicBool::new(false));
-        let mut engine_state = (*status_line.engine_state).clone();
-        engine_state.set_signals(Signals::new(Arc::clone(&repl_interrupt)));
-        status_line.engine_state = Arc::new(engine_state);
-
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let saw_interrupt = Arc::new(AtomicBool::new(false));
-        add_const_command(
-            &mut status_line,
-            Box::new(WaitForInterrupt {
-                entered: Arc::new(Mutex::new(entered_tx)),
-                saw_interrupt: Arc::clone(&saw_interrupt),
-            }),
-        );
-
         status_line.preview.budget = Duration::ZERO;
-        assert_eq!(shown(&mut status_line, "wait-for-interrupt"), "");
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("worker entered wait-for-interrupt");
-        status_line.preview.wait_idle_for(Duration::from_secs(5));
-        assert!(
-            saw_interrupt.load(Ordering::Acquire),
-            "worker engine state must receive the timeout interrupt"
-        );
-        assert!(
-            !repl_interrupt.load(Ordering::Acquire),
-            "REPL signals must stay isolated from preview interrupts"
-        );
 
-        let worker_tid = status_line
-            .preview
-            .worker_thread_id()
-            .expect("worker stays alive after timeout");
-        status_line.preview.budget = Duration::from_secs(60);
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
-        assert_eq!(status_line.preview.worker_thread_id(), Some(worker_tid));
+        assert_eq!(shown(&mut status_line, "1..1000000 | math sum"), "");
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
     }
 
     #[test]
@@ -1280,226 +902,125 @@ mod tests {
     #[test]
     fn panic_in_a_preview_is_caught() {
         let mut status_line = status_line(only("preview"));
-        add_const_command(&mut status_line, Box::new(Panics));
+        let mut engine_state = (*status_line.engine_state).clone();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(Box::new(Panics));
+        let delta = working_set.render();
+        engine_state
+            .merge_delta(delta)
+            .expect("the command is added");
+        status_line.engine_state = Arc::new(engine_state);
 
         assert_eq!(shown(&mut status_line, "panics"), "");
-        assert!(!status_line.preview.is_busy());
-        assert!(status_line.preview.timed_out.is_none());
-        let worker_tid = status_line
+        let worker = status_line
             .preview
-            .worker_thread_id()
-            .expect("the worker stayed alive after catching the panic");
-
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
-        assert_eq!(status_line.preview.worker_thread_id(), Some(worker_tid));
+            .worker
+            .take()
+            .expect("the line was evaluated");
+        assert!(worker.join().is_ok(), "the panic left the worker");
     }
 
     #[test]
     fn line_asked_about_while_busy_is_evaluated_later() {
         let mut status_line = status_line(only("preview"));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        add_const_command(
-            &mut status_line,
-            Box::new(GatedConst {
-                entered: Arc::new(Mutex::new(entered_tx)),
-                release: Arc::new(Mutex::new(release_rx)),
-            }),
-        );
-
-        status_line.preview.budget = Duration::from_millis(10);
-        assert_eq!(shown(&mut status_line, "gated"), "");
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("worker entered gated command");
+        let (release, wait) = mpsc::channel::<()>();
+        status_line.preview.worker = Some(thread::spawn(move || {
+            let _ = wait.recv();
+        }));
 
         assert_eq!(shown(&mut status_line, "1 + 2"), "");
-        assert!(
-            status_line.last_paint.is_none(),
-            "deferred paint must not be memoized"
-        );
-
-        release_tx.send(()).expect("release token sent");
-        status_line.preview.budget = Duration::from_secs(60);
-        status_line.preview.wait_idle_for(Duration::from_secs(5));
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
-    }
-
-    #[test]
-    fn timed_out_line_suppression_and_retry() {
-        let mut status_line = status_line(only("preview"));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        add_const_command(
-            &mut status_line,
-            Box::new(GatedConst {
-                entered: Arc::new(Mutex::new(entered_tx)),
-                release: Arc::new(Mutex::new(release_rx)),
-            }),
-        );
-
-        status_line.preview.budget = Duration::from_millis(10);
-        assert_eq!(shown(&mut status_line, "gated"), "");
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("worker entered gated command");
-        assert_eq!(status_line.preview.eval_jobs_sent, 1);
-
-        // Repainting the timed-out line at a different cursor `pos` bypasses `last_paint`
-        // and hits `ConstPreview::timed_out` without dispatching a new job.
-        assert_eq!(shown_at(&mut status_line, "gated", 0), "");
-        assert_eq!(status_line.preview.eval_jobs_sent, 1);
-
-        // Asking for another line while busy is deferred and keeps `"gated"` suppressed.
-        assert_eq!(shown(&mut status_line, "1 + 2"), "");
-        assert_eq!(status_line.preview.eval_jobs_sent, 1);
-        assert_eq!(status_line.preview.timed_out.as_deref(), Some("gated"));
-
-        release_tx.send(()).expect("release token sent");
-        status_line.preview.wait_idle_for(Duration::from_secs(5));
-
-        // Even after the worker goes idle, `"gated"` stays suppressed until another line evaluates.
-        assert_eq!(shown_at(&mut status_line, "gated", 2), "");
-        assert_eq!(status_line.preview.eval_jobs_sent, 1);
-
-        status_line.preview.budget = Duration::from_secs(60);
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
-        assert_eq!(status_line.preview.eval_jobs_sent, 2);
-        assert!(status_line.preview.timed_out.is_none());
-
-        // Pre-send a release token so retrying `"gated"` finishes immediately with no blocked thread.
-        release_tx.send(()).expect("pre-sent release token sent");
-        assert_eq!(shown(&mut status_line, "gated"), "= 999");
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("worker re-entered gated command");
-        assert_eq!(status_line.preview.eval_jobs_sent, 3);
-        status_line.preview.wait_idle_for(Duration::from_secs(5));
-    }
-
-    #[test]
-    fn preview_reuses_one_worker_and_cursor_moves_reuse_delta() {
-        let mut status_line = status_line(only("preview"));
-
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
-        let tid = status_line
-            .preview
-            .worker_thread_id()
-            .expect("worker spawned");
-        assert_eq!(shown(&mut status_line, "1 + 23"), "= 24");
-        assert_eq!(status_line.preview.worker_thread_id(), Some(tid));
-        assert_eq!(shown(&mut status_line, "1 + 234"), "= 235");
-        assert_eq!(status_line.preview.worker_thread_id(), Some(tid));
-        assert_eq!(status_line.preview.spawn_attempts, 1);
-        assert_eq!(status_line.preview.eval_jobs_sent, 3);
-
-        let clones_before = status_line.delta_clones;
-        assert_eq!(clones_before, 3);
-        for pos in 0..="1 + 234".len() {
-            assert_eq!(shown_at(&mut status_line, "1 + 234", pos), "= 235");
+        drop(release);
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the stand-in worker doesn't panic");
         }
-        assert_eq!(status_line.preview.eval_jobs_sent, 3);
-        assert_eq!(status_line.delta_clones, clones_before);
+        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
+    }
+
+    /// A status line with `$env.PWD` set to `dir`, for const previews that
+    /// read from the filesystem.
+    fn status_line_in(config: StatusLineConfig, dir: &std::path::Path) -> NuStatusLine {
+        let mut status_line = status_line(config);
+        Arc::make_mut(&mut status_line.engine_state).add_env_var(
+            "PWD".into(),
+            Value::test_string(dir.to_string_lossy().into_owned()),
+        );
+        status_line
     }
 
     #[test]
-    fn reparse_reevaluates_a_settled_preview() {
+    fn preview_reevaluates_after_clear_and_reentry() {
         let dir = tempfile::TempDir::new().expect("temp dir created");
-        let mut engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        engine_state.add_env_var(
-            "PWD".into(),
-            Value::test_string(dir.path().to_string_lossy().into_owned()),
-        );
-        let parse_cache = LineParseCache::default();
-        let mut status_line = NuStatusLine::new(
-            Arc::new(engine_state),
-            parse_cache.clone(),
-            only("preview"),
-            StatusStyles::new(
-                Style::new().fg(Color::DarkGray),
-                Style::new().fg(Color::Red),
-            ),
-        );
-        status_line.preview.budget = Duration::from_secs(60);
-
+        let mut status_line = status_line_in(only("preview"), dir.path());
         let line = "'probe' | path exists";
-        assert_eq!(shown(&mut status_line, line), "= false");
-        assert_eq!(status_line.preview.eval_jobs_sent, 1);
 
-        // Evict `parse_cache` directly so `last_paint` and `settled` still hold the old `Arc<Block>`.
-        let _ = parse_cache.parsed(&status_line.engine_state, "other");
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
+            "  = false"
+        );
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        // Clearing through `status` without `NuHighlighter` leaves `parse_cache`
+        // holding the old `Arc<Block>`, isolating `self.preview.last = None`.
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, "", 0, 100, false),
+            ""
+        );
+        assert!(status_line.preview.last.is_none());
+
         std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
 
-        assert_eq!(shown(&mut status_line, line), "= true");
-        assert_eq!(status_line.preview.eval_jobs_sent, 2);
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
+            "  = true"
+        );
     }
 
     #[test]
-    fn dead_worker_is_respawned_immediately() {
-        let mut status_line = status_line(only("preview"));
+    fn preview_reevaluates_after_non_empty_reparse() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(StatusLineConfig::default(), dir.path());
+        let line = "'probe' | path exists";
 
-        assert_eq!(shown(&mut status_line, "1 + 1"), "= 2");
-        let old_tid = status_line
-            .preview
-            .worker_thread_id()
-            .expect("worker spawned");
-        status_line.preview.exit_worker_for(Duration::from_secs(5));
+        assert!(shown(&mut status_line, line).ends_with("= false"));
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
 
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
-        let new_tid = status_line
-            .preview
-            .worker_thread_id()
-            .expect("worker respawned");
-        assert_ne!(new_tid, old_tid);
-        assert_eq!(status_line.preview.spawn_attempts, 2);
+        // A finished parse-error line returns early at `first_error` after
+        // replacing `parse_cache`, leaving `self.preview.last` populated so
+        // re-evaluation isolates `Arc::ptr_eq(last_block, &parsed.block)`.
+        assert!(shown(&mut status_line, r#"let x: int = "a" "#).starts_with("✗ "));
+        assert!(
+            status_line
+                .preview
+                .last
+                .as_ref()
+                .is_some_and(|(_, preview)| preview.as_deref() == Some("false"))
+        );
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert!(shown(&mut status_line, line).ends_with("= true"));
     }
 
     #[test]
-    fn spawn_failure_disables_previews_for_the_prompt() {
-        let mut status_line = status_line(only("preview"));
-        status_line.preview.fail_spawn = true;
+    fn preview_reuses_result_across_cursor_moves_on_same_parse() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(only("preview"), dir.path());
+        let line = "'probe' | path exists";
 
-        assert_eq!(shown(&mut status_line, "1 + 2"), "");
-        assert_eq!(status_line.preview.spawn_attempts, 1);
-        assert!(status_line.preview.spawn_failed);
+        assert_eq!(shown_at(&mut status_line, line, line.len()), "= false");
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
 
-        assert_eq!(shown(&mut status_line, "2 + 3"), "");
-        assert_eq!(status_line.preview.spawn_attempts, 1);
-    }
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
 
-    #[test]
-    fn repaint_with_same_parse_and_pos_is_memoized() {
-        let mut status_line = status_line(StatusLineConfig::default());
-        let line = "str substring 1..2";
-        let end = line.len();
-
-        let full_plain = reedline::StatusLine::status(&mut status_line, line, end, 100, false);
-        assert_eq!(status_line.paint_memo_hits, 0);
-        assert!(full_plain.starts_with("  str substring "));
-
-        let full_colored = reedline::StatusLine::status(&mut status_line, line, end, 100, true);
-        assert_eq!(status_line.paint_memo_hits, 1);
-        assert!(full_colored.contains('\x1b'));
-        assert_eq!(strip_ansi_unlikely(&full_colored), full_plain);
-
-        let narrow = reedline::StatusLine::status(&mut status_line, line, end, 12, false);
-        assert_eq!(status_line.paint_memo_hits, 2);
-        assert_eq!(narrow, "  str subst…");
-
-        let _ = reedline::StatusLine::status(&mut status_line, line, 3, 100, false);
-        assert_eq!(status_line.paint_memo_hits, 2);
-
-        let _ = reedline::StatusLine::status(&mut status_line, line, 3, 100, false);
-        assert_eq!(status_line.paint_memo_hits, 3);
-
-        // Error lines are also memoized across same-position repaints.
-        let err_line = r#"let x: int = "a" "#;
-        let first_err = shown(&mut status_line, err_line);
-        assert!(first_err.starts_with("✗ "));
-        let hits = status_line.paint_memo_hits;
-        assert_eq!(shown(&mut status_line, err_line), first_err);
-        assert_eq!(status_line.paint_memo_hits, hits + 1);
+        assert_eq!(shown_at(&mut status_line, line, 0), "= false");
+        assert_eq!(shown_at(&mut status_line, line, 8), "= false");
+        assert!(status_line.preview.worker.is_none());
     }
 
     #[test]
