@@ -180,6 +180,11 @@ impl Command for IntoDuration {
                 result: Some(Value::test_duration(1_234 * 1_000_000)),
             },
             Example {
+                description: "Convert a number string with spaces around it, like the output of an external command.",
+                example: "' 15 ' | into duration --unit sec",
+                result: Some(Value::test_duration(15 * NS_PER_SEC)),
+            },
+            Example {
                 description: "Convert a record to a duration.",
                 example: "{day: 10, hour: 2, minute: 6, second: 50, sign: '+'} | into duration",
                 result: Some(Value::duration(
@@ -421,7 +426,7 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
             merge_record(val, head, value_span).unwrap_or_else(|e| Value::error(e, value_span))
         }
         Value::String { val, .. } => {
-            if let Ok(num) = val.parse::<f64>() {
+            if let Ok(num) = val.trim().parse::<f64>() {
                 float_to_duration(num)
             } else {
                 parse_string_duration(val, value_span)
@@ -562,6 +567,7 @@ mod test {
     #[case(test_value!{"42hr"}, 42 * NS_PER_HOUR)]
     #[case(test_value!{" 123day "}, 123 * NS_PER_DAY)]
     #[case(test_value!{"3wk"}, 3 * NS_PER_WEEK)]
+    #[case(test_value!{" 15 "}, 15)] // plain number with surrounding whitespace
     // \u{0009} is tab
     #[case(test_value!{"86hr \u{0009}26ns"}, 86 * 3600 * NS_PER_SEC + 26)] // compound duration string
     #[case(test_value!{"14ns  3hr 17sec"}, 14 + 3 * NS_PER_HOUR + 17 * NS_PER_SEC)] // compound string with units in random order
@@ -624,6 +630,9 @@ mod test {
     #[case(test_value!{1e-3}, Unit::Second, NS_PER_MS)]
     #[case(test_value!{10}, Unit::Second, NS_PER_SEC * 10)]
     #[case(test_value!{"10"}, Unit::Hour, NS_PER_HOUR * 10)]
+    #[case(test_value!{" 10 "}, Unit::Hour, NS_PER_HOUR * 10)]
+    #[case(test_value!{"\t1.5\n"}, Unit::Second, NS_PER_SEC * 3 / 2)]
+    #[case(test_value!{" 1e5 "}, Unit::Second, NS_PER_SEC * 100000)]
     fn turns_unit_value_to_duration(
         #[case] value: Value,
         #[case] unit: Unit,
