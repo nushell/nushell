@@ -709,6 +709,37 @@ fn parent_redirection_doesnt_affect_save(playground: Playground) -> Result {
 }
 
 #[test]
+#[deps(NU, TESTBIN_ECHO_ENV_MIXED)]
+fn job_spawn_save_preserves_child_stderr(playground: Playground) -> Result {
+    let expected_file = playground.path().join("log.txt");
+
+    let code = r#"
+        $env.FOO = "bg-out"
+        $env.BAZ = "bg-err"
+        let j = job spawn { echo_env_mixed out-err FOO BAZ | save -f log.txt }
+        for _ in 0..250 {
+            if (job list | where id == $j | is-empty) {
+                break
+            }
+            sleep 20ms
+        }
+        if (job list | where id == $j | is-not-empty) {
+            error make { msg: "timed out waiting for save background job" }
+        }
+    "#;
+
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stderr.trim_end(), "bg-err");
+
+    let actual = fs::read_to_string(expected_file)?;
+    assert_eq!(actual.trim_end(), "bg-out");
+    Ok(())
+}
+
+#[test]
 fn save_missing_parent_dir(playground: Playground) -> Result {
     playground.dir("save_test_24")?;
 

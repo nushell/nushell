@@ -6,8 +6,8 @@ use crate::{
     debugger::{Debugger, NoopDebugger},
     engine::{
         CachedFile, Command, DEFAULT_OVERLAY_NAME, EnvName, EnvVars, JobOutput, JobOutputWriter,
-        OverlayFrame, PromptState, ScopeFrame, Stack, StateDelta, StateWorkingSet, Variable,
-        VisibilityStack,
+        OverlayFrame, PromptState, RunningJob, ScopeFrame, Stack, StateDelta, StateWorkingSet,
+        Variable, VisibilityStack,
         description::{Doccomments, build_desc},
         signature_cache::SignatureCache,
     },
@@ -248,6 +248,10 @@ pub struct EngineState {
     /// `is_lsp`/`is_mcp`, this means stdout is a protocol stream, so anything
     /// that would print to it must go to stderr instead.
     pub is_dap: bool,
+    /// Running while the line editor owns the terminal (completion worker, non-interactive menu
+    /// source, help menu styling, syntax highlighter, or hinter), so terminal output routes
+    /// through [`Self::job_output`] while held.
+    editor_owned_output: bool,
     /// When startup began: the top of `main` for the `nu` binary, otherwise when this engine
     /// was created. See [`EngineState::startup_time`].
     startup_start: Instant,
@@ -374,6 +378,7 @@ impl EngineState {
             is_lsp: false,
             is_mcp: false,
             is_dap: false,
+            editor_owned_output: false,
             startup_start: Instant::now(),
             startup_time: None,
             is_debugging: IsDebugging::new(false),
@@ -1608,6 +1613,7 @@ impl EngineState {
         self.report_log = Default::default();
         self.prompt_state = Arc::new(PromptState::new());
         self.job_output = Arc::new(JobOutput::new());
+        self.editor_owned_output = false;
         self.jobs = Default::default();
         self.current_job = CurrentJob {
             id: JobId::new(0),
@@ -1641,11 +1647,39 @@ impl EngineState {
         self.current_job.background_thread_job.is_some()
     }
 
+    /// Mark this engine state clone as running while the line editor owns the terminal
+    /// (completion worker, menu source, or hinter), so terminal output routes through
+    /// [`Self::job_output`] while held.
+    pub fn set_editor_owned_output(&mut self, value: bool) {
+        self.editor_owned_output = value;
+    }
+
+    /// Whether this engine state clone is marked as running while the line editor owns the
+    /// terminal (completion worker, menu source, or hinter).
+    pub fn is_editor_owned_output(&self) -> bool {
+        self.editor_owned_output
+    }
+
+    /// Whether terminal writes from this engine state should route through [`Self::job_output`]
+    /// while the line editor holds the terminal.
+    pub fn routes_output_to_job_output(&self) -> bool {
+        self.is_background_job() || self.editor_owned_output
+    }
+
+    /// Acquire a [`RunningJob`] guard when this engine state routes terminal output through
+    /// [`Self::job_output`], keeping the line editor polling and partial lines buffered until
+    /// the spawned thread or task exits.
+    #[must_use]
+    pub fn routed_running_job(&self) -> Option<RunningJob> {
+        self.routes_output_to_job_output()
+            .then(|| self.job_output.job_running())
+    }
+
     /// A writer for this thread's output to `stream`, the process's stdout or stderr.
     ///
-    /// While the REPL holds the terminal, a background job's output to it waits in [`JobOutput`],
-    /// and the line editor prints it above the prompt. The line editor paints on stderr, so this
-    /// only happens when both `stream` and stderr are terminals.
+    /// While the REPL holds the terminal, a background job's or editor-owned callback's output
+    /// to it waits in [`JobOutput`], and the line editor prints it above the prompt. The line
+    /// editor paints on stderr, so this only happens when both `stream` and stderr are terminals.
     pub fn job_output_writer<W: Write + IsTerminal>(&self, stream: W) -> JobOutputWriter<'_, W> {
         self.job_output_writer_with(stream, |stream| {
             stream.is_terminal() && std::io::stderr().is_terminal()
@@ -1658,7 +1692,9 @@ impl EngineState {
         stream: W,
         is_terminal: fn(&W) -> bool,
     ) -> JobOutputWriter<'_, W> {
-        let job_output = self.is_background_job().then_some(&*self.job_output);
+        let job_output = self
+            .routes_output_to_job_output()
+            .then_some(&*self.job_output);
         JobOutputWriter::new(job_output, stream, is_terminal)
     }
 
@@ -1785,6 +1821,67 @@ mod engine_state_tests {
             engine_state.job_output.drain().as_deref(),
             Some("from a clone\n")
         );
+    }
+
+    #[test]
+    fn editor_owned_output_queues_while_held_and_writes_directly_after_release() {
+        let engine_state = EngineState::new();
+        assert!(!engine_state.is_editor_owned_output());
+        assert!(!engine_state.routes_output_to_job_output());
+        assert!(engine_state.routed_running_job().is_none());
+
+        let mut routed = engine_state.clone();
+        routed.set_editor_owned_output(true);
+        assert!(routed.is_editor_owned_output());
+        assert!(routed.routes_output_to_job_output());
+
+        let child_clone = routed.clone();
+        assert!(child_clone.is_editor_owned_output());
+        assert!(child_clone.routes_output_to_job_output());
+        assert!(Arc::ptr_eq(
+            &engine_state.job_output,
+            &child_clone.job_output
+        ));
+
+        {
+            let guard = child_clone.routed_running_job();
+            assert!(guard.is_some());
+            assert!(engine_state.job_output.needs_polling());
+        }
+        assert!(!engine_state.job_output.needs_polling());
+
+        engine_state.job_output.hold();
+        assert_eq!(write_output(&child_clone, true, "queued\n"), "");
+        assert_eq!(engine_state.job_output.drain().as_deref(), Some("queued\n"));
+
+        let mut leftover = Vec::new();
+        engine_state
+            .job_output
+            .release(|bytes| leftover.extend_from_slice(bytes));
+        assert!(leftover.is_empty());
+
+        assert_eq!(write_output(&child_clone, true, "direct\n"), "direct\n");
+        assert_eq!(engine_state.job_output.drain(), None);
+
+        let mut unique = routed.clone();
+        unique.make_session_state_unique();
+        assert!(!unique.is_editor_owned_output());
+        assert!(!unique.routes_output_to_job_output());
+        assert!(unique.routed_running_job().is_none());
+    }
+
+    #[test]
+    fn background_job_is_not_editor_owned_but_acquires_routed_running_job() {
+        let bg = background_job_state();
+        assert!(!bg.is_editor_owned_output());
+        assert!(bg.routes_output_to_job_output());
+
+        {
+            let guard = bg.routed_running_job();
+            assert!(guard.is_some());
+            assert!(bg.job_output.needs_polling());
+        }
+        assert!(!bg.job_output.needs_polling());
     }
 
     /// An engine that appends declarations to a signature cache it shares with a clone starts

@@ -274,8 +274,8 @@ $env.config.show_hints = true
 # To use the built-in hinter instead, set hinter.closure = null in config.
 # This closure runs frequently while typing, so keep it lightweight.
 # External commands run detached from the terminal, but can still receive input
-# from a pipeline. Their uncaptured output is discarded. `print` still writes to
-# the screen. `input`, `input list`, `input listen` and `term query` return an
+# from a pipeline. Their uncaptured output is discarded. `print` prints above
+# the prompt. `input`, `input list`, `input listen` and `term query` return an
 # error, which yields no hint unless caught.
 # Default: null
 $env.config.hinter.closure = null
@@ -1055,6 +1055,8 @@ $env.config.abbreviations = {}
 # that needs the whole line declares `{|buffer|}` the same way a completer does.
 # It returns what a completer returns, so one source can serve as either; the `options` of a
 # {completions, options} record name engine behaviour a menu has no say in and are ignored.
+# A menu `source` whose last call is an `@interactive` command keeps its `print` output
+# inline with its picker. Other menu sources print above the prompt after the source returns.
 #
 # Default: completion_menu, ide_completion_menu, history_menu, help_menu.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults
