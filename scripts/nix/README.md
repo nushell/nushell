@@ -150,6 +150,25 @@ The default overlay also adds `pkgs.nushellCrane`, the result of `crane.nix`, wh
 (pkgs.nushellCrane.override { craneLib = inputs.crane.mkLib pkgs; }).nushell
 ```
 
+### Installing only some of the plugins
+
+By default the plugins share one dependency build, so the crates they have in common compile
+once. That is the cheapest way to build all of them, but it means the first plugin you build
+waits for the dependencies of every other one, polars' included. If you install one or two,
+give each plugin a dependency build of its own:
+
+```nix
+nixpkgs.overlays = [
+  inputs.nushell.overlays.default
+  (final: previous: {
+    nushellCrane = previous.nushellCrane.override { sharedPluginDeps = false; };
+  })
+];
+```
+
+`pkgs.nushellPlugins` picks that up, since the overlay takes the plugins from
+`pkgs.nushellCrane`.
+
 To run a specific revision that has the flake, point the input at it. Inside a configuration that
 is `--override-input nushell github:nushell/nushell/<rev>`. Because crane's dependency build only
 depends on `Cargo.lock`, the toolchain and nixpkgs, it is reused between revisions that share them.
