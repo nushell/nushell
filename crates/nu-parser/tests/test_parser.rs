@@ -5649,3 +5649,140 @@ fn oneof_preserves_valid_brace_syntax_and_diagnostics() {
         assert!(matches!(fcp.head.expr, Expr::Record(_)));
     }
 }
+
+#[test]
+fn oneof_else_and_match_bodies_type_check_pipeline_input() {
+    #[derive(Clone)]
+    struct LetPipelineMocked;
+
+    impl Command for LetPipelineMocked {
+        fn name(&self) -> &str {
+            "let"
+        }
+
+        fn description(&self) -> &str {
+            "Mock let command supporting pipeline destructuring."
+        }
+
+        fn signature(&self) -> Signature {
+            Signature::build("let")
+                .input_output_types(vec![(Type::Any, Type::Any)])
+                .required("var_name", SyntaxShape::VarWithOptType, "Variable name.")
+                .optional(
+                    "initial_value",
+                    SyntaxShape::Keyword(b"=".to_vec(), Box::new(SyntaxShape::MathExpression)),
+                    "Equals sign followed by value.",
+                )
+        }
+
+        fn command_type(&self) -> nu_protocol::engine::CommandType {
+            nu_protocol::engine::CommandType::Keyword
+        }
+
+        fn run(
+            &self,
+            _engine_state: &EngineState,
+            _stack: &mut Stack,
+            _call: &nu_protocol::engine::Call,
+            _input: nu_protocol::PipelineData,
+        ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+            todo!()
+        }
+    }
+
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(IfMocked));
+        ws.add_decl(Box::new(MatchMocked));
+        ws.add_decl(Box::new(LetPipelineMocked));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    // `else` body type-checks against `$in` instead of falling back to `Expr::Closure`.
+    {
+        let source = "\"a\" | if false { 1 } else { $in + 1 }";
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::OperatorIncompatibleTypes { .. })),
+            "expected OperatorIncompatibleTypes for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[1].expr.expr else {
+            panic!("expected if call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::Keyword(kw),
+            ..
+        })) = call.arguments.get(2)
+        else {
+            panic!("expected else keyword argument");
+        };
+        assert!(
+            matches!(kw.expr.expr, Expr::Block(_)),
+            "expected else body to remain Expr::Block, got {:?}",
+            kw.expr.expr
+        );
+    }
+
+    // `match` arm body type-checks against `$in` instead of falling back to `Expr::Closure`.
+    {
+        let source = "\"a\" | match 1 { _ => { $in + 1 } }";
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::OperatorIncompatibleTypes { .. })),
+            "expected OperatorIncompatibleTypes for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[1].expr.expr else {
+            panic!("expected match call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::MatchBlock(arms),
+            ..
+        })) = call.arguments.get(1)
+        else {
+            panic!("expected MatchBlock argument");
+        };
+        assert!(
+            matches!(arms[0].body.expr, Expr::Block(_)),
+            "expected match arm body to remain Expr::Block, got {:?}",
+            arms[0].body.expr
+        );
+    }
+
+    // Pipeline destructuring inside an `else` body reports a type mismatch instead of becoming a closure.
+    {
+        let source = "1 | if false { 2 } else { let {a: $x}; 5 }";
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::TypeMismatch(..))),
+            "expected TypeMismatch for `{source}`, got {:?}",
+            ws.parse_errors
+        );
+        let Expr::Call(call) = &block.pipelines[0].elements[1].expr.expr else {
+            panic!("expected if call");
+        };
+        let Some(Argument::Positional(Expression {
+            expr: Expr::Keyword(kw),
+            ..
+        })) = call.arguments.get(2)
+        else {
+            panic!("expected else keyword argument");
+        };
+        assert!(
+            matches!(kw.expr.expr, Expr::Block(_)),
+            "expected else body to remain Expr::Block, got {:?}",
+            kw.expr.expr
+        );
+    }
+}

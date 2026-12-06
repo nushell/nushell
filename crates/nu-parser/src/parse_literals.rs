@@ -670,19 +670,49 @@ pub fn parse_paren_expr(
     }
 }
 
+/// Syntactic classification of a `{...}` span from its first two tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BraceKind {
+    /// Span is too short to hold an opening and closing brace (e.g. a lone `{`).
     Invalid,
+    /// No tokens inside `{...}` (`{}` or whitespace/comments only).
     Empty,
+    /// Starts with a closure parameter list (`{ |x| ... }` or `{ || ... }`).
     Closure,
+    /// Starts with a record key followed by `:` (`{ a: 1 }` or `{ a: 1 }.a`).
     RecordOrCellPath,
+    /// Immediately sees `}` inside the span, i.e. an empty-record cell path like `{}.a` (#17896).
     EmptyRecordCellPath,
+    /// Starts with a record spread entry (`{ ...$r }`).
     SpreadRecord,
+    /// Any other non-empty `{...}` body; parsed as a block, match block, or parameterless closure.
     BlockOrClosure,
 }
 
+/// Target parser or immediate error selected for a `(BraceKind, SyntaxShape)` pair.
+///
+/// Shared by [`parse_brace_expr`] and `parse_oneof` so actual parsing and `OneOf` deduplication
+/// use the same dispatch table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BraceDispatch {
+    /// Reject `{...}` with a `"non-block value"` error for the expected shape.
+    ExpectedNonBlock,
+    /// Reject a closure (`{ |x| ... }` / `{ || ... }`) where a `SyntaxShape::Block` is required.
+    BlockClosureMismatch,
+    /// Parse via `parse_block_expression` (type-checks the body against pipeline `input_type`).
+    Block,
+    /// Parse via `parse_match_block_expression`.
+    MatchBlock,
+    /// Parse via `parse_closure_expression` (does not type-check against pipeline `input_type`).
+    Closure,
+    /// Parse via `parse_record` (for `{}` or `{ ...$r }`).
+    Record,
+    /// Parse via `parse_full_cell_path` (for `{ k: v }` or `{}.a`).
+    FullCellPath,
+}
+
 /// Inspect the first two tokens inside a `{...}` span to determine what syntactic construct it
-/// represents. Used by both `parse_brace_expr` and `parse_oneof` so they stay in sync.
+/// represents. Used by both [`parse_brace_expr`] and `parse_oneof` via [`dispatch_brace_expr`].
 pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> BraceKind {
     if span.end <= (span.start + 1) {
         return BraceKind::Invalid;
@@ -736,6 +766,26 @@ pub(crate) fn classify_brace_expr(working_set: &StateWorkingSet, span: Span) -> 
     }
 }
 
+/// Select the parser (or immediate error) for a classified `{...}` span and expected `SyntaxShape`.
+///
+/// Both [`parse_brace_expr`] and `parse_oneof` route through this single table so `OneOf`
+/// deduplication cannot drift from actual brace dispatch.
+pub(crate) fn dispatch_brace_expr(kind: BraceKind, shape: &SyntaxShape) -> BraceDispatch {
+    match (kind, shape) {
+        (BraceKind::Invalid, _) => BraceDispatch::ExpectedNonBlock,
+        (BraceKind::Closure, SyntaxShape::Block) => BraceDispatch::BlockClosureMismatch,
+        (BraceKind::Closure, _) => BraceDispatch::Closure,
+        (BraceKind::RecordOrCellPath, _) => BraceDispatch::FullCellPath,
+        (_, SyntaxShape::Closure(_)) => BraceDispatch::Closure,
+        (_, SyntaxShape::Block) => BraceDispatch::Block,
+        (_, SyntaxShape::MatchBlock) => BraceDispatch::MatchBlock,
+        (BraceKind::Empty | BraceKind::SpreadRecord, _) => BraceDispatch::Record,
+        (BraceKind::EmptyRecordCellPath, _) => BraceDispatch::FullCellPath,
+        (BraceKind::BlockOrClosure, SyntaxShape::Any) => BraceDispatch::Closure,
+        (BraceKind::BlockOrClosure, _) => BraceDispatch::ExpectedNonBlock,
+    }
+}
+
 pub fn parse_brace_expr(
     working_set: &mut StateWorkingSet,
     span: Span,
@@ -750,55 +800,23 @@ pub fn parse_brace_expr(
     // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
     // and then revisit the parsing.
 
-    match classify_brace_expr(working_set, span) {
-        BraceKind::Invalid => {
+    match dispatch_brace_expr(classify_brace_expr(working_set, span), shape) {
+        BraceDispatch::ExpectedNonBlock => {
             working_set.error(ParseError::ExpectedWithStringMsg(
                 format!("non-block value: {shape}"),
                 span,
             ));
             Expression::garbage(working_set, span)
         }
-        // If we're empty, that means an empty record or closure
-        BraceKind::Empty => match shape {
-            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
-            _ => parse_record(working_set, span),
-        },
-        BraceKind::Closure => {
-            if let SyntaxShape::Block = shape {
-                working_set.error(ParseError::Mismatch("block".into(), "closure".into(), span));
-                return Expression::garbage(working_set, span);
-            }
-            parse_closure_expression(working_set, shape, span, None)
+        BraceDispatch::BlockClosureMismatch => {
+            working_set.error(ParseError::Mismatch("block".into(), "closure".into(), span));
+            Expression::garbage(working_set, span)
         }
-        BraceKind::RecordOrCellPath => parse_full_cell_path(working_set, None, span, None),
-        BraceKind::EmptyRecordCellPath => match shape {
-            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
-            _ => parse_full_cell_path(working_set, None, span, None),
-        },
-        BraceKind::SpreadRecord => match shape {
-            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
-            _ => parse_record(working_set, span),
-        },
-        BraceKind::BlockOrClosure => match shape {
-            SyntaxShape::Closure(_) => parse_closure_expression(working_set, shape, span, None),
-            SyntaxShape::Block => parse_block_expression(working_set, span, input_type),
-            SyntaxShape::MatchBlock => parse_match_block_expression(working_set, span, input_type),
-            SyntaxShape::Any => parse_closure_expression(working_set, shape, span, None),
-            _ => {
-                working_set.error(ParseError::ExpectedWithStringMsg(
-                    format!("non-block value: {shape}"),
-                    span,
-                ));
-
-                Expression::garbage(working_set, span)
-            }
-        },
+        BraceDispatch::Block => parse_block_expression(working_set, span, input_type),
+        BraceDispatch::MatchBlock => parse_match_block_expression(working_set, span, input_type),
+        BraceDispatch::Closure => parse_closure_expression(working_set, shape, span, None),
+        BraceDispatch::Record => parse_record(working_set, span),
+        BraceDispatch::FullCellPath => parse_full_cell_path(working_set, None, span, None),
     }
 }
 

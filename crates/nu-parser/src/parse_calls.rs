@@ -4,7 +4,7 @@ use crate::{
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, extract_spread_list, extract_spread_record, garbage,
     },
-    parse_literals::{BraceKind, classify_brace_expr},
+    parse_literals::{BraceDispatch, BraceKind, classify_brace_expr, dispatch_brace_expr},
     parse_source::{add_script_arguments, find_dirs_var},
     type_check::type_compatible,
 };
@@ -809,24 +809,41 @@ fn accepts_any_bareword(shape: &SyntaxShape) -> bool {
     )
 }
 
-/// Underlying brace parser that a candidate `SyntaxShape` in `parse_oneof` will dispatch to
-/// for a `{...}` span. Shapes in the same equivalence class parse the same recursive body, so
-/// retrying them after a failure inside the span would only repeat the work (causing O(2^n)
-/// blowup on nested unclosed or erroneous blocks, records, and closures).
+/// Deduplication equivalence class for a `{...}` candidate in `parse_oneof`.
+///
+/// Shapes in the same class parse the same recursive body, so retrying them after a failure inside
+/// the span would repeat the subtree parse (causing O(2^n) blowup on nested unclosed or erroneous
+/// blocks, records, and closures).
+///
+/// Note: nested unclosed spread-record bodies such as `{ ...$r, a: {` still map `Block` to
+/// `BlockBody` and `Expression`/`Any` to `SpreadRecord`, so they parse twice per level; that case
+/// is left for follow-up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BraceAttempt {
-    /// `parse_block_expression` or parameterless `parse_closure_expression`.
+    /// `parse_block_expression` (`Block`) or parameterless `parse_closure_expression`
+    /// (`Closure` / `Any`).
+    ///
+    /// Note that these two parsers are not identical with respect to `input_type`:
+    /// `parse_block_expression` type-checks the body against the pipeline `$in` type, whereas
+    /// `parse_closure_expression` passes `None`. Grouping them intentionally keeps the `Block`
+    /// type-check error in `else` and `match` arms instead of silently falling back to a closure.
     BlockBody,
-    /// `parse_closure_expression` with no parameter-count/type checks (`Closure(None)`, `Any`, etc.).
+    /// `parse_closure_expression` on a parameterised `{ |...| ... }` span without parameter
+    /// count/type checks (`Closure(None)`, `Any`, etc.).
     UncheckedClosure,
-    /// `parse_closure_expression` with `Closure(Some(_))` parameter checks (subsumed by `UncheckedClosure`).
+    /// `parse_closure_expression` on a parameterised `{ |...| ... }` span with `Closure(Some(_))`
+    /// parameter checks. Subsumed when `UncheckedClosure` fails, but never recorded itself because
+    /// a parameter-check failure here can still succeed under `Closure(None)`.
     CheckedClosure,
     /// `parse_full_cell_path` (for `{ k: v }` or `{}.a`).
     RecordOrCellPath,
-    /// `parse_record` (for `{ ...$r }`).
+    /// `parse_record` (for `{ ...$r }`); distinct from `BlockBody`, so nested unclosed
+    /// spread-record bodies in `OneOf([Block, Expression])` still parse under both.
     SpreadRecord,
 }
 
+/// Tracks which [`BraceAttempt`] classes have already failed inside the current `{...}` span
+/// during a single `parse_oneof` call.
 #[derive(Default)]
 struct TriedBraceAttempts {
     block_body: bool,
@@ -836,6 +853,7 @@ struct TriedBraceAttempts {
 }
 
 impl TriedBraceAttempts {
+    /// Return `true` if `attempt` is already covered by a previously failed attempt in this span.
     fn is_redundant(&self, attempt: BraceAttempt) -> bool {
         match attempt {
             BraceAttempt::BlockBody => self.block_body,
@@ -845,6 +863,11 @@ impl TriedBraceAttempts {
         }
     }
 
+    /// Record a failed attempt so later equivalent shapes can be skipped.
+    ///
+    /// `CheckedClosure` intentionally records nothing: failing a `Closure(Some(_))` parameter
+    /// check does not rule out a later `Closure(None)` candidate, whereas failing
+    /// `UncheckedClosure` rules out both.
     fn record(&mut self, attempt: BraceAttempt) {
         match attempt {
             BraceAttempt::BlockBody => self.block_body = true,
@@ -856,12 +879,19 @@ impl TriedBraceAttempts {
     }
 }
 
+/// Map a candidate `SyntaxShape` in `parse_oneof` to its [`BraceAttempt`] deduplication class,
+/// delegating brace dispatch to [`dispatch_brace_expr`] so `parse_oneof` stays in sync with
+/// `parse_brace_expr`.
 fn brace_attempt_for_shape(
     brace_kind: BraceKind,
     shape: &SyntaxShape,
     multispan: bool,
     has_assignment_op: bool,
 ) -> Option<BraceAttempt> {
+    if brace_kind == BraceKind::Empty {
+        return None;
+    }
+
     let eff_shape = if multispan {
         match shape {
             SyntaxShape::Expression if !has_assignment_op => Some(&SyntaxShape::Any),
@@ -881,30 +911,20 @@ fn brace_attempt_for_shape(
         Some(shape)
     }?;
 
-    match brace_kind {
-        BraceKind::Invalid | BraceKind::Empty => None,
-        BraceKind::Closure => match eff_shape {
-            SyntaxShape::Block => None,
-            SyntaxShape::Closure(Some(_)) => Some(BraceAttempt::CheckedClosure),
-            _ => Some(BraceAttempt::UncheckedClosure),
-        },
-        BraceKind::RecordOrCellPath => Some(BraceAttempt::RecordOrCellPath),
-        BraceKind::EmptyRecordCellPath => match eff_shape {
-            SyntaxShape::MatchBlock => None,
-            SyntaxShape::Block | SyntaxShape::Closure(_) => Some(BraceAttempt::BlockBody),
-            _ => Some(BraceAttempt::RecordOrCellPath),
-        },
-        BraceKind::SpreadRecord => match eff_shape {
-            SyntaxShape::MatchBlock => None,
-            SyntaxShape::Block | SyntaxShape::Closure(_) => Some(BraceAttempt::BlockBody),
-            _ => Some(BraceAttempt::SpreadRecord),
-        },
-        BraceKind::BlockOrClosure => match eff_shape {
-            SyntaxShape::Block | SyntaxShape::Closure(_) | SyntaxShape::Any => {
-                Some(BraceAttempt::BlockBody)
+    match dispatch_brace_expr(brace_kind, eff_shape) {
+        BraceDispatch::ExpectedNonBlock
+        | BraceDispatch::BlockClosureMismatch
+        | BraceDispatch::MatchBlock => None,
+        BraceDispatch::Block => Some(BraceAttempt::BlockBody),
+        BraceDispatch::Closure => match (brace_kind, eff_shape) {
+            (BraceKind::Closure, SyntaxShape::Closure(Some(_))) => {
+                Some(BraceAttempt::CheckedClosure)
             }
-            _ => None,
+            (BraceKind::Closure, _) => Some(BraceAttempt::UncheckedClosure),
+            _ => Some(BraceAttempt::BlockBody),
         },
+        BraceDispatch::FullCellPath => Some(BraceAttempt::RecordOrCellPath),
+        BraceDispatch::Record => Some(BraceAttempt::SpreadRecord),
     }
 }
 
