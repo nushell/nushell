@@ -13,7 +13,8 @@ use nu_color_config::{
     StyleComputer, color_record_to_nustyle, get_color_map, lookup_ansi_color_style,
 };
 use nu_explore::style::{
-    get_path_style, nu_ansi_color_to_tui_color, nu_style_to_tui, text_style_to_tui_style,
+    get_path_style_with_metadata, nu_ansi_color_to_tui_color, nu_style_to_tui,
+    text_style_to_tui_style,
 };
 use nu_glob::Pattern;
 use nu_protocol::{
@@ -24,6 +25,7 @@ use nu_protocol::{
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use std::collections::HashMap;
+use std::fs::Metadata;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -810,12 +812,19 @@ impl Theme {
     }
 
     /// Style a filesystem path with `LS_COLORS`. Regular files with `fi=0`
-    /// get no foreground, the same rule `table` and `explore` use.
-    pub fn path_cell(&self, path: &str, cwd: &Path, ls_colors: &LsColors) -> Style {
+    /// get no foreground, the same rule `table` and `explore` use. `metadata`
+    /// gives the file's `symlink_metadata`, asked for only when the name
+    /// alone does not decide.
+    pub fn path_cell<'a>(
+        &self,
+        path: &Path,
+        ls_colors: &LsColors,
+        metadata: impl FnOnce() -> Option<&'a Metadata>,
+    ) -> Style {
         if !self.colored {
             return self.text();
         }
-        match get_path_style(path, &cwd.to_string_lossy(), ls_colors) {
+        match get_path_style_with_metadata(path, ls_colors, metadata) {
             Some(style) => self.on_surface(nu_style_to_tui(style)),
             None => self.text(),
         }
@@ -886,7 +895,7 @@ mod tests {
     fn regular_file_with_fi_0_has_no_forced_foreground() {
         let ls = nu_utils::get_ls_colors(Some("fi=0:di=0;38;5;81:ex=1;38;5;203".into()));
         let theme = Theme::default();
-        let style = theme.path_cell("no-such-file-for-style.txt", Path::new("/tmp"), &ls);
+        let style = theme.path_cell(Path::new("/tmp/no-such-file-for-style.txt"), &ls, || None);
         assert_eq!(style.fg, None);
     }
 

@@ -211,6 +211,8 @@ impl TuiWidget for TreeWidget {
         // Both arrows take the wider one's room, so labels line up.
         let arrow_width = glyphs.tree_open.width().max(glyphs.tree_closed.width());
         let padded = |arrow: &str| format!("{arrow}{} ", " ".repeat(arrow_width - arrow.width()));
+        // The style of the highlighted node, kept for its caps.
+        let mut highlight_style = None;
         let lines: Vec<Line> = rows
             .iter()
             .enumerate()
@@ -233,6 +235,7 @@ impl TuiWidget for TreeWidget {
                 let indent = "  ".repeat(row.depth);
                 let mut style = session.row_style(&row.value, computer.as_ref());
                 if i == list.highlight {
+                    highlight_style = Some(style);
                     style = style.patch(theme.selected());
                 }
                 Line::from(TSpan::styled(
@@ -242,9 +245,8 @@ impl TuiWidget for TreeWidget {
             })
             .collect();
         frame.render_widget(Paragraph::new(Text::from(lines)).style(theme.text()), inner);
-        if let Some(row) = rows.get(list.highlight) {
+        if let Some(style) = highlight_style {
             let y = inner.top() + list.highlight.saturating_sub(scroll) as u16;
-            let style = session.row_style(&row.value, computer.as_ref());
             super::draw_selected_caps(frame, inner, y, style, theme);
         }
     }

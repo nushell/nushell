@@ -352,34 +352,42 @@ impl TuiWidget for TableWidget {
                     .map_or(Constraint::Fill(1), |s| s.to_constraint())
             });
         }
-        // The colors the highlighted row shows: its path cell's, else plain.
-        // The cell's attributes, as an archive's underline, stay on the cell.
         let path_columns = &self.path_columns;
-        let base_style = |row: &Value| {
-            columns
-                .iter()
-                .find(|c| session.is_path_column(c, row, path_columns))
-                .map_or(theme.text(), |col| {
-                    let style = session
-                        .styled_cell(row, col, computer.as_ref(), path_columns)
-                        .1;
-                    Style {
-                        fg: style.fg,
-                        bg: style.bg,
-                        ..Style::default()
-                    }
-                })
-        };
+        // The style of the highlighted row, kept for its caps.
+        let mut highlight_style = None;
         let rows: Vec<Row> = rows_data
             .iter()
             .enumerate()
             .skip(scroll)
             .take(height)
             .map(|(i, row)| {
+                // Each path cell's file, looked at once for the whole row.
+                let files: Vec<_> = columns
+                    .iter()
+                    .map(|col| session.file_meta(row, col, path_columns))
+                    .collect();
                 // The highlighted row is one color, as yazi draws its hovered
                 // line: every cell, the icon included, takes the path cell's
-                // colors, and `selected` (reversed by default) goes over it all.
-                let row_style = (highlight == Some(i)).then(|| base_style(row));
+                // colors, else plain, and `selected` (reversed by default) goes
+                // over it all. The cell's attributes, as an archive's
+                // underline, stay on the cell.
+                let row_style = (highlight == Some(i)).then(|| {
+                    columns
+                        .iter()
+                        .zip(&files)
+                        .find(|(_, file)| file.is_some())
+                        .map_or(theme.text(), |(col, file)| {
+                            let style = session
+                                .styled_cell(row, col, computer.as_ref(), file.as_ref())
+                                .1;
+                            Style {
+                                fg: style.fg,
+                                bg: style.bg,
+                                ..Style::default()
+                            }
+                        })
+                });
+                highlight_style = highlight_style.or(row_style);
                 let mut cells: Vec<Cell> = Vec::new();
                 if self.multi {
                     let checked = rows_data
@@ -388,20 +396,21 @@ impl TuiWidget for TableWidget {
                     let mark = check.get(checked).to_string();
                     cells.push(Cell::from(mark).style(row_style.unwrap_or(theme.highlight())));
                 }
-                for col in &columns {
+                for (col, file) in columns.iter().zip(&files) {
                     let (text, style) =
-                        session.styled_cell(row, col, computer.as_ref(), path_columns);
+                        session.styled_cell(row, col, computer.as_ref(), file.as_ref());
                     let mut line = Line::default();
                     if self.icons
-                        && let Some(icon) = session.path_icon(row, col, path_columns)
+                        && let Some(file) = file
                     {
+                        let icon = session.path_icon(file);
                         line.push_span(match row_style {
                             Some(_) => icon.style(Style::default()),
                             None => icon,
                         });
                     }
                     let style = match row_style {
-                        Some(row_style) if session.is_path_column(col, row, path_columns) => {
+                        Some(row_style) if file.is_some() => {
                             row_style.add_modifier(style.add_modifier)
                         }
                         Some(row_style) => row_style,
@@ -428,12 +437,10 @@ impl TuiWidget for TableWidget {
         let mut table_state = TableState::default();
         table_state.select(highlight.map(|pos| pos.saturating_sub(scroll)));
         frame.render_stateful_widget(table, inner, &mut table_state);
-        if let Some(pos) = highlight
-            && let Some(row) = rows_data.get(pos)
-        {
+        if let (Some(pos), Some(style)) = (highlight, highlight_style) {
             // Below the header row.
             let y = inner.top() + 1 + pos.saturating_sub(scroll) as u16;
-            super::draw_selected_caps(frame, inner, y, base_style(row), theme);
+            super::draw_selected_caps(frame, inner, y, style, theme);
         }
         super::scrollbar(frame, area, 1, scroll, count, height, theme.border(focused));
     }

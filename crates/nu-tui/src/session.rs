@@ -23,10 +23,11 @@ use nu_protocol::{Config, Record, Span, Value};
 use nu_utils::get_ls_colors;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,8 +259,40 @@ pub struct Session {
     tree_cache: RefCell<HashMap<String, Rc<Vec<TreeRow>>>>,
 }
 
+/// The file one path cell stands for. Every path cell builds one each frame,
+/// so the disk is asked at most once for each fact, and only when a color, a
+/// rule or an icon needs it.
+pub struct FileMeta<'a> {
+    row: &'a Value,
+    disk: PathBuf,
+    lstat: OnceCell<Option<Metadata>>,
+    target: OnceCell<Option<Metadata>>,
+    rule: OnceCell<Option<&'a FileStyle>>,
+}
+
+impl FileMeta<'_> {
+    /// The file's own metadata: a symlink's, not its target's.
+    fn lstat(&self) -> Option<&Metadata> {
+        self.lstat
+            .get_or_init(|| self.disk.symlink_metadata().ok())
+            .as_ref()
+    }
+
+    /// The metadata of what the path leads to. Only a symlink costs a
+    /// second look at the disk; `None` for one with no target.
+    fn target(&self) -> Option<&Metadata> {
+        match self.lstat() {
+            Some(meta) if meta.is_symlink() => self
+                .target
+                .get_or_init(|| std::fs::metadata(&self.disk).ok())
+                .as_ref(),
+            meta => meta,
+        }
+    }
+}
+
 /// The file's mode as `ls -l` shows it. Windows has none.
-fn mode_string(meta: &std::fs::Metadata) -> Option<String> {
+fn mode_string(meta: &Metadata) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2073,26 +2106,45 @@ impl Session {
 
     /// The file a path cell stands for: the row's `name` when `path` is its
     /// file name (a `--path-columns` column of bare names beside the full
-    /// paths `ls` gives), else `path` under `cwd` when that exists, else the
-    /// row's `name`, else `path` as given. Icons and colors look at the
-    /// file itself where they can.
+    /// paths `ls` gives), else `path` under `cwd`. The disk is not asked.
+    /// ANSI codes a cell carries (`ansi`, `nu-highlight`) are no part of the
+    /// file's name.
     fn disk_path(&self, row: &Value, path: &str) -> PathBuf {
-        // `symlink_metadata`, not `exists`: a symlink with no target is on
-        // disk too, and is colored as an orphan.
-        let on_disk = |path: &PathBuf| path.symlink_metadata().is_ok();
-        let full = self.cwd.join(path);
-        let named = row
-            .as_record()
+        let path = nu_utils::strip_ansi_unlikely(path);
+        let path: &str = &path;
+        row.as_record()
             .ok()
             .and_then(|r| r.get("name"))
             .and_then(|name| name.as_str().ok())
-            .map(|name| self.cwd.join(name))
-            .filter(on_disk);
-        match named {
-            Some(named) if named.file_name() == Some(path.as_ref()) => named,
-            _ if on_disk(&full) => full,
-            named => named.unwrap_or(full),
+            .map(|name| self.cwd.join(&*nu_utils::strip_ansi_unlikely(name)))
+            .filter(|named| named.file_name() == Some(path.as_ref()))
+            .unwrap_or_else(|| self.cwd.join(path))
+    }
+
+    /// The file behind the path `path` in `row`, not yet looked at.
+    fn file_at<'a>(&self, row: &'a Value, path: &str) -> FileMeta<'a> {
+        FileMeta {
+            row,
+            disk: self.disk_path(row, path),
+            lstat: OnceCell::new(),
+            target: OnceCell::new(),
+            rule: OnceCell::new(),
         }
+    }
+
+    /// The file behind the cell of `row` under `column`; `None` for a cell
+    /// that is not a path. `path_columns` are the table's `--path-columns`.
+    pub fn file_meta<'a>(
+        &self,
+        row: &'a Value,
+        column: &str,
+        path_columns: &[String],
+    ) -> Option<FileMeta<'a>> {
+        if !self.is_path_column(column, row, path_columns) {
+            return None;
+        }
+        let path = row.as_record().ok()?.get(column)?.as_str().ok()?;
+        Some(self.file_at(row, path))
     }
 
     /// What the `file_styles` rules see of the file a path cell stands
@@ -2100,43 +2152,46 @@ impl Session {
     /// symlink, its target's mode. A row not on disk goes by its `type`
     /// column (`ls` gives `dir` or, with `--mime-type`, the mime). The mime
     /// is that column's where it holds one, else the name's guess.
-    fn file_facts<'a>(&self, row: &'a Value, disk: &Path) -> FileFacts<'a> {
-        let row_type = row
+    fn file_facts<'a>(&self, file: &FileMeta<'a>) -> FileFacts<'a> {
+        let row_type = file
+            .row
             .as_record()
             .ok()
             .and_then(|r| r.get("type"))
             .and_then(|t| t.as_str().ok());
-        let meta = std::fs::metadata(disk).ok();
-        let kind = match &meta {
-            None if disk.is_symlink() => FileKind::Orphan,
-            _ if disk.is_symlink() => FileKind::Symlink,
-            Some(meta) if meta.is_dir() => FileKind::Dir,
-            None if row_type == Some("dir") => FileKind::Dir,
+        let target = file.target();
+        let kind = match (file.lstat(), target) {
+            (Some(meta), None) if meta.is_symlink() => FileKind::Orphan,
+            (Some(meta), _) if meta.is_symlink() => FileKind::Symlink,
+            (_, Some(target)) if target.is_dir() => FileKind::Dir,
+            (None, _) if row_type == Some("dir") => FileKind::Dir,
             _ => FileKind::File,
         };
         let mime = match row_type {
             _ if kind == FileKind::Dir => None,
             Some(mime) if mime.contains('/') => Some(mime),
-            _ => mime_guess::from_path(disk).first_raw(),
+            _ => mime_guess::from_path(&file.disk).first_raw(),
         };
         FileFacts {
             kind,
             mime,
-            ext: disk
+            ext: file
+                .disk
                 .extension()
                 .map(|ext| ext.to_string_lossy().to_lowercase()),
-            mode: meta.as_ref().and_then(mode_string),
+            mode: target.and_then(mode_string),
         }
     }
 
-    /// The `file_styles` rule for the file a path cell stands for. With
-    /// no rules, the file is not looked at.
-    fn file_style(&self, row: &Value, path: &str) -> Option<&FileStyle> {
-        if !self.theme.has_file_styles() {
-            return None;
-        }
-        let disk = self.disk_path(row, path);
-        self.theme.file_style(&self.file_facts(row, &disk))
+    /// The `file_styles` rule for the file a path cell stands for, found
+    /// once. With no rules, the file is not looked at.
+    fn file_style<'a>(&'a self, file: &FileMeta<'a>) -> Option<&'a FileStyle> {
+        *file.rule.get_or_init(|| {
+            self.theme
+                .has_file_styles()
+                .then(|| self.theme.file_style(&self.file_facts(file)))
+                .flatten()
+        })
     }
 
     /// Style of a path cell: `LS_COLORS`', or `value_style`, the one its
@@ -2144,15 +2199,14 @@ impl Session {
     /// What the file's `file_styles` rule sets goes over that. `value_style`
     /// is only called when its style is the one shown: it may run a
     /// `color_config` closure, and this runs for every path cell each frame.
-    fn path_style(&self, row: &Value, path: &str, value_style: impl FnOnce() -> Style) -> Style {
+    fn path_style<'a>(&'a self, file: &FileMeta<'a>, value_style: impl FnOnce() -> Style) -> Style {
         let base = if self.use_ls_colors {
-            let disk = self.disk_path(row, path);
             self.theme
-                .path_cell(&disk.to_string_lossy(), &self.cwd, &self.ls_colors)
+                .path_cell(&file.disk, &self.ls_colors, || file.lstat())
         } else {
             value_style()
         };
-        match self.file_style(row, path) {
+        match self.file_style(file) {
             Some(rule) => self.theme.rule_cell(rule, base),
             None => base,
         }
@@ -2171,14 +2225,14 @@ impl Session {
         }
     }
 
-    /// Text and style of one table cell. `path_columns` are the table's
-    /// `--path-columns`, shown as paths besides those the data marks.
-    pub fn styled_cell(
-        &self,
+    /// Text and style of one table cell. `file` is the cell's
+    /// [`Session::file_meta`]: a path cell is styled as its file.
+    pub fn styled_cell<'a>(
+        &'a self,
         row: &Value,
         column: &str,
         computer: Option<&StyleComputer>,
-        path_columns: &[String],
+        file: Option<&FileMeta<'a>>,
     ) -> (String, Style) {
         let value = match row {
             Value::Record { val, .. } => val
@@ -2192,33 +2246,18 @@ impl Session {
             Some(computer) => self.theme.value_cell(&value, computer),
             None => self.theme.text(),
         };
-        if self.is_path_column(column, row, path_columns)
-            && let Some(path) = value.as_str().ok()
-        {
-            return (text, self.path_style(row, path, value_style));
-        }
-        (text, value_style())
+        let style = match file {
+            Some(file) => self.path_style(file, value_style),
+            None => value_style(),
+        };
+        (text, style)
     }
 
     /// The file icon `--icons` puts before a path cell: its rule's `icon`,
-    /// else devicons' as `table --icons` and `grid --icons` draw. `None` for
-    /// a cell that is not a path.
-    pub fn path_icon(
-        &self,
-        row: &Value,
-        column: &str,
-        path_columns: &[String],
-    ) -> Option<ratatui::text::Span<'static>> {
-        use devicons::icon_for_file;
-        if !self.is_path_column(column, row, path_columns) {
-            return None;
-        }
-        let path = row.as_record().ok()?.get(column)?.as_str().ok()?;
-        let icon = icon_for_file(&self.disk_path(row, path), &None);
-        let span = match self
-            .file_style(row, path)
-            .filter(|rule| rule.icon().is_some())
-        {
+    /// else devicons' as `table --icons` and `grid --icons` draw.
+    pub fn path_icon<'a>(&'a self, file: &FileMeta<'a>) -> ratatui::text::Span<'static> {
+        let icon = devicons::icon_for_file(&file.disk, &None);
+        match self.file_style(file).filter(|rule| rule.icon().is_some()) {
             Some(rule) => ratatui::text::Span::styled(
                 format!("{} ", rule.icon().unwrap_or_default()),
                 self.theme.rule_icon(rule, icon.color),
@@ -2226,8 +2265,7 @@ impl Session {
             None => {
                 ratatui::text::Span::styled(format!("{} ", icon.icon), self.theme.icon(icon.color))
             }
-        };
-        Some(span)
+        }
     }
 
     /// Style of a tree node or list item: a path's colors for paths, else
@@ -2241,7 +2279,7 @@ impl Session {
         if self.is_path_column("name", row, &[])
             && let Some(path) = crate::widgets::preview::row_path(row)
         {
-            return self.path_style(row, &path, value_style);
+            return self.path_style(&self.file_at(row, &path), value_style);
         }
         value_style()
     }
@@ -4209,7 +4247,10 @@ mod tests {
             let engine = colored_engine(config, "di=31:tw=31:ow=31:st=31");
             let session = Session::with_engine(app, std::env::temp_dir(), Some(engine));
             let computer = session.style_computer();
-            session.styled_cell(&row, "name", computer.as_ref(), &[]).1
+            let file = session.file_meta(&row, "name", &[]);
+            session
+                .styled_cell(&row, "name", computer.as_ref(), file.as_ref())
+                .1
         };
         let rule = |rule| vec![Value::test_record(rule)];
         assert_eq!(cell(Config::default(), Vec::new()).fg, Some(Color::Red));
@@ -4229,7 +4270,7 @@ mod tests {
         let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
         let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
         let mut asked = false;
-        session.path_style(&row, ".", || {
+        session.path_style(&session.file_at(&row, "."), || {
             asked = true;
             Style::default()
         });
@@ -4239,6 +4280,85 @@ mod tests {
         config.ls.use_ls_colors = false;
         config.color_config.insert("string".into(), s("purple"));
         assert_eq!(cell(config, Vec::new()).fg, Some(Color::Magenta));
+    }
+
+    #[test]
+    fn a_path_cell_not_on_disk_does_not_take_the_rows_file() {
+        use nu_protocol::record;
+        use ratatui::style::Color;
+        let s = Value::test_string;
+        let row = Value::test_record(record! {
+            "name" => s("."),
+            "type" => s("dir"),
+            "dest" => s("no-such-file.bak"),
+        });
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let style = |column| {
+            let file = session.file_meta(&row, column, &["dest".into()]);
+            session.styled_cell(&row, column, None, file.as_ref()).1
+        };
+        assert_eq!(style("name").fg, Some(Color::Red));
+        assert_eq!(style("dest"), session.theme.text());
+    }
+
+    #[test]
+    fn a_path_cell_with_ansi_codes_is_styled_as_its_file() {
+        use nu_protocol::record;
+        use ratatui::style::Color;
+        let s = Value::test_string;
+        let row = Value::test_record(record! {
+            "name" => s("\x1b[1m.\x1b[0m"),
+            "type" => s("dir"),
+        });
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let file = session.file_meta(&row, "name", &[]);
+        let style = session.styled_cell(&row, "name", None, file.as_ref()).1;
+        assert_eq!(style.fg, Some(Color::Red));
+    }
+
+    /// Every path cell is styled each frame, so each look at the disk the
+    /// cell does not need is one a slow mount pays for many times a second.
+    #[test]
+    fn the_disk_is_asked_only_for_what_a_path_cell_shows() {
+        use nu_protocol::record;
+        use ratatui::style::Color;
+        let s = Value::test_string;
+        let ls_colors = "di=31:tw=31:ow=31:st=31:*.png=33";
+        let png = Value::test_record(record! { "name" => s("pic.png"), "type" => s("file") });
+        let dir = Value::test_record(record! { "name" => s("."), "type" => s("dir") });
+        let session = |engine, rules: Vec<Value>| {
+            let mut app = table_app();
+            app.theme
+                .insert("file_styles".into(), Value::test_list(rules));
+            Session::with_engine(app, std::env::temp_dir(), Some(engine))
+        };
+
+        // The name decides the color: the file is not looked at.
+        let colored = session(colored_engine(Config::default(), ls_colors), Vec::new());
+        let file = colored.file_meta(&png, "name", &[]).expect("a path cell");
+        let style = colored.styled_cell(&png, "name", None, Some(&file)).1;
+        assert_eq!(style.fg, Some(Color::Yellow));
+        assert!(file.lstat.get().is_none());
+
+        // A rule and a color share one look, and only a symlink has a
+        // target to look at too.
+        let rule = Value::test_record(record! { "kind" => s("dir"), "attr" => s("u") });
+        let ruled = session(colored_engine(Config::default(), ls_colors), vec![rule]);
+        let file = ruled.file_meta(&dir, "name", &[]).expect("a path cell");
+        let style = ruled.styled_cell(&dir, "name", None, Some(&file)).1;
+        assert_eq!(style.fg, Some(Color::Red));
+        assert!(file.lstat.get().is_some());
+        assert!(file.target.get().is_none());
+
+        // With colors off and no rules there is nothing to look for.
+        let mut stack = Stack::new();
+        stack.add_env_var("LS_COLORS".into(), s(ls_colors));
+        let plain = session((EngineState::new(), stack), Vec::new());
+        let file = plain.file_meta(&dir, "name", &[]).expect("a path cell");
+        plain.styled_cell(&dir, "name", None, Some(&file));
+        assert!(file.lstat.get().is_none() && file.target.get().is_none());
     }
 
     #[test]
