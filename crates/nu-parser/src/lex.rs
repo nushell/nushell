@@ -1102,13 +1102,18 @@ fn lex_raw_string(
     }
 
     *curr_offset += 1;
+    // The closing quote sits here at the earliest, in an empty raw string. Without this bound
+    // the opening quote passes for the closing one in a body that starts with `#`, and
+    // `r#'# x'#` would end as `r#'#`.
+    let body_start = *curr_offset;
     let mut matches = false;
     while let Some(ch) = input.get(*curr_offset) {
         // check for postfix '###
         if *ch == b'#' {
-            let start_ch = input[*curr_offset - prefix_sharp_cnt];
-            let postfix = &input[*curr_offset - prefix_sharp_cnt + 1..=*curr_offset];
-            if start_ch == b'\'' && postfix.iter().all(|x| *x == b'#') {
+            let quote = *curr_offset - prefix_sharp_cnt;
+            let start_ch = input[quote];
+            let postfix = &input[quote + 1..=*curr_offset];
+            if quote >= body_start && start_ch == b'\'' && postfix.iter().all(|x| *x == b'#') {
                 matches = true;
                 break;
             }
