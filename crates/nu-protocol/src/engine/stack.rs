@@ -1134,28 +1134,8 @@ impl Stack {
     }
 
     pub fn has_env_var(&self, engine_state: &EngineState, name: &str) -> bool {
-        let env_name = EnvName::from(name);
-
-        for scope in self.env_vars.iter().rev() {
-            for active_overlay in self.active_overlays.iter().rev() {
-                if let Some(env_vars) = scope.get(active_overlay)
-                    && env_vars.contains_key(&env_name)
-                {
-                    return true;
-                }
-            }
-        }
-
-        for active_overlay in self.active_overlays.iter().rev() {
-            if !self.is_env_hidden_in_overlay(active_overlay, &env_name)
-                && let Some(env_vars) = engine_state.env_vars.get(active_overlay)
-                && env_vars.contains_key(&env_name)
-            {
-                return true;
-            }
-        }
-
-        false
+        self.find_visible_env_var_overlay(engine_state, &EnvName::from(name))
+            .is_some()
     }
 
     /// Removes `name` from the stack. If it was not on the stack and lives in `engine_state`,

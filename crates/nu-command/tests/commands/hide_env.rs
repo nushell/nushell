@@ -319,3 +319,25 @@ fn def_env_load_env_mixed_case_override_is_deterministic() -> Result {
 
     Ok(())
 }
+
+#[test]
+fn hide_env_in_with_env_after_outer_assignment() -> Result {
+    let single_line = "$env.X = 1; with-env {X: 2} { hide-env X; $env.X? | default \"<gone>\" }";
+    test().run(single_line).expect_value_eq("<gone>")?;
+
+    let commands = [
+        "$env.X = 1",
+        "let inside = (with-env {X: 2} { hide-env X; $env.X? | default \"<gone>\" })",
+        "{ inside: $inside, outside: $env.X }",
+    ];
+
+    let single: Record = test().run(commands.join("; "))?;
+    assert_eq!(single.get("inside"), Some(&Value::test_string("<gone>")));
+    assert_eq!(single.get("outside"), Some(&Value::test_int(1)));
+
+    let multi: Record = test().run_multiple(commands)?;
+    assert_eq!(multi.get("inside"), Some(&Value::test_string("<gone>")));
+    assert_eq!(multi.get("outside"), Some(&Value::test_int(1)));
+
+    Ok(())
+}

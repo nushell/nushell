@@ -62,17 +62,7 @@ impl Command for HideEnv {
         for name in env_var_names {
             if !stack.hide_env_var(engine_state, &name.item) && !ignore_errors {
                 let all_names = stack.get_env_var_names(engine_state);
-
-                // Avoid suggesting the exact same variable name when it could not be hidden;
-                // those cases should report a plain not-found error.
-                let closest_match = if all_names
-                    .iter()
-                    .any(|env_var| env_var_eq(env_var, &name.item))
-                {
-                    None
-                } else {
-                    did_you_mean(&all_names, &name.item)
-                };
+                let closest_match = did_you_mean(&all_names, &name.item);
 
                 if let Some(closest_match) = closest_match {
                     return Err(ShellError::DidYouMeanCustom {
