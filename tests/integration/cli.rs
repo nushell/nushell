@@ -586,8 +586,11 @@ fn ide_flags_accept_values() -> TestResult {
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
 
+    // No script is given, so the first IDE command fails reading the empty path. That has to be
+    // the same reported error in debug and release builds, not a debug assertion going off.
     assert!(!output.status.success());
-    assert!(stderr.contains("ide") || stderr.contains("panicked"));
+    assert!(stderr.contains("Could not read file"));
+    assert!(!stderr.contains("panicked"));
 
     Ok(())
 }
