@@ -1733,3 +1733,228 @@ fn use_reports_unbalanced_module_example(playground: Playground) -> Result {
     assert_contains_not("invalid_example", result.stderr);
     Ok(())
 }
+
+// Regression tests for #10618: traversing into a submodule whose name also appears as a command,
+// constant, or `main` in the parent module must resolve the remaining members inside the submodule.
+#[rstest]
+#[case::non_existing_member("use a b zzz", "nu::parser::export_not_found")]
+#[case::list_with_non_existing_member("use a b [c zzz]", "nu::parser::export_not_found")]
+#[case::non_submodule_trailing_member("use a b c d", "nu::parser::wrong_import_pattern")]
+fn use_submodule_with_main_errors_on_invalid_member(
+    #[case] import: &str,
+    #[case] expected_error: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module b {
+                export def main [] { "b" }
+                export def c [] { "b c" }
+            }
+            module a { export use b }
+        "#,
+    )?;
+
+    tester.run(import).expect_error_code_eq(expected_error)
+}
+
+#[rstest]
+#[case::subcommand("use a b c", "c", "b c")]
+#[case::main_subcommand("use a b main", "b", "b")]
+#[case::list_members("use a b [c main]", "[(b) (c)] | str join ','", "b,b c")]
+#[case::glob_members("use a b *", "[(b) (c)] | str join ','", "b,b c")]
+#[case::bare_name_keeps_main("use a b", "b", "b")]
+fn use_submodule_with_main_resolves_members(
+    #[case] import: &str,
+    #[case] call: &str,
+    #[case] expected: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module b {
+                export def main [] { "b" }
+                export def c [] { "b c" }
+            }
+            module a { export use b }
+        "#,
+    )?;
+    let () = tester.run(import)?;
+    tester.run(call).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::non_existing_member("use a b zzz", "nu::parser::export_not_found")]
+#[case::list_with_non_existing_member("use a b [c zzz]", "nu::parser::export_not_found")]
+fn use_submodule_with_const_errors_on_invalid_member(
+    #[case] import: &str,
+    #[case] expected_error: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module b {
+                export const X = 42
+                export def c [] { "b c" }
+            }
+            module a { export use b }
+        "#,
+    )?;
+
+    tester.run(import).expect_error_code_eq(expected_error)
+}
+
+#[rstest]
+#[case::subcommand("use a b c", "c", "b c")]
+#[case::constant("use a b X", "$X | into string", "42")]
+#[case::list_members("use a b [c X]", "[(c) ($X | into string)] | str join ','", "b c,42")]
+#[case::glob_members("use a b *", "[(c) ($X | into string)] | str join ','", "b c,42")]
+#[case::bare_name_keeps_const("use a b", "$b.X | into string", "42")]
+fn use_submodule_with_const_resolves_members(
+    #[case] import: &str,
+    #[case] call: &str,
+    #[case] expected: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module b {
+                export const X = 42
+                export def c [] { "b c" }
+            }
+            module a { export use b }
+        "#,
+    )?;
+    let () = tester.run(import)?;
+    tester.run(call).expect_value_eq(expected)
+}
+
+#[test]
+fn use_exported_submodule_bare_keeps_all_exports() -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module a {
+                export module b {
+                    export def main [] { "b" }
+                    export def c [] { "b c" }
+                    export const X = 42
+                }
+            }
+        "#,
+    )?;
+    let () = tester.run("use a b")?;
+    tester
+        .run("[(b) (b c) ($b.X | into string)] | str join ','")
+        .expect_value_eq("b,b c,42")?;
+    tester
+        .run("use a b zzz")
+        .expect_error_code_eq("nu::parser::export_not_found")
+}
+
+#[test]
+fn use_submodule_named_main_with_parent_main() -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module a {
+                export def main [] { "a" }
+                export module main {
+                    export def c [] { "c" }
+                }
+            }
+        "#,
+    )?;
+    tester
+        .run("use a main zzz")
+        .expect_error_code_eq("nu::parser::export_not_found")?;
+
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module a {
+                export def main [] { "a" }
+                export module main {
+                    export def c [] { "c" }
+                }
+            }
+        "#,
+    )?;
+    let () = tester.run("use a main c")?;
+    tester.run("c").expect_value_eq("c")?;
+
+    let mut tester = test();
+    let () = tester.run(
+        r#"
+            module a {
+                export def main [] { "a" }
+                export module main {
+                    export def c [] { "c" }
+                }
+            }
+        "#,
+    )?;
+    let () = tester.run("use a main")?;
+    tester.run("a").expect_value_eq("a")
+}
+
+#[test]
+fn use_std_assert_non_existing_subcommand_errors() -> Result {
+    test()
+        .run("use std assert foo")
+        .expect_error_code_eq("nu::parser::export_not_found")?;
+    test()
+        .run("use std assert [equal foo]")
+        .expect_error_code_eq("nu::parser::export_not_found")?;
+    test()
+        .run("use std math foo")
+        .expect_error_code_eq("nu::parser::export_not_found")
+}
+
+#[test]
+fn use_std_assert_and_math_valid_subcommands() -> Result {
+    let mut tester = test();
+    let () = tester.run("use std assert equal")?;
+    let () = tester.run("equal 1 1")?;
+
+    let mut tester = test();
+    let () = tester.run("use std math PI")?;
+    tester.run("$PI > 3").expect_value_eq(true)
+}
+
+#[test]
+fn use_deep_submodules_with_main_resolves_and_errors() -> Result {
+    let setup = r#"
+        module c {
+            export def main [] { "c" }
+            export def d [] { "c d" }
+        }
+        module b {
+            export def main [] { "b" }
+            export use c
+        }
+        module a {
+            export use b
+        }
+    "#;
+
+    let mut tester = test();
+    let () = tester.run(setup)?;
+    let () = tester.run("use a b c d")?;
+    tester.run("d").expect_value_eq("c d")?;
+
+    let mut tester = test();
+    let () = tester.run(setup)?;
+    tester
+        .run("use a b c zzz")
+        .expect_error_code_eq("nu::parser::export_not_found")
+}
+
+#[test]
+fn use_main_without_submodule_trailing_member_errors() -> Result {
+    let mut tester = test();
+    let () = tester.run(r#"module a { export def main [] { "a" } }"#)?;
+    tester
+        .run("use a main zzz")
+        .expect_error_code_eq("nu::parser::wrong_import_pattern")
+}
