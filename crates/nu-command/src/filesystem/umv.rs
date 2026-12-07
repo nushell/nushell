@@ -115,12 +115,15 @@ impl Command for UMv {
 
         let interactive = call.has_flag(engine_state, stack, "interactive")?;
         let no_clobber = call.has_flag(engine_state, stack, "no-clobber")?;
-        let progress = call.has_flag(engine_state, stack, "progress")?;
+        let progress = call.has_flag(engine_state, stack, "progress")?
+            && !engine_state.is_editor_owned_output()
+            && !stack.is_stderr_suppressed();
         let verbose = call.has_flag(engine_state, stack, "verbose")?;
         let all = call.has_flag(engine_state, stack, "all")?;
         let overwrite = if no_clobber {
             uu_mv::OverwriteMode::NoClobber
         } else if interactive {
+            stack.require_stdin(call.head)?;
             uu_mv::OverwriteMode::Interactive
         } else {
             uu_mv::OverwriteMode::Force

@@ -514,11 +514,11 @@ pub fn run(
     let mut session = prepare_session(app, engine_state, stack, cwd)?;
     // Raw mode is already on under a nested run; its guard would switch it
     // off and on again when the run ends.
+    stack.require_stdin(opts.span)?;
     let mut raw = if running.nested {
-        stack.require_stdin(opts.span)?;
         None
     } else {
-        Some(RawModeGuard::acquire(stack, opts.span)?)
+        Some(RawModeGuard::enter(opts.span)?)
     };
     if let Some(images) = images_for(engine_state, stack, &session, true) {
         session.enable_images(images);
@@ -646,7 +646,7 @@ pub fn run(
                 let _ = execute!(terminal.backend_mut(), MoveTo(area.x, area.y));
             }
             session.run_suspended(suspend);
-            raw = Some(RawModeGuard::acquire(stack, opts.span)?);
+            raw = Some(RawModeGuard::enter(opts.span)?);
             guard = Some(TerminalGuard::enter(opts.mouse, true, opts.span)?);
             session.reset_images();
             // `Terminal::clear` would first ask where the cursor is, a query

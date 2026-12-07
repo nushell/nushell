@@ -142,6 +142,31 @@ pub fn report_parse_error(
     report_error(stack, working_set, error, "nu::parser::error");
 }
 
+/// Report a parse error, with `extra_help` on a new line after its own help.
+pub fn report_parse_error_with_help(
+    stack: Option<&Stack>,
+    working_set: &StateWorkingSet,
+    error: &ParseError,
+    extra_help: &str,
+) {
+    use miette::Diagnostic;
+
+    // `MietteDiagnostic` keeps each label's `primary` flag, so the snippet header still points at
+    // the label the parse error marks primary (for example the expected closer of `Unclosed`).
+    let diag = miette::MietteDiagnostic {
+        message: error.to_string(),
+        code: error.code().map(|code| code.to_string()),
+        severity: error.severity(),
+        help: Some(match error.help() {
+            Some(base) => format!("{base}\n{extra_help}"),
+            None => extra_help.to_string(),
+        }),
+        url: error.url().map(|url| url.to_string()),
+        labels: error.labels().map(Iterator::collect),
+    };
+    report_error(stack, working_set, &diag, "nu::parser::error");
+}
+
 pub fn report_parse_warning(
     stack: Option<&Stack>,
     working_set: &StateWorkingSet,

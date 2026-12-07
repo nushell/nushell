@@ -32,6 +32,56 @@ fn simple_get_list() -> Result {
         .expect_value_eq(["bar"])
 }
 
+#[rstest]
+#[case::list("let index = '1'; [1234 2345] | get $index", true)]
+#[case::nested(r#"{pids: [1234 2345]} | get pids."1""#, true)]
+#[case::optional("[1234 2345] | get -o '1'", true)]
+#[case::leading_null("[null 2345] | get ' 1 '", true)]
+#[case::name("[a b c] | get name", false)]
+#[case::negative_index("[1234 2345] | get '-1'", false)]
+fn string_index_on_scalar_list_requires_an_integer(
+    #[case] code: &str,
+    #[case] suggests_conversion: bool,
+) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    let expected_help =
+        suggests_conversion.then_some("Use `into int` to convert a numeric string.");
+    assert_matches!(err, ShellError::Generic(err)
+        if err.error == "List indexes must be integers"
+        && err.code == "nu::shell::type_mismatch"
+        && err.help.as_deref() == expected_help);
+    Ok(())
+}
+
+#[test]
+fn integer_index_on_scalar_list() -> Result {
+    test().run("[1234 2345] | get 1").expect_value_eq(2345)
+}
+
+#[test]
+fn numeric_string_column_on_table() -> Result {
+    test()
+        .run(r#"let column = '1'; [{"1": 2345}] | get $column"#)
+        .expect_value_eq([2345])
+}
+
+#[rstest]
+#[case::table("[[id]; [2345]] | get missing", "missing")]
+#[case::mixed_list("[1234 {id: 2345}] | get id", "id")]
+#[case::null_list("[null null] | get foo", "foo")]
+fn missing_column_keeps_its_diagnostic(#[case] code: &str, #[case] column: &str) -> Result {
+    let err = test().run(code).expect_shell_error()?;
+    assert_matches!(err, ShellError::CantFindColumn { col_name, .. } if col_name == column);
+    Ok(())
+}
+
+#[test]
+fn optional_column_on_null_list() -> Result {
+    test()
+        .run("[null null] | get foo?")
+        .expect_value_eq(test_value!([(), ()]))
+}
+
 #[test]
 fn fetches_a_row() -> Result {
     test()

@@ -8,9 +8,20 @@ pub struct DisplayErrors {
     pub termination_signal: bool,
 }
 
+/// Whether `error`, or the closure error `each`/`items`/`par-each` wrapped it in, was
+/// already printed.
+fn is_already_reported(error: &ShellError) -> bool {
+    match error {
+        ShellError::Generic(err) => err.already_reported,
+        ShellError::EvalBlockWithInput(err) => is_already_reported(&err.error),
+        _ => false,
+    }
+}
+
 impl DisplayErrors {
     pub fn should_show(&self, error: &ShellError) -> bool {
         match error {
+            _ if is_already_reported(error) => false,
             ShellError::NonZeroExitCode { .. } => self.exit_code,
             #[cfg(unix)]
             ShellError::TerminatedBySignal { .. } => self.termination_signal,

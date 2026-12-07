@@ -126,9 +126,11 @@ interleave
                 stream.and_then(|stream| {
                     // Then take the stream and spawn a thread to send it to our channel
                     let tx = tx.clone();
+                    let running = engine_state.routed_running_job();
                     thread::Builder::new()
                         .name("interleave consumer".into())
                         .spawn(move || {
+                            let _running = running;
                             for value in stream {
                                 if tx.send(value).is_err() {
                                     // Stop sending if the channel is dropped

@@ -150,6 +150,11 @@ fn apply_record_diff<Container: TableLike>(
     for (key, current_value) in current {
         match (original.get(key), container.get_mut(key)) {
             (Some(original_value), Some(item)) => {
+                let was_value = item.is_value();
+                // `key = value` keeps comments in the key's decor, `[key]` in the table's decor.
+                // Read the latter now, as it is dropped when the table is replaced by a value.
+                let header_comments =
+                    first_table(item).and_then(|table| prefix_comments(table.decor()));
                 apply_value_diff(
                     engine_state,
                     original_value,
@@ -157,6 +162,25 @@ fn apply_record_diff<Container: TableLike>(
                     item,
                     container_kind,
                 )?;
+                if was_value != item.is_value() {
+                    let key_comments = container.key_mut(key).and_then(|mut key_mut| {
+                        let decor = key_mut.leaf_decor_mut();
+                        let comments = prefix_comments(decor);
+                        decor.clear();
+                        comments
+                    });
+                    if was_value {
+                        if let Some(comments) = key_comments
+                            && let Some(table) = container.get_mut(key).and_then(first_table)
+                        {
+                            table.decor_mut().set_prefix(comments);
+                        }
+                    } else if let Some(comments) = header_comments
+                        && let Some(mut key_mut) = container.key_mut(key)
+                    {
+                        key_mut.leaf_decor_mut().set_prefix(comments);
+                    }
+                }
             }
             _ => {
                 container.insert(
@@ -275,6 +299,24 @@ fn apply_array_of_tables_diff(
     }
 
     Ok(())
+}
+
+/// Returns the table of `[key]`, or the first table of `[[key]]`.
+fn first_table(item: &mut Item) -> Option<&mut toml_edit::Table> {
+    match item {
+        Item::Table(table) => Some(table),
+        Item::ArrayOfTables(array) => array.get_mut(0),
+        _ => None,
+    }
+}
+
+/// Returns a decor's prefix without its trailing indentation, or `None` if it holds no comment.
+fn prefix_comments(decor: &toml_edit::Decor) -> Option<String> {
+    decor
+        .prefix()
+        .and_then(|prefix| prefix.as_str())
+        .filter(|prefix| prefix.contains('#'))
+        .map(|prefix| prefix.trim_end_matches([' ', '\t']).to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -426,6 +468,158 @@ value = 2
         );
         assert!(result.contains("value = 99"), "value updated");
         assert!(result.contains("value = 2"), "unchanged value preserved");
+    }
+
+    #[test]
+    fn value_replaced_by_array_of_tables_drops_key_whitespace() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "items = []\n";
+
+        let current = Value::test_record(record! {
+            "items" => Value::test_list(vec![Value::test_record(record! {
+                "name" => Value::test_string("alpha"),
+            })]),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "[[items]]\nname = \"alpha\"\n");
+    }
+
+    #[test]
+    fn value_replaced_by_array_of_tables_keeps_key_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+# about items
+  items = []
+";
+
+        let current = Value::test_record(record! {
+            "items" => Value::test_list(vec![
+                Value::test_record(record! {
+                    "name" => Value::test_string("alpha"),
+                }),
+                Value::test_record(record! {
+                    "name" => Value::test_string("beta"),
+                }),
+            ]),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(
+            result,
+            "# about items\n[[items]]\nname = \"alpha\"\n\n[[items]]\nname = \"beta\"\n"
+        );
+    }
+
+    #[test]
+    fn value_replaced_by_table_keeps_key_comment_next_to_header() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+# about items
+items = 1
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "items" => Value::test_record(record! {
+                "x" => Value::test_int(1),
+            }),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\n\n# about items\n[items]\nx = 1\n");
+    }
+
+    #[test]
+    fn table_replaced_by_value_uses_default_key_spacing() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+[settings]
+verbose = true
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "settings" => Value::test_bool(true),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\nsettings = true\n");
+    }
+
+    #[test]
+    fn table_replaced_by_value_keeps_header_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+# about settings
+[settings]
+verbose = true
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "settings" => Value::test_bool(true),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\n\n# about settings\nsettings = true\n");
+    }
+
+    #[test]
+    fn array_of_tables_replaced_by_value_keeps_first_header_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "\
+a = 1
+
+# first item
+[[items]]
+name = \"alpha\"
+
+# second item
+[[items]]
+name = \"beta\"
+";
+
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "items" => Value::test_int(5),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\n\n# first item\nitems = 5\n");
+    }
+
+    #[test]
+    fn value_replaced_by_value_keeps_key_whitespace() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "value   = 1\n";
+
+        let current = Value::test_record(record! {
+            "value" => Value::test_int(2),
+        });
+
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "value   = 2\n");
     }
 
     #[test]

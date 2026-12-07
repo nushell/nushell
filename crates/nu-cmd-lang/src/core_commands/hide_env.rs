@@ -62,18 +62,7 @@ impl Command for HideEnv {
         for name in env_var_names {
             if !stack.hide_env_var(engine_state, &name.item) && !ignore_errors {
                 let all_names = stack.get_env_var_names(engine_state);
-
-                // Do not produce a suggestion for exact-name misses (for example when an outer
-                // scope still has the same variable name). Those cases should remain a plain
-                // not-found error for this scope.
-                let closest_match = if all_names
-                    .iter()
-                    .any(|env_var| env_var_eq(env_var, &name.item))
-                {
-                    None
-                } else {
-                    did_you_mean(&all_names, &name.item)
-                };
+                let closest_match = did_you_mean(&all_names, &name.item);
 
                 if let Some(closest_match) = closest_match {
                     return Err(ShellError::DidYouMeanCustom {

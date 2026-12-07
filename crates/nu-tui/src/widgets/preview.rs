@@ -11,6 +11,7 @@ use nu_protocol::engine::{Closure, CurrentJob, EngineState, Mailbox, Stack, Thre
 use nu_protocol::{
     DataSource, IntoPipelineData, JobId, PipelineMetadata, Record, Signals, Span, Value, record,
 };
+use nu_system::ForegroundState;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::widgets::Paragraph;
@@ -21,7 +22,7 @@ use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -931,7 +932,7 @@ fn image_key(row: Option<&Value>, bytes: &[u8]) -> String {
 fn detach_engine(engine_state: &mut EngineState) -> ThreadJob {
     let signals = Signals::new(Arc::new(AtomicBool::new(false)));
     engine_state.set_signals(signals.clone());
-    engine_state.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+    engine_state.pipeline_externals_state = Arc::new(ForegroundState::new());
     engine_state.is_interactive = false;
     engine_state.is_repl = false;
     let (send, recv) = mpsc::channel();

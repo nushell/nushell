@@ -114,12 +114,14 @@ pub(crate) fn run_commands(
     );
     perf!("evaluate_commands", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
@@ -207,12 +209,14 @@ pub(crate) fn run_file(
     );
     perf!("evaluate_file", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
