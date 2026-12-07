@@ -51,7 +51,7 @@ impl Command for ViewFiles {
         for file in engine_state.files() {
             let identity = file_identity(&file.name);
 
-            if seen.iter().any(|spelling| *spelling == identity) {
+            if seen.contains(&identity) {
                 continue;
             }
 
