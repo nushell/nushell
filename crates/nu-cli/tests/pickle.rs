@@ -207,3 +207,18 @@ fn damaged_pickle_is_an_error() -> Result {
     }
     Ok(())
 }
+
+// `else` tries its body as a block, which fails, before it parses the closure as an expression.
+// Dropping what the failed attempt recorded keeps the default of `$x` that the winning parse
+// recorded.
+#[test]
+fn a_failed_parse_attempt_keeps_the_winners_parse_time_values() -> Result {
+    let engine_state = engine(false)?;
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.standalone = true;
+    let code = "let c = if false { {|| 1} } else {|x = 5| $x }; do $c";
+    parse(&mut working_set, None, code.as_bytes(), false);
+    assert!(working_set.parse_errors.is_empty());
+    assert_eq!(working_set.parse_time_values.len(), 1);
+    Ok(())
+}

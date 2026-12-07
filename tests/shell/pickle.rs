@@ -325,6 +325,27 @@ fn run_runs_a_pickle_like_its_source(playground: Playground) -> Result {
     Ok(())
 }
 
+// `run` compiles a script when it's parsed, but reads a pickle, or a script it runs with
+// `--full-reparse`, when it runs. Removed in between, the file is reported as not found.
+#[test]
+fn run_of_a_file_removed_since_parsing_reports_it_missing(playground: Playground) -> Result {
+    playground.file("r.nu", "'ran'")?;
+    let () = test().cwd(playground.path()).run("pickle r.nu | ignore")?;
+    for (file, run) in [("r.nu", "run --full-reparse"), ("r.nupkl", "run")] {
+        test()
+            .cwd(playground.path())
+            .run(format!("mv {file} gone; {run} {file}"))
+            .expect_error_code_eq("nu::shell::io::file_not_found")?;
+        std::fs::rename(playground.path().join("gone"), playground.path().join(file))?;
+    }
+    // Compiled when parsed, the script runs without its file.
+    test()
+        .cwd(playground.path())
+        .run("mv r.nu gone; run r.nu")
+        .expect_value_eq("ran")?;
+    Ok(())
+}
+
 // As from source, a pickled block lists its own commands and aliases with `scope`, and a script
 // that `run` runs finds its own commands by name.
 #[test]
@@ -565,6 +586,26 @@ fn pickled_script_rebases_a_source_from_the_parent_dir(playground: Playground) -
     Ok(())
 }
 
+// Loading checks each block's IR with `IrBlock::check_bounds`, which relies on what the compiler
+// emits: at most one register per instruction besides the input, and at most one file slot and
+// one list or record item per instruction. The whole standard library loads, so a compiler change
+// that breaks this fails here instead of refusing a user's pickle.
+#[test]
+#[deps(NU)]
+fn the_whole_standard_library_loads_from_a_pickle(playground: Playground) -> Result {
+    playground.file("std.nu", "use std *\nprint (scope commands | length) ")?;
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n -c 'pickle std.nu' | complete")?;
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n std.nupkl | complete")?;
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.exit_code, 0);
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn pickled_parse_time_values_come_from_where_it_runs(playground: Playground) -> Result {
@@ -577,15 +618,22 @@ fn pickled_parse_time_values_come_from_where_it_runs(playground: Playground) -> 
             const pid = $nu.pid
             const neg = -$pid
             const here = path self
+            const [$list_pid, $list_here] = [$nu.pid (path self)]
+            const {pid: $record_pid} = {pid: $nu.pid}
 
             # `$nu.pid` differs between the nu that pickles and the one that runs.
             def main [--default: int = $pid] {
-                print ([$pid $default $PID $ids.PID (-$neg)] | all { $in == $nu.pid })
+                let pids = [$pid $default $PID $ids.PID (-$neg) $list_pid $record_pid $ids.LIST_PID]
+                print ($pids | all { $in == $nu.pid })
                 print ($here | path dirname | path basename)
+                print ($list_here | path dirname | path basename)
             }
         ",
     )?;
-    playground.file("project/lib/ids.nu", "export const PID = $nu.pid")?;
+    playground.file(
+        "project/lib/ids.nu",
+        "export const PID = $nu.pid; export const [$LIST_PID] = [$nu.pid]",
+    )?;
 
     // The shell's `$pid` doesn't take the place of the script's.
     let project = playground.path().join("project");
@@ -600,7 +648,7 @@ fn pickled_parse_time_values_come_from_where_it_runs(playground: Playground) -> 
         .cwd(&elsewhere)
         .run("nu -n script.nupkl | complete")?;
     assert_eq!(result.stderr, "");
-    assert_eq!(result.stdout, "true\nelsewhere\n");
+    assert_eq!(result.stdout, "true\nelsewhere\nelsewhere\n");
     Ok(())
 }
 

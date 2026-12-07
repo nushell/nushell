@@ -2,7 +2,7 @@ use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
     ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
     SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
-    ast::{Block, Expression},
+    ast::{Block, Expression, MatchPattern},
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
         ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility, VisibilityStack,
@@ -27,6 +27,10 @@ pub enum ParseTimeValue {
     /// The expression of a parameter's default, or of a `const` value with the type the `const`
     /// declares, if any.
     Expression(Expression, Option<Type>),
+    /// A destructuring `const` such as `const [$a, $b] = ...`: its pattern, the expression of its
+    /// value and the type the `const` declares, if any. Recorded under the pattern's first
+    /// variable, it gives every variable of the pattern its value.
+    Pattern(MatchPattern, Expression, Option<Type>),
     /// The constants of a module, as a record (see [`Module::constants_record`]).
     ModuleConstants(ModuleId),
 }
@@ -65,7 +69,8 @@ pub struct StateWorkingSet<'a> {
     pub compile_errors: Vec<CompileError>,
     /// How the parser computed the values it stored while parsing a
     /// [`standalone`](Self::standalone) program, by the variable they belong to, in the order they
-    /// were computed: `const` values, parameter defaults and `$module` records of `use`.
+    /// were computed: `const` values (destructuring ones too), parameter defaults and `$module`
+    /// records of `use`.
     ///
     /// A pickled program computes them again when it's loaded, so values such as
     /// `$nu.home-path` or `path self` come from the machine it runs on (see

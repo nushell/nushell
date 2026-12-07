@@ -22,10 +22,14 @@
 //! is found by name, so a pickle can be moved or copied to another machine.
 //!
 //! The format is conservative: pickles only load into the same nushell version and build (git
-//! commit), and a checksum turns a damaged pickle into an error. See `devdocs/persistent_ir.md`
-//! for the design.
+//! commit), and a checksum turns a damaged pickle into an error. Loading checks what the checksum
+//! can't, for a pickle made by hand: every id is in range, and the IR stays within its registers,
+//! data and files. See `devdocs/pickle.md` for the design.
 
-use crate::{KnownExternal, StructuredOutput, type_check::type_compatible};
+use crate::{
+    KnownExternal, StructuredOutput, parse_bindings::bind_const_pattern_value,
+    type_check::type_compatible,
+};
 use nu_path::expand_path;
 use nu_protocol::{
     Alias, BlockId, Category, CustomExample, DeclId, LAST_VARIABLE_ID, LabeledError, Module,
@@ -57,7 +61,7 @@ pub const MAGIC: &[u8] = b"\0nu-pickle\0";
 
 /// Bump whenever the layout of [`PickleHeader`], [`Linkage`] or [`Body`] changes. It is written as
 /// four little-endian bytes right after [`MAGIC`], so any later layout can still be told apart.
-const FORMAT_VERSION: u32 = 10;
+const FORMAT_VERSION: u32 = 11;
 
 /// The git commit of this build (see `build.rs`), empty when the build couldn't tell.
 const NU_COMMIT_HASH: &str = env!("NU_COMMIT_HASH");
@@ -131,6 +135,8 @@ impl PickleHeader {
 #[derive(Serialize, Deserialize)]
 struct Linkage {
     bases: IdBases,
+    /// The table sizes once the program was parsed: its own ids are from `bases` up to these.
+    ends: IdBases,
     decls: Vec<DeclImport>,
     vars: Vec<VarImport>,
 }
@@ -220,6 +226,72 @@ struct Body {
     type_aliases: Vec<TypeAlias>,
     scope: Vec<ScopeFrame>,
     block: PickledBlock,
+}
+
+impl Body {
+    /// Check what the checksum can't catch in a pickle made by hand, before anything uses the
+    /// body: that it has as many items as `linkage` says (relocation checked that every id is
+    /// below those counts), that its IR uses only the registers, data and files it has, and that
+    /// its scope frames name only overlays they have, leaving the program one to run in.
+    fn check(&self, linkage: &Linkage) -> Result<(), ShellError> {
+        let (bases, ends) = (&linkage.bases, &linkage.ends);
+        let counts = [
+            ("variables", self.vars.len(), bases.vars, ends.vars),
+            ("commands", self.decls.len(), bases.decls, ends.decls),
+            ("blocks", self.blocks.len(), bases.blocks, ends.blocks),
+            ("modules", self.modules.len(), bases.modules, ends.modules),
+            (
+                "type aliases",
+                self.type_aliases.len(),
+                bases.type_aliases,
+                ends.type_aliases,
+            ),
+            ("files", self.files.len(), bases.files, ends.files),
+        ];
+        for (what, count, base, end) in counts {
+            if base.checked_add(count) != Some(end) {
+                return Err(damaged(format!(
+                    "it has the wrong number of {what}: {count} instead of {}",
+                    end.saturating_sub(base)
+                )));
+            }
+        }
+
+        for PickledBlock { block, .. } in self.blocks.iter().chain([&self.block]) {
+            if let Some(ir_block) = &block.ir_block {
+                ir_block.check_bounds().map_err(damaged)?;
+            }
+        }
+
+        let overlay_ids_in_range = self.scope.iter().all(|frame| {
+            frame
+                .active_overlays
+                .iter()
+                .all(|id| id.get() < frame.overlays.len())
+        });
+        if !overlay_ids_in_range {
+            return Err(damaged("a scope activates an overlay it doesn't have"));
+        }
+        // Merging takes the active overlays of the first frame into the shell. One of them has to
+        // stay active, the way the parser never removes the last overlay.
+        let removed: Vec<&Vec<u8>> = self
+            .scope
+            .iter()
+            .flat_map(|frame| &frame.removed_overlays)
+            .collect();
+        let has_overlay = self.scope.first().is_some_and(|first| {
+            first.active_overlays.iter().any(|id| {
+                first
+                    .overlays
+                    .get(id.get())
+                    .is_some_and(|(name, _)| !removed.contains(&name))
+            })
+        });
+        if !has_overlay {
+            return Err(damaged("the program has no active overlay"));
+        }
+        Ok(())
+    }
 }
 
 /// A block of the program and the names it and the keyword bodies inlined into its IR bind.
@@ -363,8 +435,8 @@ impl PickledDecl {
 
     /// Rebuild the declaration, once the program's blocks and the declarations before it are in
     /// `working_set`.
-    fn into_command(self, working_set: &StateWorkingSet) -> Box<dyn Command> {
-        match self {
+    fn into_command(self, working_set: &StateWorkingSet) -> Result<Box<dyn Command>, ShellError> {
+        Ok(match self {
             PickledDecl::Custom {
                 signature,
                 block_id,
@@ -393,7 +465,12 @@ impl PickledDecl {
                 // Like the parser, keep a copy of the aliased command for its signature. Aliases
                 // can't see later definitions, so a local target is in the working set already.
                 let command = match &wrapped_call.expr {
-                    Expr::Call(call) => Some(working_set.get_decl(call.decl_id).clone_box()),
+                    Expr::Call(call) if call.decl_id.get() < working_set.num_decls() => {
+                        Some(working_set.get_decl(call.decl_id).clone_box())
+                    }
+                    Expr::Call(_) => {
+                        return Err(damaged("an alias calls a command defined after it"));
+                    }
                     _ => None,
                 };
                 Box::new(Alias {
@@ -404,7 +481,7 @@ impl PickledDecl {
                     extra_description,
                 })
             }
-        }
+        })
     }
 }
 
@@ -534,7 +611,7 @@ pub fn save(
     // expressions reach (like `(...)` subexpressions) keep their AST.
     let mut needs_ast = HashSet::new();
     for (_, value) in &working_set.parse_time_values {
-        if let ParseTimeValue::Expression(expr, _) = value {
+        if let ParseTimeValue::Expression(expr, _) | ParseTimeValue::Pattern(_, expr, _) = value {
             let mut block_ids = vec![];
             expr.flat_map(
                 working_set,
@@ -635,6 +712,15 @@ pub fn save(
 
     let mut linkage = Linkage {
         bases,
+        ends: IdBases {
+            vars: working_set.num_vars(),
+            decls: working_set.num_decls(),
+            blocks: working_set.num_blocks(),
+            modules: working_set.num_modules(),
+            type_aliases: working_set.num_type_aliases(),
+            files: working_set.num_files(),
+            span_start: working_set.next_span_start(),
+        },
         decls: vec![],
         vars: vec![],
     };
@@ -671,11 +757,16 @@ pub fn save(
             kind => return Err(shell_item_error(permanent, kind, id)),
         }
     }
+    seal(&linkage, &encoded)
+}
 
-    let mut linked = encode(&linkage)?;
+/// The pickle that holds `linkage` and the encoded [`Body`]: the header, checksum, linkage and
+/// compressed body.
+fn seal(linkage: &Linkage, body: &[u8]) -> Result<Vec<u8>, ShellError> {
+    let mut linked = encode(linkage)?;
     // LZ4 because loading is what has to be fast: about 3.4 times smaller, and it decompresses
     // about 5 times faster than brotli, which would be 2.7 times smaller still.
-    linked.extend(lz4_flex::compress_prepend_size(&encoded));
+    linked.extend(lz4_flex::compress_prepend_size(body));
     let mut bytes = MAGIC.to_vec();
     bytes.extend(FORMAT_VERSION.to_le_bytes());
     bytes.extend(encode(&PickleHeader::current())?);
@@ -747,6 +838,7 @@ pub fn load(
 
     let encoded = decompress(reader)?;
     let mut body = relocation::relocate(relocator, || decode::<Body>(&encoded))?;
+    body.check(&linkage)?;
     let carried: HashSet<&str> = body
         .files
         .iter()
@@ -807,7 +899,14 @@ pub fn load(
         working_set.add_type_alias(type_alias);
     }
     let mut defaults = HashMap::new();
+    // Parse-time values belong to the program's own variables. Another variable, even one whose
+    // value the shell computed, isn't the pickle's to change.
+    let vars_base = working_set.permanent_state.num_vars();
+    let own = |var_id: VarId| var_id.get() >= vars_base;
     for (var_id, value) in body.parse_time_values {
+        if !own(var_id) {
+            return Err(damaged("it sets a variable from outside the program"));
+        }
         let value = match value {
             ParseTimeValue::Expression(expr, declared) => {
                 let value = match evaluate_again(working_set, &expr) {
@@ -831,6 +930,27 @@ pub fn load(
                     },
                     _ => value,
                 }
+            }
+            ParseTimeValue::Pattern(pattern, expr, declared) => {
+                if !pattern.variables().into_iter().all(own) {
+                    return Err(damaged("it sets a variable from outside the program"));
+                }
+                match evaluate_again(working_set, &expr) {
+                    Ok(value) => {
+                        bind_const_pattern_value(
+                            working_set,
+                            &pattern,
+                            value,
+                            &declared,
+                            expr.span,
+                        );
+                    }
+                    Err(err) => {
+                        let err = err.wrap(working_set, expr.span);
+                        working_set.error(err);
+                    }
+                }
+                continue;
             }
             ParseTimeValue::ModuleConstants(module_id) => {
                 let span = working_set.get_variable(var_id).declaration_span;
@@ -866,7 +986,7 @@ pub fn load(
     }
 
     for decl in body.decls {
-        let decl = decl.into_command(working_set);
+        let decl = decl.into_command(working_set)?;
         working_set.add_decl(decl);
     }
     // `add_decl`, `add_module` and `add_type_alias` bound names in the current overlay; the pickled
@@ -933,7 +1053,8 @@ fn read_linkage(contents: &[u8]) -> Result<(Linkage, &[u8]), ShellError> {
 
 /// Resolve what the program needs from outside of it against `working_set`.
 fn link(working_set: &StateWorkingSet, linkage: &Linkage) -> Result<IdRelocator, ShellError> {
-    let mut relocator = IdRelocator::new(linkage.bases, IdBases::of(working_set.permanent_state));
+    let to = IdBases::of(working_set.permanent_state);
+    let mut relocator = IdRelocator::new(linkage.bases, linkage.ends, to).map_err(damaged)?;
     for import in &linkage.vars {
         let var_id = if import.id <= LAST_VARIABLE_ID.get() {
             VarId::new(import.id)
@@ -951,28 +1072,32 @@ fn link(working_set: &StateWorkingSet, linkage: &Linkage) -> Result<IdRelocator,
                     )
                 })?
         };
-        relocator.bind(IdKind::Var, import.id, var_id.get());
+        relocator
+            .bind(IdKind::Var, import.id, var_id.get())
+            .map_err(damaged)?;
     }
-    relocator.bind(IdKind::Module, ModuleId::ZERO.get(), ModuleId::ZERO.get());
+    relocator
+        .bind(IdKind::Module, ModuleId::ZERO.get(), ModuleId::ZERO.get())
+        .map_err(damaged)?;
     for import in &linkage.decls {
         let decl_id = resolve_decl(working_set, import)?;
-        relocator.bind(IdKind::Decl, import.id, decl_id.get());
+        relocator
+            .bind(IdKind::Decl, import.id, decl_id.get())
+            .map_err(damaged)?;
     }
     Ok(relocator)
 }
 
 /// The encoded body after the linkage.
 fn decompress(reader: &[u8]) -> Result<Vec<u8>, ShellError> {
-    let damaged = |err: String| load_error(format!("the pickle is damaged: {err}"));
-    let (size, compressed) =
-        lz4_flex::block::uncompressed_size(reader).map_err(|err| damaged(err.to_string()))?;
+    let (size, compressed) = lz4_flex::block::uncompressed_size(reader).map_err(damaged)?;
     if size > compressed.len().saturating_mul(LZ4_MAX_RATIO) {
         return Err(damaged(format!(
             "{size} bytes can't come from {}",
             compressed.len()
         )));
     }
-    lz4_flex::decompress(compressed, size).map_err(|err| damaged(err.to_string()))
+    lz4_flex::decompress(compressed, size).map_err(damaged)
 }
 
 /// Decode `encoded`, refusing values nested so deeply that decoding them would take more than
@@ -1282,6 +1407,11 @@ fn load_error(msg: impl Into<String>) -> ShellError {
     LabeledError::new(format!("Can't load pickled program: {}", msg.into())).into()
 }
 
+/// The error for a pickle that is damaged, or made by hand, in a way the checksum doesn't catch.
+fn damaged(err: impl std::fmt::Display) -> ShellError {
+    load_error(format!("the pickle is damaged: {err}"))
+}
+
 /// Encodes `value` with postcard. Dates keep their time zone, which serde drops by default.
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, ShellError> {
     nu_protocol::with_zone_annotations(true, || postcard::to_stdvec(value))
@@ -1295,6 +1425,204 @@ fn decode_error(err: postcard::Error) -> ShellError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::{
+        OverlayId, RegId,
+        ast::{Call, MatchPattern, Pattern},
+        ir::{DataSlice, IrBlock, Literal},
+    };
+
+    /// A change to a pickled block's IR, and the error it should cause.
+    type IrEdit = (&'static str, fn(&mut IrBlock));
+    /// A change to a pickle's scope frames, and the error it should cause.
+    type ScopeEdit = (&'static str, fn(&mut Vec<ScopeFrame>));
+
+    /// A pickle of `1 + 2` made in `engine_state`, decoded, changed by `edit` and sealed again with
+    /// a valid checksum, the way someone could make one by hand.
+    fn crafted(engine_state: &EngineState, edit: impl FnOnce(&mut Linkage, &mut Body)) -> Vec<u8> {
+        let mut working_set = StateWorkingSet::new(engine_state);
+        working_set.standalone = true;
+        let block = crate::parse(&mut working_set, Some("crafted.nu"), b"1 + 2", false);
+        let pickled = save(&working_set, &block, Path::new("")).expect("saves");
+        let (mut linkage, reader) = read_linkage(&pickled).expect("reads");
+        // Without a relocation context, ids decode as they were written.
+        let mut body: Body = decode(&decompress(reader).expect("decompresses")).expect("decodes");
+        edit(&mut linkage, &mut body);
+        seal(&linkage, &encode(&body).expect("encodes")).expect("seals")
+    }
+
+    /// Load `pickled` into `engine_state`, which has to fail, and return the error.
+    fn load_error(engine_state: &EngineState, pickled: &[u8]) -> String {
+        let mut working_set = StateWorkingSet::new(engine_state);
+        match load(&mut working_set, pickled, Path::new("")) {
+            Ok(_) => panic!("the crafted pickle loads"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    /// An engine state with a constant `$c`, which a pickle can import.
+    fn engine_with_constant() -> (EngineState, VarId) {
+        let mut engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let var_id = working_set.add_variable(b"$c".to_vec(), Span::unknown(), Type::Int, false);
+        working_set.set_variable_const_val(var_id, Value::test_int(1));
+        engine_state
+            .merge_delta(working_set.render())
+            .expect("merges");
+        (engine_state, var_id)
+    }
+
+    fn int_expression() -> Expression {
+        Expression::new_unknown(Expr::Int(1), Span::unknown(), Type::Int)
+    }
+
+    #[test]
+    fn a_resealed_pickle_loads() {
+        let engine_state = EngineState::new();
+        let pickled = crafted(&engine_state, |_, _| {});
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        assert!(load(&mut working_set, &pickled, Path::new("")).is_ok());
+    }
+
+    #[test]
+    fn ids_past_the_program_are_errors() {
+        let engine_state = EngineState::new();
+        let pickled = crafted(&engine_state, |linkage, body| {
+            let ir_block = body.block.block.ir_block.as_mut().expect("compiled");
+            ir_block.instructions[0] = Instruction::LoadLiteral {
+                dst: RegId::new(0),
+                lit: Literal::Block(BlockId::new(linkage.ends.blocks)),
+            };
+        });
+        // Postcard keeps only that deserialization failed, not why.
+        let err = load_error(&engine_state, &pickled);
+        assert!(err.contains("damaged or incompatible"), "{err}");
+    }
+
+    #[test]
+    fn a_body_unlike_its_linkage_is_an_error() {
+        let engine_state = EngineState::new();
+        let pickled = crafted(&engine_state, |_, body| {
+            body.vars
+                .push(Variable::new(Span::unknown(), Type::Any, false));
+        });
+        let err = load_error(&engine_state, &pickled);
+        assert!(err.contains("wrong number of variables"), "{err}");
+
+        let pickled = crafted(&engine_state, |linkage, _| linkage.ends.vars = 0);
+        let err = load_error(&engine_state, &pickled);
+        assert!(err.contains("table shrinks"), "{err}");
+    }
+
+    #[test]
+    fn ir_that_reaches_past_its_block_is_an_error() {
+        let edits: [IrEdit; 6] = [
+            ("register %", |ir| {
+                ir.instructions[0] = Instruction::Return {
+                    src: RegId::new(ir.register_count),
+                }
+            }),
+            ("data slice", |ir| {
+                ir.instructions[0] = Instruction::PushFlag {
+                    name: DataSlice {
+                        start: u32::MAX,
+                        len: 1,
+                    },
+                }
+            }),
+            ("file 0", |ir| {
+                ir.instructions[0] = Instruction::CloseFile { file_num: 0 }
+            }),
+            ("capacity", |ir| {
+                ir.instructions[0] = Instruction::LoadLiteral {
+                    dst: RegId::new(0),
+                    lit: Literal::List {
+                        capacity: usize::MAX,
+                    },
+                }
+            }),
+            ("registers", |ir| ir.register_count = u32::MAX),
+            ("spans", |ir| {
+                ir.spans.pop();
+            }),
+        ];
+        let engine_state = EngineState::new();
+        for (expected, edit) in edits {
+            let pickled = crafted(&engine_state, |_, body| {
+                edit(body.block.block.ir_block.as_mut().expect("compiled"))
+            });
+            let err = load_error(&engine_state, &pickled);
+            assert!(err.contains(expected), "expected {expected:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_alias_of_a_later_command_is_an_error() {
+        let engine_state = EngineState::new();
+        let pickled = crafted(&engine_state, |linkage, body| {
+            let call = Call {
+                decl_id: DeclId::new(linkage.bases.decls + 1),
+                head: Span::unknown(),
+                arguments: vec![],
+                parser_info: Default::default(),
+            };
+            let alias = |name: &str, expr| PickledDecl::Alias {
+                name: name.into(),
+                wrapped_call: Expression::new_unknown(expr, Span::unknown(), Type::Any),
+                description: String::new(),
+                extra_description: String::new(),
+            };
+            body.decls = vec![
+                alias("first", Expr::Call(Box::new(call))),
+                alias("second", Expr::Nothing),
+            ];
+            linkage.ends.decls = linkage.bases.decls + 2;
+        });
+        let err = load_error(&engine_state, &pickled);
+        assert!(err.contains("defined after it"), "{err}");
+    }
+
+    #[test]
+    fn values_for_variables_outside_the_program_are_errors() {
+        let (engine_state, constant) = engine_with_constant();
+        let pattern = MatchPattern {
+            pattern: Pattern::Variable(constant),
+            span: Span::unknown(),
+        };
+        let values = [
+            ParseTimeValue::Expression(int_expression(), None),
+            ParseTimeValue::Pattern(pattern, int_expression(), None),
+        ];
+        for value in values {
+            let pickled = crafted(&engine_state, |linkage, body| {
+                linkage.vars.push(VarImport {
+                    id: constant.get(),
+                    name: "$c".into(),
+                });
+                body.parse_time_values.push((constant, value));
+            });
+            let err = load_error(&engine_state, &pickled);
+            assert!(err.contains("outside the program"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_scope_without_an_overlay_to_run_in_is_an_error() {
+        let edits: [ScopeEdit; 3] = [
+            ("no active overlay", |scope| scope.clear()),
+            ("no active overlay", |scope| {
+                scope[0].active_overlays.clear()
+            }),
+            ("doesn't have", |scope| {
+                scope[0].active_overlays.push(OverlayId::new(99))
+            }),
+        ];
+        let engine_state = EngineState::new();
+        for (expected, edit) in edits {
+            let pickled = crafted(&engine_state, |_, body| edit(&mut body.scope));
+            let err = load_error(&engine_state, &pickled);
+            assert!(err.contains(expected), "expected {expected:?}: {err}");
+        }
+    }
 
     #[test]
     fn deep_nesting_is_an_error_not_a_stack_overflow() {

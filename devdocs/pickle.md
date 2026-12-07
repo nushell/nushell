@@ -113,8 +113,9 @@ thread-local context in `nu_protocol::relocation`.
 - While `pickle` writes the body, an `ImportCollector` records every id
   below its base. It doesn't change what gets written.
 - While the loader reads the body, an `IdRelocator` shifts the program's own
-  ids and spans and maps imports through tables it built from the linkage.
-  An import it can't map is a decode error.
+  ids and spans and maps imports through a table it built from the linkage.
+  An import it can't map, or an own id past the table sizes the linkage
+  gives, is a decode error.
 - Everywhere else, like the plugin protocol and `view ir --json`, there's no
   context. The hooks read one atomic counter and do nothing, and the wire
   format is unchanged.
@@ -159,10 +160,10 @@ compile, which is the point.
 
 ```text
 magic      "\0nu-pickle\0"
-format     u32 little endian, currently 10
+format     u32 little endian, currently 11
 header     nushell version, git commit, every experimental option and its state
 checksum   u64, FNV-1a over the linkage and the body
-linkage    the table sizes it was made with, command and constant imports
+linkage    the table sizes before and after the program, command and constant imports
 body       LZ4 block: files, variables, parse-time values, commands,
            blocks with their local names, modules, type aliases,
            scope frames, top-level block
@@ -198,12 +199,29 @@ pickle made with other ones, one line per option.
 
 Dates keep their IANA time zone. `DateTime` writes the zone only inside
 `with_zone_annotations(true, ..)`, because older plugins reject it, so the
-pickle's `encode` turns that on.
+pickle's `encode` turns that on. The decoder reads dates with
+`parse_rfc9557_lenient`, which drops a zone the loading machine doesn't
+know and keeps the date's offset. The `.nu` script would stop there with an
+unknown time zone. Both machines run the same commit and share jiff's
+bundled zones, so only a zone from the pickling machine's system database
+can go missing.
 
 Other safeguards:
 
-- The checksum turns a damaged pickle into an error. Without it, a damaged
-  id could point anywhere and panic the loader or the evaluator.
+- The checksum turns a damaged pickle into an error.
+- Loading also checks what the checksum can't, for a pickle made by hand
+  with a valid one:
+  - The body holds as many items of each kind as the linkage says, the
+    program's own ids stay below those counts, and imports stay below the
+    program's ids.
+  - Each block's IR uses only the registers, data, file slots and list or
+    record capacity it has room for, with one span and one comment per
+    instruction.
+  - An alias calls only a command defined before it.
+  - Parse-time values set only the program's own variables.
+  - Every scope frame activates only overlays it has, and the first one
+    keeps an overlay that no frame removes.
+  - Spans that end before they start become unknown.
 - The loader checks the LZ4 size prefix against LZ4's largest expansion
   before it allocates, so a damaged file can't ask for gigabytes.
 - Postcard has no recursion limit. The body decodes through a reader
@@ -216,8 +234,12 @@ Other safeguards:
 - `source`, `source-env`, `use`, `export use` and `overlay use` of a pickle
   fail with "Can't read a pickle as source code".
 
-A crafted pickle can still carry a valid checksum and out-of-range ids.
-Pickles are code, trusted like scripts.
+Those checks keep a crafted pickle from making the loader or the evaluator
+index past a table, a block's IR or its data. They don't make one safe to
+run. A pickle is code, trusted like a script. The decoder checks its values
+only as far as the plugin protocol checks values. Nothing checks branch
+targets, because the evaluator stops a block that jumps past its end with
+an error.
 
 ## Portability
 
@@ -245,7 +267,9 @@ they name keeps the path the parser found.
 **Parse-time values are computed again.** A standalone parse records, in
 `StateWorkingSet::parse_time_values`, how it computed each value it baked
 in. `const` values and parameter defaults are stored as the expression it
-evaluated, plus a `const`'s declared type. `$module` records of `use` and
+evaluated, plus a `const`'s declared type. A destructuring `const`, like
+`const [$a, $b] = ...`, is also stored with its pattern, which gives every
+variable its part again. `$module` records of `use` and
 `overlay use` are stored as the module they came from. The pickle keeps that
 list and the AST of every block those expressions reach, since the constant
 evaluator walks the AST of `(...)`. After adding the program's blocks, the
@@ -340,24 +364,27 @@ this Nushell.
 
 ## Performance
 
-Release build of this branch (0.117.1, format 10) on a Mac, `nu -n` under
+Release build of this branch (0.117.1, format 11) on a Mac, `nu -n` under
 `env -i`, hyperfine without a shell, mean of 60 runs, each command started
-on an idle CPU. Startup alone (`nu -n -c 'print done'`) takes 9.4 ms.
+on an idle CPU. Startup alone (`nu -n -c 'print done'`) takes 10.9 ms.
 
 | script | source | parse and run | pickle and run | pickle size | making the pickle |
 | ------ | ------ | ------------- | -------------- | ----------- | ----------------- |
-| 1000 generated defs with closures, `if` and `match`, 5000 lines | 345 KB | 65.5 ms | 23.0 ms | 850 KB | 107 ms |
-| `use` of 15 std modules | 229 B | 18.9 ms | 12.2 ms | 179 KB | 27.1 ms |
-| a one-line `def main` | 47 B | 9.5 ms | 9.6 ms | 521 B | 11.4 ms |
+| 1000 generated defs with closures, `if` and `match`, 5000 lines | 345 KB | 76.7 ms | 27.7 ms | 850 KB | 124 ms |
+| `use` of 15 std modules | 229 B | 21.7 ms | 14.5 ms | 175 KB | 31.3 ms |
+| a one-line `def main` | 47 B | 11.0 ms | 11.2 ms | 547 B | 13.1 ms |
 
 "Making the pickle" is `nu -n -c 'pickle script.nu'`, startup included. The
 std pickle carries the sources of the 15 modules it uses.
 
-After subtracting startup, the pickle does 76% less work than the source for
-the generated script (13.6 ms against 56.1 ms) and 71% less for the std one
-(2.7 ms against 9.5 ms). The one-line script gains nothing. Every pickle has
-a fixed part: an empty script pickles to 266 bytes of header, table sizes
+After subtracting startup, the pickle does 74% less work than the source for
+the generated script (16.8 ms against 65.8 ms) and 66% less for the std one
+(3.6 ms against 10.8 ms). The one-line script gains nothing. Every pickle has
+a fixed part: an empty script pickles to 291 bytes of header, table sizes
 and empty body. Large scripts come out at about 2.5 times their source.
+The load checks against pickles made by hand, listed under "File format",
+cost the generated pickle 1 to 2% more instructions. Its time moves less
+than the run-to-run noise, and the other two scripts show no change.
 
 Loading is mostly decoding. A profile of repeated `run` of the generated
 pickle puts about 80% of `load` in postcard decoding with relocation. That's

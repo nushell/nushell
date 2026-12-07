@@ -95,10 +95,21 @@ A pickle written by `pickle` is loaded every time the call runs, like a script w
         let file_path = if is_windows_device_path(pb.as_path()) {
             pb.clone()
         } else {
+            let path = absolute_with(pb.as_path(), cwd)
+                .map_err(|err| IoError::new(err, call.head, pb.clone()))?;
             // Unless the file is read again (`--full-reparse`, or a pickle), the parser compiled
             // it, so it doesn't have to exist any more, like the files of a pickled script.
-            absolute_with(pb.as_path(), cwd)
-                .map_err(|err| IoError::new(err, call.head, pb.clone()))?
+            if full_reparse {
+                match path.try_exists() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let err = IoError::new(ErrorKind::FileNotFound, call.head, pb.clone());
+                        return Err(err.into());
+                    }
+                    Err(err) => return Err(IoError::new(err, call.head, pb.clone()).into()),
+                }
+            }
+            path
         };
 
         // `script_engine_state` is the engine state the script runs in when it isn't the caller's:
