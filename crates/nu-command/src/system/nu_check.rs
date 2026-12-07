@@ -3,7 +3,7 @@ use nu_parser::{parse, parse_module_block, parse_module_file_or_dir, unescape_un
 use nu_protocol::{
     ParseError, ParseWarning,
     engine::{FileStack, StateWorkingSet},
-    report_parse_error,
+    report_parse_error, report_parse_error_with_help,
     shell_error::generic::GenericError,
     shell_error::io::IoError,
 };
@@ -200,6 +200,7 @@ fn parse_module(
                 .to_string(),
         ),
         call_head,
+        call_head,
     )
 }
 
@@ -219,6 +220,7 @@ fn parse_script(
         working_set,
         is_debug,
         None,
+        call_head,
         call_head,
     )
 }
@@ -250,6 +252,7 @@ fn check_parse(
     working_set: &StateWorkingSet,
     is_debug: bool,
     help: Option<String>,
+    error_span: Span,
     call_head: Span,
 ) -> Result<PipelineData, ShellError> {
     if let Some(parse_err) =
@@ -257,10 +260,15 @@ fn check_parse(
     {
         if is_debug {
             // Print the real miette diagnostic (with file contents / labels) first.
-            report_parse_error(None, working_set, parse_err);
+            if let Some(ref extra_help) = help {
+                report_parse_error_with_help(None, working_set, parse_err, extra_help);
+            } else {
+                report_parse_error(None, working_set, parse_err);
+            }
 
             let msg = format!("Found : {}", parse_err.one_line_message());
-            let mut err = GenericError::new("Failed to parse content", msg, call_head);
+            let mut err = GenericError::new("Failed to parse content", msg, error_span)
+                .with_already_reported(true);
             if let Some(help) = help {
                 err = err.with_help(help);
             }
@@ -305,23 +313,18 @@ fn parse_file_or_dir_module(
     let starting_warning_count = working_set.parse_warnings.len();
     let _ = parse_module_file_or_dir(working_set, path_bytes, path_span, None);
 
-    if let Some(parse_err) =
-        first_parse_failure(working_set, starting_error_count, starting_warning_count)
-    {
-        if is_debug {
-            report_parse_error(None, working_set, parse_err);
-            let msg = format!("Found : {}", parse_err.one_line_message());
-            Err(ShellError::Generic(
-                GenericError::new("Failed to parse content", msg, path_span).with_help(
-                    "If the content is intended to be a script, please try to remove `--as-module` flag ",
-                ),
-            ))
-        } else {
-            Ok(PipelineData::value(Value::bool(false, call_head), None))
-        }
-    } else {
-        Ok(PipelineData::value(Value::bool(true, call_head), None))
-    }
+    check_parse(
+        starting_error_count,
+        starting_warning_count,
+        working_set,
+        is_debug,
+        Some(
+            "If the content is intended to be a script, please try to remove `--as-module` flag "
+                .to_string(),
+        ),
+        path_span,
+        call_head,
+    )
 }
 
 fn check_path(

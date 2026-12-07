@@ -7,6 +7,38 @@ fn convert_back_and_forth() -> Result {
 }
 
 #[test]
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
+fn convert_into_int_decimal_string_with_whitespace() -> Result {
+    let code = r#"" 1.5 " | into int"#;
+    test().run(code).expect_value_eq(1)?;
+
+    let code = r#""2.5\n" | into int"#;
+    test().run(code).expect_value_eq(2)?;
+
+    let code = r#""\t3.9\t" | into int"#;
+    test().run(code).expect_value_eq(3)?;
+
+    let code = r#""-1.5 " | into int"#;
+    test().run(code).expect_value_eq(-1)
+}
+
+#[test]
+fn convert_into_int_decimal_string_with_thousands_separator_fails() -> Result {
+    let err = test().run(r#""1,000.5" | into int"#).expect_shell_error()?;
+    match err {
+        ShellError::CantConvert {
+            to_type, from_type, ..
+        } => {
+            assert_eq!(to_type, "int");
+            assert_eq!(from_type, "string");
+        }
+        err => return Err(err.into()),
+    }
+
+    Ok(())
+}
+
+#[test]
 fn convert_into_int_little_endian() -> Result {
     let code = "0x[00 ff] | into int --endian little";
     test().run(code).expect_value_eq(65280)?;

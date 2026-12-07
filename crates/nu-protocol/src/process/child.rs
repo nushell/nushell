@@ -1,7 +1,7 @@
 use crate::{
     ShellError, Span,
     byte_stream::convert_file,
-    engine::{EngineState, FrozenJob, Job},
+    engine::{EngineState, FrozenJob, Job, JobOutputWriter},
     shell_error::{bridge::ShellErrorBridge, generic::GenericError, io::IoError},
 };
 use nu_system::{ExitStatus, ForegroundChild, ForegroundWaitStatus};
@@ -9,7 +9,7 @@ use nu_system::{ExitStatus, ForegroundChild, ForegroundWaitStatus};
 use os_pipe::PipeReader;
 use std::{
     fmt::Debug,
-    io::{self, Read},
+    io::{self, IsTerminal, Read, Write},
     sync::mpsc::{self, Receiver, RecvError, TryRecvError},
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -294,6 +294,9 @@ impl PostWaitCallback {
         let this_job = engine_state.current_thread_job().cloned();
         let jobs = engine_state.jobs.clone();
         let is_interactive = engine_state.is_interactive;
+        let job_output = engine_state
+            .routes_output_to_job_output()
+            .then(|| Arc::clone(&engine_state.job_output));
 
         PostWaitCallback::new(move |status| {
             if let (Some(this_job), Some(child_pid)) = (this_job, child_pid) {
@@ -309,7 +312,13 @@ impl PostWaitCallback {
                 }));
 
                 if is_interactive {
-                    println!("\nJob {} is frozen", job_id.get());
+                    let mut writer =
+                        JobOutputWriter::new(job_output.as_deref(), std::io::stdout(), |s| {
+                            s.is_terminal() && std::io::stderr().is_terminal()
+                        });
+                    let _ =
+                        writer.write_all(format!("\nJob {} is frozen\n", job_id.get()).as_bytes());
+                    let _ = writer.flush();
                 }
             }
         })
@@ -368,6 +377,9 @@ impl ChildProcess {
                     Err(err) => Err(err),
                 };
 
+                // Drop `ForegroundChild` before signaling exit so the terminal is already
+                // back with Nu when a waiter unblocks.
+                drop(child);
                 exit_status_sender.send(matched)
             })
             .map_err(|err| {

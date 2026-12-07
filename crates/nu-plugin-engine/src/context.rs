@@ -8,11 +8,8 @@ use nu_protocol::{
     ir::{self, IrBlock},
     shell_error::generic::GenericError,
 };
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    sync::{Arc, atomic::AtomicU32},
-};
+use nu_system::ForegroundState;
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 /// Object safe trait for abstracting operations required of the plugin context.
 pub trait PluginExecutionContext: Send + Sync {
@@ -21,7 +18,7 @@ pub trait PluginExecutionContext: Send + Sync {
     /// The [`Signals`] struct, if present
     fn signals(&self) -> &Signals;
     /// The pipeline externals state, for tracking the foreground process group, if present
-    fn pipeline_externals_state(&self) -> Option<&Arc<(AtomicU32, AtomicU32)>>;
+    fn pipeline_externals_state(&self) -> Option<&Arc<ForegroundState>>;
     /// Get engine configuration
     fn get_config(&self) -> Result<Arc<Config>, ShellError>;
     /// Get plugin configuration
@@ -60,6 +57,10 @@ pub trait PluginExecutionContext: Send + Sync {
         redirect_stdout: bool,
         redirect_stderr: bool,
     ) -> Result<PipelineData, ShellError>;
+    /// Error if the execution stack is detached from the controlling terminal.
+    fn require_stdin(&self) -> Result<(), ShellError> {
+        Ok(())
+    }
     /// Create an owned version of the context with `'static` lifetime
     fn boxed(&self) -> Box<dyn PluginExecutionContext>;
 }
@@ -99,8 +100,12 @@ impl PluginExecutionContext for PluginExecutionCommandContext<'_> {
         self.engine_state.signals()
     }
 
-    fn pipeline_externals_state(&self) -> Option<&Arc<(AtomicU32, AtomicU32)>> {
+    fn pipeline_externals_state(&self) -> Option<&Arc<ForegroundState>> {
         Some(&self.engine_state.pipeline_externals_state)
+    }
+
+    fn require_stdin(&self) -> Result<(), ShellError> {
+        self.stack.require_stdin(self.span())
     }
 
     fn get_config(&self) -> Result<Arc<Config>, ShellError> {
@@ -342,8 +347,12 @@ impl PluginExecutionContext for PluginGetDynamicCompletionContext<'_> {
         &Signals::EMPTY
     }
 
-    fn pipeline_externals_state(&self) -> Option<&Arc<(AtomicU32, AtomicU32)>> {
+    fn pipeline_externals_state(&self) -> Option<&Arc<ForegroundState>> {
         Some(&self.engine_state.pipeline_externals_state)
+    }
+
+    fn require_stdin(&self) -> Result<(), ShellError> {
+        self.stack.require_stdin(self.span())
     }
 
     fn get_config(&self) -> Result<Arc<Config>, ShellError> {
@@ -462,7 +471,7 @@ impl PluginExecutionContext for PluginExecutionBogusContext {
         &Signals::EMPTY
     }
 
-    fn pipeline_externals_state(&self) -> Option<&Arc<(AtomicU32, AtomicU32)>> {
+    fn pipeline_externals_state(&self) -> Option<&Arc<ForegroundState>> {
         None
     }
 

@@ -502,15 +502,7 @@ mod tests {
             .try_spawn(|| {
                 #[cfg(unix)]
                 {
-                    ForegroundChild::spawn(
-                        command,
-                        false,
-                        true,
-                        &Arc::new((
-                            std::sync::atomic::AtomicU32::new(0),
-                            std::sync::atomic::AtomicU32::new(0),
-                        )),
-                    )
+                    ForegroundChild::spawn(command, false, true, &Arc::default())
                 }
                 #[cfg(not(unix))]
                 {

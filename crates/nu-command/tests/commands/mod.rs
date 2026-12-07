@@ -53,6 +53,7 @@ mod group_by;
 mod hash_;
 mod headers;
 mod help;
+mod hide_env;
 mod histogram;
 mod idx;
 mod if_;

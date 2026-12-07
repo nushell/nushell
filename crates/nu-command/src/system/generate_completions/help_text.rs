@@ -92,9 +92,10 @@ pub(super) fn parse(text: &str, path: Vec<String>, read_subcommands: bool) -> Ve
 /// `Available Commands:` or gh's `CORE COMMANDS`, as specs at `path` and the subcommand's
 /// name. Only their names and descriptions are known: their flags are in their own help.
 ///
-/// A line of the list is a name, or names separated by commas (`build, b`), then two spaces
-/// and a description, which can continue on deeper lines. An alias, given after a comma or
-/// as clap's `[aliases: c]`, gets a spec of its own, as carapace gives it, that names its
+/// A line of the list is a name, or names separated by commas (`build, b`), optionally
+/// followed by argument placeholders (`open [URI]`, `install <PKG>`), then two spaces and a
+/// description, which can continue on deeper lines. An alias, given after a comma or as
+/// clap's `[aliases: c]`, gets a spec of its own, as carapace gives it, that names its
 /// command in `alias_of`.
 fn subcommands(lines: &[(usize, &str)], path: &[String]) -> Vec<CommandSpec> {
     let mut entries: Vec<(Vec<&str>, String)> = vec![];
@@ -174,9 +175,16 @@ fn is_commands_heading(line: &str) -> bool {
 
 /// Splits a line of a list of subcommands into the names, separated by commas, and the
 /// description after two spaces, or returns `None` when the line doesn't start with names.
+/// When a description follows on the same line, names may be followed by argument placeholders
+/// such as `[OFFSET][+/-]`, `<FILE>...`, `{on|off}`, or `TIME`.
 /// gh ends each name with `:`, and a word that ends with `.` ends a sentence.
 fn parse_command_line(line: &str) -> Option<(Vec<&str>, &str)> {
-    let (names, description) = line.split_once("  ").unwrap_or((line, ""));
+    let (left, description) = line.split_once("  ").unwrap_or((line, ""));
+    let description = description.trim();
+    let (names, args) = split_command_names_and_args(left);
+    if !args.is_empty() && (description.is_empty() || !is_command_args(args)) {
+        return None;
+    }
     let names = names
         .split(',')
         .map(|name| name.trim().trim_end_matches(':'))
@@ -186,7 +194,107 @@ fn parse_command_line(line: &str) -> Option<(Vec<&str>, &str)> {
         && names
             .iter()
             .all(|name| is_command_word(name) && !name.ends_with('.')))
-    .then_some((names, description.trim()))
+    .then_some((names, description))
+}
+
+/// Splits the left column of a subcommand line into comma-separated command names and any
+/// trailing argument placeholders.
+///
+/// Spaces directly after a comma separate aliases (`build, b [OPTIONS]`), while the first
+/// space after a non-comma token begins the argument placeholders (`metadata [KEY, ...]`).
+fn split_command_names_and_args(left: &str) -> (&str, &str) {
+    let base = left.trim();
+    let mut rest = base;
+    let mut name_end = 0;
+    while !rest.is_empty() {
+        let token_len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let token = &rest[..token_len];
+        let after_token = &rest[token_len..];
+        let trimmed = after_token.trim_start();
+        name_end = base.len() - after_token.len();
+        if token.ends_with(',') {
+            rest = trimmed;
+        } else {
+            return (&base[..name_end], trimmed);
+        }
+    }
+    (&base[..name_end], "")
+}
+
+/// Whether `args` consists solely of argument placeholders after a subcommand name:
+/// delimited placeholders (`[OFFSET][+/-]`, `<FILE>...`, `{on|off}`, including nested
+/// delimiters such as `[OFFSET[+|-]]`) or uppercase placeholders (`TIME`, `UNIT…`,
+/// `UNIT|PATH...`, `KEY=VALUE`).
+fn is_command_args(args: &str) -> bool {
+    let mut rest = args.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        rest = if let Some(after) = consume_delimited(rest) {
+            after
+        } else if let Some(after) = consume_uppercase_placeholder(rest) {
+            after
+        } else {
+            return false;
+        };
+        rest = rest
+            .strip_prefix("...")
+            .or_else(|| rest.strip_prefix('…'))
+            .unwrap_or(rest);
+        // Placeholders can be joined directly (`[OFFSET][+/-]`) or by `=`, `|`, `:`, or `..`
+        // (`<key>=<value>`, `UNIT|PATH...`, `<from>..<to>`), provided another placeholder follows.
+        if let Some(after) = rest
+            .strip_prefix("..")
+            .or_else(|| rest.strip_prefix(['=', '|', ':']))
+        {
+            if after.is_empty() || after.starts_with(char::is_whitespace) {
+                return false;
+            }
+            rest = after;
+        } else if rest.starts_with(char::is_whitespace) {
+            rest = rest.trim_start();
+        } else if !rest.is_empty() && !rest.starts_with(['[', '<', '{']) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Consumes one balanced `[...]`, `<...>`, or `{...}` placeholder at the start of `text`,
+/// returning the remainder after the matching closing delimiter.
+fn consume_delimited(text: &str) -> Option<&str> {
+    let (open, close) = match text.as_bytes().first()? {
+        b'[' => ('[', ']'),
+        b'<' => ('<', '>'),
+        b'{' => ('{', '}'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    for (idx, c) in text.char_indices() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return (!text[1..idx].trim().is_empty()).then_some(&text[idx + 1..]);
+            }
+        }
+    }
+    None
+}
+
+/// Consumes one uppercase argument placeholder such as `URI`, `FILE`, or `OFFSET` at the start
+/// of `text`, returning the remainder.
+fn consume_uppercase_placeholder(text: &str) -> Option<&str> {
+    let end = text
+        .find(|c: char| !is_placeholder_char(c))
+        .unwrap_or(text.len());
+    let word = &text[..end];
+    let is_placeholder = !word.is_empty()
+        && word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && !word.ends_with('-');
+    is_placeholder.then_some(&text[end..])
 }
 
 /// Takes clap's `[aliases: c, cp]` or `[alias: c]` out of a subcommand's description, and
@@ -432,9 +540,7 @@ fn parse_value(text: &str) -> (Value, &str) {
             .unwrap_or(rest.len());
         let word = &rest[..end];
         let is_placeholder = !word.is_empty()
-            && (word
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+            && (word.chars().all(is_placeholder_char)
                 && word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                 || GO_TYPES.contains(&word));
         if is_placeholder {
@@ -442,6 +548,11 @@ fn parse_value(text: &str) -> (Value, &str) {
         }
     }
     (Value::None, text)
+}
+
+/// Whether `c` can appear in an uppercase argument placeholder such as `FILE` or `MAX_DEPTH`.
+fn is_placeholder_char(c: char) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-')
 }
 
 /// The value types that Go's `flag` and `pflag` packages print after a flag name.
@@ -846,5 +957,121 @@ COMMANDS
             subcommands_of(list),
             [("pip clear".into(), "Remove all the stash entries.".into())]
         );
+    }
+
+    #[test]
+    fn reads_subcommands_with_argument_placeholders() {
+        let playerctl = "\
+Available Commands:
+  play                    Command the player to play
+  pause                   Command the player to pause
+  play-pause              Command the player to toggle between play/pause
+  stop                    Command the player to stop
+  next                    Command the player to skip to the next track
+  previous                Command the player to skip to the previous track
+  position [OFFSET][+/-]  Command the player to go to the position or seek forward/backward OFFSET in seconds
+  volume [LEVEL][+/-]     Print or set the volume to LEVEL from 0.0 to 1.0
+  status                  Get the play status of the player
+  metadata [KEY...]       Print metadata information for the current track. If KEY is passed,
+                          print only those values. KEY may be artist,title, album, or any key found in the metadata.
+  open [URI]              Command for the player to open given URI.
+                          URI can be either file path or remote URL.
+  loop [STATUS]           Print or set the loop status.
+                          Can be \"None\", \"Track\", or \"Playlist\".
+  shuffle [STATUS]        Print or set the shuffle status.
+                          Can be \"On\", \"Off\", or \"Toggle\".
+";
+        assert_eq!(
+            subcommands_of(playerctl),
+            [
+                ("pip play", "Command the player to play"),
+                ("pip pause", "Command the player to pause"),
+                (
+                    "pip play-pause",
+                    "Command the player to toggle between play/pause"
+                ),
+                ("pip stop", "Command the player to stop"),
+                ("pip next", "Command the player to skip to the next track"),
+                (
+                    "pip previous",
+                    "Command the player to skip to the previous track"
+                ),
+                (
+                    "pip position",
+                    "Command the player to go to the position or seek forward/backward OFFSET in seconds"
+                ),
+                (
+                    "pip volume",
+                    "Print or set the volume to LEVEL from 0.0 to 1.0"
+                ),
+                ("pip status", "Get the play status of the player"),
+                (
+                    "pip metadata",
+                    "Print metadata information for the current track."
+                ),
+                ("pip open", "Command for the player to open given URI."),
+                ("pip loop", "Print or set the loop status."),
+                ("pip shuffle", "Print or set the shuffle status."),
+            ]
+            .map(|(path, description)| (path.to_string(), description.to_string()))
+        );
+
+        let other = "\
+Commands:
+  install, i <PKG>...  Install packages
+  copy <src> <dst>     Copy files
+  set <key>=<value>    Set a config key
+  mode {on,off}        Set mode
+  show [KEY, ...]      Show keys
+  seek [OFFSET[+|-]]   Seek to offset
+  set-time TIME        Set system time
+  enable UNIT|PATH...  Enable unit files
+  start UNIT…          Start units
+";
+        assert_eq!(
+            subcommands_of(other),
+            [
+                ("pip install", "Install packages"),
+                ("pip i", "Install packages"),
+                ("pip copy", "Copy files"),
+                ("pip set", "Set a config key"),
+                ("pip mode", "Set mode"),
+                ("pip show", "Show keys"),
+                ("pip seek", "Seek to offset"),
+                ("pip set-time", "Set system time"),
+                ("pip enable", "Enable unit files"),
+                ("pip start", "Start units"),
+            ]
+            .map(|(path, description)| (path.to_string(), description.to_string()))
+        );
+        let aliases = parse(other, vec![], true)
+            .into_iter()
+            .filter_map(|spec| Some((spec.path.join(" "), spec.alias_of?)))
+            .collect::<Vec<_>>();
+        assert_eq!(aliases, [("i".to_string(), "install".to_string())]);
+
+        let usage = "\
+COMMANDS
+  mytool <command> [<args>]
+
+    build    Build things
+    test     Run tests
+";
+        assert_eq!(
+            subcommands_of(usage),
+            [("pip build", "Build things"), ("pip test", "Run tests")]
+                .map(|(path, description)| (path.to_string(), description.to_string()))
+        );
+
+        let prose = "\
+Commands:
+  Configure AWS
+  See <https://example.com/docs>
+  Check [OPTIONS] before running
+  Use \"tool [command] --help\" for more information.
+  broken [unclosed  Description
+  empty []  Description
+";
+        assert_eq!(subcommands_of(prose), []);
     }
 }

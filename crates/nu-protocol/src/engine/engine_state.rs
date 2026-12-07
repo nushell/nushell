@@ -6,8 +6,8 @@ use crate::{
     debugger::{Debugger, NoopDebugger},
     engine::{
         CachedFile, Command, DEFAULT_OVERLAY_NAME, EnvName, EnvVars, JobOutput, JobOutputWriter,
-        OverlayFrame, PromptState, ScopeFrame, Stack, StateDelta, StateWorkingSet, Variable,
-        VisibilityStack,
+        OverlayFrame, PromptState, RunningJob, ScopeFrame, Stack, StateDelta, StateWorkingSet,
+        Variable, VisibilityStack,
         description::{Doccomments, build_desc},
         signature_cache::SignatureCache,
     },
@@ -20,6 +20,7 @@ use itertools::Either;
 use lru::LruCache;
 use nu_config::NushellConfigDirs;
 use nu_path::AbsolutePathBuf;
+use nu_system::ForegroundState;
 use nu_utils::time::Instant;
 use std::{
     borrow::Cow,
@@ -29,7 +30,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::Sender,
         mpsc::channel,
     },
@@ -176,7 +177,19 @@ pub struct EngineState {
     pub config: Arc<Config>,
     /// Incremented when [`Self::config`] is replaced (`set_config`, `merge_env`).
     config_epoch: u64,
-    pub pipeline_externals_state: Arc<(AtomicU32, AtomicU32)>,
+    /// Incremented in [`Self::merge_delta`] whenever command resolution may change
+    /// (declarations, modules, declaration visibility, or active overlay stack).
+    /// Variables and type-alias-only changes are intentionally excluded because
+    /// [`crate::Hooks::DEFAULT_DISPLAY_OUTPUT`] has no variable or type-alias tokens of its own,
+    /// and any captures or type annotations inside custom `def`/`alias` definitions are fixed at
+    /// definition time (and retained on the stack by [`Self::cleanup_stack_variables`]); a future
+    /// generic string-hook cache would need a separate variable-scope epoch.
+    decl_scope_epoch: u64,
+    /// Cached compiled block for a clean parse of the default `display_output` string hook,
+    /// tagged with the [`Self::decl_scope_epoch`] at which it was parsed.
+    #[debug(skip)]
+    display_output_cache: Option<(u64, Arc<Block>)>,
+    pub pipeline_externals_state: Arc<ForegroundState>,
     pub repl_state: Arc<Mutex<ReplState>>,
     /// Shared source of truth for the interactive prompt's rendered content. The
     /// REPL fills it each cycle from `$env.config.prompt` and friends; a
@@ -235,6 +248,10 @@ pub struct EngineState {
     /// `is_lsp`/`is_mcp`, this means stdout is a protocol stream, so anything
     /// that would print to it must go to stderr instead.
     pub is_dap: bool,
+    /// Running while the line editor owns the terminal (completion worker, non-interactive menu
+    /// source, help menu styling, syntax highlighter, or hinter), so terminal output routes
+    /// through [`Self::job_output`] while held.
+    editor_owned_output: bool,
     /// When startup began: the top of `main` for the `nu` binary, otherwise when this engine
     /// was created. See [`EngineState::startup_time`].
     startup_start: Instant,
@@ -328,7 +345,9 @@ impl EngineState {
             previous_env_vars: Arc::new(HashMap::new()),
             config: Arc::new(Config::default()),
             config_epoch: 0,
-            pipeline_externals_state: Arc::new((AtomicU32::new(0), AtomicU32::new(0))),
+            decl_scope_epoch: 0,
+            display_output_cache: None,
+            pipeline_externals_state: Arc::new(ForegroundState::new()),
             repl_state: Arc::new(Mutex::new(ReplState {
                 buffer: "".to_string(),
                 cursor_pos: 0,
@@ -359,6 +378,7 @@ impl EngineState {
             is_lsp: false,
             is_mcp: false,
             is_dap: false,
+            editor_owned_output: false,
             startup_start: Instant::now(),
             startup_time: None,
             is_debugging: IsDebugging::new(false),
@@ -434,6 +454,8 @@ impl EngineState {
         }
         self.doccomments.merge_with(delta.doccomments);
 
+        let mut command_scope_changed = !delta.decls.is_empty() || !delta.modules.is_empty();
+
         if !delta.decls.is_empty() {
             // Clones that share the signature cache must agree on every declaration it holds, so
             // an engine that adds declarations the other clones don't have stops sharing it. It
@@ -457,9 +479,14 @@ impl EngineState {
         }
 
         let first = delta.scope.remove(0);
+        command_scope_changed |= !first.hidden_modules.is_empty();
         let scope = Arc::make_mut(&mut self.scope);
 
         for (delta_name, delta_overlay) in first.clone().overlays {
+            command_scope_changed |= !delta_overlay.decls.is_empty()
+                || !delta_overlay.modules.is_empty()
+                || !delta_overlay.visibility.is_decl_empty();
+
             if let Some((_, existing_overlay)) = scope
                 .overlays
                 .iter_mut()
@@ -521,6 +548,13 @@ impl EngineState {
             }
         }
 
+        // `scope.active_overlays` holds distinct OverlayIds. When nothing is removed and
+        // `active_overlays` already ends with `activated_ids` (the common case for
+        // `StateDelta::new`, which carries only the current top overlay), `retain` + `append`
+        // leaves the active overlay order identical.
+        command_scope_changed |=
+            !removed_ids.is_empty() || !scope.active_overlays.ends_with(&activated_ids);
+
         // Remove overlays removed in delta
         scope.active_overlays.retain(|id| !removed_ids.contains(id));
 
@@ -529,6 +563,11 @@ impl EngineState {
             .active_overlays
             .retain(|id| !activated_ids.contains(id));
         scope.active_overlays.append(&mut activated_ids);
+
+        if command_scope_changed {
+            self.decl_scope_epoch = self.decl_scope_epoch.wrapping_add(1);
+            self.display_output_cache = None;
+        }
 
         #[cfg(feature = "plugin")]
         if !delta.plugins.is_empty() {
@@ -1123,6 +1162,26 @@ impl EngineState {
         self.config_epoch
     }
 
+    /// Monotonic epoch incremented in [`Self::merge_delta`] whenever command resolution
+    /// (declarations, modules, declaration visibility, or active overlay stack) may change.
+    pub fn decl_scope_epoch(&self) -> u64 {
+        self.decl_scope_epoch
+    }
+
+    /// Cached compiled block for the default `display_output` hook, if a clean parse was cached
+    /// at the current [`Self::decl_scope_epoch`].
+    pub fn display_output_cache(&self) -> Option<&Arc<Block>> {
+        self.display_output_cache
+            .as_ref()
+            .and_then(|(epoch, block)| (*epoch == self.decl_scope_epoch).then_some(block))
+    }
+
+    /// Stores a compiled default `display_output` hook block tagged with the
+    /// current [`Self::decl_scope_epoch`].
+    pub fn set_display_output_cache(&mut self, block: Arc<Block>) {
+        self.display_output_cache = Some((self.decl_scope_epoch, block));
+    }
+
     fn replace_config(&mut self, conf: Arc<Config>) {
         self.config_epoch = self.config_epoch.wrapping_add(1);
         self.config = conf;
@@ -1549,11 +1608,12 @@ impl EngineState {
     pub fn make_session_state_unique(&mut self) {
         let (send, recv) = channel();
 
-        self.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        self.pipeline_externals_state = Arc::new(ForegroundState::new());
         self.repl_state = Default::default();
         self.report_log = Default::default();
         self.prompt_state = Arc::new(PromptState::new());
         self.job_output = Arc::new(JobOutput::new());
+        self.editor_owned_output = false;
         self.jobs = Default::default();
         self.current_job = CurrentJob {
             id: JobId::new(0),
@@ -1568,6 +1628,7 @@ impl EngineState {
         )));
         self.is_debugging = IsDebugging::new(false);
         self.debugger = Arc::new(Mutex::new(Box::new(NoopDebugger)));
+        self.display_output_cache = None;
     }
 
     /// Add new span and return its ID
@@ -1576,16 +1637,49 @@ impl EngineState {
         SpanId::new(self.num_spans() - 1)
     }
 
+    /// Block until the current foreground process group exits or freezes and hands the terminal back.
+    pub fn wait_for_foreground(&self) {
+        self.pipeline_externals_state.wait();
+    }
+
     // Determines whether the current state is being held by a background job
     pub fn is_background_job(&self) -> bool {
         self.current_job.background_thread_job.is_some()
     }
 
+    /// Mark this engine state clone as running while the line editor owns the terminal
+    /// (completion worker, menu source, or hinter), so terminal output routes through
+    /// [`Self::job_output`] while held.
+    pub fn set_editor_owned_output(&mut self, value: bool) {
+        self.editor_owned_output = value;
+    }
+
+    /// Whether this engine state clone is marked as running while the line editor owns the
+    /// terminal (completion worker, menu source, or hinter).
+    pub fn is_editor_owned_output(&self) -> bool {
+        self.editor_owned_output
+    }
+
+    /// Whether terminal writes from this engine state should route through [`Self::job_output`]
+    /// while the line editor holds the terminal.
+    pub fn routes_output_to_job_output(&self) -> bool {
+        self.is_background_job() || self.editor_owned_output
+    }
+
+    /// Acquire a [`RunningJob`] guard when this engine state routes terminal output through
+    /// [`Self::job_output`], keeping the line editor polling and partial lines buffered until
+    /// the spawned thread or task exits.
+    #[must_use]
+    pub fn routed_running_job(&self) -> Option<RunningJob> {
+        self.routes_output_to_job_output()
+            .then(|| self.job_output.job_running())
+    }
+
     /// A writer for this thread's output to `stream`, the process's stdout or stderr.
     ///
-    /// While the REPL holds the terminal, a background job's output to it waits in [`JobOutput`],
-    /// and the line editor prints it above the prompt. The line editor paints on stderr, so this
-    /// only happens when both `stream` and stderr are terminals.
+    /// While the REPL holds the terminal, a background job's or editor-owned callback's output
+    /// to it waits in [`JobOutput`], and the line editor prints it above the prompt. The line
+    /// editor paints on stderr, so this only happens when both `stream` and stderr are terminals.
     pub fn job_output_writer<W: Write + IsTerminal>(&self, stream: W) -> JobOutputWriter<'_, W> {
         self.job_output_writer_with(stream, |stream| {
             stream.is_terminal() && std::io::stderr().is_terminal()
@@ -1598,7 +1692,9 @@ impl EngineState {
         stream: W,
         is_terminal: fn(&W) -> bool,
     ) -> JobOutputWriter<'_, W> {
-        let job_output = self.is_background_job().then_some(&*self.job_output);
+        let job_output = self
+            .routes_output_to_job_output()
+            .then_some(&*self.job_output);
         JobOutputWriter::new(job_output, stream, is_terminal)
     }
 
@@ -1725,6 +1821,67 @@ mod engine_state_tests {
             engine_state.job_output.drain().as_deref(),
             Some("from a clone\n")
         );
+    }
+
+    #[test]
+    fn editor_owned_output_queues_while_held_and_writes_directly_after_release() {
+        let engine_state = EngineState::new();
+        assert!(!engine_state.is_editor_owned_output());
+        assert!(!engine_state.routes_output_to_job_output());
+        assert!(engine_state.routed_running_job().is_none());
+
+        let mut routed = engine_state.clone();
+        routed.set_editor_owned_output(true);
+        assert!(routed.is_editor_owned_output());
+        assert!(routed.routes_output_to_job_output());
+
+        let child_clone = routed.clone();
+        assert!(child_clone.is_editor_owned_output());
+        assert!(child_clone.routes_output_to_job_output());
+        assert!(Arc::ptr_eq(
+            &engine_state.job_output,
+            &child_clone.job_output
+        ));
+
+        {
+            let guard = child_clone.routed_running_job();
+            assert!(guard.is_some());
+            assert!(engine_state.job_output.needs_polling());
+        }
+        assert!(!engine_state.job_output.needs_polling());
+
+        engine_state.job_output.hold();
+        assert_eq!(write_output(&child_clone, true, "queued\n"), "");
+        assert_eq!(engine_state.job_output.drain().as_deref(), Some("queued\n"));
+
+        let mut leftover = Vec::new();
+        engine_state
+            .job_output
+            .release(|bytes| leftover.extend_from_slice(bytes));
+        assert!(leftover.is_empty());
+
+        assert_eq!(write_output(&child_clone, true, "direct\n"), "direct\n");
+        assert_eq!(engine_state.job_output.drain(), None);
+
+        let mut unique = routed.clone();
+        unique.make_session_state_unique();
+        assert!(!unique.is_editor_owned_output());
+        assert!(!unique.routes_output_to_job_output());
+        assert!(unique.routed_running_job().is_none());
+    }
+
+    #[test]
+    fn background_job_is_not_editor_owned_but_acquires_routed_running_job() {
+        let bg = background_job_state();
+        assert!(!bg.is_editor_owned_output());
+        assert!(bg.routes_output_to_job_output());
+
+        {
+            let guard = bg.routed_running_job();
+            assert!(guard.is_some());
+            assert!(bg.job_output.needs_polling());
+        }
+        assert!(!bg.job_output.needs_polling());
     }
 
     /// An engine that appends declarations to a signature cache it shares with a clone starts
@@ -1948,6 +2105,173 @@ mod engine_state_tests {
             engine_state.get_plugin_config("example").is_some(),
             "Plugin configuration not found"
         );
+    }
+
+    #[test]
+    fn decl_scope_epoch_ignores_non_command_deltas() -> Result<(), ShellError> {
+        use crate::SyntaxShape;
+
+        let mut engine_state = EngineState::new();
+        let cached = Arc::new(Block::new());
+        engine_state.set_display_output_cache(Arc::clone(&cached));
+        let epoch0 = engine_state.decl_scope_epoch();
+        let assert_preserved = |engine: &EngineState, step: &str| {
+            assert_eq!(engine.decl_scope_epoch(), epoch0, "{step}: epoch changed");
+            let entry = engine
+                .display_output_cache()
+                .unwrap_or_else(|| panic!("{step}: cache unexpectedly cleared"));
+            assert!(Arc::ptr_eq(entry, &cached), "{step}: cached block replaced");
+        };
+
+        // Empty delta
+        let delta = StateWorkingSet::new(&engine_state).render();
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "empty delta");
+
+        // File, block, and span-only delta
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = working_set.add_file("scratch.nu", b"1 + 1");
+            working_set.add_block(Arc::new(Block::new()));
+            working_set.add_span(Span::new(0, 5));
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "file/block/span delta");
+
+        // Variable addition
+        let var_id = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let var_id = working_set.add_variable(b"x".to_vec(), Span::unknown(), Type::Int, false);
+            let delta = working_set.render();
+            engine_state.merge_delta(delta)?;
+            var_id
+        };
+        assert_preserved(&engine_state, "add_variable");
+
+        // Variable deletion via merge_deletions
+        let mut stack = Stack::new();
+        stack.deletions.push(var_id);
+        engine_state.merge_deletions(&mut stack);
+        assert_preserved(&engine_state, "merge_deletions");
+
+        // Type-alias addition
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            working_set.add_type_alias(TypeAlias {
+                name: "MyInt".to_string(),
+                shape: SyntaxShape::Int,
+                span: Span::unknown(),
+            });
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "add_type_alias");
+
+        // Type-alias hide (updates `Visibility::type_alias_ids` only)
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            assert!(working_set.hide_type_alias(b"MyInt").is_some());
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "hide_type_alias");
+
+        Ok(())
+    }
+
+    #[test]
+    fn decl_scope_epoch_bumps_and_clears_cache_on_command_changes() -> Result<(), ShellError> {
+        use crate::ResolvedImportPattern;
+
+        let mut engine_state = EngineState::new();
+        let assert_invalidates = |engine: &mut EngineState,
+                                  step: &str,
+                                  mutate: &dyn Fn(&mut StateWorkingSet)|
+         -> Result<(), ShellError> {
+            engine.set_display_output_cache(Arc::new(Block::new()));
+            assert!(engine.display_output_cache().is_some(), "{step}: warm");
+            let before = engine.decl_scope_epoch();
+            let delta = {
+                let mut working_set = StateWorkingSet::new(engine);
+                mutate(&mut working_set);
+                working_set.render()
+            };
+            engine.merge_delta(delta)?;
+            assert_eq!(
+                engine.decl_scope_epoch(),
+                before.wrapping_add(1),
+                "{step}: epoch must increment"
+            );
+            assert!(
+                engine.display_output_cache().is_none(),
+                "{step}: cache must be cleared"
+            );
+            Ok(())
+        };
+
+        // 1. add_decl
+        assert_invalidates(&mut engine_state, "add_decl", &|ws| {
+            ws.add_decl(Signature::new("foo").predeclare());
+        })?;
+
+        // 2. add_module
+        let module_id = {
+            engine_state.set_display_output_cache(Arc::new(Block::new()));
+            let before = engine_state.decl_scope_epoch();
+            let (module_id, delta) = {
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let module_id = ws.add_module("mod_a", Module::new(b"mod_a".to_vec()), vec![]);
+                (module_id, ws.render())
+            };
+            engine_state.merge_delta(delta)?;
+            assert_eq!(engine_state.decl_scope_epoch(), before.wrapping_add(1));
+            assert!(engine_state.display_output_cache().is_none());
+            module_id
+        };
+
+        // 3. hide_decl_id (declaration visibility)
+        assert_invalidates(&mut engine_state, "hide_decl_id", &|ws| {
+            assert!(ws.hide_decl(b"foo").is_some());
+        })?;
+
+        // 4. hidden_modules
+        assert_invalidates(&mut engine_state, "hidden_modules", &|ws| {
+            ws.hide_module(module_id);
+        })?;
+
+        // 5. overlay activate
+        assert_invalidates(&mut engine_state, "overlay activate", &|ws| {
+            ws.add_overlay(
+                b"extra".to_vec(),
+                ModuleId::new(0),
+                ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]),
+                false,
+            );
+        })?;
+
+        // 6. overlay reorder (bring `zero` back above `extra`)
+        assert_invalidates(&mut engine_state, "overlay reorder", &|ws| {
+            ws.add_overlay(
+                DEFAULT_OVERLAY_NAME.as_bytes().to_vec(),
+                ModuleId::new(0),
+                ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]),
+                false,
+            );
+        })?;
+
+        // 7. overlay remove
+        assert_invalidates(&mut engine_state, "overlay remove", &|ws| {
+            ws.remove_overlay(b"extra", false);
+        })?;
+
+        // 8. make_session_state_unique clears warmed cache
+        engine_state.set_display_output_cache(Arc::new(Block::new()));
+        assert!(engine_state.display_output_cache().is_some());
+        engine_state.make_session_state_unique();
+        assert!(engine_state.display_output_cache().is_none());
+
+        Ok(())
     }
 }
 

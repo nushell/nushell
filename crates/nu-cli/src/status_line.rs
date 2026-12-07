@@ -125,6 +125,9 @@ impl NuStatusLine {
             return vec![];
         };
         if line.trim().is_empty() {
+            // The REPL highlights the empty line first, which replaces the
+            // cached parse. This covers callers that skip the highlighter.
+            self.preview.last = None;
             return vec![];
         }
         let parsed = self.parse_cache.parsed(&self.engine_state, line);
@@ -162,9 +165,9 @@ impl NuStatusLine {
         }
         if self.config.preview
             && imports_known
-            && let Some(value) =
-                self.preview
-                    .preview(line, &parsed, &working_set, &self.engine_state)
+            && let Some(value) = self
+                .preview
+                .preview(&parsed, &working_set, &self.engine_state)
         {
             push_part(&mut segments, self.styles.text, format!("= {value}"));
         }
@@ -438,9 +441,10 @@ struct ConstPreview {
     /// The thread of the last evaluation, which may still run after the
     /// paint stopped waiting for it.
     worker: Option<JoinHandle<()>>,
-    /// The last line asked about and its preview, so moving the cursor
-    /// doesn't evaluate the line again.
-    last: Option<(String, Option<String>)>,
+    /// The last parsed block asked about and its preview, compared by
+    /// [`Arc::ptr_eq`] so cursor moves on the same parse reuse it while
+    /// edits or clear/paste re-evaluate.
+    last: Option<(Arc<Block>, Option<String>)>,
 }
 
 impl Default for ConstPreview {
@@ -456,17 +460,16 @@ impl Default for ConstPreview {
 }
 
 impl ConstPreview {
-    /// The value of `line`, which parsed as `parsed`, when it is built from
-    /// const commands and evaluates within the budget.
+    /// The value of `parsed` when it is built from const commands and
+    /// evaluates within the budget.
     fn preview(
         &mut self,
-        line: &str,
         parsed: &ParsedHighlight,
         working_set: &StateWorkingSet,
         repl_engine_state: &EngineState,
     ) -> Option<String> {
-        if let Some((last_line, preview)) = &self.last
-            && last_line == line
+        if let Some((last_block, preview)) = &self.last
+            && Arc::ptr_eq(last_block, &parsed.block)
         {
             return preview.clone();
         }
@@ -480,7 +483,7 @@ impl ConstPreview {
         } else {
             None
         };
-        self.last = Some((line.to_string(), preview.clone()));
+        self.last = Some((Arc::clone(&parsed.block), preview.clone()));
         preview
     }
 
@@ -933,6 +936,93 @@ mod tests {
             worker.join().expect("the stand-in worker doesn't panic");
         }
         assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
+    }
+
+    /// A status line with `$env.PWD` set to `dir`, for const previews that
+    /// read from the filesystem.
+    fn status_line_in(config: StatusLineConfig, dir: &std::path::Path) -> NuStatusLine {
+        let mut status_line = status_line(config);
+        Arc::make_mut(&mut status_line.engine_state).add_env_var(
+            "PWD".into(),
+            Value::test_string(dir.to_string_lossy().into_owned()),
+        );
+        status_line
+    }
+
+    #[test]
+    fn preview_reevaluates_after_clear_and_reentry() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(only("preview"), dir.path());
+        let line = "'probe' | path exists";
+
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
+            "  = false"
+        );
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        // Clearing through `status` without `NuHighlighter` leaves `parse_cache`
+        // holding the old `Arc<Block>`, isolating `self.preview.last = None`.
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, "", 0, 100, false),
+            ""
+        );
+        assert!(status_line.preview.last.is_none());
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
+            "  = true"
+        );
+    }
+
+    #[test]
+    fn preview_reevaluates_after_non_empty_reparse() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(StatusLineConfig::default(), dir.path());
+        let line = "'probe' | path exists";
+
+        assert!(shown(&mut status_line, line).ends_with("= false"));
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        // A finished parse-error line returns early at `first_error` after
+        // replacing `parse_cache`, leaving `self.preview.last` populated so
+        // re-evaluation isolates `Arc::ptr_eq(last_block, &parsed.block)`.
+        assert!(shown(&mut status_line, r#"let x: int = "a" "#).starts_with("✗ "));
+        assert!(
+            status_line
+                .preview
+                .last
+                .as_ref()
+                .is_some_and(|(_, preview)| preview.as_deref() == Some("false"))
+        );
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert!(shown(&mut status_line, line).ends_with("= true"));
+    }
+
+    #[test]
+    fn preview_reuses_result_across_cursor_moves_on_same_parse() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(only("preview"), dir.path());
+        let line = "'probe' | path exists";
+
+        assert_eq!(shown_at(&mut status_line, line, line.len()), "= false");
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert_eq!(shown_at(&mut status_line, line, 0), "= false");
+        assert_eq!(shown_at(&mut status_line, line, 8), "= false");
+        assert!(status_line.preview.worker.is_none());
     }
 
     #[test]

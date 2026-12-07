@@ -70,6 +70,7 @@ fn reads_piped_help_text() -> Result {
 #[case::help("help", HELP, "tool")]
 #[case::man("man", HELP, "tool")]
 #[case::help_subcommands("help", CLAP_HELP, "tool install")]
+#[case::placeholders("help", "Commands:\n  open [URI]  Open a URI\n", "tool open")]
 #[case::fish("fish", FISH, "tool build")]
 #[case::zsh("zsh", ZSH, "tool build")]
 #[case::carapace("carapace", CARAPACE, "tool build")]
