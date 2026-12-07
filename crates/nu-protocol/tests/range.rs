@@ -93,6 +93,13 @@ fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> R
     tester.run(input).expect_value_eq(expected)
 }
 
+/// The values of the float range `start..next..end`.
+fn float_values(start: f64, next: f64, end: Bound<f64>) -> impl Iterator<Item = f64> {
+    Range::new_float(start, next, end)
+        .into_range_iter(Span::test_data(), Signals::empty())
+        .map(|value| value.as_float().unwrap())
+}
+
 #[rstest]
 #[case::ascending(0.0, 0.25, Bound::Included(1.0), &[0.0, 0.25, 0.5, 0.75, 1.0])]
 #[case::descending(0.75, 0.5, Bound::Included(0.25), &[0.75, 0.5, 0.25])]
@@ -178,11 +185,7 @@ fn float_range_preserves_fractional_steps(
     #[case] end: Bound<f64>,
     #[case] expected: &[f64],
 ) {
-    let range = Range::new_float(start, next, end);
-    let values: Vec<_> = range
-        .into_range_iter(Span::test_data(), Signals::empty())
-        .map(|value| value.as_float().unwrap())
-        .collect();
+    let values: Vec<_> = float_values(start, next, end).collect();
 
     assert_eq!(values.as_slice(), expected);
 }
@@ -192,11 +195,8 @@ fn float_range_one_ulp_step_does_not_repeat_start() {
     let start = 1.0_f64;
     let next = f64::from_bits(start.to_bits() + 1);
     let end = 1.000000000000002_f64;
-    let range = Range::new_float(start, next, Bound::Included(end));
-    let values: Vec<_> = range
-        .into_range_iter(Span::test_data(), Signals::empty())
+    let values: Vec<_> = float_values(start, next, Bound::Included(end))
         .take(200)
-        .map(|value| value.as_float().unwrap())
         .collect();
 
     assert!(values.len() < 200);
@@ -205,12 +205,46 @@ fn float_range_one_ulp_step_does_not_repeat_start() {
 }
 
 #[test]
+fn float_range_tiny_steps_keep_their_decimals() {
+    // Unbounded, since the end check's absolute margin (100 * f64::EPSILON) dwarfs these steps.
+    let first = |start: f64, next: f64, n: usize| -> Vec<f64> {
+        float_values(start, next, Bound::Unbounded)
+            .take(n)
+            .collect()
+    };
+
+    assert_eq!(
+        first(0.0, 1e-17, 11),
+        [
+            0.0, 1e-17, 2e-17, 3e-17, 4e-17, 5e-17, 6e-17, 7e-17, 8e-17, 9e-17, 1e-16
+        ]
+    );
+    assert_eq!(
+        first(1.25e-16, 1.2e-16, 6),
+        [1.25e-16, 1.2e-16, 1.15e-16, 1.1e-16, 1.05e-16, 1e-16]
+    );
+    // A computed start, 3.0000000000000007e-17, takes the loose pass past 15 places.
+    let start = (0.1 + 0.2) * 1e-16;
+    assert_eq!(first(start, start + 1e-17, 4), [3e-17, 4e-17, 5e-17, 6e-17]);
+}
+
+#[test]
+fn float_range_sixteen_digit_next_is_not_rounded() {
+    // `next` is 0.1285714285714286, a 16-digit value that is exactly its own decimal at 16
+    // places. Fitting it there would round every value at the 16th digit, so the range keeps its
+    // raw values, as it does for any step with no decimal grid.
+    let (start, next) = (0.1, 0.1 + 0.2 / 7.0);
+    let step = next - start;
+    let values: Vec<_> = float_values(start, next, Bound::Included(0.2)).collect();
+    let raw: Vec<_> = (0..4).map(|k| start + step * k as f64).collect();
+
+    assert_eq!(values, raw);
+}
+
+#[test]
 fn float_range_subtracted_and_loop_summed_starts() {
     let collect = |start: f64, next: f64, end: f64| -> Vec<f64> {
-        Range::new_float(start, next, Bound::Included(end))
-            .into_range_iter(Span::test_data(), Signals::empty())
-            .map(|value| value.as_float().unwrap())
-            .collect()
+        float_values(start, next, Bound::Included(end)).collect()
     };
 
     let sub_hundred = collect(100.1 - 99.9, 0.3, 5.0);
@@ -232,6 +266,101 @@ fn float_range_subtracted_and_loop_summed_starts() {
     assert_eq!(sub_three_decimals.len(), 24);
     assert_eq!(sub_three_decimals.first(), Some(&0.747));
     assert_eq!(sub_three_decimals.last(), Some(&19.837));
+
+    // Operands of up to 12 significant digits near 1e6: the starts are off by 5.7e-11 (5.7e-6 of a
+    // 5-decimal cell), 2.5e-11 (2.5e-5 of a 6-decimal cell) and 1.16e-10 (1.16e-4 of a 6-decimal
+    // cell, within `LOOSE_CELL_FRACTION`).
+    let sub_five_decimals = collect(995669.4335 - 995665.43389, 3.39961, -2.60039);
+    assert_eq!(sub_five_decimals.len(), 12);
+    assert_eq!(sub_five_decimals.first(), Some(&3.99961));
+    assert_eq!(sub_five_decimals.last(), Some(&-2.60039));
+
+    let sub_six_decimals = collect(432763.914817 - 432761.645763, 3.239054, 16.819054);
+    assert_eq!(sub_six_decimals.len(), 16);
+    assert_eq!(sub_six_decimals.first(), Some(&2.269054));
+    assert_eq!(sub_six_decimals.last(), Some(&16.819054));
+    assert_eq!(
+        collect(890145.920048 - 890143.312844, 3.577204, 6.487204),
+        [2.607204, 3.577204, 4.547204, 5.517204, 6.487204]
+    );
+
+    // A start ~5e-8 off with `next` computed from it, so `next` carries the same error.
+    let big_start = 1_000_000_000.2 - 1_000_000_000.0;
+    assert_eq!(
+        collect(big_start, big_start + 0.05, 0.4),
+        [0.2, 0.25, 0.3, 0.35, 0.4]
+    );
+
+    // Operands near 1e9 to 1e11: the start is off by up to one ULP of the operands, 4.6e-5 of a
+    // 1-decimal cell for `62304802710.2 - 62304802707.9`.
+    let big_operands = collect(8442999881.7 - 8442999879.5, 2.3, 2.8);
+    assert_eq!(big_operands, [2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8]);
+    assert_eq!(
+        collect(62304802710.2 - 62304802707.9, 1.9, -0.1),
+        [2.3, 1.9, 1.5, 1.1, 0.7, 0.3, -0.1]
+    );
+    let small_step = 954888215.6 - 954888215.2;
+    let small_step = collect(small_step, small_step - 0.01, 0.01);
+    assert_eq!(small_step.len(), 40);
+    assert_eq!(small_step.last(), Some(&0.01));
+
+    // A noisy endpoint must not pull a clean one with up to 11 significant digits onto a coarser
+    // grid.
+    assert_eq!(
+        collect(100.1 - 99.9, 0.30010001, 0.7),
+        [0.2, 0.30010001, 0.40020002, 0.50030003, 0.60040004]
+    );
+    assert_eq!(
+        collect(100.1 - 99.9, 0.300000001, 0.7),
+        [0.2, 0.300000001, 0.400000002, 0.500000003, 0.600000004]
+    );
+    assert_eq!(
+        collect(100.1 - 99.9, 0.200000001, 0.2000000035),
+        [0.2, 0.200000001, 0.200000002, 0.200000003]
+    );
+    assert_eq!(
+        collect(100.2061193 - 100.0, 0.99997659498, 2.6),
+        [0.2061193, 0.99997659498, 1.79383388996, 2.58769118494]
+    );
+
+    let clean_next = collect(639.6 - 639.5, 0.66299986, 2.9149993);
+    assert_eq!(clean_next.len(), 6);
+    assert_eq!(clean_next.last(), Some(&2.9149993));
+    assert_eq!(
+        collect(100.30010001 - 100.0, 0.5, 1.2),
+        [0.30010001, 0.5, 0.69989999, 0.89979998, 1.09969997]
+    );
+
+    // Noise can land within 4 ULPs of a fine grid by chance and pass for a clean decimal. Here
+    // `next` is 0.0799999993667, near a 13-place grid.
+    let s = 5328188.51 - 5328187.44;
+    let coincidence = collect(s, s - 0.99, -8.83);
+    assert_eq!(coincidence.len(), 11);
+    assert_eq!(coincidence.last(), Some(&-8.83));
+    // Digits count on the larger endpoint: `next` 0.0006699999999000283 is within 4 ULPs of
+    // 0.0006699999999, 10 digits on its own but 13 at `start`.
+    assert_eq!(
+        collect(578.03748 - 577.9065, 577.90717 - 577.9065, -0.52),
+        [0.13098, 0.00067, -0.12964, -0.25995, -0.39026]
+    );
+    // 0.0775000000001 has 12 digits; a lone 12th digit is taken as noise.
+    let chance_start = collect(712.4604 - 712.3829, 0.0766, 0.0568);
+    assert_eq!(chance_start.len(), 24);
+    assert_eq!(chance_start.first(), Some(&0.0775));
+    assert_eq!(chance_start.last(), Some(&0.0568));
+    assert_eq!(
+        collect(3282.065 - 3281.967, 3282.062 - 3281.967, 0.095),
+        [0.098, 0.095]
+    );
+    assert_eq!(
+        collect(422.142716 - 422.13321, 422.142719 - 422.13321, 0.009509),
+        [0.009506, 0.009509]
+    );
+    // Both endpoints typed with the same 12-digit tail keep it.
+    let paired = collect(8.40000000001, 8.41000000001, 8.69000000001);
+    assert_eq!(paired.len(), 30);
+    assert_eq!(paired.get(1), Some(&8.41000000001));
+    assert_eq!(paired.last(), Some(&8.69000000001));
 
     let mut sum = 0.0_f64;
     for _ in 0..100 {

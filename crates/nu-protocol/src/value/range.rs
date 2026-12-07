@@ -474,24 +474,7 @@ mod float_range {
             let round_factor = if self.step.abs() >= 1.0 || self.step == 0.0 {
                 0.0 // sentinel: no rounding
             } else {
-                let next = self.start + self.step;
-                // A few ULPs, so a start or next built by a short sum still finds its decimal.
-                let tight_tol = 4.0 * f64::EPSILON * self.start.abs().max(next.abs());
-                // Prefer a clean decimal representation well below f64's ~15-digit precision floor,
-                // then fall back to a step-relative tolerance for starts/nexts carrying larger
-                // cancellation or loop-accumulation drift (e.g. `(100.1 - 99.9)..0.3..5.0`).
-                scale_for_range(self.start, next, tight_tol, 0.0, CLEAN_DECIMAL_LIMIT)
-                    .or_else(|| {
-                        let loose_tol = 1e-6 * self.step.abs();
-                        scale_for_range(
-                            self.start,
-                            next,
-                            tight_tol,
-                            loose_tol,
-                            MAX_FRACTIONAL_FLOAT,
-                        )
-                    })
-                    .unwrap_or(0.0)
+                scale_for_range(self.start, self.step)
             };
             Iter {
                 start: self.start,
@@ -506,52 +489,105 @@ mod float_range {
 
     // At 2^52 and above every finite f64 is already an integer (no fractional bits left).
     const MAX_FRACTIONAL_FLOAT: f64 = 4_503_599_627_370_496.0; // 2^52
-    // 12 significant digits: keeps intentional high-precision literals intact in the tight pass,
-    // while sending 13-15-digit accumulation artifacts (e.g. repeated `+ 0.1`) to the loose pass.
-    const CLEAN_DECIMAL_LIMIT: f64 = 1_000_000_000_000.0; // 10^12
+    // 11 significant digits, counted on the larger endpoint: keeps intentional high-precision
+    // literals intact in the tight pass, while sending 12-15-digit accumulation artifacts (e.g.
+    // repeated `+ 0.1`) to the loose pass.
+    const CLEAN_DECIMAL_LIMIT: f64 = 100_000_000_000.0; // 10^11
+    // A 12th digit counts only when both endpoints need it, as when both are typed with the same
+    // tail (`8.40000000001..8.41000000001`). A lone one is as likely to be noise that lands within
+    // 4 ULPs of the grid by chance: `712.4604 - 712.3829` gives 0.0775000000001.
+    const PAIRED_DECIMAL_LIMIT: f64 = 1_000_000_000_000.0; // 10^12
+    // The loose pass accepts a value within this fraction of a grid cell (`1 / factor`) and of the
+    // step, so a snap moves `start` or `next` by at most 2e-4 of the step, or a few ULPs of the
+    // larger endpoint where that is more. A value well off every grid, like 1/3 or 1/7, never
+    // snaps; one close to a grid, like 1/9999, does. The fraction covers subtracting operands with
+    // 12 significant digits: one ULP of `62304802710.2` is 7.6e-6, 7.6e-5 of a 1-decimal cell, and
+    // one ULP below 2^20 (about 1e6) is 1.2e-10, 1.2e-4 of a 6-decimal cell.
+    const LOOSE_CELL_FRACTION: f64 = 2e-4;
+    // 10^22 is the largest power of ten an f64 holds exactly, so `powi` and the rounding stay exact
+    // up to 22 places. Steps down to about 1e-17 still find their decimal.
+    const MAX_DECIMAL_PLACES: i32 = 22;
 
-    /// The rounding factor for `start` and `next`: `None` when either has no decimal form within
-    /// the tolerances, `Some(0.0)` when the step disappears on that grid and nothing gets rounded,
-    /// and `Some(factor)` otherwise.
-    fn scale_for_range(
-        start: f64,
-        next: f64,
-        tight_tol: f64,
-        loose_tol: f64,
-        max_scaled: f64,
-    ) -> Option<f64> {
-        let a = decimal_places(start, tight_tol, loose_tol, max_scaled)?;
-        let b = decimal_places(next, tight_tol, loose_tol, max_scaled)?;
+    /// The rounding factor for a range from `start` by `step`, 0.0 for none.
+    ///
+    /// `start` and `next` each take their decimal places from the tight pass, a clean decimal of at
+    /// most 11 significant digits (12 when both need them), or failing that from the loose pass,
+    /// which allows the drift of a subtraction or a long sum (e.g. `(100.1 - 99.9)..0.3..5.0`). The
+    /// factor covers the finer of the two. It is 0.0 when either fits no grid, or when the step
+    /// disappears on the grid and every value would round back to `start`.
+    fn scale_for_range(start: f64, step: f64) -> f64 {
+        let next = start + step;
+        let magnitude = start.abs().max(next.abs());
+        let tight = |x: f64, limit: f64| decimal_places(x, magnitude, 0.0, limit);
+        let loose_tol = LOOSE_CELL_FRACTION * step.abs();
+        let loose = |x: f64| decimal_places(x, magnitude, loose_tol, MAX_FRACTIONAL_FLOAT);
+        let (a, b) = match (
+            tight(start, CLEAN_DECIMAL_LIMIT),
+            tight(next, CLEAN_DECIMAL_LIMIT),
+        ) {
+            (None, None) => match (
+                tight(start, PAIRED_DECIMAL_LIMIT),
+                tight(next, PAIRED_DECIMAL_LIMIT),
+            ) {
+                (Some(a), Some(b)) => (Some(a), Some(b)),
+                _ => (loose(start), loose(next)),
+            },
+            (a, b) => (a.or_else(|| loose(start)), b.or_else(|| loose(next))),
+        };
+        let (Some(a), Some(b)) = (a, b) else {
+            return 0.0;
+        };
         let factor = 10.0_f64.powi(a.max(b));
         // A step lost in the tolerance would round every value back to `start`.
         if (next * factor).round() == (start * factor).round() {
-            Some(0.0)
+            0.0
         } else {
-            Some(factor)
+            factor
         }
     }
 
-    /// The fewest decimal places, at most 15, that give back `x` within tolerance.
-    fn decimal_places(x: f64, tight_tol: f64, loose_tol: f64, max_scaled: f64) -> Option<i32> {
-        (0..=15).find(|&places| {
-            let factor = 10.0_f64.powi(places);
-            let scaled = x * factor;
-            if scaled.abs() >= max_scaled {
-                return false;
-            }
-            // Keep tolerances small relative to 1/factor, so a coarse ULP at large magnitudes
-            // or a repeating fraction cannot snap onto a decimal grid.
-            let mut tol = 0.0_f64;
-            if tight_tol * factor < 0.01 {
-                tol = tol.max(tight_tol);
-            }
-            if loose_tol > 0.0 {
-                // Clamp the fallback tolerance instead of dropping it to zero at finer scales,
-                // so subtracted starts with more decimal places than the step still snap.
-                tol = tol.max(loose_tol.min(1e-6 / factor));
-            }
-            (scaled.round() / factor - x).abs() <= tol
-        })
+    /// The decimal places, at most `MAX_DECIMAL_PLACES`, whose grid `x` fits best: the smallest
+    /// distance to the grid as a fraction of the grid's cell (`1 / factor`), fewest places on a tie.
+    /// `x` fits a grid within a few ULPs of `magnitude`, the larger of `start` and `next`, while that
+    /// is under 1% of the cell, or within `loose_tol` capped at `LOOSE_CELL_FRACTION` of the cell.
+    /// The factor rounds both endpoints, so `magnitude * factor` stays below `max_scaled`, and below
+    /// `PAIRED_DECIMAL_LIMIT` past 15 places.
+    ///
+    /// Taking the best fit rather than the fewest places keeps `100.30010001 - 100.0` at 8 places
+    /// when the loose tolerance would also accept `0.3001` (1e-4 of a 4-place cell, ~1e-6 at 8).
+    fn decimal_places(x: f64, magnitude: f64, loose_tol: f64, max_scaled: f64) -> Option<i32> {
+        // A few ULPs, so a start or next built by a short sum still finds its decimal.
+        let tight_tol = 4.0 * f64::EPSILON * magnitude;
+        (0..=MAX_DECIMAL_PLACES)
+            .filter_map(|places| {
+                let factor = 10.0_f64.powi(places);
+                // Past 15 places both passes stop at 12 significant digits, as the tight pass
+                // already does, so only values below 1e-4 reach them. The loose pass's 2^52 limit
+                // would let a 16-digit value like 0.1285714285714286 (0.1 + 0.2 / 7) fit its own
+                // exact form there and round every value of its range at that digit.
+                let max_scaled = if places > 15 {
+                    max_scaled.min(PAIRED_DECIMAL_LIMIT)
+                } else {
+                    max_scaled
+                };
+                if magnitude * factor >= max_scaled {
+                    return None;
+                }
+                // Keep tolerances small relative to 1/factor, so a coarse ULP at large magnitudes
+                // or a repeating fraction cannot snap onto a decimal grid.
+                let mut tol = loose_tol.min(LOOSE_CELL_FRACTION / factor);
+                if tight_tol * factor < 0.01 {
+                    tol = tol.max(tight_tol);
+                }
+                let distance = ((x * factor).round() / factor - x).abs();
+                // Every f64 lies exactly on the grid of its own 15-17 digit form, so no fit counts
+                // as closer than the few-ULP `tight_tol`. With only `tight_tol` (the tight pass)
+                // the fit then grows with `places`, and the fewest places that fit win.
+                (distance <= tol).then_some((places, distance.max(tight_tol) * factor))
+            })
+            // `min_by` returns the first of equal elements, so a tie keeps the fewest places.
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(places, _)| places)
     }
 
     impl Ord for FloatRange {
@@ -684,7 +720,8 @@ mod float_range {
                     current
                 };
 
-                // At 2^52 and above the scaled value has no fraction left to round.
+                // At 2^52 and above the scaled value has no fraction left to round. `start` and
+                // `next` scale below it, so only a very long range gets there.
                 let value = if self.round_factor > 0.0
                     && (value * self.round_factor).abs() < MAX_FRACTIONAL_FLOAT
                 {
