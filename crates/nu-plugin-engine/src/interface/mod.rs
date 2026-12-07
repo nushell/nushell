@@ -1466,6 +1466,9 @@ fn set_foreground(
     context: &mut dyn PluginExecutionContext,
     enter: bool,
 ) -> Result<EngineCallResponse<PipelineData>, ShellError> {
+    if enter {
+        context.require_stdin()?;
+    }
     if let Some(process) = process {
         if let Some(pipeline_externals_state) = context.pipeline_externals_state() {
             if enter {

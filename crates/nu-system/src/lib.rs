@@ -40,7 +40,7 @@ pub use self::foreground::prepare_background_command;
 #[cfg(unix)]
 pub use self::foreground::stdin_fd;
 pub use self::foreground::{
-    ForegroundChild, ForegroundGuard, ForegroundWaitStatus, UnfreezeHandle,
+    ForegroundChild, ForegroundGuard, ForegroundState, ForegroundWaitStatus, UnfreezeHandle,
 };
 
 pub use self::util::*;

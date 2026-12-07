@@ -38,6 +38,7 @@ impl Command for JobUnfreeze {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
+        stack.require_stdin(head)?;
 
         let mut jobs = engine_state.jobs.lock().expect("jobs lock is poisoned!");
 

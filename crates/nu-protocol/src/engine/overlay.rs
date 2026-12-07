@@ -222,6 +222,11 @@ impl Visibility {
         }
     }
 
+    /// Whether this visibility layer records no declaration hide/unhide entries.
+    pub fn is_decl_empty(&self) -> bool {
+        self.decl_ids.is_empty()
+    }
+
     pub fn is_decl_id_visible(&self, decl_id: &DeclId) -> bool {
         *self.decl_ids.get(decl_id).unwrap_or(&true) // by default it's visible
     }

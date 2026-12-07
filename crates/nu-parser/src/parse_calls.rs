@@ -1,8 +1,10 @@
 use crate::{
+    lex::is_assignment_operator,
     lite_parser::LiteCommand,
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, extract_spread_list, extract_spread_record, garbage,
     },
+    parse_literals::{BraceDispatch, BraceKind, classify_brace_expr, dispatch_brace_expr},
     parse_source::{add_script_arguments, find_dirs_var},
     type_check::type_compatible,
 };
@@ -807,6 +809,125 @@ fn accepts_any_bareword(shape: &SyntaxShape) -> bool {
     )
 }
 
+/// Deduplication equivalence class for a `{...}` candidate in `parse_oneof`.
+///
+/// Shapes in the same class parse the same recursive body, so retrying them after a failure inside
+/// the span would repeat the subtree parse (causing O(2^n) blowup on nested unclosed or erroneous
+/// blocks, records, and closures).
+///
+/// Note: nested unclosed spread-record bodies such as `{ ...$r, a: {` still map `Block` to
+/// `BlockBody` and `Expression`/`Any` to `SpreadRecord`, so they parse twice per level; that case
+/// is left for follow-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BraceAttempt {
+    /// `parse_block_expression` (`Block`) or parameterless `parse_closure_expression`
+    /// (`Closure` / `Any`).
+    ///
+    /// Note that these two parsers are not identical with respect to `input_type`:
+    /// `parse_block_expression` type-checks the body against the pipeline `$in` type, whereas
+    /// `parse_closure_expression` passes `None`. Grouping them intentionally keeps the `Block`
+    /// type-check error in `else` and `match` arms instead of silently falling back to a closure.
+    BlockBody,
+    /// `parse_closure_expression` on a parameterised `{ |...| ... }` span without parameter
+    /// count/type checks (`Closure(None)`, `Any`, etc.).
+    UncheckedClosure,
+    /// `parse_closure_expression` on a parameterised `{ |...| ... }` span with `Closure(Some(_))`
+    /// parameter checks. Subsumed when `UncheckedClosure` fails, but never recorded itself because
+    /// a parameter-check failure here can still succeed under `Closure(None)`.
+    CheckedClosure,
+    /// `parse_full_cell_path` (for `{ k: v }` or `{}.a`).
+    RecordOrCellPath,
+    /// `parse_record` (for `{ ...$r }`); distinct from `BlockBody`, so nested unclosed
+    /// spread-record bodies in `OneOf([Block, Expression])` still parse under both.
+    SpreadRecord,
+}
+
+/// Tracks which [`BraceAttempt`] classes have already failed inside the current `{...}` span
+/// during a single `parse_oneof` call.
+#[derive(Default)]
+struct TriedBraceAttempts {
+    block_body: bool,
+    unchecked_closure: bool,
+    record_or_cell_path: bool,
+    spread_record: bool,
+}
+
+impl TriedBraceAttempts {
+    /// Return `true` if `attempt` is already covered by a previously failed attempt in this span.
+    fn is_redundant(&self, attempt: BraceAttempt) -> bool {
+        match attempt {
+            BraceAttempt::BlockBody => self.block_body,
+            BraceAttempt::UncheckedClosure | BraceAttempt::CheckedClosure => self.unchecked_closure,
+            BraceAttempt::RecordOrCellPath => self.record_or_cell_path,
+            BraceAttempt::SpreadRecord => self.spread_record,
+        }
+    }
+
+    /// Record a failed attempt so later equivalent shapes can be skipped.
+    ///
+    /// `CheckedClosure` intentionally records nothing: failing a `Closure(Some(_))` parameter
+    /// check does not rule out a later `Closure(None)` candidate, whereas failing
+    /// `UncheckedClosure` rules out both.
+    fn record(&mut self, attempt: BraceAttempt) {
+        match attempt {
+            BraceAttempt::BlockBody => self.block_body = true,
+            BraceAttempt::UncheckedClosure => self.unchecked_closure = true,
+            BraceAttempt::CheckedClosure => {}
+            BraceAttempt::RecordOrCellPath => self.record_or_cell_path = true,
+            BraceAttempt::SpreadRecord => self.spread_record = true,
+        }
+    }
+}
+
+/// Map a candidate `SyntaxShape` in `parse_oneof` to its [`BraceAttempt`] deduplication class,
+/// delegating brace dispatch to [`dispatch_brace_expr`] so `parse_oneof` stays in sync with
+/// `parse_brace_expr`.
+fn brace_attempt_for_shape(
+    brace_kind: BraceKind,
+    shape: &SyntaxShape,
+    multispan: bool,
+    has_assignment_op: bool,
+) -> Option<BraceAttempt> {
+    if brace_kind == BraceKind::Empty {
+        return None;
+    }
+
+    let eff_shape = if multispan {
+        match shape {
+            SyntaxShape::Expression if !has_assignment_op => Some(&SyntaxShape::Any),
+            SyntaxShape::Expression => None,
+            SyntaxShape::MathExpression => Some(&SyntaxShape::Any),
+            SyntaxShape::VarWithOptType
+            | SyntaxShape::RowCondition
+            | SyntaxShape::OneOf(_)
+            | SyntaxShape::Signature
+            | SyntaxShape::ExternalSignature
+            | SyntaxShape::Keyword(_, _) => None,
+            _ => Some(shape),
+        }
+    } else if matches!(shape, SyntaxShape::OneOf(_)) {
+        None
+    } else {
+        Some(shape)
+    }?;
+
+    match dispatch_brace_expr(brace_kind, eff_shape) {
+        BraceDispatch::ExpectedNonBlock
+        | BraceDispatch::BlockClosureMismatch
+        | BraceDispatch::MatchBlock => None,
+        BraceDispatch::Block => Some(BraceAttempt::BlockBody),
+        BraceDispatch::Closure => match (brace_kind, eff_shape) {
+            (BraceKind::Closure, SyntaxShape::Closure(Some(_))) => {
+                Some(BraceAttempt::CheckedClosure)
+            }
+            (BraceKind::Closure, _) => Some(BraceAttempt::UncheckedClosure),
+            _ => Some(BraceAttempt::BlockBody),
+        },
+        BraceDispatch::FullCellPath => Some(BraceAttempt::RecordOrCellPath),
+        BraceDispatch::Record => Some(BraceAttempt::SpreadRecord),
+    }
+}
+
 pub(crate) fn parse_oneof(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
@@ -816,6 +937,7 @@ pub(crate) fn parse_oneof(
     input_type: Option<&Type>,
 ) -> Expression {
     let starting_spans_idx = *spans_idx;
+    let starting_span = spans[starting_spans_idx];
     let mut best_guess = None;
     let mut best_guess_errors = Vec::new();
     let mut best_guess_warnings = Vec::new();
@@ -831,19 +953,56 @@ pub(crate) fn parse_oneof(
     // claims it the way `string` claims `5`. Such a value keeps the declared order, which still
     // decides the few cases where the shape matters: `oneof<glob, list<glob>>` takes
     // `$"*.($ext)"` as a glob, and `oneof<any, closure>` takes `{...$r}` as a record.
-    let defer_barewords = !matches!(
-        working_set
-            .get_span_contents(spans[starting_spans_idx])
-            .first(),
-        Some(b'$' | b'(' | b'{')
-    );
-    let deferred = |shape: &SyntaxShape| defer_barewords && accepts_any_bareword(shape);
+    // `Keyword` shapes whose keyword doesn't match the current word are also deferred so a
+    // matching keyword (such as `finally` in `try { ... } finally { ...`) is tried first.
+    let first_byte = working_set
+        .get_span_contents(starting_span)
+        .first()
+        .copied();
+    let defer_barewords = !matches!(first_byte, Some(b'$' | b'(' | b'{'));
+    let matching_keyword = possible_shapes.iter().find_map(|shape| match shape {
+        SyntaxShape::Keyword(kw, _)
+            if kw.as_slice() == working_set.get_span_contents(starting_span) =>
+        {
+            Some(kw.as_slice())
+        }
+        _ => None,
+    });
+    let deferred = |shape: &SyntaxShape| {
+        (defer_barewords && accepts_any_bareword(shape))
+            || matches!(
+                shape,
+                SyntaxShape::Keyword(kw, _) if matching_keyword != Some(kw.as_slice())
+            )
+    };
     let ordered_shapes = possible_shapes
         .iter()
         .filter(|shape| !deferred(shape))
         .chain(possible_shapes.iter().filter(|shape| deferred(shape)));
+    let mut brace_kind = None;
+    let mut has_assignment_op = None;
+    let mut tried_brace_attempts = TriedBraceAttempts::default();
     let starting_scope_count = working_set.delta.scope.len();
     for shape in ordered_shapes {
+        // A mismatched `Keyword` always reports `ExpectedKeyword` at `starting_span.start`, so
+        // once any earlier attempt reached at least that offset, it can neither succeed nor beat
+        // `max_first_error_offset`.
+        if let SyntaxShape::Keyword(kw, _) = shape
+            && working_set.get_span_contents(starting_span) != kw.as_slice()
+            && max_first_error_offset >= starting_span.start
+        {
+            continue;
+        }
+
+        if let Some(kind) = brace_kind {
+            let has_assign = has_assignment_op.unwrap_or(false);
+            if brace_attempt_for_shape(kind, shape, multispan, has_assign)
+                .is_some_and(|attempt| tried_brace_attempts.is_redundant(attempt))
+            {
+                continue;
+            }
+        }
+
         let starting_error_count = working_set.parse_errors.len();
         let starting_warning_count = working_set.parse_warnings.len();
         let starting_compile_error_count = working_set.compile_errors.len();
@@ -858,6 +1017,23 @@ pub(crate) fn parse_oneof(
         let Some(first_error_offset) = new_errors.iter().map(|e| e.span().start).min() else {
             return value;
         };
+
+        // Lazily classify `{...}` only after an attempt fails inside `starting_span`, keeping the
+        // happy path (first shape succeeds) free of extra lookahead work.
+        if first_byte == Some(b'{') && first_error_offset <= starting_span.end {
+            let kind =
+                *brace_kind.get_or_insert_with(|| classify_brace_expr(working_set, starting_span));
+            let has_assign = *has_assignment_op.get_or_insert_with(|| {
+                multispan
+                    && spans.len() > starting_spans_idx + 1
+                    && spans[starting_spans_idx..]
+                        .iter()
+                        .any(|s| is_assignment_operator(working_set.get_span_contents(*s)))
+            });
+            if let Some(attempt) = brace_attempt_for_shape(kind, shape, multispan, has_assign) {
+                tried_brace_attempts.record(attempt);
+            }
+        }
 
         // A closure with no closing `}` leaves its scope open. Take this attempt's open scopes
         // off the stack, so the next shape doesn't resolve names through them and later

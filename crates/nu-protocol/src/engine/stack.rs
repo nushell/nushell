@@ -972,6 +972,26 @@ impl Stack {
         result
     }
 
+    /// Flatten environment variables from the given stack scopes (outer to inner, bottom overlay
+    /// to top overlay), deduplicating keys case-insensitively via [`EnvName`] so newer scopes and
+    /// overlays deterministically overwrite earlier values and spellings.
+    pub fn get_env_vars_from_scopes(&self, scopes: &[Arc<EnvVars>]) -> HashMap<EnvName, Value> {
+        let mut result: HashMap<EnvName, Value> = HashMap::new();
+
+        for scope in scopes {
+            for active_overlay in self.active_overlays.iter() {
+                if let Some(env_vars) = scope.get(active_overlay) {
+                    for (k, v) in env_vars {
+                        result.remove(k);
+                        result.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+
+        result
+    }
+
     /// Get flattened environment variables only from the stack and one overlay
     pub fn get_stack_overlay_env_vars(&self, overlay_name: &str) -> HashMap<String, Value> {
         let mut result = HashMap::new();
@@ -1114,28 +1134,8 @@ impl Stack {
     }
 
     pub fn has_env_var(&self, engine_state: &EngineState, name: &str) -> bool {
-        let env_name = EnvName::from(name);
-
-        for scope in self.env_vars.iter().rev() {
-            for active_overlay in self.active_overlays.iter().rev() {
-                if let Some(env_vars) = scope.get(active_overlay)
-                    && env_vars.contains_key(&env_name)
-                {
-                    return true;
-                }
-            }
-        }
-
-        for active_overlay in self.active_overlays.iter().rev() {
-            if !self.is_env_hidden_in_overlay(active_overlay, &env_name)
-                && let Some(env_vars) = engine_state.env_vars.get(active_overlay)
-                && env_vars.contains_key(&env_name)
-            {
-                return true;
-            }
-        }
-
-        false
+        self.find_visible_env_var_overlay(engine_state, &EnvName::from(name))
+            .is_some()
     }
 
     /// Removes `name` from the stack. If it was not on the stack and lives in `engine_state`,
@@ -1152,20 +1152,72 @@ impl Stack {
             || self.hide_engine_state_env_var(engine_state, &env_name)
     }
 
-    /// Removes `env_name` from all stack scopes and returns `true` if it was found.
+    /// Removes the topmost stack-level entry for `env_name` and returns `true` if one was found.
     /// Does not affect `env_hidden`; use [`Self::hide_env_var`] for full hiding semantics.
     fn remove_env_var_from_stack(&mut self, env_name: &EnvName) -> bool {
-        self.env_vars
-            .iter_mut()
-            .rev()
-            .map(Arc::make_mut)
-            .find_map(|scope| {
-                self.active_overlays
-                    .iter()
-                    .rev()
-                    .find_map(|active_overlay| scope.get_mut(active_overlay)?.remove(env_name))
-            })
-            .is_some()
+        for scope in self.env_vars.iter_mut().rev() {
+            for active_overlay in self.active_overlays.iter().rev() {
+                if scope
+                    .get(active_overlay)
+                    .is_some_and(|env_vars| env_vars.contains_key(env_name))
+                    && let Some(env_vars) = Arc::make_mut(scope).get_mut(active_overlay)
+                    && env_vars.remove(env_name).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Finds the active overlay that currently provides `env_name`, following the same
+    /// lookup order as [`Self::get_env_var`]: innermost-to-outermost stack scopes first,
+    /// then `engine_state`, checking active overlays from top to bottom at each level.
+    fn find_visible_env_var_overlay(
+        &self,
+        engine_state: &EngineState,
+        env_name: &EnvName,
+    ) -> Option<String> {
+        for scope in self.env_vars.iter().rev() {
+            for active_overlay in self.active_overlays.iter().rev() {
+                if scope
+                    .get(active_overlay)
+                    .is_some_and(|env_vars| env_vars.contains_key(env_name))
+                {
+                    return Some(active_overlay.clone());
+                }
+            }
+        }
+
+        for active_overlay in self.active_overlays.iter().rev() {
+            if !self.is_env_hidden_in_overlay(active_overlay, env_name)
+                && engine_state
+                    .env_vars
+                    .get(active_overlay)
+                    .is_some_and(|env_vars| env_vars.contains_key(env_name))
+            {
+                return Some(active_overlay.clone());
+            }
+        }
+
+        None
+    }
+
+    /// Removes `env_name` from every stack scope in `overlay` and returns `true` if at least one
+    /// entry was removed.
+    fn remove_env_var_from_overlay_scopes(&mut self, overlay: &str, env_name: &EnvName) -> bool {
+        let mut removed = false;
+        for scope in self.env_vars.iter_mut().rev() {
+            if scope
+                .get(overlay)
+                .is_some_and(|env_vars| env_vars.contains_key(env_name))
+                && let Some(env_vars) = Arc::make_mut(scope).get_mut(overlay)
+                && env_vars.remove(env_name).is_some()
+            {
+                removed = true;
+            }
+        }
+        removed
     }
 
     /// Marks `env_name` as hidden in `env_hidden` for the active overlay where it exists in
@@ -1177,44 +1229,63 @@ impl Stack {
         engine_state: &EngineState,
         env_name: &EnvName,
     ) -> bool {
-        let overlay_containing_env_var = self.active_overlays.iter().rev().find(|active_overlay| {
-            engine_state
-                .env_vars
-                .get(active_overlay.as_str())
-                .is_some_and(|env_vars| env_vars.contains_key(env_name))
-        });
-
-        let Some(overlay_containing_env_var) = overlay_containing_env_var else {
+        let Some(overlay_containing_env_var) = self
+            .active_overlays
+            .iter()
+            .rev()
+            .find(|active_overlay| {
+                engine_state
+                    .env_vars
+                    .get(active_overlay.as_str())
+                    .is_some_and(|env_vars| env_vars.contains_key(env_name))
+            })
+            .cloned()
+        else {
             return false;
         };
 
-        let env_hidden = Arc::make_mut(&mut self.env_hidden);
+        self.hide_engine_state_env_var_in_overlay(
+            engine_state,
+            &overlay_containing_env_var,
+            env_name,
+        )
+    }
 
-        if env_hidden
-            .get(overlay_containing_env_var.as_str())
-            .is_some_and(|hidden_vars| hidden_vars.contains(env_name))
+    /// Marks `env_name` as hidden in `env_hidden` for `overlay` if it exists in
+    /// `engine_state.env_vars[overlay]` and is not already hidden there.
+    ///
+    /// Returns `true` only when the baseline variable exists and was newly hidden.
+    fn hide_engine_state_env_var_in_overlay(
+        &mut self,
+        engine_state: &EngineState,
+        overlay: &str,
+        env_name: &EnvName,
+    ) -> bool {
+        if !engine_state
+            .env_vars
+            .get(overlay)
+            .is_some_and(|env_vars| env_vars.contains_key(env_name))
         {
             return false;
         }
 
-        env_hidden
-            .entry(overlay_containing_env_var.clone())
+        if self.is_env_hidden_in_overlay(overlay, env_name) {
+            return false;
+        }
+
+        Arc::make_mut(&mut self.env_hidden)
+            .entry(overlay.to_string())
             .or_default()
             .insert(env_name.clone());
         true
     }
 
-    /// Records that `env_name` has been hidden in the active overlay and returns `false` if it
-    /// was already recorded as hidden there.
-    fn record_env_var_hide_in_active_overlay(&mut self, env_name: &EnvName) -> bool {
-        let Some(active_overlay) = self.active_overlays.last().cloned() else {
-            return false;
-        };
-
+    /// Records that `env_name` has been hidden in `overlay`.
+    fn record_env_var_hide_in_overlay(&mut self, overlay: &str, env_name: &EnvName) {
         Arc::make_mut(&mut self.env_hide_history)
-            .entry(active_overlay)
+            .entry(overlay.to_string())
             .or_default()
-            .insert(env_name.clone())
+            .insert(env_name.clone());
     }
 
     fn is_env_var_hide_recorded(&self, env_name: &EnvName) -> bool {
@@ -1229,6 +1300,29 @@ impl Stack {
         self.env_hidden
             .get(overlay)
             .is_some_and(|hidden_vars| hidden_vars.contains(env_name))
+    }
+
+    /// Returns `true` if `env_name` is visible in `overlay` (either in any stack scope or
+    /// unhidden in `engine_state`).
+    pub fn has_env_var_in_overlay(
+        &self,
+        engine_state: &EngineState,
+        overlay: &str,
+        env_name: &EnvName,
+    ) -> bool {
+        if self.env_vars.iter().rev().any(|scope| {
+            scope
+                .get(overlay)
+                .is_some_and(|env_vars| env_vars.contains_key(env_name))
+        }) {
+            return true;
+        }
+
+        !self.is_env_hidden_in_overlay(overlay, env_name)
+            && engine_state
+                .env_vars
+                .get(overlay)
+                .is_some_and(|env_vars| env_vars.contains_key(env_name))
     }
 
     /// Returns `true` if `name` was hidden in this stack context (e.g. by `hide-env`), either by
@@ -1246,47 +1340,43 @@ impl Stack {
             || self.is_env_var_hide_recorded(&env_name)
     }
 
-    /// Hides `name` so it is no longer visible to subsequent lookups. Removes it from the stack
-    /// and, if no stack shadowing remains, also marks the `engine_state` baseline as hidden in
-    /// `env_hidden`. Returns `true` if the variable was found.
+    /// Hides `env_name` across all stack scopes and `engine_state` for a specific `overlay`.
+    /// Returns `true` if an entry was removed from the stack or newly masked in `engine_state`.
+    pub fn hide_env_var_in_overlay(
+        &mut self,
+        engine_state: &EngineState,
+        overlay: &str,
+        env_name: &EnvName,
+    ) -> bool {
+        let removed_from_stack = self.remove_env_var_from_overlay_scopes(overlay, env_name);
+        let hidden_in_engine_state =
+            self.hide_engine_state_env_var_in_overlay(engine_state, overlay, env_name);
+
+        if removed_from_stack || hidden_in_engine_state {
+            self.record_env_var_hide_in_overlay(overlay, env_name);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Hides `name` in the topmost active overlay where it is currently visible so that it is
+    /// removed from all stack scopes in that overlay and masked from `engine_state` if present
+    /// there. Returns `true` if the variable was found and hidden.
     ///
-    /// This is the correct method for `hide-env` and `redirect_env`; it ensures that a variable
-    /// set in engine_state (from a previous REPL merge) cannot be seen after hiding even when a
-    /// stack-level override (e.g. an empty-string assignment) was present at hide time.
+    /// This is the correct method for `hide-env` and `redirect_env`; it ensures that hiding a
+    /// variable after re-assigning it in a nested scope (e.g. `def --env`, `do`, `with-env`)
+    /// or after a previous REPL merge does not reveal an older value from an outer stack frame
+    /// or `engine_state` in the same overlay, while preserving shadowed values in lower overlays.
     pub fn hide_env_var(&mut self, engine_state: &EngineState, name: &str) -> bool {
         let env_name = EnvName::from(name);
 
-        // Re-hiding the same env var in the same scope should report not found.
-        if self.is_env_var_hide_recorded(&env_name) {
+        let Some(target_overlay) = self.find_visible_env_var_overlay(engine_state, &env_name)
+        else {
             return false;
-        }
+        };
 
-        if self.remove_env_var_from_stack(&env_name) {
-            self.record_env_var_hide_in_active_overlay(&env_name);
-
-            if !self.has_env_var_in_stack(&env_name) {
-                self.hide_engine_state_env_var(engine_state, &env_name);
-            }
-            return true;
-        }
-
-        if self.hide_engine_state_env_var(engine_state, &env_name) {
-            self.record_env_var_hide_in_active_overlay(&env_name);
-            return true;
-        }
-
-        false
-    }
-
-    /// Returns `true` if `name` exists in any stack scope (without consulting `engine_state`).
-    fn has_env_var_in_stack(&self, name: &EnvName) -> bool {
-        self.env_vars.iter().rev().any(|scope| {
-            self.active_overlays
-                .iter()
-                .rev()
-                .filter_map(|active_overlay| scope.get(active_overlay))
-                .any(|env_vars| env_vars.contains_key(name))
-        })
+        self.hide_env_var_in_overlay(engine_state, &target_overlay, &env_name)
     }
 
     pub fn has_env_overlay(&self, name: &str, engine_state: &EngineState) -> bool {
@@ -1442,6 +1532,20 @@ impl Stack {
         self
     }
 
+    /// Whether this stack's base stdout destination is suppressed ([`OutDest::Null`],
+    /// as set by [`Self::suppress_output`]), ignoring per-pipeline pipe redirections
+    /// such as `job spawn`'s return-value drain.
+    pub fn is_stdout_suppressed(&self) -> bool {
+        matches!(self.out_dest.stdout, OutDest::Null)
+    }
+
+    /// Whether this stack's base stderr destination is suppressed ([`OutDest::Null`],
+    /// as set by [`Self::suppress_output`]), ignoring per-pipeline pipe redirections
+    /// such as `job spawn`'s return-value drain.
+    pub fn is_stderr_suppressed(&self) -> bool {
+        matches!(self.out_dest.stderr, OutDest::Null)
+    }
+
     /// Causes external processes spawned from this stack to detach from the
     /// controlling terminal. Empty input also receives `/dev/null` for stdin
     /// instead of inheriting the terminal.
@@ -1458,10 +1562,11 @@ impl Stack {
     }
 
     /// Error if this stack is detached from the controlling terminal (see
-    /// [`suppress_stdin`](Self::suppress_stdin), set on completion threads and hint closures).
-    /// Commands that grab the terminal (`input`, `input list`, `input listen`, `term query`)
-    /// call this first so they decline instead of racing reedline for it; completers turn
-    /// the error into a fallback. `span` points at the offending call.
+    /// [`suppress_stdin`](Self::suppress_stdin), set on completion threads, syntax highlighters,
+    /// hint closures, and MCP). Commands that grab or control the terminal (`input`, `input list`,
+    /// `input listen`, `term query`, `explore`, `keybindings listen`, `rm -i`, `cp -i`, `mv -i`,
+    /// `exec`, `job unfreeze`) call this first so they decline instead of racing reedline for it;
+    /// completers turn the error into a fallback. `span` points at the offending call.
     pub fn require_stdin(&self, span: Span) -> Result<(), ShellError> {
         if self.suppress_stdin {
             Err(ShellError::Generic(
@@ -1471,9 +1576,9 @@ impl Stack {
                     span,
                 )
                 .with_help(
-                    "this stack is detached from the terminal (completion worker, hint closure or MCP), so \
-                     interactive commands like `input`, `input list`, `input listen`, and \
-                     `term query` cannot run here",
+                    "this stack is detached from the terminal (completion worker, hint closure, \
+                     or MCP), so interactive commands like `input`, `input list`, `input listen`, \
+                     `term query`, and `explore` cannot run here",
                 ),
             ))
         } else {
@@ -1844,5 +1949,148 @@ mod test {
             Err(crate::ShellError::VariableNotFoundAtRuntime { .. })
         ));
         assert!(child.get_var_mut(var_id).is_none());
+    }
+
+    #[test]
+    fn hide_env_var_removes_all_stack_scopes_and_engine_state() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("VAR".to_string(), Value::test_string("base"));
+
+        let mut outer = Stack::new();
+        outer.add_env_var("VAR".to_string(), Value::test_string("outer"));
+
+        let mut mid = outer.captures_to_stack(vec![]);
+        mid.add_env_var("VAR".to_string(), Value::test_string("mid"));
+
+        let mut inner = mid.captures_to_stack(vec![]);
+        inner.add_env_var("var".to_string(), Value::test_string("inner"));
+
+        assert!(inner.hide_env_var(&engine_state, "VaR"));
+        assert!(!inner.has_env_var(&engine_state, "VAR"));
+        assert_eq!(inner.get_env_var(&engine_state, "VAR"), None);
+        assert!(!inner.hide_env_var(&engine_state, "VAR"));
+    }
+
+    #[test]
+    fn hide_env_var_isolates_callee_from_caller_stack() {
+        let engine_state = EngineState::new();
+        let mut caller = Stack::new();
+        caller.add_env_var("VARNAME".to_string(), Value::test_int(123));
+
+        let mut callee = caller.captures_to_stack(vec![]);
+        callee.add_env_var("VARNAME".to_string(), Value::test_int(0));
+
+        assert!(callee.hide_env_var(&engine_state, "VARNAME"));
+        assert!(!callee.has_env_var(&engine_state, "VARNAME"));
+        assert_eq!(
+            caller.get_env_var(&engine_state, "VARNAME"),
+            Some(&Value::test_int(123))
+        );
+    }
+
+    #[test]
+    fn hide_env_var_respects_overlay_layering() {
+        use crate::engine::EnvName;
+        use std::collections::HashMap;
+
+        let mut engine_state = EngineState::new();
+        {
+            let env_vars = Arc::make_mut(&mut engine_state.env_vars);
+            env_vars.insert(
+                "spam".to_string(),
+                HashMap::from([(EnvName::from("FOO"), Value::test_string("spam_base"))]),
+            );
+            env_vars.insert(
+                "eggs".to_string(),
+                HashMap::from([(EnvName::from("FOO"), Value::test_string("eggs_base"))]),
+            );
+        }
+
+        let mut caller = Stack::new();
+        caller.add_overlay("spam".to_string());
+        caller.add_overlay("eggs".to_string());
+        caller.add_env_var("FOO".to_string(), Value::test_string("eggs_outer"));
+
+        let mut callee = caller.captures_to_stack(vec![]);
+        callee.add_env_var("FOO".to_string(), Value::test_string("eggs_inner"));
+
+        // First hide removes all frames and engine_state for top overlay "eggs",
+        // exposing "spam".
+        assert!(callee.hide_env_var(&engine_state, "FOO"));
+        assert_eq!(
+            callee.get_env_var(&engine_state, "FOO"),
+            Some(&Value::test_string("spam_base"))
+        );
+
+        // Second hide hides "spam" as well.
+        assert!(callee.hide_env_var(&engine_state, "FOO"));
+        assert!(!callee.has_env_var(&engine_state, "FOO"));
+
+        // Third hide reports not found.
+        assert!(!callee.hide_env_var(&engine_state, "FOO"));
+    }
+
+    #[test]
+    fn remove_env_var_preserves_outer_stack_scope() {
+        let engine_state = EngineState::new();
+        let mut outer = Stack::new();
+        outer.add_env_var("FILE_PWD".to_string(), Value::test_string("/outer"));
+
+        let mut inner = outer.captures_to_stack(vec![]);
+        inner.add_env_var("FILE_PWD".to_string(), Value::test_string("/inner"));
+
+        assert!(inner.remove_env_var(&engine_state, "FILE_PWD"));
+        assert_eq!(
+            inner.get_env_var(&engine_state, "FILE_PWD"),
+            Some(&Value::test_string("/outer"))
+        );
+    }
+
+    #[test]
+    fn get_env_vars_from_scopes_deduplicates_case_insensitively() {
+        use crate::engine::EnvName;
+
+        let mut outer = Stack::new();
+        outer.add_env_var("Foo".to_string(), Value::test_int(1));
+
+        let mut inner = outer.captures_to_stack(vec![]);
+        inner.add_env_var("FOO".to_string(), Value::test_int(2));
+
+        let flattened = inner.get_env_vars_from_scopes(&inner.env_vars);
+        assert_eq!(flattened.len(), 1);
+        let (key, value) = flattened
+            .into_iter()
+            .next()
+            .expect("should contain one entry");
+        assert_eq!(key, EnvName::from("FOO"));
+        assert_eq!(key.as_str(), "FOO");
+        assert_eq!(value, Value::test_int(2));
+    }
+
+    #[test]
+    fn test_output_suppression_ignores_pipe_null_redirection() {
+        use crate::{OutDest, engine::Redirection};
+
+        let stack = Stack::new();
+        assert!(!stack.is_stdout_suppressed());
+        assert!(!stack.is_stderr_suppressed());
+
+        let suppressed = stack.clone().suppress_output();
+        assert!(suppressed.is_stdout_suppressed());
+        assert!(suppressed.is_stderr_suppressed());
+
+        let reset = suppressed.reset_out_dest();
+        assert!(!reset.is_stdout_suppressed());
+        assert!(!reset.is_stderr_suppressed());
+
+        let mut drained = Stack::new();
+        let guard = drained.push_redirection(
+            Some(Redirection::Pipe(OutDest::Null)),
+            Some(Redirection::Pipe(OutDest::Null)),
+        );
+        assert!(matches!(guard.stdout(), OutDest::Null));
+        assert!(matches!(guard.stderr(), OutDest::Null));
+        assert!(!guard.is_stdout_suppressed());
+        assert!(!guard.is_stderr_suppressed());
     }
 }

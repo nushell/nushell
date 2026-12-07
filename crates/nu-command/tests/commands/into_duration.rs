@@ -263,13 +263,13 @@ fn into_duration_too_large_composite() -> Result {
     Ok(())
 }
 
-#[test]
-fn into_duration_empty_string() -> Result {
-    let code = "
-        '' | into duration
-    ";
-
-    let err = test().run(code).expect_shell_error()?;
+#[rstest]
+#[case("")]
+#[case("   ")]
+fn into_duration_empty_string(#[case] value: &str) -> Result {
+    let err = test()
+        .run(format!("'{value}' | into duration --unit sec"))
+        .expect_shell_error()?;
 
     assert_matches!(
         err,

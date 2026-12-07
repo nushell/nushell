@@ -847,28 +847,27 @@ pub fn parse_closure_expression(
         }) => {
             // We've found a parameter list
             let start_point = span.start;
-            let mut token_iter = output.iter().enumerate().skip(1);
-            let mut end_span = None;
-            let mut amt_to_skip = 1;
+            let closing_pipe =
+                output
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find_map(|(idx, token)| match token {
+                        Token {
+                            contents: TokenContents::Pipe,
+                            span,
+                        } => Some((idx, *span)),
+                        _ => None,
+                    });
 
-            for token in &mut token_iter {
-                if let Token {
-                    contents: TokenContents::Pipe,
-                    span,
-                } = token.1
-                {
-                    end_span = Some(span);
-                    amt_to_skip += token.0;
-                    break;
-                }
-            }
-
-            let end_point = if let Some(span) = end_span {
-                span.end
+            let (end_point, amt_to_skip) = if let Some((idx, span)) = closing_pipe {
+                (span.end, idx + 1)
             } else {
                 let open = Span::new(start_point, start_point.saturating_add(1).min(end));
                 working_set.error(ParseError::unclosed("|", open, Span::new(end, end)));
-                end
+                // The unclosed signature consumes the rest of the closure, so skip all
+                // remaining tokens rather than re-parsing them as the closure body.
+                (end, output.len())
             };
 
             let signature_span = Span::new(start_point, end_point);

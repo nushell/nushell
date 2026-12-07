@@ -1311,11 +1311,13 @@ fn edit_from_record(
         }
         Ok(ECD::PasteAtSelectionEdge) => EditCommand::PasteAtSelectionEdge {
             direction: parse_direction(record, config, span)?,
-            count: extract_value("count", record, span)
-                .and_then(|value| value.as_int())
-                .ok()
-                .and_then(|count| usize::try_from(count).ok())
-                .unwrap_or(1),
+            count: parse_count(record, span),
+            select_pasted: extract_value("select_pasted", record, span)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+        },
+        Ok(ECD::ReplaceSelection) => EditCommand::ReplaceSelection {
+            count: parse_count(record, span),
         },
         Ok(ECD::SelectTextObject) => {
             EditCommand::SelectTextObject(parse_text_object(record, config, span)?)
@@ -1331,8 +1333,20 @@ fn edit_from_record(
             new: parse_pair_type("new", record, config, span)?,
         },
         // `EditCommand::ReplaceChars` - Internal hack not sanely implementable as a
-        // standalone binding
-        Ok(ECD::ReplaceChars) | Err(_) => {
+        // standalone binding.
+        // `EditCommand::Repeat` and `EditCommand::OnSystemClipboard` wrap another
+        // edit command; reedline's vi and helix modes emit them for counts and
+        // registers, so they are not offered as standalone bindings either.
+        // `OnSystemClipboard` gets its own arm because it is feature gated.
+        Ok(ECD::ReplaceChars | ECD::Repeat) | Err(_) => {
+            return Err(ShellError::InvalidValue {
+                valid: "a reedline EditCommand".into(),
+                actual: format!("'{name}'"),
+                span,
+            });
+        }
+        #[cfg(feature = "system-clipboard")]
+        Ok(ECD::OnSystemClipboard) => {
             return Err(ShellError::InvalidValue {
                 valid: "a reedline EditCommand".into(),
                 actual: format!("'{name}'"),
@@ -1480,7 +1494,10 @@ pub(crate) fn display_edit_command(edit: EditCommandDiscriminants) -> Option<&'s
             "Change motion: <string>, direction: <string>, word_kind?: <string>, edge?: <string>, char?: <char>, stop?: <string>, granularity?: <string>"
         }
         ECD::CollapseSelection => "CollapseSelection direction: <string>",
-        ECD::PasteAtSelectionEdge => "PasteAtSelectionEdge direction: <string>, count?: <int>",
+        ECD::PasteAtSelectionEdge => {
+            "PasteAtSelectionEdge direction: <string>, count?: <int>, select_pasted?: <bool>"
+        }
+        ECD::ReplaceSelection => "ReplaceSelection count?: <int>",
         ECD::SelectTextObject => {
             "SelectTextObject scope: <string>, object_type: <string | record>, check_next?: <bool>"
         }
@@ -1489,8 +1506,19 @@ pub(crate) fn display_edit_command(edit: EditCommandDiscriminants) -> Option<&'s
         ECD::ReplaceTextObject => {
             "ReplaceTextObject old: <string | record>, new: <string | record>"
         }
-        ECD::ReplaceChars => return None,
+        ECD::ReplaceChars | ECD::Repeat => return None,
+        #[cfg(feature = "system-clipboard")]
+        ECD::OnSystemClipboard => return None,
     })
+}
+
+/// Reads the optional `count` of an edit command record, defaulting to one.
+fn parse_count(record: &Record, span: Span) -> usize {
+    extract_value("count", record, span)
+        .and_then(|value| value.as_int())
+        .ok()
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(1)
 }
 
 fn extract_char(value: &Value) -> Result<char, ShellError> {

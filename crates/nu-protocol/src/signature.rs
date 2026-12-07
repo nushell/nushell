@@ -4,15 +4,9 @@ use crate::{
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
-use nu_derive_value::FromValue as DeriveFromValue;
 use nu_utils::NuCow;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
-
-// Make nu_protocol available in this namespace, consumers of this crate will
-// have this without such an export.
-// The `FromValue` derive macro fully qualifies paths to "nu_protocol".
-use crate as nu_protocol;
 
 pub enum Parameter {
     Required(PositionalArg),
@@ -1030,11 +1024,39 @@ fn get_positional_short_name(arg: &PositionalArg, is_required: bool) -> String {
     }
 }
 
-#[derive(Clone, DeriveFromValue, Serialize, Deserialize)]
+/// An `@example` of a custom command or extern, as the `attr example` record holds it.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CustomExample {
     pub example: String,
     pub description: String,
+    /// The `--result`. `--result null` is `Some(Value::Nothing)`; only a missing `--result`
+    /// is `None`.
     pub result: Option<Value>,
+}
+
+impl FromValue for CustomExample {
+    fn from_value(v: Value) -> Result<Self, ShellError> {
+        let span = v.span();
+        let mut record = v.into_record()?;
+        let mut required = |name: &str| {
+            record
+                .remove(name)
+                .ok_or_else(|| ShellError::CantFindColumn {
+                    col_name: name.to_string(),
+                    span: None,
+                    src_span: span,
+                })
+                .and_then(String::from_value)
+        };
+        let example = required("example")?;
+        let description = required("description")?;
+        Ok(CustomExample {
+            example,
+            description,
+            // A derived `Option` field would turn `--result null` into `None`.
+            result: record.remove("result"),
+        })
+    }
 }
 
 impl CustomExample {

@@ -47,13 +47,7 @@ export def record-into-columns []: [record -> list] {
 }
 @example "Can be roundtripped with `columns-into-table`" {
     ls | table-into-columns | columns-into-table
-} --result [
-    [name, type, size, modified];
-    ["into-list.nu", file, "378 B", 2025-02-09T20:52:38+03:00],
-    ["mod.nu", file, "28 B", 2025-02-09T20:51:38+03:00],
-    ["name-values.nu", file, "394 B", 2025-02-09T20:58:38+03:00],
-    ["record-into-columns.nu", file, "1.3 kB", 2025-02-09T21:05:38+03:00]
-]
+}
 export def table-into-columns []: [table -> list<table>] {
     let IN = $in
     $IN | columns | each {|col| $IN | select $col}

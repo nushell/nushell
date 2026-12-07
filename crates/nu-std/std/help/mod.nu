@@ -247,35 +247,12 @@ def build-module-page [module: record] {
         }
     }
 }
-@example "show all aliases" { help modules } --result [
-    [name commands aliases ...];
-    [bar [baz] [] ...]
-    [baz [baz] [] ...]
-    [foo [bar] [] ...]
-]
-@example "search for string in module names" {help modules --find ba} --result [
-    [name commands aliases ...];
-    [bar [baz] [] ...]
-    [baz [baz] [] ...]
-]
-@example "search help for single module" {help modules foo} --result $"my foo module
-
-(ansi g)Module(ansi rst): foo
-
-(ansi g)Exported commands(ansi rst):
-    baz [foo baz]
-
-This module (ansi c)exports(ansi rst) environment.
-"
+@example "show all modules" { help modules }
+@example "search for string in module names" {help modules --find ba}
+@example "search help for single module" {help modules foo}
 @example  "search for a module that does not exist" {
     help modules "does not exist"
-} --result $"Error: (ansi red)nu::shell::error(ansi rst)
-  (ansi red)× std::help::module_not_found(ansi rst)
-   ╭─[(ansi cb)(ansi u)entry #21:1:1(ansi rst)]
- 1 │ help modules \"does not exist\"
-   ·              (ansi m)────────┬───────(ansi rst)
-   ·                      (ansi m)╰── module not found(ansi rst)
-   ╰────"
+}
 export def modules [
     ...module: string@"nu-complete list-modules"  # the name of module to get help on
     --find (-f): string  # string to find in module names
@@ -332,47 +309,16 @@ a
 multiline
 string"
 }
-@example "show all aliases" {help aliases} --result [
-    [name expansion description];
-    [bar `echo "this is bar` "my bar alias"]
-    [baz `echo "this is baz` "my baz alias"]
-    [foo `echo "this is foo"` "my foo alias"]
-    [
-        multi
-        "echo \"this\nis\na\nmultiline\nstring\""
-        "a multiline alias"
-    ]
-]
+@example "show all aliases" {help aliases}
 @example "search for string in alias names" {
     help aliases --find ba
-} --result [
-    [name expansion description];
-    [bar `echo "this is bar` "my bar alias"]
-    [baz `echo "this is baz` "my baz alias"]
-]
+}
 @example "search help for single alias" {
     help aliases multi
-} --result $"a multiline alias
-
-(ansi g)Alias(ansi rst):
-multi
-
-(ansi g)Expansion(ansi rst):
-  echo \"this
-is
-a
-multiline
-string\"
-"
+}
 @example "search for an alias that does not exist" {
     help aliases "does not exist"
-} --result $"Error: (ansi red)nu::shell::error(ansi rst)
-  (ansi red)× std::help::alias_not_found(ansi rst)
-   ╭─[(ansi cb)(ansi u)entry #21:1:1(ansi rst)]
- 1 │ help aliases \"does not exist\"
-   ·              (ansi m)────────┬───────(ansi rst)
-   ·                      (ansi m)╰── alias not found(ansi rst)
-   ╰────"
+}
 export def aliases [
     ...alias: string@"nu-complete list-aliases"  # the name of alias to get help on
     --find (-f): string  # string to find in alias names
@@ -457,30 +403,13 @@ alias "help operators" = operators # Command args are different
 # Show help on nushell operators.
 @example "search for string in operators names" {
     help operators --find Bit
-} --result [
-    [type operator name description precedence];
-    [Bitwise bit-and  BitAnd "Performs a bitwise AND on two values." 75]
-    [Bitwise bit-or   BitOr  "Performs a bitwise OR on two values."  60]
-    [Bitwise bit-xor  BitXor "Performs a bitwise XOR on two values." 70]
-]
+}
 @example "search help for single operator" {
     help operators NotRegexMatch
-} --result `(ansi g)Description(ansi rst):
-    Checks if a value does not match a regular expression.
-
-(ansi g)Operator(ansi rst): NotRegexMatch (!~)
-(ansi g)Type(ansi rst): Comparison
-(ansi g)Precedence(ansi rst): 80
-`
+}
 @example "search for an operator that does not exist" {
-    help operator "does not exist"
-} --result $"Error: (ansi red)nu::shell::error(ansi rst)
-  (ansi red)× std::help::operator_not_found(ansi rst)
-   ╭─[(ansi cb)(ansi u)entry #21:1:1(ansi rst)]
- 1 │ help operator \"does not exist\"
-   ·               (ansi m)────────┬───────(ansi rst)
-   ·                       (ansi m)╰── operator not found(ansi rst)
-   ╰────"
+    help operators "does not exist"
+}
 export def operators [
     ...operator: string@"nu-complete list-operators"  # the name of operator to get help on
     --find (-f): string  # string to find in operator names
