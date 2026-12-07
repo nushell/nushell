@@ -47,7 +47,7 @@ use reedline::{
     Reedline, SemanticPromptMarkers, Vi,
 };
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::{
     collections::HashMap,
     env::temp_dir,
@@ -59,15 +59,6 @@ use std::{
 };
 use sysinfo::System;
 use url::Url;
-
-/// Whether the process logger writes directly to the terminal (`TermLogger`).
-static TERMINAL_LOGGING: AtomicBool = AtomicBool::new(false);
-
-/// Record whether the process logger writes directly to the terminal (`TermLogger`),
-/// so the REPL skips taking reedline's `TerminalTakenSignal`.
-pub fn set_terminal_logging(enabled: bool) {
-    TERMINAL_LOGGING.store(enabled, Ordering::Relaxed);
-}
 
 fn semantic_markers_from_config(
     config: &Config,
@@ -868,7 +859,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let LoopContext {
         engine_state,
         mut stack,
-        line_editor,
+        mut line_editor,
         temp_file,
         use_color,
         entry_num,
@@ -928,10 +919,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         stack_arc.clone(),
     );
     let parse_cache = highlighter.parse_cache();
-    let mut line_editor = line_editor;
-    let terminal_taken = TerminalTaken::new(
-        (!TERMINAL_LOGGING.load(Ordering::Relaxed)).then(|| line_editor.terminal_taken_signal()),
-    );
+    let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
     line_editor = line_editor
         .use_kitty_keyboard_enhancement(config.use_kitty_protocol)
         // try to enable bracketed paste

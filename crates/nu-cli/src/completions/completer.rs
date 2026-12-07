@@ -2442,7 +2442,7 @@ impl<'engine> CompletionEngine<'engine> {
     }
 }
 
-/// Optional reedline [`TerminalTakenSignal`] shared by host completers that can
+/// Reedline [`TerminalTakenSignal`] wrapper shared by host completers that can
 /// synchronously take ownership of the terminal (`@interactive` completers and
 /// user-defined sourced menus).
 #[derive(Clone, Default)]
@@ -2453,10 +2453,10 @@ pub(crate) struct TerminalTaken {
 }
 
 impl TerminalTaken {
-    /// Wrap an optional reedline signal (or `None` when cursor queries should stay enabled).
-    pub(crate) fn new(signal: Option<TerminalTakenSignal>) -> Self {
+    /// Wrap a reedline signal.
+    pub(crate) fn new(signal: TerminalTakenSignal) -> Self {
         Self {
-            signal,
+            signal: Some(signal),
             #[cfg(test)]
             marks: None,
         }

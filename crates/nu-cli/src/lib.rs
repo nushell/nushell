@@ -32,7 +32,7 @@ pub use eval_file::evaluate_file;
 pub use menus::NuHelpCompleter;
 pub use prompt::NushellPrompt;
 pub use prompt_update::update_prompt;
-pub use repl::{evaluate_repl, set_terminal_logging};
+pub use repl::evaluate_repl;
 pub use signature_help::{ActiveCall, SignatureLabel, find_active_call};
 pub use startup_context::{StartupFileKind, StartupLoadContext, report_startup_file_not_found};
 pub use syntax_highlight::NuHighlighter;
