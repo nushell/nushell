@@ -31,7 +31,7 @@ impl Command for TuiPreview {
          \n\
          A closure with one parameter is the source: it receives the selected row and whatever it returns is shown. Nothing is read from disk, so any column or computed value can be previewed: `{|row| $row.event | to nuon }` or `{|row| open --raw $row.path }`. Bytes it returns are drawn as an image when they are one.\n\
          \n\
-         A second parameter receives the context: the app's `tui context` record with this pane's own part laid over, `views.<id>` of it. When the file on show changes, that part starts over as what the `--on-change` hook returns (`{|s| {page: 1} }`, or nothing without one), until a hook returns `{action: context, id: <this id>, value: {...}}`, which merges into it; a change to any key the closure sees runs it again. That is how a key turns a PDF page: `{|row, ctx| ... -f $ctx.page ...}`. The context and the text scroll are in the widget's value as `context` and `scroll`; a `hint` string in the context replaces the status bar hint while the pane is focused, and `{action: scroll, id, line}` moves the text.\n\
+         A second parameter receives the context: the app's `tui context` record with this pane's own part laid over, `views.<id>` of it. When the file on show changes (for rows with no `name` column, the row), that part starts over as what the `--on-change` hook returns (`{|s| {page: 1} }`, or nothing without one), until a hook returns `{action: context, id: <this id>, value: {...}}`, which merges into it; a change to any key the closure sees runs it again. That is how a key turns a PDF page: `{|row, ctx| ... -f $ctx.page ...}`. The context and the text scroll are in the widget's value as `context` and `scroll`; a `hint` string in the context replaces the status bar hint while the pane is focused, and `{action: scroll, id, line}` moves the text.\n\
          \n\
          The preview follows the focused list, else the nearest one in the same container. `--from` names one explicitly.\n\
          \n\
@@ -62,7 +62,7 @@ impl Command for TuiPreview {
                 .named(
                     "on-change",
                     SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
-                    "A hook run when the file on show changes, with the state record (`values.<id>.row` is the new row); what it returns is this pane's part of the app context (`views.<id>`) until `{action: context, id}` hooks change it.",
+                    "A hook run when the file on show changes (for rows with no `name` column, the row), with the state record (`values.<id>.row` is the new row); what it returns is this pane's part of the app context (`views.<id>`) until `{action: context, id}` hooks change it.",
                     None,
                 )
                 .switch(

@@ -10,7 +10,7 @@ use crate::layout::{SplitterHandle, assign_areas, subtree_ids};
 use crate::stream::trim_front;
 use crate::theme::{FileFacts, FileKind, FileStyle, Theme};
 use crate::tree::TreeRow;
-use crate::widget::{Effect, Size, Widget, WidgetKind, WidgetState};
+use crate::widget::{Effect, PreviewState, Size, Widget, WidgetKind, WidgetState};
 use crate::widgets::label::Slot;
 use crate::widgets::split::{SplitDir, SplitWidget};
 use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
@@ -827,23 +827,26 @@ impl Session {
     /// Kitty id it transmits under.
     /// Called before the first layout pass, so nothing is encoded twice.
     pub fn enable_images(&mut self, mut images: Images) {
-        let ids: Vec<String> = self
-            .app
-            .iter()
-            .filter(|w| matches!(w.kind, WidgetKind::Preview(_)))
-            .map(|w| w.id.clone())
-            .collect();
-        for id in ids {
+        self.change_previews(|preview| preview.kitty_id = Some(images.alloc_id()));
+        self.images = Some(images);
+    }
+
+    /// Apply `change` to every preview's state, and forget what each one
+    /// shows so the next refresh reads it again.
+    fn change_previews(&mut self, mut change: impl FnMut(&mut PreviewState)) {
+        for widget in self.app.iter() {
+            if !matches!(widget.kind, WidgetKind::Preview(_)) {
+                continue;
+            }
             if let Some(preview) = self
                 .states
-                .get_mut(&id)
+                .get_mut(&widget.id)
                 .and_then(WidgetState::as_preview_mut)
             {
-                preview.kitty_id = Some(images.alloc_id());
+                change(preview);
             }
-            self.derived_key.remove(&id);
+            self.derived_key.remove(&widget.id);
         }
-        self.images = Some(images);
     }
 
     /// Collect images whose decode-and-encode threads finished (see
@@ -1011,7 +1014,15 @@ impl Session {
             let Some(mut state) = self.states.remove(id) else {
                 return false;
             };
-            preview.refresh(id, &mut state, row.as_ref(), self, stack.as_ref(), &key.3);
+            preview.refresh(
+                id,
+                &mut state,
+                row.as_ref(),
+                changed,
+                self,
+                stack.as_ref(),
+                &key.3,
+            );
             self.states.insert(id.to_string(), state);
             self.derived_key.insert(id.to_string(), key);
             return true;
@@ -1317,6 +1328,9 @@ impl Session {
                 self.apply_action(action);
             }
             HookOutcome::Many(items) => {
+                // The first error stays up: an item after it that works
+                // would clear it.
+                let mut error = None;
                 let mut items = items.into_iter();
                 while let Some(item) = items.next() {
                     if self.outcome.is_some() {
@@ -1330,6 +1344,10 @@ impl Session {
                         break;
                     }
                     self.apply_outcome(item);
+                    error = error.or_else(|| self.error.clone());
+                }
+                if error.is_some() {
+                    self.error = error;
                 }
             }
             HookOutcome::Select { id, index, data } => {
@@ -1443,29 +1461,16 @@ impl Session {
             suspend.hook,
             Value::record(state, span),
         );
-        self.apply_outcome(outcome);
-        self.apply_outcome(HookOutcome::Many(suspend.rest));
+        // One list, so an error from the hook stays up past what follows.
+        let mut items = vec![outcome];
+        items.extend(suspend.rest);
+        self.apply_outcome(HookOutcome::Many(items));
     }
 
     /// Forget every preview's picture so it is decoded and sent again:
     /// the terminal was lent to something else, which may have cleared them.
     pub fn reset_images(&mut self) {
-        let ids: Vec<String> = self
-            .app
-            .iter()
-            .filter(|w| matches!(w.kind, WidgetKind::Preview(_)))
-            .map(|w| w.id.clone())
-            .collect();
-        for id in ids {
-            if let Some(preview) = self
-                .states
-                .get_mut(&id)
-                .and_then(WidgetState::as_preview_mut)
-            {
-                preview.image = None;
-            }
-            self.derived_key.remove(&id);
-        }
+        self.change_previews(|preview| preview.image = None);
         self.refresh_derived();
     }
 
@@ -2396,30 +2401,51 @@ impl Session {
     /// The context a widget's closure sees as `$ctx`, and `values.<id>`
     /// reports: the shared keys with its own `views.<id>` laid over.
     pub fn view_context(&self, id: &str) -> Value {
-        let own = self
-            .app
-            .context
-            .as_record()
-            .ok()
-            .and_then(|root| root.get("views")?.as_record().ok()?.get(id).cloned());
-        match own {
-            Some(own) if !own.is_nothing() => merge_context(&self.shared_context(), own),
+        match self.own_view_context(id) {
+            Some(own) if !own.is_nothing() => merge_context(&self.shared_context(), own.clone()),
             _ => self.shared_context(),
         }
     }
 
+    /// `views.<id>` of the app context: the part only that widget sees.
+    fn own_view_context(&self, id: &str) -> Option<&Value> {
+        self.app
+            .context
+            .as_record()
+            .ok()?
+            .get("views")?
+            .as_record()
+            .ok()?
+            .get(id)
+    }
+
     /// Replace `views.<id>` of the app context, making the records on the
-    /// way as needed.
+    /// way as needed. Nothing removes it, and a `views` it leaves empty, so
+    /// a pane with no context of its own leaves no trace in an app that
+    /// never set one.
     fn set_view_context(&mut self, id: &str, value: Value) {
+        if value.is_nothing() && self.own_view_context(id).is_none() {
+            return;
+        }
         let span = Span::unknown();
         let mut root = self.app.context.as_record().cloned().unwrap_or_default();
         let mut views = root
             .remove("views")
             .and_then(|views| views.as_record().ok().cloned())
             .unwrap_or_default();
-        views.insert(id, value);
-        root.insert("views", Value::record(views, span));
-        self.app.context = Value::record(root, span);
+        if value.is_nothing() {
+            views.remove(id);
+        } else {
+            views.insert(id, value);
+        }
+        if !views.is_empty() {
+            root.insert("views", Value::record(views, span));
+        }
+        self.app.context = if root.is_empty() {
+            Value::nothing(span)
+        } else {
+            Value::record(root, span)
+        };
     }
 
     /// `{action: context}`: merge `patch` into the app context, or with an
@@ -2428,11 +2454,8 @@ impl Session {
         match id {
             Some(id) => {
                 let current = self
-                    .app
-                    .context
-                    .as_record()
-                    .ok()
-                    .and_then(|root| root.get("views")?.as_record().ok()?.get(id).cloned())
+                    .own_view_context(id)
+                    .cloned()
                     .unwrap_or_else(|| Value::nothing(Span::unknown()));
                 self.set_view_context(id, merge_context(&current, patch));
             }

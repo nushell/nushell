@@ -219,9 +219,12 @@ impl Images {
         id
     }
 
-    /// The terminal's cell size in pixels, as the picker found it.
+    /// The terminal's cell size in pixels, as the picker found it, but at
+    /// least 1x1: a terminal that reports fewer pixels than cells measures
+    /// as 0, and the sizes here divide by it.
     pub fn font_size(&self) -> FontSize {
-        self.picker.font_size()
+        let font = self.picker.font_size();
+        FontSize::new(font.width.max(1), font.height.max(1))
     }
 
     /// Encode `image` for the terminal, sized by `options` inside `pane`
@@ -240,7 +243,7 @@ impl Images {
         if target.width == 0 || target.height == 0 {
             return Err("no room for the image".into());
         }
-        let font = self.picker.font_size();
+        let font = self.font_size();
         let (box_w, box_h) = (
             f64::from(target.width) * f64::from(font.width),
             f64::from(target.height) * f64::from(font.height),
@@ -531,6 +534,30 @@ pub(crate) mod tests {
             .err()
             .expect("no room");
         assert!(err.contains("no room"));
+    }
+
+    /// A terminal that reports fewer pixels than cells measures a 0 cell
+    /// size; encoding divides by it.
+    #[test]
+    fn a_zero_cell_size_counts_as_one_pixel() {
+        // The only picker with a given cell size; the others ask a terminal.
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize(FontSize::new(0, 0));
+        let images = Images::new(picker).with_protocol(ProtocolType::Halfblocks);
+        let font = images.font_size();
+        assert_eq!((font.width, font.height), (1, 1));
+        let (image, _) = decode(&image_fixture()).expect("png").expect("decodes");
+        let encoded = images
+            .encode(
+                &image,
+                &ImageOptions::default(),
+                (40, 10),
+                &mut View::default(),
+                1,
+            )
+            .expect("encodes");
+        // One pixel per cell: the 8x4 image fills 8 columns by 4 rows.
+        assert_eq!(encoded.size(), Size::new(8, 4));
     }
 
     #[test]

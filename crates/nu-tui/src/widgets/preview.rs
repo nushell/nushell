@@ -299,12 +299,16 @@ impl PreviewWidget {
     /// `stack` carries `TUI_WIDTH` / `TUI_HEIGHT` for the closure (see
     /// [`Session::closure_stack`]).
     /// `context` is what the closure sees as `$ctx`; the session has run
-    /// `--on-change` for a new file already (see [`Self::file_changed`]).
+    /// `--on-change` for a new file already. `changed` is
+    /// [`Self::file_changed`]'s answer from before it did, as that set the
+    /// row on show: a new file starts at the top, unzoomed.
+    #[allow(clippy::too_many_arguments)]
     pub fn refresh(
         &self,
         id: &str,
         state: &mut WidgetState,
         row: Option<&Value>,
+        changed: bool,
         session: &Session,
         stack: Option<&nu_protocol::engine::Stack>,
         context: &Value,
@@ -328,18 +332,16 @@ impl PreviewWidget {
             },
             None => false,
         };
-        let path = row.and_then(|row| file_path(row, &session.cwd));
-        let same_file = preview.path == path;
-        if !same_file {
+        if changed {
             preview.scroll = 0;
             preview.view.reset();
         }
         preview.title = title_of(row);
-        preview.path = path;
+        preview.path = row.and_then(|row| file_path(row, &session.cwd));
         if self.threads && row.is_some() {
             // The same file again (a resize) keeps its image up while the
             // source is read again; a new one shows the pane text.
-            let shown = same_file
+            let shown = (!changed)
                 .then(|| preview.image.as_ref().and_then(ImageState::shown).cloned())
                 .flatten();
             let source = Source {
@@ -393,11 +395,14 @@ impl PreviewWidget {
     /// Whether `row` (from [`Self::shown_row`]) names another file than
     /// the one on show: when `--on-change` runs and the pane's context,
     /// scroll, and zoom start over. Files are told apart by their path
-    /// under `cwd`, as two directories may each have a `notes.txt`.
+    /// under `cwd`, as two directories may each have a `notes.txt`. A row
+    /// with no path (no `name` column) is told apart by what it holds, so
+    /// one whose values change counts as new.
     pub fn file_changed(&self, state: &WidgetState, row: Option<&Value>, cwd: &Path) -> bool {
-        state
-            .as_preview()
-            .is_some_and(|preview| preview.path != row.and_then(|row| file_path(row, cwd)))
+        state.as_preview().is_some_and(|preview| {
+            let path = row.and_then(|row| file_path(row, cwd));
+            preview.path != path || (path.is_none() && preview.row.as_ref() != row)
+        })
     }
 
     /// Show the image in `bytes`: decode it, unless it is the source already
@@ -577,7 +582,7 @@ impl TuiWidget for PreviewWidget {
         {
             return Some(val.clone());
         }
-        Some(if preview.image.is_some() {
+        Some(if shows_image(preview) {
             format!(
                 "+/-:zoom  arrows:pan  0:reset  i:{}",
                 preview.view.filter.toggled().name()
@@ -600,7 +605,7 @@ impl TuiWidget for PreviewWidget {
     ) -> Option<Vec<Effect>> {
         let preview = state.as_preview_mut()?;
         let chord = key.chord.as_str();
-        if preview.image.is_none() {
+        if !shows_image(preview) {
             let height = super::inner_rows(session.areas.get(id), 2) as i64;
             let delta = match chord {
                 "up" | "k" => -1,
@@ -660,7 +665,7 @@ impl TuiWidget for PreviewWidget {
         session: &Session,
     ) -> Vec<Effect> {
         if let Some(preview) = state.as_preview_mut()
-            && preview.image.is_none()
+            && !shows_image(preview)
         {
             self.scroll_text(id, preview, i64::from(delta), session);
         }
@@ -787,6 +792,16 @@ impl TuiWidget for PreviewWidget {
             span,
         )
     }
+}
+
+/// Whether the pane shows an image, so keys zoom and pan it: one is drawn,
+/// or one is being decoded. A `--threads` source still being read may
+/// turn out to be text, so it scrolls as text until it is known.
+fn shows_image(preview: &PreviewState) -> bool {
+    preview
+        .image
+        .as_ref()
+        .is_some_and(|image| image.shown().is_some() || !image.key().is_empty())
 }
 
 /// The path a row names, resolved against `cwd`: what tells one previewed
@@ -1251,5 +1266,38 @@ mod tests {
         preview.poll_image(false);
         assert!(preview.image.is_none());
         assert_eq!(preview.text, "(the preview could not be loaded)");
+    }
+
+    /// A `--threads` source still being read may turn out to be text, so
+    /// the pane keeps the text keys and hint until it is known.
+    #[test]
+    fn a_loading_source_is_text_until_it_is_an_image() {
+        let session = Session::with_engine(crate::app::TuiApp::new(), std::env::temp_dir(), None);
+        let widget = PreviewWidget::default();
+        let loading = |key: &str, shown: Option<Arc<PreviewImage>>| {
+            let (_tx, rx) = mpsc::channel();
+            WidgetState::Preview(PreviewState {
+                image: Some(ImageState::Loading {
+                    key: key.into(),
+                    shown,
+                    job: ImageJob {
+                        rx: Arc::new(Mutex::new(rx)),
+                        _token: Arc::new(Cancel::default()),
+                    },
+                }),
+                ..PreviewState::default()
+            })
+        };
+        let hint = |state: &WidgetState| widget.hint("p", state, &session).unwrap_or_default();
+        assert_eq!(hint(&loading("", None)), "arrows/pgup/pgdn:scroll");
+        // A picture being decoded, or one kept up while the same file is
+        // read again, is an image.
+        assert!(hint(&loading("img.png:131", None)).starts_with("+/-:zoom"));
+        let token = Arc::new(Cancel::default());
+        let image = job(Input::Bytes(image_fixture()))
+            .run(&Arc::downgrade(&token))
+            .and_then(|loaded| loaded.image)
+            .expect("image");
+        assert!(hint(&loading("", Some(Arc::new(image)))).starts_with("+/-:zoom"));
     }
 }

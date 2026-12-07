@@ -167,6 +167,26 @@ fn malformed_hook_actions_keep_the_rows_and_report_an_error() -> Result {
 }
 
 #[test]
+fn an_error_in_a_list_of_actions_stays_up() -> Result {
+    // An action that works after one that failed does not clear its error,
+    // nor does what follows a suspended hook that failed.
+    let run = |keys: &str| -> Result<String> {
+        test().run(format!(
+            "[a b c] | tui table --id t | tui label --status s
+                | tui bind x {{|| [{{action: focus, id: nope}} {{action: select, id: t, index: 2}}] }}
+                | tui bind z {{|| [{{action: suspend, hook: {{|| {{action: focus, id: nope}} }}}} {{action: focus, id: t}}] }}
+                | tui bind y {{|| [{{action: select, id: t, index: 0}}] }}
+                | tui debug --size [100 6] --keys {keys} | get screen"
+        ))
+    };
+    assert_contains("`nope` is not a focusable widget", &run("x")?);
+    assert_contains("`nope` is not a focusable widget", &run("z")?);
+    // A list that works clears an error from an earlier key.
+    assert!(!run("[x y]")?.contains("error:"));
+    Ok(())
+}
+
+#[test]
 fn headless_renders_title_and_status() -> Result {
     let screen: String = test().run(
         r#"tui label --titlebar "Demo" | tui label --status "ready" | tui debug | get screen"#,
@@ -1582,6 +1602,16 @@ fn log_shows_the_newest_lines_within_max_lines() -> Result {
 }
 
 #[test]
+fn a_multi_line_log_row_keeps_every_line() -> Result {
+    // One row is one line of the log, so a line break in it becomes a space.
+    let screen: String =
+        test().run(r#"["first\nsecond" "x"] | tui log | tui debug --size [40 6] | get screen"#)?;
+    assert_contains("first second", &screen);
+    assert_contains("x", &screen);
+    Ok(())
+}
+
+#[test]
 fn page_digits_beat_capture_keys() -> Result {
     let page: i64 = test().run(
         "[{a: 1}] | tui tab one [(tui table --capture-keys)] | tui tab two [(tui label x)] | tui debug --keys 2 | get page",
@@ -1928,6 +1958,53 @@ fn context_is_shared_by_hooks_and_split_per_view(playground: Playground) -> Resu
 }
 
 #[test]
+fn a_preview_with_no_context_of_its_own_leaves_none(playground: Playground) -> Result {
+    // A preview with no `--on-change` does not make a context for an app
+    // that never set one.
+    let none: String = test().cwd(playground.path()).run(
+        r#"
+            "x" | save -f a.txt
+            ls a.txt | tui split [(tui table) (tui preview)] | tui debug | get context | to nuon
+        "#,
+    )?;
+    assert_eq!(none, "null");
+    // A file whose `--on-change` returns nothing drops the last file's part.
+    let run = |keys: &str| -> Result<String> {
+        test().cwd(playground.path()).run(format!(
+            r#"
+                "x" | save -f a.txt; "y" | save -f b.txt
+                ls a.txt b.txt
+                | tui split [(tui table --id t) (tui preview --id v --on-change {{|s| if $s.values.v.row.name == a.txt {{ {{page: 1}} }} }})]
+                | tui debug --keys {keys} | $"($in.context | to nuon) ($in.values.v.context | to nuon)"
+            "#
+        ))
+    };
+    assert_eq!(run("[]")?, "{views: {v: {page: 1}}} {page: 1}");
+    assert_eq!(run("[down]")?, "null null");
+    Ok(())
+}
+
+#[test]
+fn a_row_with_no_file_is_followed_by_the_row_itself() -> Result {
+    // Rows with no `name` are told apart by what they hold: `--on-change`
+    // runs for each, and a new row starts the pane at the top.
+    let run = |keys: &str| -> Result<String> {
+        test().run(format!(
+            r#"
+                [{{a: 1}} {{a: 2}}]
+                | tui split [(tui table --id t) (tui preview --id v --on-change {{|s| {{n: $s.values.t.index}} }} {{|row, ctx| 1..30 | each {{ $"($row.a) ($ctx.n) line ($in)" }} | str join "\n" }})]
+                | tui bind g {{|| {{action: scroll, id: v, line: 5}} }}
+                | tui debug --size [60 10] --keys {keys}
+                | $"($in.values.v.row | to nuon) ($in.values.v.context | to nuon) ($in.values.v.scroll) ($in.values.v.text | lines | first)"
+            "#
+        ))
+    };
+    assert_eq!(run("[g]")?, "{a: 1} {n: 0} 5 1 0 line 1");
+    assert_eq!(run("[g down]")?, "{a: 2} {n: 1} 0 2 1 line 1");
+    Ok(())
+}
+
+#[test]
 fn hook_actions_change_one_widget(playground: Playground) -> Result {
     // `context` merges into `$ctx` and re-runs the closure; `--on-change`
     // seeds it per file, and its `hint` is the status hint.
@@ -2126,6 +2203,16 @@ fn a_suspended_hook_gets_its_area_and_its_result_is_applied() -> Result {
         ",
     )?;
     assert_eq!(focused, "a");
+    Ok(())
+}
+
+#[test]
+fn debug_runs_a_suspend_from_the_first_hook_without_keys() -> Result {
+    // As `tui run` does after its first frame.
+    let rows: i64 = test().run(
+        "[a b] | tui table | tui debug {|| {action: suspend, hook: {|| [x y z] }} } | get rows",
+    )?;
+    assert_eq!(rows, 3);
     Ok(())
 }
 

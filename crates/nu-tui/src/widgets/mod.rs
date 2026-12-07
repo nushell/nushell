@@ -182,12 +182,30 @@ pub(crate) struct Link {
 }
 
 /// `line` as styled spans, with the hyperlinks it carries; see
-/// [`linked_lines`].
+/// [`linked_lines`]. A line break becomes a space, so a widget that draws
+/// one line per value (`tui log`) loses none of a multi-line string.
 pub(crate) fn linked_line(line: &str, base: Style) -> (Line<'static>, Vec<Link>) {
-    linked_lines(line, base)
-        .into_iter()
-        .next()
-        .unwrap_or_default()
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    let mut column = 0;
+    for (i, (line, line_links)) in linked_lines(line, base).into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" ", base));
+            column += 1;
+        }
+        links.extend(line_links.into_iter().map(|link| Link {
+            start: link.start + column,
+            end: link.end + column,
+            ..link
+        }));
+        column += line
+            .spans
+            .iter()
+            .map(|span| columns(&span.content))
+            .sum::<usize>();
+        spans.extend(line.spans);
+    }
+    (Line::from(spans), links)
 }
 
 /// The lines of `text` as styled spans, each with the hyperlinks (OSC 8) it
@@ -446,6 +464,21 @@ mod tests {
         assert_eq!(strip_osc("\x1b[1mbold\x1b[0m"), "\x1b[1mbold\x1b[0m");
         assert_eq!(strip_osc("cut \x1b]8;;http://a"), "cut ");
         assert_eq!(strip_osc("\x1b]0;title\x1b[1mx"), "\x1b[1mx");
+    }
+
+    #[test]
+    fn one_line_joins_the_lines_and_moves_their_links() {
+        let theme = Theme::default();
+        let (line, links) = linked_line("a\n\x1b]8;;http://b\x07bc\x1b]8;;\x07", theme.surface());
+        assert_eq!(line.to_string(), "a bc");
+        assert_eq!(
+            links,
+            [Link {
+                start: 2,
+                end: 4,
+                url: "http://b".into()
+            }]
+        );
     }
 
     #[test]

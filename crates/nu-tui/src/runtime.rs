@@ -458,6 +458,10 @@ pub fn debug(
     if let Some(closure) = opts.using.clone() {
         session.run_hook(closure);
     }
+    // As `tui run` does after its first frame, and below after each key.
+    while let Some(suspend) = session.suspend.take() {
+        session.run_suspended(suspend);
+    }
     session.poll_images(true);
     for event in &opts.keys {
         session.handle_event(event);
@@ -610,7 +614,11 @@ pub fn run(
                     let _ = terminal.autoresize();
                 }
                 session.handle_event(&event);
-                if session.outcome.is_some() {
+                // A suspended hook runs before the next key, and a second
+                // one in this batch would replace it. The keys left in the
+                // batch were read before it ran, so its program never sees
+                // them: drop them, as for a nested run below.
+                if session.outcome.is_some() || session.suspend.is_some() {
                     break;
                 }
                 // A hook ran a nested TUI. Keys typed after this one were
