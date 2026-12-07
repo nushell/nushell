@@ -167,13 +167,15 @@ fn detect_and_decode(
 ) -> Result<Value, ShellError> {
     let dec_table_id = encoding_name.item.parse::<usize>().unwrap_or(0usize);
     if dec_table_id == 0 {
-        super::encoding::decode(head, encoding_name, &bytes)
-    } else {
-        Ok(Value::string(
-            decode_string_complete_table(&bytes, OEM_DECODE[&dec_table_id]),
-            head,
-        ))
+        return super::encoding::decode(head, encoding_name, &bytes);
     }
+    let Some(table) = OEM_DECODE.get(&dec_table_id) else {
+        return super::encoding::decode(head, encoding_name, &bytes);
+    };
+    Ok(Value::string(
+        decode_string_complete_table(&bytes, table),
+        head,
+    ))
 }
 
 #[cfg(test)]
@@ -183,5 +185,26 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Decode)
+    }
+
+    #[test]
+    fn unsupported_numeric_code_page_does_not_panic() {
+        let name = Spanned {
+            item: "1252".into(),
+            span: Span::test_data(),
+        };
+        assert!(detect_and_decode(name, Span::test_data(), vec![0x61]).is_err());
+    }
+
+    #[test]
+    fn supported_numeric_code_page_still_decodes() {
+        let name = Spanned {
+            item: "850".into(),
+            span: Span::test_data(),
+        };
+        assert_eq!(
+            detect_and_decode(name, Span::test_data(), vec![0x61]).unwrap(),
+            Value::test_string("a")
+        );
     }
 }
