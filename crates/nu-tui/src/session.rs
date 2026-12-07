@@ -2134,6 +2134,8 @@ impl Session {
 
     /// The file behind the cell of `row` under `column`; `None` for a cell
     /// that is not a path. `path_columns` are the table's `--path-columns`.
+    /// A row that is not a record is its own cell, as [`Session::styled_cell`]
+    /// reads it: a list of paths shows under the single `item` column.
     pub fn file_meta<'a>(
         &self,
         row: &'a Value,
@@ -2143,8 +2145,11 @@ impl Session {
         if !self.is_path_column(column, row, path_columns) {
             return None;
         }
-        let path = row.as_record().ok()?.get(column)?.as_str().ok()?;
-        Some(self.file_at(row, path))
+        let path = match row {
+            Value::Record { val, .. } => val.get(column)?,
+            other => other,
+        };
+        Some(self.file_at(row, path.as_str().ok()?))
     }
 
     /// What the `file_styles` rules see of the file a path cell stands
@@ -4315,6 +4320,20 @@ mod tests {
         let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
         let file = session.file_meta(&row, "name", &[]);
         let style = session.styled_cell(&row, "name", None, file.as_ref()).1;
+        assert_eq!(style.fg, Some(Color::Red));
+    }
+
+    /// A list of plain strings marked as paths (`metadata set --path-columns
+    /// [item]`) has no record to read the cell from: the row is the cell.
+    #[test]
+    fn a_string_row_in_a_path_column_is_styled_as_its_file() {
+        use ratatui::style::Color;
+        let row = Value::test_string(".");
+        let engine = colored_engine(Config::default(), "di=31:tw=31:ow=31:st=31");
+        let session = Session::with_engine(table_app(), std::env::temp_dir(), Some(engine));
+        let file = session.file_meta(&row, "item", &["item".into()]);
+        assert!(file.is_some());
+        let style = session.styled_cell(&row, "item", None, file.as_ref()).1;
         assert_eq!(style.fg, Some(Color::Red));
     }
 
