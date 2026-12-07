@@ -232,21 +232,6 @@ pub fn parse_const(
                                     }
                                     let val_span = value.span();
 
-                                    // A range for a list of numbers becomes that list, as it
-                                    // does for `let`.
-                                    if matches!(value, nu_protocol::Value::Range { .. })
-                                        && explicit_type.takes_range_as_list()
-                                    {
-                                        match value.clone().expand_bounded_range(val_span) {
-                                            Ok(list) => {
-                                                value = list;
-                                                const_type = value.get_type();
-                                            }
-                                            Err(err) => working_set
-                                                .error(err.wrap(working_set, rvalue.span)),
-                                        }
-                                    }
-
                                     match value {
                                         nu_protocol::Value::String { val, .. }
                                             if explicit_type == &nu_protocol::Type::Glob =>

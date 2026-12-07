@@ -24,7 +24,7 @@ impl Command for RandomFloat {
     }
 
     fn extra_description(&self) -> &str {
-        "Any float between the range's ends can come back, not only the numbers iterating the range gives: `random float 0.0..1.0` can return 0.37. A step in the range is ignored. Elsewhere, such as `in` and `random int`, a range means the numbers iterating it gives."
+        "Any float between the range's ends can come back, not only the numbers iterating the range gives: `random float 0.0..1.0` can return 0.37. A step in the range is ignored. `random int` instead picks one of the numbers the range counts through."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -94,6 +94,16 @@ fn float(
 
             if range.step() < 0.0 {
                 return Err(invalid_range());
+            }
+            // The range holds the floats between its ends, and an end below the start leaves
+            // none, as in `2.0..1.0`.
+            let empty = match range.end() {
+                Bound::Included(end) => end < start,
+                Bound::Excluded(end) => end <= start,
+                Bound::Unbounded => false,
+            };
+            if empty {
+                return Err(super::empty_range_error(range_span));
             }
 
             let mut rng = rand::rng();

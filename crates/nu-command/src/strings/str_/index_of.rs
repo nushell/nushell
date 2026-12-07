@@ -192,8 +192,21 @@ fn action(
                         head,
                     );
                 }
-                let start = window.span.start;
-                let s = s.get(window.span);
+                // A window that selects nothing has no position, so search the empty stretch
+                // where the range starts, kept within the string: `''` is found there.
+                let window = if window.span.is_empty() {
+                    let start = usize::try_from(range.start().unsigned_abs()).unwrap_or(usize::MAX);
+                    let start = if range.start() < 0 {
+                        s.len().saturating_sub(start)
+                    } else {
+                        s.len().min(start)
+                    };
+                    start..start
+                } else {
+                    window.span
+                };
+                let start = window.start;
+                let s = s.get(window);
 
                 let s = match s {
                     Some(s) => s,

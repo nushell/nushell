@@ -9,10 +9,11 @@ use crate::{
     type_check::type_compatible,
 };
 use nu_protocol::{
-    DidYouMean, ENV_VARIABLE_ID, ParseError, Span, SyntaxShape, Type, Value, VarId,
+    DidYouMean, ENV_VARIABLE_ID, ParseError, ShellError, Span, SyntaxShape, Type, Value, VarId,
     ast::{Expr, MatchPattern, Pattern},
     engine::{RECORD_FOR_LIST_PATTERN_HELP, StateWorkingSet, TABLE_FOR_RECORD_PATTERN_HELP},
     eval_const::eval_constant,
+    shell_error::generic::GenericError,
 };
 pub fn garbage(span: Span) -> MatchPattern {
     MatchPattern {
@@ -341,12 +342,25 @@ fn parse_value_pattern(working_set: &mut StateWorkingSet, span: Span) -> MatchPa
     }
 
     match eval_constant(working_set, &expr) {
-        // A range matches the numbers `in` finds in it, so it has to be one that counts.
-        Ok(Value::Range { val, .. }) => match val.check_countable(span) {
+        // A range matches the numbers between its ends, as `in` finds them, so like `in` it
+        // can't have a step.
+        Ok(Value::Range { val, .. }) => match val.check_interval(span) {
             Ok(()) => MatchPattern {
                 pattern: Pattern::Range(*val),
                 span,
             },
+            // A parse error of its own, not one met while evaluating the pattern.
+            Err(ShellError::Generic(GenericError {
+                error, msg, help, ..
+            })) => {
+                working_set.error(ParseError::LabeledErrorWithHelp {
+                    error: error.into(),
+                    label: msg.into(),
+                    help: help.unwrap_or_default().into(),
+                    span,
+                });
+                garbage(span)
+            }
             Err(e) => {
                 working_set.error(e.wrap(working_set, span));
                 garbage(span)

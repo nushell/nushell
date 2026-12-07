@@ -302,7 +302,7 @@ fn substrings_the_input(playground: Playground) -> Result {
 }
 
 #[test]
-fn substring_errors_if_start_index_is_greater_than_end_index(playground: Playground) -> Result {
+fn substring_empty_if_start_index_is_greater_than_end_index(playground: Playground) -> Result {
     playground.file(
         "sample.toml",
         r#"
@@ -317,10 +317,7 @@ fn substring_errors_if_start_index_is_greater_than_end_index(playground: Playgro
         | get fortune.teller.phone
     ";
 
-    test()
-        .cwd(playground.path())
-        .run(code)
-        .expect_error_code_eq("nu::shell::range_counts_up")
+    test().cwd(playground.path()).run(code).expect_value_eq("")
 }
 
 #[test]
@@ -483,13 +480,19 @@ fn substring_takes_the_positions_of_the_range(
     test().run(code).expect_value_eq(expected)
 }
 
+// A slice whose start comes after its end is empty.
 #[rstest]
 #[case::descending("'abcde' | str substring 3..1")]
 #[case::descending_negative("'abcde' | str substring (-1)..(-3)")]
-#[case::stepped_down("'abcdef' | str substring 5..3..0")]
-fn substring_range_counting_down_is_an_error(#[case] code: &str) -> Result {
+#[case::ends_cross("'abcde' | str substring 3..-4")]
+fn substring_range_ending_before_its_start_is_empty(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq("")
+}
+
+#[test]
+fn substring_range_stepping_down_is_an_error() -> Result {
     test()
-        .run(code)
+        .run("'abcdef' | str substring 5..3..0")
         .expect_error_code_eq("nu::shell::range_counts_up")
 }
 
@@ -497,17 +500,16 @@ fn substring_range_counting_down_is_an_error(#[case] code: &str) -> Result {
 #[case::forward("'abcabc' | str index-of --range 1..3 c", 2)]
 #[case::from_the_end("'abcabc' | str index-of --range 1..-1 c", 2)]
 #[case::ends_cross("'abcabc' | str index-of --range (-1)..0 c", -1)]
+#[case::descending("'abcabc' | str index-of --range 3..1 c", -1)]
+#[case::descending_negative("'abcabc' | str index-of --range (-1)..(-3) c", -1)]
+// A range that selects nothing still has a place, where `''` is found.
+#[case::empty_window("'abcabc' | str index-of --range 3..<3 ''", 3)]
+#[case::empty_window_past_end("'abcabc' | str index-of --range 9.. ''", 6)]
+#[case::empty_window_descending("'abcabc' | str index-of --range 4..2 ''", 4)]
+#[case::empty_window_negative("'abcabc' | str index-of --range (-2)..<(-2) ''", 4)]
+#[case::empty_string("'' | str index-of --range 0.. ''", 0)]
 fn index_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)
-}
-
-#[rstest]
-#[case::descending("'abcabc' | str index-of --range 3..1 c")]
-#[case::descending_negative("'abcabc' | str index-of --range (-1)..(-3) c")]
-fn index_of_range_counting_down_is_an_error(#[case] code: &str) -> Result {
-    test()
-        .run(code)
-        .expect_error_code_eq("nu::shell::range_counts_up")
 }
 
 #[test]

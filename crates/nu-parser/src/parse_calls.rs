@@ -629,7 +629,7 @@ fn parse_long_flag(
 fn is_negative_number_argument(shape: &SyntaxShape, word: &str) -> bool {
     match shape {
         SyntaxShape::Int | SyntaxShape::Number | SyntaxShape::Float => word.parse::<f64>().is_ok(),
-        // `-1..-3` counts down, so it is no range, but it is still no flag either: as a range
+        // `-5..-4..-9` steps down, so it is no range, but it is still no flag either: as a range
         // argument it gets the range's own error.
         SyntaxShape::Range => nu_protocol::Range::is_literal(word),
         SyntaxShape::OneOf(shapes) => shapes

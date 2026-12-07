@@ -18,6 +18,8 @@ use std::ops::Bound;
 #[case("1.0..2")]
 #[case("1.0..<2.0")]
 #[case("-2.0..2.0")]
+#[case("2.0..-2.0")]
+#[case("2.0..2.0")]
 #[case("-2.0..<2")]
 #[case("0.1..0.2..0.5")]
 #[case("-0.5..-0.4..0.0")]
@@ -44,6 +46,7 @@ fn engine_eq_from_str(#[case] input: &str) -> Result {
 #[case(Range::new_float(1.0, None, Bound::Included(2.0)))]
 #[case(Range::new_float(1.0, None, Bound::Excluded(2.0)))]
 #[case(Range::new_float(-2.0, None, Bound::Included(2.0)))]
+#[case(Range::new_float(2.0, None, Bound::Included(-2.0)))]
 #[case(Range::new_float(-2.0, None, Bound::Excluded(2.0)))]
 #[case(Range::new_float(0.1, 0.2, Bound::Included(0.5)))]
 #[case(Range::new_float(-0.5, -0.4, Bound::Included(0.0)))]
@@ -75,24 +78,21 @@ fn error_on_overflow_parse(#[case] input: &str) -> Result {
         .expect_error_code_eq("shell::yaml::parse::range")
 }
 
+/// `in` reads a range as the interval between its ends, out to the limits of an int.
 #[rstest]
 #[case("let min = -9223372036854775807 - 1; $min in $min..0", true)]
 #[case("let min = -9223372036854775807 - 1; $min not-in $min..0", false)]
-#[case("9223372036854775807 in (-5)..(-2)..", true)]
-#[case("9223372036854775805 in (-5)..(-2)..", false)]
-// `i64::MAX - i64::MIN` is `2^64 - 1`, a multiple of 3.
-#[case(
-    "let min = -9223372036854775807 - 1; 9223372036854775807 in $min..($min + 3)..",
-    true
-)]
-#[case(
-    "let min = -9223372036854775807 - 1; 9223372036854775806 in $min..($min + 3)..",
-    false
-)]
+#[case("let min = -9223372036854775807 - 1; $min in 0..$min", false)]
+#[case("9223372036854775807 in (-5)..", true)]
 #[case(
     "let min = -9223372036854775807 - 1; 9223372036854775807 in $min..9223372036854775807",
     true
 )]
+#[case(
+    "let min = -9223372036854775807 - 1; 9223372036854775807 in $min..<9223372036854775807",
+    false
+)]
+#[case("9223372036854775807.0 in 0..9223372036854775807", true)]
 fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> Result {
     let mut tester = test();
     tester.run(input).expect_value_eq(expected)

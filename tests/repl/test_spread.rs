@@ -697,13 +697,12 @@ fn spread_unbounded_range_errors(#[case] code: &str) -> Result {
         .expect_error_code_eq("nu::shell::incorrect_value")
 }
 
-// A range with a negative end only counts back from the end in a slice, so spreading it is an
-// error.
+// Outside a slice, a negative end is a plain number, so `0..-1` counts nothing, like a range
+// whose end is below its start.
 #[rstest]
 #[case::list("[...(0..-1)]")]
 #[case::rest_args("def f [...x] { $x }; f ...(0..-1)")]
-fn spread_range_with_a_negative_end_errors(#[case] code: &str) -> Result {
-    test()
-        .run(code)
-        .expect_error_code_eq("nu::shell::range_counts_up")
+#[case::descending("[...(5..1)]")]
+fn spread_range_ending_below_its_start_is_empty(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(Value::test_list(vec![]))
 }

@@ -776,13 +776,6 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::StoreVariable { var_id, src } => {
             let value = ctx.collect_reg(*src, *span)?;
-            // A range stored in a variable typed as a list becomes the list it counts through.
-            let variable_ty = &ctx.engine_state.get_var(*var_id).ty;
-            let value = if variable_ty.takes_range_as_list() {
-                value.expand_bounded_range(*span)?
-            } else {
-                value
-            };
             // Perform runtime type checking and conversion for variable assignment
             if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
                 let variable = ctx.engine_state.get_var(*var_id);
@@ -1574,8 +1567,8 @@ fn literal_value(
             let step = ctx.collect_reg(*step, span)?;
             let end = ctx.collect_reg(*end, span)?;
             let mut range = Value::range(Range::new(start, step, end, *inclusion, span)?, span);
-            // Counting through the range later, as a spread or a list parameter does, then stops
-            // on Ctrl-C.
+            // Counting through the range later, as a spread, a comparison or a command that takes
+            // a list as input does, then stops on Ctrl-C.
             range.inject_signals(ctx.engine_state);
             range
         }
@@ -2015,7 +2008,7 @@ fn normalize_call_arguments(
     args_base: usize,
     args_len: usize,
 ) -> Result<usize, ShellError> {
-    // Only spreads, null named values and ranges are rewritten. Most calls have none, so leave
+    // Only spreads and null named values are rewritten. Most calls have neither, so leave
     // their arguments in place instead of moving them out and back.
     let needs_rewrite = stack
         .arguments
@@ -2026,11 +2019,7 @@ fn normalize_call_arguments(
                 arg,
                 Argument::Spread { .. }
                     | Argument::Named {
-                        val: Value::Nothing { .. } | Value::Range { .. },
-                        ..
-                    }
-                    | Argument::Positional {
-                        val: Value::Range { .. },
+                        val: Value::Nothing { .. },
                         ..
                     }
             )

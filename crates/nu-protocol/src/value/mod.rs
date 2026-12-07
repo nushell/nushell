@@ -2184,6 +2184,19 @@ impl Value {
             _ => (),
         }
     }
+
+    /// Give `signals` to every list and range within the value, this one included, as
+    /// [`inject_signals`](Self::inject_signals) does for the value alone. For a value read from
+    /// outside, like nuon text or a plugin's output: comparing or counting through its nested
+    /// ranges then stops on Ctrl-C, as it does for ranges written in code.
+    pub fn inject_signals_recursive(&mut self, signals: &Signals) {
+        let Ok(()) = self.recurse_mut(&mut |value| {
+            if let Value::List { signals: s, .. } | Value::Range { signals: s, .. } = value {
+                *s = Some(signals.clone());
+            }
+            Ok::<_, std::convert::Infallible>(())
+        });
+    }
 }
 
 impl CompareTypes<Type> for Value {
@@ -2611,7 +2624,12 @@ impl PartialOrd for Value {
                 Value::Custom { .. } => Some(Ordering::Less),
                 Value::Nothing { .. } => Some(Ordering::Less),
             },
-            (Value::Range { val: lhs, .. }, rhs) => match rhs {
+            (
+                Value::Range {
+                    val: lhs, signals, ..
+                },
+                rhs,
+            ) => match rhs {
                 Value::Bool { .. } => Some(Ordering::Greater),
                 Value::Int { .. } => Some(Ordering::Greater),
                 Value::Float { .. } => Some(Ordering::Greater),
@@ -2620,8 +2638,12 @@ impl PartialOrd for Value {
                 Value::Filesize { .. } => Some(Ordering::Greater),
                 Value::Duration { .. } => Some(Ordering::Greater),
                 Value::Date { .. } => Some(Ordering::Greater),
-                // A range compares as the list it counts through.
-                Value::Range { val: rhs, .. } => lhs.cmp_items(rhs),
+                // A range compares as the list it counts through. Counting stops on Ctrl-C.
+                Value::Range {
+                    val: rhs,
+                    signals: rhs_signals,
+                    ..
+                } => lhs.cmp_items(rhs, either_signals(signals, rhs_signals)),
                 Value::Record { .. } => Some(Ordering::Greater),
                 Value::List { vals: rhs, .. } => cmp_range_with_list(lhs, rhs),
                 Value::Closure { .. } => Some(Ordering::Less),
@@ -2866,8 +2888,8 @@ impl Hash for Value {
             // Dates hash the instant, so the offset does not matter, matching their `==`.
             Value::Date { val, .. } => val.hash(state),
             // Only a range that isn't a list gets here: one without an end, or one that can't be
-            // counted, like `0..-1`. Per variant, like `strict_eq`: `0..` and `0.0..` are
-            // different keys.
+            // counted, because its step counts down. Per variant, like `strict_eq`: `0..` and
+            // `0.0..` are different keys.
             Value::Range { val, .. } => {
                 std::mem::discriminant(&**val).hash(state);
                 match **val {
@@ -2906,7 +2928,7 @@ fn hash_list_items<H: Hasher>(len: usize, state: &mut H, mut hash_item: impl FnM
 }
 
 /// Compare a range with a list the way two lists compare: item by item, then by length. A range
-/// that can't be counted, like `0..-1`, comes after every list.
+/// that can't be counted, because its step counts down, comes after every list.
 fn cmp_range_with_list(range: &Range, list: &[Value]) -> Option<Ordering> {
     if !range.is_countable() {
         return Some(Ordering::Greater);
@@ -2928,11 +2950,20 @@ fn cmp_range_with_list(range: &Range, list: &[Value]) -> Option<Ordering> {
     })
 }
 
+/// The signals that stop counting through two values to compare them: the first value's, or
+/// else the second's.
+fn either_signals<'a>(lhs: &'a Option<Signals>, rhs: &'a Option<Signals>) -> &'a Signals {
+    lhs.as_ref().or(rhs.as_ref()).unwrap_or(&Signals::EMPTY)
+}
+
 /// Whether two ranges count through the same items, compared the way [`Value::strict_eq`]
 /// compares lists: an int range never equals a float range, unless both are empty. A range that
 /// isn't a list, because it has no end or can't be counted, equals only another one with the
 /// same start, step and end.
-fn ranges_strict_eq(lhs: &Range, rhs: &Range) -> bool {
+///
+/// Float ranges with different starts or steps are compared item by item, which stops on
+/// `signals`, and then the answer is `false`.
+fn ranges_strict_eq(lhs: &Range, rhs: &Range, signals: &Signals) -> bool {
     let is_empty = |range: &Range| {
         range
             .into_range_iter(Span::unknown(), Signals::empty())
@@ -2943,14 +2974,18 @@ fn ranges_strict_eq(lhs: &Range, rhs: &Range) -> bool {
         (Range::IntRange(l), Range::IntRange(r)) if !lhs.is_list() || !rhs.is_list() => l == r,
         (Range::FloatRange(l), Range::FloatRange(r)) if !lhs.is_list() || !rhs.is_list() => l == r,
         _ if !lhs.is_list() || !rhs.is_list() => false,
-        (Range::IntRange(_), Range::IntRange(_)) => lhs.cmp_items(rhs) == Some(Ordering::Equal),
+        (Range::IntRange(_), Range::IntRange(_)) => {
+            lhs.cmp_items(rhs, &Signals::EMPTY) == Some(Ordering::Equal)
+        }
         // Items never are NaN, so `==` is strict equality for them. Ranges with the same start
         // and step compute the same items, so only the count can differ.
         (Range::FloatRange(l), Range::FloatRange(r)) => {
             l.item_count() == r.item_count()
                 && ((l.start() == r.start() && l.step() == r.step())
-                    || l.into_range_iter(Signals::empty())
-                        .eq(r.into_range_iter(Signals::empty())))
+                    || (l.into_range_iter(signals.clone())
+                        .eq(r.into_range_iter(signals.clone()))
+                        // Ctrl-C ends both counts early, which says nothing about the ranges.
+                        && !signals.interrupted()))
         }
         _ => is_empty(lhs) && is_empty(rhs),
     }
@@ -2964,8 +2999,9 @@ impl Value {
     /// exception is `NaN`: floats compare with IEEE `==` except that `NaN` equals `NaN`, which
     /// keeps the relation reflexive. Records ignore key order. A range with an end is the list it
     /// counts through, so `1..3` equals `[1 2 3]` and `1..<4`, but not `1.0..3.0`, whose items are
-    /// floats. Closures compare `block_id` and
-    /// captures. Errors compare with `ShellError`'s `==`, which includes the spans stored inside
+    /// floats. Two float ranges with different starts or steps are compared item by item, which
+    /// stops on Ctrl-C if either range carries signals, and then they are not equal. Closures
+    /// compare `block_id` and captures. Errors compare with `ShellError`'s `==`, which includes the spans stored inside
     /// the error. Custom values must have the same `type_name` and then defer to their own
     /// `partial_cmp`; a custom value whose `partial_cmp` returns `None` is not equal to anything,
     /// itself included.
@@ -3003,9 +3039,16 @@ impl Value {
             (Value::Filesize { val: lhs, .. }, Value::Filesize { val: rhs, .. }) => lhs == rhs,
             (Value::Duration { val: lhs, .. }, Value::Duration { val: rhs, .. }) => lhs == rhs,
             (Value::Date { val: lhs, .. }, Value::Date { val: rhs, .. }) => lhs == rhs,
-            (Value::Range { val: lhs, .. }, Value::Range { val: rhs, .. }) => {
-                ranges_strict_eq(lhs, rhs)
-            }
+            (
+                Value::Range {
+                    val: lhs, signals, ..
+                },
+                Value::Range {
+                    val: rhs,
+                    signals: rhs_signals,
+                    ..
+                },
+            ) => ranges_strict_eq(lhs, rhs, either_signals(signals, rhs_signals)),
             // A range is the list it counts through.
             (Value::Range { val, .. }, Value::List { vals, .. })
             | (Value::List { vals, .. }, Value::Range { val, .. }) => {
@@ -4115,7 +4158,7 @@ impl Value {
     pub fn r#in(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
         match (self, rhs) {
             (lhs, Value::Range { val: range, .. }) => {
-                range.check_countable(rhs.span())?;
+                range.check_interval(rhs.span())?;
                 Ok(Value::bool(range.contains(lhs), span))
             }
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
@@ -4188,7 +4231,7 @@ impl Value {
     pub fn not_in(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
         match (self, rhs) {
             (lhs, Value::Range { val: range, .. }) => {
-                range.check_countable(rhs.span())?;
+                range.check_interval(rhs.span())?;
                 Ok(Value::bool(!range.contains(lhs), span))
             }
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
@@ -6587,12 +6630,16 @@ mod tests {
             assert_strict_eq_same_hash(&range(0, None, Some(Bound::Excluded(20))), &list(&long));
             assert_strict_ne(&one_to_three, &list(&[1, 2]));
             assert_strict_ne(&one_to_three, &list(&[3, 2, 1]));
-            // A range that can't be counted is no list, not even an empty one.
-            let uncountable = range(1, None, Some(Bound::Included(-1)));
-            assert_strict_eq_same_hash(&uncountable, &range(1, None, Some(Bound::Included(-1))));
+            // An end below the start counts nothing, so the range is the empty list too.
+            assert_strict_eq_same_hash(&empty, &range(5, None, Some(Bound::Included(1))));
+            assert_strict_eq_same_hash(&empty, &range(1, None, Some(Bound::Included(-1))));
+            // A range whose step counts down can't be counted, so it is no list, not even an
+            // empty one.
+            let uncountable = range(5, Some(4), Some(Bound::Included(1)));
+            assert_strict_eq_same_hash(&uncountable, &range(5, Some(4), Some(Bound::Included(1))));
             assert_strict_ne(&uncountable, &list(&[]));
             assert_strict_ne(&uncountable, &empty);
-            assert_strict_ne(&uncountable, &range(1, None, Some(Bound::Included(-2))));
+            assert_strict_ne(&uncountable, &range(5, Some(4), Some(Bound::Included(2))));
             assert_eq!(uncountable.partial_cmp(&list(&[])), Some(Ordering::Greater));
             assert_strict_ne(
                 &one_to_three,
@@ -6614,6 +6661,50 @@ mod tests {
                     Value::test_float(3.0),
                 ]),
             );
+        }
+
+        /// A float range with a slightly different step can count the same items, so
+        /// `strict_eq` compares them one by one. Ctrl-C stops that, and then the ranges are not
+        /// equal.
+        #[test]
+        fn float_ranges_compared_by_items_stop_when_interrupted() {
+            let range = |next| {
+                Value::range(
+                    Range::new_float(0.0, Some(next), Some(Bound::Included(1.0))),
+                    Span::test_data(),
+                )
+            };
+            let (tenths, mut close_to_tenths) = (range(0.1), range(0.100000000000001));
+            assert_strict_eq_same_hash(&tenths, &close_to_tenths);
+            close_to_tenths.inject_signals_recursive(&interrupted());
+            assert_strict_ne(&tenths, &close_to_tenths);
+        }
+
+        /// Ranges nested in lists and records get the signals too, so comparing them stops.
+        #[test]
+        fn inject_signals_recursive_reaches_nested_ranges() {
+            let range = |next| {
+                Value::range(
+                    Range::new_float(0.0, Some(next), Some(Bound::Included(1.0))),
+                    Span::test_data(),
+                )
+            };
+            let mut value = Value::test_record(Record::from_iter([(
+                "ranges".to_string(),
+                Value::test_list(vec![range(0.1)]),
+            )]));
+            value.inject_signals_recursive(&interrupted());
+            let Some(Value::List { vals, .. }) = value.get_data_by_key("ranges") else {
+                panic!("no list of ranges in {value:?}");
+            };
+            assert_eq!(vals[0].partial_cmp(&range(0.100000000000001)), None);
+        }
+
+        /// Signals that were interrupted before anything checks them.
+        fn interrupted() -> Signals {
+            Signals::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                true,
+            )))
         }
 
         /// Every pair from a pool of bounded ranges and lists: a range compares, equals and

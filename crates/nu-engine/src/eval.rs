@@ -8,7 +8,7 @@ use crate::{
 };
 use nu_protocol::{
     CompareTypes, ENV_VARIABLE_ID, PipelineData, PipelineExecutionData, ShellError, Signature,
-    Span, Type, Value, VarId,
+    Span, Value, VarId,
     ast::Block,
     debugger::{DebugContext, WithDebug, WithoutDebug},
     engine::{Argument as EngineArgument, EngineState, EnvName, EnvVars, Stack},
@@ -101,7 +101,6 @@ impl CallEval {
 
         if let Some(param) = maybe_param {
             let param_type = param.shape.to_type();
-            let value = self.expand_range_for(&param_type, value)?;
             if !value.is_subtype_of(&param_type) {
                 self.reset_arguments();
                 return Err(ShellError::CantConvert {
@@ -123,25 +122,6 @@ impl CallEval {
         }
     }
 
-    /// A range given for a parameter typed as a list of numbers, as the list it counts through,
-    /// the way a command's parameter takes it. Any other value comes back as it is.
-    fn expand_range_for<'a>(
-        &mut self,
-        param_type: &Type,
-        value: Cow<'a, Value>,
-    ) -> Result<Cow<'a, Value>, ShellError> {
-        if !matches!(*value, Value::Range { .. }) || !param_type.takes_range_as_list() {
-            return Ok(value);
-        }
-        match value.into_owned().expand_bounded_range(self.head_span) {
-            Ok(list) => Ok(Cow::Owned(list)),
-            Err(err) => {
-                self.reset_arguments();
-                Err(err)
-            }
-        }
-    }
-
     fn push_rest(
         &mut self,
         signature: &Signature,
@@ -155,7 +135,6 @@ impl CallEval {
         };
 
         let param_type = rest_positional.shape.to_type();
-        let value = self.expand_range_for(&param_type, value)?;
         if !value.is_subtype_of(&param_type) {
             self.reset_arguments();
             return Err(ShellError::CantConvert {

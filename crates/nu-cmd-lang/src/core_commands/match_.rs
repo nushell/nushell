@@ -62,9 +62,9 @@ impl Command for Match {
                 result: Some(Value::test_string("yes!")),
             },
             Example {
-                description: "A range matches the numbers `in` finds in it, which are the ones iterating it gives. Use a guard for any number between two ends.",
-                example: "match 7 { 1..3..9 => 'counted', $x if $x > 1 and $x < 9 => 'between', _ => 'outside' }",
-                result: Some(Value::test_string("counted")),
+                description: "A range matches any number between its ends, as `in` does, not only the numbers it counts through.",
+                example: "match 2.5 { 0..<1 => 'low', 1..<5 => 'middle', _ => 'high' }",
+                result: Some(Value::test_string("middle")),
             },
             Example {
                 description: "Match on a constant expression.",

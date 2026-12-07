@@ -39,9 +39,10 @@ pub enum ParseWarning {
         /// The error itself, which `nu-check` reports as an error.
         error: Box<ParseError>,
     },
-    /// A range written with number literals that counts down, like `10..1` or `5..4..1`. Ranges
-    /// count up, so building it is an error when it runs. Scripts written when ranges could count
-    /// down get this warning when they're parsed, before the error.
+    /// A range written with number literals that counts down: one whose step counts down, like
+    /// `5..4..1`, which is an error when it runs, or one whose end is below its start, like
+    /// `10..1`, which counts nothing. Ranges count up, so code written when ranges could count
+    /// down gets this warning when it's parsed.
     #[error("Ranges count up")]
     #[diagnostic(code(nu::parser::range_counts_up))]
     RangeCountsDown {

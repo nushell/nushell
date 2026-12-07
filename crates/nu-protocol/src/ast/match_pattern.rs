@@ -45,8 +45,9 @@ pub enum Pattern {
     List(Vec<MatchPattern>),
     /// Matching against a literal (pure value), including const-evaluated expressions.
     Value(Value),
-    /// A range, as in `1..5`, `1..<5` or `1..3..9`: the numbers `in` finds in it, which are the
-    /// ones iterating it gives. `..0` is the range `0..0`, so it matches only 0.
+    /// A range, as in `1..5`, `1..<5` or `..3`: a number between its ends, as `in` finds it
+    /// (see [`Range::contains`]). A range without a start starts at 0, so `..0` matches only 0.
+    /// A range with a step can't be a pattern.
     Range(Range),
     /// binding to a variable
     Variable(VarId),

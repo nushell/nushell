@@ -100,7 +100,7 @@ fn integer(
                     // as the others: `0..2..10` picks an even number.
                     let count = range.item_count();
                     if count == 0 {
-                        return Err(invalid_range());
+                        return Err(super::empty_range_error(range_span));
                     }
                     let value = range
                         .item(random_range(0..count))

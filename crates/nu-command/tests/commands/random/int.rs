@@ -17,18 +17,26 @@ fn generates_0() -> Result {
     test().run("random int ..<1").expect_value_eq(0)
 }
 
+// A range whose end is below its start counts nothing, so there is no number to pick.
 #[test]
-fn descending_range_is_an_error() -> Result {
+fn range_ending_below_its_start_is_an_error() -> Result {
     test()
         .run("random int 10..<1")
-        .expect_error_code_eq("nu::shell::range_counts_up")
+        .expect_error_code_eq("nu::shell::empty_range")
 }
 
 #[test]
 fn range_with_a_negative_end_is_an_error() -> Result {
-    // `5..-5` builds, for a slice to count back from the end, but it can't be counted.
+    // Outside a slice, `-5` is a plain number, so `5..-5` counts nothing.
     test()
         .run("random int 5..-5")
+        .expect_error_code_eq("nu::shell::empty_range")
+}
+
+#[test]
+fn range_with_a_step_counting_down_is_an_error() -> Result {
+    test()
+        .run("random int 5..4..1")
         .expect_error_code_eq("nu::shell::range_counts_up")
 }
 
@@ -44,5 +52,5 @@ fn generates_a_member_of_a_stepped_range() -> Result {
 fn rejects_empty_range() -> Result {
     test()
         .run("random int 5..<5")
-        .expect_error_code_eq("nu::shell::invalid_range")
+        .expect_error_code_eq("nu::shell::empty_range")
 }

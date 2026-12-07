@@ -151,14 +151,6 @@ pub fn expand_flag_record(
         } else if val.is_nothing() && !flag_type_accepts_nothing(&flag) {
             // Null → omit when the flag type does not accept nothing.
         } else {
-            // A range for a flag that takes a list of numbers becomes that list, as it does after
-            // `--name`.
-            let val = match &flag.arg {
-                Some(shape) if shape.to_type().takes_range_as_list() => {
-                    val.expand_bounded_range(spread_span)?
-                }
-                _ => val,
-            };
             if !val.is_nothing()
                 && let Some(shape) = &flag.arg
             {
@@ -222,44 +214,9 @@ pub fn normalize_engine_arguments(
     args: Vec<Argument>,
 ) -> Result<Vec<Argument>, ShellError> {
     let mut expanded = Vec::with_capacity(args.len());
-    let mut position = 0;
 
     for arg in args {
         match arg {
-            // A range given for a list parameter becomes the list it counts through.
-            Argument::Positional { span, val } => {
-                let val = match signature.get_positional(position) {
-                    Some(param) if param.shape.to_type().takes_range_as_list() => {
-                        val.expand_bounded_range(span)?
-                    }
-                    _ => val,
-                };
-                position = position.saturating_add(1);
-                expanded.push(Argument::Positional { span, val });
-            }
-            Argument::Named {
-                data,
-                name,
-                short,
-                span,
-                val: val @ Value::Range { .. },
-            } => {
-                let val = match find_signature_flag(signature, &data[name], &data[short])
-                    .and_then(|flag| flag.arg.as_ref())
-                {
-                    Some(shape) if shape.to_type().takes_range_as_list() => {
-                        val.expand_bounded_range(span)?
-                    }
-                    _ => val,
-                };
-                expanded.push(Argument::Named {
-                    data,
-                    name,
-                    short,
-                    span,
-                    val,
-                });
-            }
             Argument::Named {
                 data,
                 name,
@@ -280,18 +237,11 @@ pub fn normalize_engine_arguments(
                 }
                 // else: null → omit
             }
+            // A range spreads as the list it counts through.
             Argument::Spread {
                 vals,
                 span: spread_span,
             } => match vals.expand_bounded_range(spread_span)? {
-                // Positional arguments after a list spread fill the rest parameter.
-                vals @ Value::List { .. } if can_rest_spread(signature) => {
-                    position = usize::MAX;
-                    expanded.push(Argument::Spread {
-                        vals,
-                        span: spread_span,
-                    });
-                }
                 Value::Record { val, .. } => {
                     expanded.extend(expand_flag_record(
                         signature,

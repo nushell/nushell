@@ -58,11 +58,9 @@ pub fn test_string_returns_correct_slice_for_out_of_bounds() -> Result {
 }
 
 #[test]
-pub fn test_string_errors_for_descending_range() -> Result {
+pub fn test_string_returns_correct_slice_for_invalid_range() -> Result {
     let code = "\"Hello World\" | encode utf8 | bytes at 11..5 | decode";
-    test()
-        .run(code)
-        .expect_error_code_eq("nu::shell::range_counts_up")
+    test().run(code).expect_value_eq("")
 }
 
 #[test]
@@ -86,11 +84,9 @@ pub fn test_drops_content_type() -> Result {
 }
 
 #[test]
-pub fn test_value_errors_for_descending_negative_range() -> Result {
+pub fn test_value_returns_empty_for_descending_negative_range() -> Result {
     let code = "\"abcde\" | encode utf8 | bytes at (-1)..(-3) | decode";
-    test()
-        .run(code)
-        .expect_error_code_eq("nu::shell::range_counts_up")
+    test().run(code).expect_value_eq("")
 }
 
 #[rstest::rstest]

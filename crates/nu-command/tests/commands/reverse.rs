@@ -39,10 +39,10 @@ fn reverse_range(#[case] code: &str, #[case] expected: impl IntoValue) -> Result
 }
 
 #[test]
-fn reverse_range_with_a_negative_end_errors() -> Result {
+fn reverse_range_with_a_negative_end_is_empty() -> Result {
     test()
         .run("1..-1 | reverse")
-        .expect_error_code_eq("nu::shell::range_counts_up")
+        .expect_value_eq(Value::test_list(vec![]))
 }
 
 #[test]

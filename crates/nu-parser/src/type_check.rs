@@ -41,11 +41,8 @@ fn type_error(
     (Type::Any, Some(err))
 }
 
-/// Whether a whole value of type `src` can go where `dst` is expected. A range also goes where a
-/// list of numbers is expected (see [`Type::takes_range_as_list`]), since the runtime turns it
-/// into that list. Only a whole value is turned, so a range inside a list or record doesn't count.
 pub fn type_compatible(dst: &Type, src: &Type) -> bool {
-    src.is_assignable_to(dst) || (*src == Type::Range && dst.takes_range_as_list())
+    src.is_assignable_to(dst)
 }
 
 fn type_combinations<'a, F, IL, IR>(op: F, lhs_tys: IL, rhs_ty: IR) -> Option<Type>

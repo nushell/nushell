@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{IntRange, PipelineIterator, Range};
+use nu_protocol::{IntRange, PipelineIterator, Range, SliceWindow};
 
 #[derive(Clone)]
 pub struct DropNth;
@@ -16,9 +16,10 @@ impl Command for DropNth {
                 (Type::list(Type::Any), Type::list(Type::Any)),
             ])
             .allow_variants_without_examples(true)
+            // Typed, so a range with a negative start like `-2..` is an argument and not a flag.
             .rest(
                 "rest",
-                SyntaxShape::Any,
+                SyntaxShape::OneOf(vec![SyntaxShape::Int, SyntaxShape::Range]),
                 "The row numbers or ranges to drop.",
             )
             .category(Category::Filters)
@@ -87,6 +88,14 @@ impl Command for DropNth {
                     Span::test_data(),
                 )),
             },
+            Example {
+                example: "[0,1,2,3,4,5] | drop nth 1..-2",
+                description: "Drop every row but the first and the last. A negative end counts back from the end, as in `slice`.",
+                result: Some(Value::list(
+                    vec![Value::test_int(0), Value::test_int(5)],
+                    Span::test_data(),
+                )),
+            },
         ]
     }
 
@@ -111,6 +120,20 @@ impl Command for DropNth {
             cutoff,
         } = get_rows_to_drop(&args, head)?;
 
+        // A negative end counts back from the end of the input, as it does in `slice`, so it
+        // takes the input's length. Without one, a range selects the same rows from any input.
+        let (input, len) = if ranges.iter().any(IntRange::is_relative) {
+            let rows: Vec<Value> = input.into_iter().collect();
+            let len = rows.len();
+            (
+                rows.into_pipeline_data(head, engine_state.signals().clone()),
+                len,
+            )
+        } else {
+            (input, usize::MAX)
+        };
+        let windows = ranges.iter().map(|range| range.slice_window(len)).collect();
+
         let input = if let Some(cutoff) = cutoff {
             input
                 .into_iter()
@@ -123,15 +146,16 @@ impl Command for DropNth {
         Ok(DropNthIterator {
             input: input.into_iter(),
             rows,
-            ranges,
+            windows,
             current: 0,
         }
         .into_pipeline_data_with_metadata(head, engine_state.signals().clone(), metadata))
     }
 }
 
-/// The rows to drop: the listed ones, sorted, and those `in` one of the ranges. A range like
-/// `3..` drops every row from 3 on, so the input can stop at the cutoff.
+/// The rows to drop: the listed ones, sorted, and those one of the ranges selects, as `slice`
+/// reads a range. A range like `3..` drops every row from 3 on, so the input can stop at the
+/// cutoff.
 struct RowsToDrop {
     rows: Vec<usize>,
     ranges: Vec<IntRange>,
@@ -157,21 +181,12 @@ fn get_rows_to_drop(args: &[Value], head: Span) -> Result<RowsToDrop, ShellError
         } else if let Ok(range) = value.as_range() {
             match range {
                 Range::IntRange(range) => {
-                    if range.is_relative() {
-                        return Err(ShellError::UnsupportedInput {
-                            msg: "drop nth accepts only positive ints".into(),
-                            input: "value originates from here".into(),
-                            msg_span: head,
-                            input_span: value.span(),
-                        });
-                    }
-
-                    if range.is_unbounded() && range.step() == 1 {
+                    if range.is_unbounded() && range.step() == 1 && !range.is_relative() {
                         let start = range.start() as usize;
                         cutoff = Some(cutoff.map_or(start, |cutoff| cutoff.min(start)));
                     } else {
-                        // A row goes when iterating the range gives its index, so `0..2..6`
-                        // drops rows 0, 2, 4 and 6.
+                        // A row goes when a slice with the range would take it, so `0..2..6`
+                        // drops rows 0, 2, 4 and 6, and `1..-2` all but the first and last.
                         ranges.push(range);
                     }
                 }
@@ -205,7 +220,7 @@ fn get_rows_to_drop(args: &[Value], head: Span) -> Result<RowsToDrop, ShellError
 struct DropNthIterator {
     input: PipelineIterator,
     rows: Vec<usize>,
-    ranges: Vec<IntRange>,
+    windows: Vec<SliceWindow>,
     current: usize,
 }
 
@@ -218,8 +233,7 @@ impl Iterator for DropNthIterator {
             let index = self.current;
             self.current += 1;
             let dropped = self.rows.binary_search(&index).is_ok()
-                || i64::try_from(index)
-                    .is_ok_and(|index| self.ranges.iter().any(|range| range.contains(index)));
+                || self.windows.iter().any(|window| window.contains(index));
             // A dropped row that holds an error is kept, so that the error isn't lost.
             if !dropped || value.is_error() {
                 return Some(value);

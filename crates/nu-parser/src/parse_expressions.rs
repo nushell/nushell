@@ -1128,12 +1128,6 @@ pub fn parse_value(
         SyntaxShape::List(elem) if bytes.starts_with(b"[") => {
             parse_table_expression(working_set, span, elem)
         }
-        // A range stands for the list of numbers it counts through.
-        SyntaxShape::List(_)
-            if shape.to_type().takes_range_as_list() && bytes.windows(2).any(|w| w == b"..") =>
-        {
-            parse_range(working_set, span).unwrap_or_else(|| garbage(working_set, span))
-        }
         SyntaxShape::Table(_) if bytes.starts_with(b"[") => {
             parse_table_expression(working_set, span, &SyntaxShape::Any)
         }

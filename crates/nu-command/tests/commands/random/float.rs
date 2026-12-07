@@ -2,12 +2,9 @@ use nu_test_support::prelude::*;
 
 #[test]
 fn rejects_empty_range() -> Result {
-    let error = test().run("random float 1..<1").expect_shell_error()?;
-    assert!(matches!(
-        error,
-        ShellError::InvalidRange { right_flank, .. } if right_flank == "<1"
-    ));
-    Ok(())
+    test()
+        .run("random float 1..<1")
+        .expect_error_code_eq("nu::shell::empty_range")
 }
 
 #[test]
@@ -79,9 +76,15 @@ fn generate_inf() -> Result {
         .expect_value_eq("float")
 }
 
+// The range holds the floats between its ends, and an end below the start leaves none.
 #[test]
-fn descending_range_is_an_error() -> Result {
+fn range_ending_below_its_start_is_an_error() -> Result {
     test()
         .run("random float 2.0..1.0")
-        .expect_error_code_eq("nu::shell::range_counts_up")
+        .expect_error_code_eq("nu::shell::empty_range")
+}
+
+#[test]
+fn single_float_range_gives_that_float() -> Result {
+    test().run("random float 1.5..1.5").expect_value_eq(1.5)
 }

@@ -180,8 +180,8 @@ impl PipelineData {
 
     /// Prepares a range sent to a command with `signature`. A command that takes a range or a
     /// list counts it (see [`Signature::counts_range_input`]), so a range that can't be counted,
-    /// like `0..-1`, is an error. When the command takes a list of numbers but no range, the range
-    /// arrives as the stream of numbers it counts through (see
+    /// because its step counts down, is an error. When the command takes a list of numbers but
+    /// no range, the range arrives as the stream of numbers it counts through (see
     /// [`Signature::takes_range_as_list`]), so the command runs on it without collecting it. Any
     /// other input comes back as it is.
     pub fn prepare_range_input(
@@ -732,7 +732,8 @@ impl PipelineData {
                                 }
                             }
                         }
-                        // A range like `0..-1` can't be counted, so it can't become a list.
+                        // A range whose step counts down can't be counted, so it can't become a
+                        // list.
                         val.check_countable(span)?;
                         let range_values: Vec<Value> = val
                             .into_range_iter(span, signals.unwrap_or_else(Signals::empty))

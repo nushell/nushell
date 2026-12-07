@@ -689,10 +689,14 @@ pub fn eval_constant(
                 Value::nothing(expr_span)
             };
 
-            Ok(Value::range(
+            let mut range = Value::range(
                 Range::new(from, next, to, range.operator.inclusion, expr_span)?,
                 expr_span,
-            ))
+            );
+            // As the IR evaluator does for a range literal, so counting through a constant range
+            // later, or comparing it, stops on Ctrl-C.
+            range.inject_signals(working_set.permanent());
+            Ok(range)
         }
         Expr::UnaryNot(expr) => {
             // `as_bool` gives the same error as the VM's `not` for a value that isn't a bool. The

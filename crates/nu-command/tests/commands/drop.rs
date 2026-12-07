@@ -79,14 +79,19 @@ fn nth_range_exclusive() -> Result {
 fn nth_missing_first_argument() -> Result {
     let err = test()
         .run(r#"echo 10..15 | drop nth """#)
-        .expect_shell_error()?;
-    match err {
-        ShellError::TypeMismatch { err_message, .. } => {
-            assert_eq!(err_message, "Expected int or range");
-            Ok(())
-        }
-        err => Err(err.into()),
-    }
+        .expect_parse_error()?;
+    assert!(
+        matches!(err, ParseError::ExpectedWithStringMsg(ref msg, _) if msg.contains("[Int, Range]"))
+    );
+    Ok(())
+}
+
+// A typed argument, so a negative start needs no parentheses, as in `slice`.
+#[test]
+fn nth_negative_start_without_parentheses() -> Result {
+    test()
+        .run_with_data("drop nth -2..", [0, 1, 2, 3, 4, 5])
+        .expect_value_eq([0, 1, 2, 3])
 }
 
 #[test]
@@ -222,7 +227,8 @@ fn drop_combination_of_two_unbounded_ranges() -> Result {
     Ok(())
 }
 
-// A row goes when iterating the range gives its index.
+// A row goes when a slice with the range would take it: by the step, and with a negative end
+// counting back from the end of the input.
 #[rstest]
 #[case::forward("drop nth 1..3", [0, 4, 5])]
 #[case::exclusive("drop nth 1..<3", [0, 3, 4, 5])]
@@ -233,24 +239,38 @@ fn drop_combination_of_two_unbounded_ranges() -> Result {
 // An end far past the input drops what's there. These used to panic.
 #[case::end_at_int_max("drop nth 0..9223372036854775807", [(); 0])]
 #[case::step_past_the_input("drop nth 1..9223372036854775807..9223372036854775807", [0, 2, 3, 4, 5])]
+// A range whose end is below its start drops nothing.
+#[case::descending("drop nth 3..1", [0, 1, 2, 3, 4, 5])]
+#[case::negative_end("drop nth 1..-2", [0, 5])]
+#[case::negative_end_exclusive("drop nth 1..<-1", [0, 5])]
+#[case::negative_start("drop nth (-2)..", [0, 1, 2, 3])]
+#[case::negative_ends("drop nth (-3)..(-2)", [0, 1, 2, 5])]
+#[case::stepped_to_a_negative_end("drop nth 0..2..-1", [1, 3, 5])]
+#[case::negative_end_with_a_cutoff("drop nth 4.. 0..-6", [1, 2, 3])]
+#[case::ends_cross("drop nth (-1)..0", [0, 1, 2, 3, 4, 5])]
 fn nth_range(#[case] code: &str, #[case] expected: impl IntoValue) -> Result {
     test()
         .run_with_data(code, [0, 1, 2, 3, 4, 5])
         .expect_value_eq(expected)
 }
 
-#[rstest]
-#[case::descending("drop nth 3..1")]
-#[case::stepped_down("drop nth 5..3..0")]
-fn nth_range_counting_down_is_an_error(#[case] code: &str) -> Result {
+#[test]
+fn nth_range_stepping_down_is_an_error() -> Result {
     test()
-        .run_with_data(code, [0, 1, 2, 3, 4, 5])
+        .run_with_data("drop nth 5..3..0", [0, 1, 2, 3, 4, 5])
         .expect_error_code_eq("nu::shell::range_counts_up")
 }
 
-#[test]
-fn nth_rejects_negative_range_end() -> Result {
-    test()
-        .run_with_data("drop nth 1..-1", [0, 1, 2])
-        .expect_error_code_eq("nu::shell::unsupported_input")
+// A negative end counts back from the end of the input, as in `slice`, so on short input the
+// ends can cross, and nothing is dropped.
+#[rstest]
+#[case::drops_all_but_the_first("drop nth 1..-1", [0, 1, 2], [0])]
+#[case::one_row("drop nth 1..-1", [0], [0])]
+#[case::no_rows("drop nth 1..-1", [0; 0], [0; 0])]
+fn nth_range_with_a_negative_end(
+    #[case] code: &str,
+    #[case] input: impl IntoValue,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test().run_with_data(code, input).expect_value_eq(expected)
 }

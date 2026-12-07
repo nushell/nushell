@@ -41,8 +41,8 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use jiff::{civil, tz::Offset};
 use nu_protocol::{
-    DateTime, FromValue, Range, Record, ShellError, Span, Spanned, Type, Value, ast::CellPath,
-    record,
+    DateTime, FromValue, Range, Record, ShellError, Signals, Span, Spanned, Type, Value,
+    ast::CellPath, record,
 };
 use nu_utils::location::Location;
 use regex::{Captures, Regex};
@@ -94,6 +94,10 @@ pub struct ParseOptions {
 
     /// Configure how plain scalar keys are handled.
     pub key_resolution: KeyResolution,
+
+    /// Signals for the ranges in the text, so counting through or comparing them later stops on
+    /// Ctrl-C, as it does for ranges written in code.
+    pub signals: Option<Signals>,
 }
 
 impl ParseOptions {
@@ -131,6 +135,13 @@ impl ParseOptions {
     #[must_use]
     pub fn with_key_resolution(mut self, value: KeyResolution) -> Self {
         self.key_resolution = value;
+        self
+    }
+
+    /// Sets [`signals`](Self::signals).
+    #[must_use]
+    pub fn with_signals(mut self, value: Signals) -> Self {
+        self.signals = Some(value);
         self
     }
 }
@@ -507,14 +518,22 @@ fn parse_scalar_tagged<'i>(
                 issue: None,
                 span: ctx.yaml_span,
             })?,
-        (KnownTag::Range, _) => Value::range(
-            Range::from_str(value).map_err(|err| ParseError::Range {
-                attempted: value.to_owned(),
-                err,
-                span: ctx.yaml_span,
-            })?,
-            ctx.parser_span,
-        ),
+        (KnownTag::Range, _) => {
+            let mut range = Value::range(
+                Range::from_str(value).map_err(|err| ParseError::Range {
+                    attempted: value.to_owned(),
+                    err,
+                    span: ctx.yaml_span,
+                })?,
+                ctx.parser_span,
+            );
+            // Given here, not to the parsed value afterwards: an alias shares the value of its
+            // anchor, and walking the whole value would copy every alias out.
+            if let Some(signals) = &ctx.options.signals {
+                range.inject_signals_recursive(signals);
+            }
+            range
+        }
         (KnownTag::CellPath, _) => Value::cell_path(
             CellPath::from_str(value)
                 .map(|cp| cp.with_fallback_span(ctx.parser_span))

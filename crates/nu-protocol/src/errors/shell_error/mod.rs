@@ -579,15 +579,12 @@ pub enum ShellError {
         span: Span,
     },
 
-    /// A range would count down. Ranges count up: a step must be positive, and an end can't be
-    /// below the start. The one exception is a negative end after a start that isn't negative,
-    /// like `1..-1`, which a slice reads as counting back from the end of its input. Such a range
-    /// can be passed to a slice but can't be counted.
+    /// A range's step counts down, as in `5..4..1`. Ranges count up, so a step must be positive.
+    /// A range whose end is below its start, like `5..1`, is fine: it counts nothing.
     ///
     /// ## Resolution
     ///
-    /// Count up and reverse the result, as in `1..5 | reverse`. To count to one less than `$n`,
-    /// use `0..<$n`, which is empty when `$n` is 0.
+    /// Count up and reverse the result, as in `1..5 | reverse`.
     #[error("Ranges count up")]
     #[diagnostic(code(nu::shell::range_counts_up))]
     RangeCountsUp {

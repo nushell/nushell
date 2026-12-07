@@ -44,6 +44,19 @@ fn detect_columns_with_legacy() -> Result {
     ["c1", "c2", "c3", "c4", "c5"];
     ["a", "b", "c", "d", "e"]
 ])]
+// A range whose end is below its start selects no columns, so it combines nothing too.
+#[case::descending("1..0", test_table![
+    ["c1", "c2", "c3", "c4", "c5"];
+    ["a", "b", "c", "d", "e"]
+])]
+#[case::descending_exclusive("3..<1", test_table![
+    ["c1", "c2", "c3", "c4", "c5"];
+    ["a", "b", "c", "d", "e"]
+])]
+#[case::descending_negative("(-1)..(-2)", test_table![
+    ["c1", "c2", "c3", "c4", "c5"];
+    ["a", "b", "c", "d", "e"]
+])]
 fn detect_columns_with_legacy_and_flag_c(
     #[case] range: &str,
     #[case] expected: impl IntoValue,
@@ -56,14 +69,11 @@ fn detect_columns_with_legacy_and_flag_c(
         .expect_value_eq(expected)
 }
 
-#[rstest]
-#[case::descending("1..0")]
-#[case::descending_exclusive("3..<1")]
-#[case::descending_negative("(-1)..(-2)")]
-fn detect_columns_range_counting_down_is_an_error(#[case] range: &str) -> Result {
+#[test]
+fn detect_columns_range_stepping_down_is_an_error() -> Result {
     test()
         .run_with_data(
-            format!("$in | detect columns --combine-columns {range}"),
+            "$in | detect columns --combine-columns 3..2..0",
             "c1 c2 c3 c4 c5\na b c d e",
         )
         .expect_error_code_eq("nu::shell::range_counts_up")

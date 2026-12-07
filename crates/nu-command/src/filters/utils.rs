@@ -1,7 +1,7 @@
 use itertools::Itertools;
 use nu_engine::{CallExt, ClosureEval};
 use nu_protocol::{
-    IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
+    FloatRange, IntRange, IntoPipelineData, PipelineData, Range, ShellError, Signals, Span, Value,
     engine::{Call, Closure, EngineState, Stack},
     shell_error::eval_block_with_input::EvalBlockWithInputError,
 };
@@ -141,10 +141,11 @@ pub fn skip_by_closure(
 /// This ensures that two equal values produce the same serialized representation, even if
 /// their record fields appear in different orders. Lists and nested records are traversed
 /// recursively. A range that is a list (see [`Range::is_list`]) equals it, so the two share a
-/// form: an int range, and a list of two or more ints with one nonzero step between them, become
-/// the inclusive range from the first item to the last, which stays small however many items it
-/// counts through. A float range becomes its list, read with `signals`. Any other range keeps its
-/// own form.
+/// form, which stays small however many items the range counts through. An int range, and a list
+/// of two or more ints with one nonzero step between them, become the inclusive range from the
+/// first item to the last. A float range, and a list of two or more floats that one counts
+/// through, become the float range through their first, second and last items (see
+/// [`float_range_key`]). Any other range keeps its own form.
 pub fn sort_attributes(val: Value, signals: &Signals) -> Value {
     let span = val.span();
     match val {
@@ -167,15 +168,14 @@ pub fn sort_attributes(val: Value, signals: &Signals) -> Value {
                 .into_iter()
                 .map(|val| sort_attributes(val, signals))
                 .collect_vec();
-            int_list_as_range(&vals, span).unwrap_or_else(|| Value::list(vals, span))
+            int_list_as_range(&vals, span)
+                .or_else(|| float_list_as_range(&vals, span, signals))
+                .unwrap_or_else(|| Value::list(vals, span))
         }
         Value::Range { val, .. } => match *val {
             range if !range.is_list() => Value::range(range, span),
             Range::IntRange(range) => int_range_key(range, span),
-            range => Value::list(
-                range.into_range_iter(span, signals.clone()).collect_vec(),
-                span,
-            ),
+            Range::FloatRange(range) => float_range_key(range, span, signals),
         },
         other => other,
     }
@@ -225,6 +225,52 @@ fn int_list_as_range(vals: &[Value], span: Span) -> Option<Value> {
         Range::new_int(first, next, Bound::Included(last)),
         span,
     ))
+}
+
+/// The form [`sort_attributes`] gives a bounded float range: the form [`float_list_as_range`]
+/// gives its list. A range whose items sit on its step gets it without counting: the range
+/// through its first, second and last items has its start, step and count, so it computes its
+/// items. A range whose items float iteration rounds or snaps off its step, as `0.0..0.25..1.0`
+/// counts 0.3 and 0.8, is read in full, with `signals`.
+fn float_range_key(range: FloatRange, span: Span, signals: &Signals) -> Value {
+    if let Some(count) = range.item_count().filter(|count| *count >= 2)
+        && let (Some(first), Some(next), Some(last)) =
+            (range.item(0), range.item(1), range.item(count - 1))
+    {
+        let key = FloatRange::from(Range::new_float(first, next, Bound::Included(last)));
+        if key.start() == range.start()
+            && key.step() == range.step()
+            && key.item_count() == Some(count)
+        {
+            return Value::range(Range::FloatRange(key), span);
+        }
+    }
+    let items = Range::FloatRange(range).into_range_iter(span, signals.clone());
+    sort_attributes(Value::list(items.collect(), span), signals)
+}
+
+/// The float range a list of floats counts through, in the form [`float_range_key`] gives it,
+/// or `None` unless the list has two or more floats, rising from the first to the second, and
+/// the range through its first, second and last floats counts through exactly them.
+fn float_list_as_range(vals: &[Value], span: Span, signals: &Signals) -> Option<Value> {
+    let float = |val: &Value| match val {
+        Value::Float { val, .. } => Some(*val),
+        _ => None,
+    };
+    let [first, next, ..] = vals else {
+        return None;
+    };
+    let (first, next, last) = (float(first)?, float(next)?, float(vals.last()?)?);
+    if !(first.is_finite() && next.is_finite() && last.is_finite() && first < next) {
+        return None;
+    }
+    let range = FloatRange::from(Range::new_float(first, next, Bound::Included(last)));
+    let counts_them = range.item_count() == Some(vals.len() as u64)
+        && range
+            .into_range_iter(signals.clone())
+            .zip(vals)
+            .all(|(item, val)| float(val) == Some(item));
+    counts_them.then(|| Value::range(Range::FloatRange(range), span))
 }
 
 /// Serialize a `Value` to a NUON string for use as a hash-map key.

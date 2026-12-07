@@ -58,11 +58,13 @@ fn length_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)
 }
 
-#[test]
-fn length_of_range_with_a_negative_end_errors() -> Result {
-    test()
-        .run("0..-1 | length")
-        .expect_error_code_eq("nu::shell::range_counts_up")
+// Outside a slice, a negative end is a plain number, so `0..-1` counts nothing.
+#[rstest]
+#[case::negative_end("0..-1 | length")]
+#[case::descending("5..1 | length")]
+#[case::float_descending("2.0..1.0 | length")]
+fn length_of_range_ending_below_its_start_is_zero(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(0)
 }
 
 #[test]

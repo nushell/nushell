@@ -42,14 +42,22 @@ fn slice_takes_the_positions_of_the_range(
         .expect_value_eq(expect)
 }
 
+/// A slice whose start comes after its end is empty, as Python's `xs[3:1]` is.
 #[rstest]
 #[case::descending("slice 3..1")]
 #[case::descending_exclusive("slice 3..<1")]
 #[case::descending_negative("slice (-1)..(-3)")]
 #[case::bare_descending_negative("slice -1..-3")]
+fn slice_range_ending_before_its_start_is_empty(#[case] code: &str) -> Result {
+    test()
+        .run_with_data(code, ["a", "b", "c", "d", "e"])
+        .expect_value_eq(Value::test_list(vec![]))
+}
+
+#[rstest]
 #[case::stepped_down("slice 4..2..0")]
 #[case::unbounded_stepped_down("slice 4..3..")]
-fn slice_range_counting_down_is_an_error(#[case] code: &str) -> Result {
+fn slice_range_stepping_down_is_an_error(#[case] code: &str) -> Result {
     test()
         .run_with_data(code, ["a", "b", "c", "d", "e"])
         .expect_error_code_eq("nu::shell::range_counts_up")
