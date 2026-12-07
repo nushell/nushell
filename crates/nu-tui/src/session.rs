@@ -4394,10 +4394,17 @@ mod tests {
         assert!(file.lstat.get().is_some());
         assert!(file.target.get().is_none());
 
-        // With colors off and no rules there is nothing to look for.
+        // With colors off and no rules there is nothing to look for. Off is
+        // set, not left to `auto`: a test run with a terminal (a console on
+        // Windows CI) would turn the colors on.
+        let mut engine_state = EngineState::new();
+        engine_state.set_config(Config {
+            use_ansi_coloring: nu_protocol::UseAnsiColoring::False,
+            ..Config::default()
+        });
         let mut stack = Stack::new();
         stack.add_env_var("LS_COLORS".into(), s(ls_colors));
-        let plain = session((EngineState::new(), stack), Vec::new());
+        let plain = session((engine_state, stack), Vec::new());
         let file = plain.file_meta(&dir, "name", &[]).expect("a path cell");
         plain.styled_cell(&dir, "name", None, Some(&file));
         assert!(file.lstat.get().is_none() && file.target.get().is_none());
