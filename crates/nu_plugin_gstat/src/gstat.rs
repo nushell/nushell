@@ -91,8 +91,9 @@ impl KeptRepo {
 /// Reading the entries makes libgit2 check the config files for changes, the ones pulled in with
 /// `include.path` as well, so this follows the config on disk even through a handle that is kept
 /// open. The values libgit2 has already acted on do not follow, which is why a different
-/// fingerprint means opening the repository again. A config file that did not exist when the
-/// handle was opened, such as a first `~/.gitconfig`, is the one change this cannot see.
+/// fingerprint means opening the repository again. Two inputs that no config file records go in
+/// too: the branch HEAD points at, for `onbranch` includes, and whether the default global ignore
+/// file exists. So every branch switch reopens the handle, which is rare next to prompt redraws.
 fn config_fingerprint(repo: &Repository) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
     repo.config()
@@ -108,6 +109,19 @@ fn config_fingerprint(repo: &Repository) -> Option<u64> {
                 .hash(&mut hasher);
         })
         .ok()?;
+    // `includeIf "onbranch:..."` follows HEAD, which no config file records.
+    repo.find_reference("HEAD")
+        .ok()
+        .and_then(|head| head.symbolic_target_bytes().map(<[u8]>::to_vec))
+        .hash(&mut hasher);
+    // Without `core.excludesFile`, libgit2 looks for the default global ignore file only when the
+    // repository is opened.
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+        .map(|dir| dir.join("git").join("ignore").exists())
+        .hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -760,10 +774,11 @@ mod tests {
         assert_eq!(int(&record, "wt_untracked"), 0);
         assert_eq!(string(&record, "branch"), "main");
 
-        // A new file, then a rule that ignores it.
-        fs::write(dir.path().join("build.log"), "").unwrap();
+        // A new file, then a rule that ignores it. The extension is one that no developer's global
+        // ignore file covers, since libgit2 reads that one too.
+        fs::write(dir.path().join("build.gstat-log"), "").unwrap();
         assert_eq!(int(&stat(), "wt_untracked"), 1);
-        fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+        fs::write(dir.path().join(".gitignore"), "*.gstat-log\n").unwrap();
         let record = stat();
         assert_eq!(int(&record, "ignored"), 1);
         assert_eq!(int(&record, "wt_untracked"), 1);
@@ -802,10 +817,11 @@ mod tests {
         let mut config = fs::read_to_string(git_dir.join("config")).unwrap();
         config.push_str("[gstat]\n\tvalueless\n");
         fs::write(git_dir.join("config"), config).unwrap();
-        fs::write(git_dir.join("ignore_logs"), "*.log\n").unwrap();
-        fs::write(git_dir.join("ignore_all"), "*.log\n*.tmp\n").unwrap();
-        fs::write(dir.path().join("build.log"), "").unwrap();
-        fs::write(dir.path().join("build.tmp"), "").unwrap();
+        // Extensions that no developer's global ignore file covers, since libgit2 reads that too.
+        fs::write(git_dir.join("ignore_logs"), "*.gstat-log\n").unwrap();
+        fs::write(git_dir.join("ignore_all"), "*.gstat-log\n*.gstat-tmp\n").unwrap();
+        fs::write(dir.path().join("build.gstat-log"), "").unwrap();
+        fs::write(dir.path().join("build.gstat-tmp"), "").unwrap();
 
         let cache = RepoCache::default();
         let counts = || {
@@ -832,6 +848,24 @@ mod tests {
             .set_str("core.excludesFile", &path("ignore_all"))
             .unwrap();
         assert_eq!(counts(), (0, 2));
+
+        // In a file included only on another branch, which a switch to it brings in without any
+        // config file changing.
+        config.remove("include.path").unwrap();
+        fs::write(
+            git_dir.join("topic_config"),
+            format!("[core]\n\texcludesFile = {}\n", path("ignore_logs")),
+        )
+        .unwrap();
+        config
+            .set_str("includeIf.onbranch:topic.path", &path("topic_config"))
+            .unwrap();
+        config.remove("core.excludesFile").unwrap();
+        assert_eq!(counts(), (2, 0));
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("topic", &head, false).unwrap();
+        repo.set_head("refs/heads/topic").unwrap();
+        assert_eq!(counts(), (1, 1));
 
         // An unchanged config leaves the handle in place.
         assert_eq!(takes_kept(&cache, dir.path()), !cfg!(windows));
