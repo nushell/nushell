@@ -166,9 +166,14 @@ fn drop_cols_set(
     from_left: bool,
 ) -> Result<HashSet<String>, ShellError> {
     if let Value::Record { val: record, .. } = val {
-        let len = record.len().saturating_sub(drop);
+        let total = record.len();
+        let len = total.saturating_sub(drop);
         let columns = if from_left {
-            record.to_mut().drain(..drop).map(|(col, _)| col).collect()
+            record
+                .to_mut()
+                .drain(..drop.min(total))
+                .map(|(col, _)| col)
+                .collect()
         } else {
             record.to_mut().drain(len..).map(|(col, _)| col).collect()
         };

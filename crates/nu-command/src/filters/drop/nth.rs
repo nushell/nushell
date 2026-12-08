@@ -100,12 +100,15 @@ impl Command for DropNth {
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let metadata = input.take_metadata();
 
         let args: Vec<Value> = call.rest(engine_state, stack, 0)?;
         if args.is_empty() {
             return Ok(input);
         }
+
+        // Taken after the early return, otherwise the metadata is stripped from the
+        // input and then dropped on the floor when there is nothing to do.
+        let metadata = input.take_metadata();
 
         let (rows_to_drop, min_unbounded_start) = get_rows_to_drop(&args, head)?;
 

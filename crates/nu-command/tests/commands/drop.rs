@@ -39,6 +39,20 @@ fn more_columns_than_table_has() -> Result {
 }
 
 #[test]
+fn more_columns_than_table_has_from_left() -> Result {
+    let code = "
+        echo [
+            [arepas, color];
+            [3,  white]
+            [8, yellow]
+            [4,  white]
+        ] | drop column 3 --left | columns | is-empty
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
 fn rows() -> Result {
     let code = "
         echo [
