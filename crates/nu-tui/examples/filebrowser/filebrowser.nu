@@ -63,7 +63,7 @@
 # highlighted row here and nowhere else. Previewers append to `preview.plugins`.
 $env.file-browser = {
     preview: {
-        raster_px: 1600         # width of rasterised SVG and PDF pages
+        raster_px: 1600         # width of rasterised SVG and PDF pages; the longest side of ImageMagick previews
         max_text_bytes: 65536   # how much of a text file the fallback shows
         plugins: []
     }
@@ -265,8 +265,8 @@ def main [dir: path = "."] {
         (tui preview --id view --threads --on-change {|s| initial-context $s.values.view.row } {|row, ctx| preview $row $ctx })
     ]
     # Short, so a focused previewer's hint, which follows it, fits in 120
-    # columns. Tab and Z are in the header.
-    | tui label --status "enter: open  bksp: up  .: hidden  f: full  m: linemode  c: copy"
+    # columns. Tab, Z and the `c` copies are in the header.
+    | tui label --status "enter: open  bksp: up  .: hidden  f: full  m: linemode"
     | plugin-binds
     | linemode-binds
     | copy-binds

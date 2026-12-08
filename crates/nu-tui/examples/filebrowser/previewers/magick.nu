@@ -6,9 +6,10 @@
 
 $env.file-browser.preview.plugins ++= [{
     name: magick
-    # Without ImageMagick the built-in pane takes over.
+    # Without ImageMagick the built-in pane takes over. `.hif`, the HEIF of
+    # Fujifilm and Canon cameras, has no MIME type in `ls --mime-type`.
     handles: {|file|
-        $file.mime in [image/heic image/heif image/avif image/jxl] and (which magick | is-not-empty)
+        ($file.mime in [image/heic image/heif image/avif image/jxl] or $file.ext == hif) and (which magick | is-not-empty)
     }
     render: {|file, ctx|
         let px = $env.file-browser.preview.raster_px

@@ -524,13 +524,16 @@ impl PreviewState {
     }
 
     /// How long the event loop may sleep before it looks for a running
-    /// job's result: as long as the job has run so far, so a quick one is
-    /// collected within a millisecond and a slow one costs few wakeups.
+    /// job's result: as long as the job has run so far, between 1 and 8 ms,
+    /// so a quick one is collected within a millisecond and a slow one
+    /// within 8 ms, at no more than 125 wakeups a second.
     pub fn image_wait(&self) -> Option<Duration> {
         match &self.image {
-            Some(ImageState::Loading { job, .. }) => {
-                Some(job.started.elapsed().max(Duration::from_millis(1)))
-            }
+            Some(ImageState::Loading { job, .. }) => Some(
+                job.started
+                    .elapsed()
+                    .clamp(Duration::from_millis(1), Duration::from_millis(8)),
+            ),
             _ => None,
         }
     }
@@ -1283,12 +1286,10 @@ mod tests {
         assert!(matches!(preview.image, Some(ImageState::Loading { .. })));
         assert!(preview.image.as_ref().and_then(ImageState::shown).is_none());
         // A running job has the event loop look again within the time it
-        // has run so far, and never sooner than a millisecond.
-        assert!(
-            preview
-                .image_wait()
-                .is_some_and(|w| w >= Duration::from_millis(1))
-        );
+        // has run so far, never sooner than 1 ms nor later than 8 ms.
+        assert!(preview.image_wait().is_some_and(
+            |w| (Duration::from_millis(1)..=Duration::from_millis(8)).contains(&w)
+        ));
 
         let token = Arc::new(Cancel::default());
         let loaded = job(Input::Bytes(image_fixture()))
