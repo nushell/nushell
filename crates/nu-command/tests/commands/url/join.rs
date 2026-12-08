@@ -449,6 +449,35 @@ fn url_join_with_fragment_and_params() -> Result {
 }
 
 #[test]
+fn url_join_with_out_of_range_string_port() -> Result {
+    for port in [r#""-1""#, r#""65536""#] {
+        let code = format!(r#"{{scheme: http, host: localhost, port: {port}}} | url join"#);
+        let err = test().run(&code).expect_error()?;
+        match err {
+            ShellError::IncompatibleParametersSingle { msg, .. } => {
+                assert_eq!(msg, "Port parameter should represent an unsigned int")
+            }
+            err => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn url_join_with_out_of_range_int_port() -> Result {
+    let err = test()
+        .run("{scheme: http, host: localhost, port: -1} | url join")
+        .expect_error()?;
+    match err {
+        ShellError::IncompatibleParametersSingle { msg, .. } => {
+            assert_eq!(msg, "Port parameter should represent an unsigned int")
+        }
+        err => return Err(err.into()),
+    }
+    Ok(())
+}
+
+#[test]
 fn url_join_with_empty_params() -> Result {
     let code = r#"
         {

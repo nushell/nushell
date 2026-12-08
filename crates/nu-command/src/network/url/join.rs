@@ -187,11 +187,11 @@ impl UrlComponents {
                         Ok(self)
                     } else {
                         match val.parse::<i64>() {
-                            Ok(p) => Ok(Self {
+                            Ok(p) if (0..=u16::MAX as i64).contains(&p) => Ok(Self {
                                 port: Some(p),
                                 ..self
                             }),
-                            Err(_) => Err(ShellError::IncompatibleParametersSingle {
+                            _ => Err(ShellError::IncompatibleParametersSingle {
                                 msg: String::from(
                                     "Port parameter should represent an unsigned int",
                                 ),
@@ -200,9 +200,13 @@ impl UrlComponents {
                         }
                     }
                 }
-                Value::Int { val, .. } => Ok(Self {
+                Value::Int { val, .. } if (0..=u16::MAX as i64).contains(&val) => Ok(Self {
                     port: Some(val),
                     ..self
+                }),
+                Value::Int { .. } => Err(ShellError::IncompatibleParametersSingle {
+                    msg: String::from("Port parameter should represent an unsigned int"),
+                    span: value_span,
                 }),
                 Value::Error { error, .. } => Err(*error),
                 other => Err(ShellError::IncompatibleParametersSingle {
