@@ -20,7 +20,8 @@ The expressions the flake calls live here in `scripts/nix`:
   every commit that shares a lock file.
 - `default.nix` builds nushell or one plugin with nixpkgs' `buildRustPackage`. It is opt-in from
   the flake, and it works without flakes; see "Building with `buildRustPackage`".
-- `nightly-bin` is a second, separate flake that installs the prebuilt nightly archives; see below.
+- `nightly-bin` is a second, separate flake that installs the prebuilt nightly archives. The
+  nightly workflow publishes it as `github:nushell/nightly/nix`; see below.
 
 ## Outputs
 
@@ -187,16 +188,33 @@ in
 }
 ```
 
-## Prebuilt nightlies: `nightly-bin`
+## Prebuilt nightlies: `github:nushell/nightly/nix`
 
-`scripts/nix/nightly-bin` is a template for a second flake that compiles nothing. It installs `nu`
-and the plugins from the release archives of [nushell/nightly](https://github.com/nushell/nightly),
+The `nix` branch of [nushell/nightly](https://github.com/nushell/nightly) is a second flake that
+compiles nothing. It installs `nu` and the plugins from the archives of the latest nightly release,
 patched to run from the Nix store. It has the same output names as the flake above (`packages`,
 `legacyPackages.<system>.nushellPlugins`, `overlays.default`), so a consumer switches between
-building from source and the prebuilt nightly by changing the input URL.
+building from source and the prebuilt nightly by changing the input URL:
 
-The template becomes a flake once it has a `nightly.json`, which names a release and the URL and
-hash of its archive per system. `update.nu` writes it from the GitHub API:
+```console
+$ nix run github:nushell/nightly/nix
+```
+
+```nix
+inputs.nushell.url = "github:nushell/nightly/nix";
+```
+
+`nix flake update nushell` moves to the newest nightly. A locked revision keeps working only as
+long as its release exists, and the nightly workflow deletes all but the newest ten.
+
+The flake is kept here in `scripts/nix/nightly-bin`, since `main` of nushell/nightly is reset to
+this repo every night. It is a template: what turns it into a flake is a `nightly.json`, which
+names a release and the URL and hash of its archive per system, and that cannot be committed here
+because a commit is built before its nightly exists. After the archives are uploaded, the nightly
+workflow runs `update.nu`, builds the flake once to check it, and commits `flake.nix`,
+`package.nix`, `nightly.json` and the `flake.lock` to the `nix` branch.
+
+To try a change to the template, write the file yourself:
 
 ```console
 $ cd scripts/nix/nightly-bin
@@ -205,14 +223,7 @@ $ nu update.nu --tag 0.117.1-nightly.5+4e65e63    # a specific one
 $ nix build path:.#full
 ```
 
-`nightly.json` is not committed here, since the main branch is built before its nightly exists.
-To publish the flake, the nightly workflow has to run `update.nu` after the release assets are
-uploaded and commit `flake.nix`, `package.nix`, `nightly.json` and a `flake.lock` to a branch of
-their own in nushell/nightly, since its `main` is reset to this repo every night. That step is not
-part of the workflow yet.
-
-A published revision keeps working only as long as its release exists, and the nightly workflow
-deletes all but the newest ten.
+`path:` matters: the default `git+file:` would leave out the untracked `nightly.json`.
 
 ## Keeping it working
 
