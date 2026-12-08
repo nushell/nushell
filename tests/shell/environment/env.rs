@@ -231,6 +231,45 @@ fn has_file_loc(playground: Playground) -> Result {
     Ok(())
 }
 
+// A file that loads another keeps its own `FILE_PWD` and `CURRENT_FILE` afterwards, and its
+// caller doesn't get them, even when the loaded file activates an overlay.
+#[rstest]
+#[case::use_("use mods/spam.nu")]
+#[case::export_use("export use mods/spam.nu")]
+#[case::overlay_use("overlay use mods/spam.nu")]
+#[case::overlay_use_then_hide("overlay use mods/spam.nu\noverlay hide spam")]
+#[case::source_env("source-env mods/spam.nu")]
+#[case::source_overlay_new("source mods/new_overlay.nu")]
+#[case::source_overlay_hide("overlay new foo\nsource mods/hide_foo.nu")]
+#[case::source_overlay_hide_then_use("overlay new foo\nsource mods/hide_foo.nu\noverlay use foo")]
+fn file_vars_return_to_the_loading_file(
+    #[case] load: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file(
+        "scripts/mods/spam.nu",
+        "export-env { $env.SEEN = $env.FILE_PWD }",
+    )?;
+    playground.file("scripts/mods/new_overlay.nu", "overlay new foo")?;
+    playground.file("scripts/mods/hide_foo.nu", "overlay hide foo")?;
+    playground.file(
+        "scripts/outer.nu",
+        format!("{load}\n$env.OUTER = [$env.FILE_PWD $env.CURRENT_FILE]"),
+    )?;
+
+    // Join one component at a time: `playground.file` keeps the `/` in its returned path,
+    // while nu reports `CURRENT_FILE` with the platform separator.
+    let scripts = playground.path().join("scripts");
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("source scripts/outer.nu")?;
+    tester
+        .run("$env.OUTER")
+        .expect_value_eq([scripts.clone(), scripts.join("outer.nu")])?;
+    tester
+        .run("[$env.FILE_PWD? $env.CURRENT_FILE?]")
+        .expect_value_eq([(), ()])
+}
+
 #[test]
 fn hides_env_in_block() -> Result {
     let pipelines = [

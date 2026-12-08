@@ -8,6 +8,8 @@ use nu_protocol::{
 };
 use std::{
     collections::HashMap,
+    mem,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -37,6 +39,66 @@ pub const DEFERRED_ARGUMENTS_PARSER_INFO: &str = "deferred_arguments";
 /// Currently there are three of them: $env.PWD, $env.FILE_PWD, $env.CURRENT_FILE.
 pub fn is_automatic_env_var(var: &str) -> bool {
     var::AUTOMATIC_VARS.iter().any(|name| env_var_eq(name, var))
+}
+
+/// The automatic environment variables that name the file being evaluated.
+const FILE_VARS: [&str; 2] = ["FILE_PWD", "CURRENT_FILE"];
+
+/// The caller's `$env.FILE_PWD` and `$env.CURRENT_FILE`, saved before a command evaluates a file
+/// and put back when this guard is dropped.
+///
+/// `source`, `source-env`, and the `export-env` block of `use`, `export use` and `overlay use`
+/// set both variables to the file they evaluate. Restoring the saved values afterwards keeps
+/// them from naming that file in the caller's environment.
+///
+/// The guard borrows the caller's stack and derefs to it, so the command works on the stack
+/// through the guard. The values are restored however the command leaves the guard's scope,
+/// an early return with an error included.
+#[must_use = "the saved values are restored as soon as this is dropped"]
+pub struct FileVarsGuard<'a> {
+    engine_state: &'a EngineState,
+    stack: &'a mut Stack,
+    /// The topmost overlay when the values were saved.
+    overlay: String,
+    values: [Option<Value>; 2],
+}
+
+impl<'a> FileVarsGuard<'a> {
+    /// Saves the values of `FILE_PWD` and `CURRENT_FILE` that `stack` sees.
+    pub fn new(engine_state: &'a EngineState, stack: &'a mut Stack) -> Self {
+        Self {
+            engine_state,
+            // A stack always has an active overlay. If it had none, an empty name makes
+            // the restore fall back to the topmost overlay.
+            overlay: stack.active_overlays.last().cloned().unwrap_or_default(),
+            values: FILE_VARS.map(|name| stack.get_env_var(engine_state, name).cloned()),
+            stack,
+        }
+    }
+}
+
+impl Deref for FileVarsGuard<'_> {
+    type Target = Stack;
+
+    fn deref(&self) -> &Self::Target {
+        self.stack
+    }
+}
+
+impl DerefMut for FileVarsGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.stack
+    }
+}
+
+impl Drop for FileVarsGuard<'_> {
+    /// Puts the saved values back with [`Stack::restore_env_var`].
+    fn drop(&mut self) {
+        for (name, value) in FILE_VARS.into_iter().zip(mem::take(&mut self.values)) {
+            self.stack
+                .restore_env_var(self.engine_state, &self.overlay, name, value);
+        }
+    }
 }
 
 enum ConversionError {
