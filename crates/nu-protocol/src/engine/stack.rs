@@ -758,26 +758,14 @@ impl Stack {
 
         // `overlay` and the overlays above it, plus `overlay` itself if it was hidden
         let hidden_overlay = saved_position.is_none().then_some(overlay);
-        let active_overlays = &self.active_overlays[position..];
-        let overlays = || {
-            active_overlays
-                .iter()
-                .map(String::as_str)
-                .chain(hidden_overlay)
-        };
-        for scope in &mut self.env_vars {
-            // Checked first so scopes without the variable aren't copied by `make_mut`.
-            let holds_var = overlays().any(|overlay| {
-                scope
-                    .get(overlay)
-                    .is_some_and(|env_vars| env_vars.contains_key(&env_name))
-            });
-            if holds_var {
-                let scope = Arc::make_mut(scope);
-                for overlay in overlays() {
-                    if let Some(env_vars) = scope.get_mut(overlay) {
-                        env_vars.remove(&env_name);
-                    }
+        let overlays = self.active_overlays[position..]
+            .iter()
+            .map(String::as_str)
+            .chain(hidden_overlay);
+        for overlay in overlays {
+            for scope in &mut self.env_vars {
+                if let Some(env_vars) = Arc::make_mut(scope).get_mut(overlay) {
+                    env_vars.remove(&env_name);
                 }
             }
         }

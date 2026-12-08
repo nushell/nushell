@@ -92,11 +92,7 @@ impl DerefMut for FileVarsGuard<'_> {
 }
 
 impl Drop for FileVarsGuard<'_> {
-    /// Puts the saved values back on the stack, and removes a variable that had no value when
-    /// saved.
-    ///
-    /// The values go back into the overlay that was topmost when they were saved, and copies in
-    /// overlays activated since then are removed. See [`Stack::restore_env_var`].
+    /// Puts the saved values back with [`Stack::restore_env_var`].
     fn drop(&mut self) {
         for (name, value) in FILE_VARS.into_iter().zip(mem::take(&mut self.values)) {
             self.stack
