@@ -225,6 +225,26 @@ $ nix build path:.#full
 
 `path:` matters: the default `git+file:` would leave out the untracked `nightly.json`.
 
+## Binary cache
+
+Each night the workflow can also build `full` from this flake, at the commit the nightly was made
+from, on x86_64-linux and aarch64-linux, and push the result to a [Cachix](https://www.cachix.org)
+cache. That covers a `github:nushell/nushell` input locked to that commit, and the crane
+dependency build of every commit that shares its `Cargo.lock`, toolchain and locked nixpkgs. The
+`follows` and overlay caveat above applies: those builds have store paths of their own.
+
+To use it, add the cache as a substituter:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://<cache>.cachix.org" ];
+  extra-trusted-public-keys = [ "<cache>.cachix.org-1:<key>" ];
+};
+```
+
+The job runs only when nushell/nightly has the repository variable `NIX_CACHE` set to the
+cache's name, and the secret `CACHIX_AUTH_TOKEN` set to a token that can push to it.
+
 ## Keeping it working
 
 - When `rust-toolchain.toml` moves to a newer Rust, run `nix flake update rust-overlay`. The
