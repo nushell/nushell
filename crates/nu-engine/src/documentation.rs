@@ -324,8 +324,15 @@ fn get_command_documentation(
     // issues:
     // - Subcommands are included violating module scoping
     //   - https://github.com/nushell/nushell/issues/11447
-    //   - https://github.com/nushell/nushell/issues/11625
     let subcommand_prefix = format!("{cmd_name} ");
+    let is_documented_command = |parent_id| {
+        let parent = engine_state.get_decl(parent_id);
+        // An alias can keep a copy of the command, but its block still identifies the definition.
+        std::ptr::eq(parent, command)
+            || command
+                .block_id()
+                .is_some_and(|block_id| parent.block_id() == Some(block_id))
+    };
     // Every name in scope that lists a declaration as a subcommand, with the name to print and,
     // for an alias of a subcommand, the name of the subcommand it runs. A declaration can be
     // registered under several names (a script's `main bar` is also `script.nu bar`, #17719) and
@@ -337,16 +344,23 @@ fn get_command_documentation(
             let decl = engine_state.get_decl(decl_id);
             let name = String::from_utf8_lossy(&overlay_name);
 
-            // Prefer the overlay name for display, falling back to the declared name: a module
-            // command is registered as `spam foo bar` but documented under its bare name
-            // `foo bar`. An alias of a subcommand (`alias st = str trim` under `help str`) is
+            // Prefer the overlay name for display. A module command registered as `spam foo bar`
+            // can be shown as `foo bar` when `spam foo` is the command being documented.
+            // An alias of a subcommand (`alias st = str trim` under `help str`) is
             // listed under the name it's called by, and `wraps` keeps the subcommand's name so the
             // alias sorts right after it. That name comes from the wrapped declaration, not from
             // the alias's signature, which is a copy taken before a script's `main bar` was
             // renamed to `script.nu bar`.
             let (name_to_print, wraps) = if name.starts_with(&subcommand_prefix) {
                 (name.into_owned(), None)
-            } else if decl.name().starts_with(&subcommand_prefix) {
+            } else if decl
+                .name()
+                .strip_prefix(&subcommand_prefix)
+                .and_then(|suffix| name.strip_suffix(suffix))
+                .and_then(|prefix| prefix.strip_suffix(' '))
+                .and_then(|parent| engine_state.find_decl(parent.as_bytes(), &[]))
+                .is_some_and(is_documented_command)
+            {
                 (decl.name().to_owned(), None)
             } else {
                 let Expr::Call(call) = &decl.as_alias()?.wrapped_call.expr else {
