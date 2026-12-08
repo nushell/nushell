@@ -112,6 +112,20 @@ def from_ndnuon_single_object [] {
 }
 
 @test
+def from_ndnuon_skips_blank_and_comment_lines [] {
+  let result = "{a: 1}\n\n  \n  # a comment\n{a: 2}\n" | formats from ndnuon
+  let expect = [{a:1},{a:2}]
+  assert equal $result $expect "blank and comment-only lines should be skipped"
+}
+
+@test
+def from_ndnuon_keeps_null_lines [] {
+  let result = "null\n1\nnull" | formats from ndnuon
+  let expect = [null 1 null]
+  assert equal $result $expect "null lines should be kept"
+}
+
+@test
 def from_ndnuon_invalid_object [] {
   assert error { '{"a":1' | formats from ndnuon }
 }
