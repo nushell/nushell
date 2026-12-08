@@ -100,12 +100,12 @@ impl Command for DropNth {
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
-        let metadata = input.take_metadata();
 
         let args: Vec<Value> = call.rest(engine_state, stack, 0)?;
         if args.is_empty() {
             return Ok(input);
         }
+        let metadata = input.take_metadata();
 
         let (rows_to_drop, min_unbounded_start) = get_rows_to_drop(&args, head)?;
 
@@ -245,10 +245,19 @@ impl Iterator for DropNthIterator {
 
 #[cfg(test)]
 mod test {
+    use nu_test_support::prelude::*;
+
     use super::*;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(DropNth)
+    }
+
+    #[test]
+    fn drop_nth_without_args_preserves_metadata() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("[[a b]; [1 2]] | metadata set --content-type 'text/csv' | drop nth | metadata | get content_type")
+            .expect_value_eq("text/csv")
     }
 }
