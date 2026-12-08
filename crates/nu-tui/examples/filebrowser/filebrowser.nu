@@ -26,7 +26,8 @@
 #   pane: images draw, text shows highlighted by `bat` (plain without it),
 #   binaries get a note. The bundled ones live
 #   in previewers/: PDF pages via poppler, SVG via resvg, Markdown via glow,
-#   each skipped when its tool is not installed.
+#   HEIC, AVIF and JPEG XL via ImageMagick, each skipped when its tool is
+#   not installed.
 #   To add one, append a record to that list after sourcing this script
 #   (see Customising) and before calling `main`; previewers/pdf.nu
 #   documents the fields.
@@ -45,6 +46,9 @@
 #   f                give the preview the whole window, and back
 #   m, then a key    linemode: what the list shows beside each name. `m`
 #                    alone opens a panel of the choices (`tui bind "m s"`)
+#   c, then a key    copy to the clipboard, as in yazi: `c` the highlighted
+#                    entry's path, `d` its directory, `f` its name, `n` its
+#                    name without the extension
 #   Z                zoxide's picker, full screen as in yazi, with the
 #                    highlighted directory listed below; a pick goes there,
 #                    Esc stays (`{action: suspend}`)
@@ -68,6 +72,7 @@ $env.file-browser = {
 source previewers/pdf.nu
 source previewers/svg.nu
 source previewers/markdown.nu
+source previewers/magick.nu
 
 # `m` then the key picks what the list shows beside the names.
 const LINEMODES = [
@@ -79,6 +84,15 @@ const LINEMODES = [
     [o, owner, [file user]]
     [t, "mime type", [file type]]
     [n, none, [file]]
+]
+
+# `c` then the key copies that part of the highlighted entry's path.
+const COPIES = [
+    [key, label];
+    [c, "Copy file path"]
+    [d, "Copy directory path"]
+    [f, "Copy filename"]
+    [n, "Copy filename without extension"]
 ]
 
 # `ls --mime-type` reports directories as `dir`, not as a mime type.
@@ -214,6 +228,22 @@ def linemode-binds []: any -> any {
     }
 }
 
+# `c <key>` for each copy, labelled for the key panel.
+def copy-binds []: any -> any {
+    let app = $in
+    $COPIES | reduce --fold $app {|copy, app|
+        $app | tui bind $"c ($copy.key)" --label $copy.label {|state|
+            let path = (current-row $state).name
+            match $copy.key {
+                c => $path
+                d => ($path | path dirname)
+                f => ($path | path basename)
+                n => ($path | path parse).stem
+            } | clip copy
+        }
+    }
+}
+
 # One scoped bind per key any previewer handles, each dispatching to the
 # previewer of the highlighted file when pressed.
 def plugin-binds []: any -> any {
@@ -236,9 +266,10 @@ def main [dir: path = "."] {
     ]
     # Short, so a focused previewer's hint, which follows it, fits in 120
     # columns. Tab and Z are in the header.
-    | tui label --status "enter: open  bksp: up  .: hidden  f: full  m: linemode"
+    | tui label --status "enter: open  bksp: up  .: hidden  f: full  m: linemode  c: copy"
     | plugin-binds
     | linemode-binds
+    | copy-binds
     | tui bind f {|state|
         # Collapse the list to give the preview the window, or restore it.
         if ($state.values.layout | first) == 0 {
