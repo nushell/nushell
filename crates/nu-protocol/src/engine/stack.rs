@@ -1205,11 +1205,8 @@ impl Stack {
         false
     }
 
-    /// Removes the topmost copy of `name` on the stack, searching scopes from the innermost and
-    /// active overlays from the topmost. Copies further down stay, so `name` can still be
-    /// visible afterwards. If no active overlay on the stack holds `name` and it lives in
-    /// `engine_state`, marks it hidden in `env_hidden`. Returns `true` if it removed a copy or
-    /// newly hid the `engine_state` value.
+    /// Removes `name` from the stack. If it was not on the stack and lives in `engine_state`,
+    /// marks it hidden in `env_hidden`. Returns `true` if the variable was found and removed.
     ///
     /// Use this for temporary bookkeeping removals (e.g. `FILE_PWD`, canary variables) where
     /// the goal is to clean up a stack-level value without necessarily hiding the engine-state
@@ -1222,9 +1219,8 @@ impl Stack {
             || self.hide_engine_state_env_var(engine_state, &env_name)
     }
 
-    /// Removes the topmost copy of `env_name` on the stack, searching scopes from the innermost
-    /// and overlays from the topmost, and returns `true` if it found one. Copies further down
-    /// stay. Does not affect `env_hidden`; use [`Self::hide_env_var`] for full hiding semantics.
+    /// Removes `env_name` from all stack scopes and returns `true` if it was found.
+    /// Does not affect `env_hidden`; use [`Self::hide_env_var`] for full hiding semantics.
     fn remove_env_var_from_stack(&mut self, env_name: &EnvName) -> bool {
         self.env_vars
             .iter_mut()

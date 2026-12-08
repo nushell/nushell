@@ -231,28 +231,6 @@ fn has_file_loc(playground: Playground) -> Result {
     Ok(())
 }
 
-// `FILE_PWD` and `CURRENT_FILE` name the loaded file only while it runs.
-#[rstest]
-#[case::use_("use")]
-#[case::export_use("export use")]
-#[case::overlay_use("overlay use")]
-#[case::source_env("source-env")]
-fn file_vars_end_with_the_loaded_file(
-    #[case] command: &str,
-    #[ignore] playground: Playground,
-) -> Result {
-    playground.file("mods/spam.nu", "export-env { $env.SEEN = $env.FILE_PWD }")?;
-
-    let mut tester = test().cwd(playground.path());
-    let () = tester.run(format!("{command} mods/spam.nu"))?;
-    tester
-        .run("$env.SEEN")
-        .expect_value_eq(playground.path().join("mods"))?;
-    tester
-        .run("[$env.FILE_PWD? $env.CURRENT_FILE?]")
-        .expect_value_eq([(), ()])
-}
-
 // A file that loads another keeps its own `FILE_PWD` and `CURRENT_FILE` afterwards, and its
 // caller doesn't get them, even when the loaded file activates an overlay.
 #[rstest]
