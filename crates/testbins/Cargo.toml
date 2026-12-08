@@ -12,3 +12,6 @@ publish = false
 [dependencies]
 indoc.workspace = true
 lexopt.workspace = true
+
+[lints]
+workspace = true
