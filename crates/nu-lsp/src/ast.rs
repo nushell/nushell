@@ -536,9 +536,13 @@ fn find_id_in_signature(
         .find_map(|(var_id, name)| {
             let declaration_span = working_set.get_variable(var_id).declaration_span;
             declaration_span.contains(location).then(|| {
-                // `x?` and `...rest` record the whole token, so the rename range is the bare name.
+                // `x?`, `$x` and `...$rest` record the whole token, so the rename range is the bare name.
                 let content = working_set.get_span_contents(declaration_span);
-                let prefix = if content.starts_with(b"...") { 3 } else { 0 };
+                let prefix = content
+                    .iter()
+                    .take_while(|c| matches!(**c, b'.' | b'$'))
+                    .count();
+                let name = name.trim_start_matches('$');
                 let start = declaration_span.start + prefix;
                 (
                     Id::Variable(var_id, name.as_bytes().into()),

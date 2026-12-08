@@ -144,7 +144,7 @@ impl LanguageServer {
         let definition_span = Self::find_definition_span_by_id(&working_set, &id);
         if let Some(extra_span) =
             Self::reference_not_in_ast(&id, &working_set, definition_span, file_span, cursor_span)
-            && !refs.contains(&extra_span)
+            && !refs.iter().any(|span| span.contains_span(extra_span))
         {
             refs.push(extra_span);
         }
@@ -412,7 +412,7 @@ impl LanguageServer {
             definition_span,
             file_span,
             id_tracker.span,
-        ) && !refs.contains(&extra_span)
+        ) && !refs.iter().any(|span| span.contains_span(extra_span))
         {
             refs.push(extra_span)
         }
@@ -446,8 +446,9 @@ impl LanguageServer {
             let content = working_set.get_span_contents(decl_span);
             let leading = content
                 .iter()
-                // remove the `--` of a flag or the `...` of a rest parameter
-                .take_while(|c| matches!(**c, b'-' | b'.'))
+                // remove the `--` of a flag, the `...` of a rest parameter or the `$`
+                // of a dollar-prefixed parameter name
+                .take_while(|c| matches!(**c, b'-' | b'.' | b'$'))
                 .count();
             let start = decl_span.start + leading;
             return content.get(leading..).and_then(|name| {
@@ -933,6 +934,24 @@ mod tests {
         25,
         make_range(0, 21, 0, 30),
         vec![make_text_edit(0, 21, 0, 30), make_text_edit(0, 49, 0, 58)]
+    )]
+    #[case::dollar(
+        "def get_distance [$waypoints: list<string>] { $waypoints }",
+        20,
+        make_range(0, 19, 0, 28),
+        vec![make_text_edit(0, 19, 0, 28), make_text_edit(0, 47, 0, 56)]
+    )]
+    #[case::optional_dollar(
+        "def get_distance [$waypoints?: list<string>] { $waypoints }",
+        20,
+        make_range(0, 19, 0, 28),
+        vec![make_text_edit(0, 19, 0, 28), make_text_edit(0, 48, 0, 57)]
+    )]
+    #[case::rest_dollar(
+        "def get_distance [...$waypoints: list<string>] { $waypoints }",
+        23,
+        make_range(0, 22, 0, 31),
+        vec![make_text_edit(0, 22, 0, 31), make_text_edit(0, 50, 0, 59)]
     )]
     fn rename_a_parameter_from_its_declaration(
         #[case] file_content: &str,
