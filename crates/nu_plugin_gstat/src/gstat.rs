@@ -852,11 +852,13 @@ mod tests {
         // In a file included only on another branch, which a switch to it brings in without any
         // config file changing.
         config.remove("include.path").unwrap();
-        fs::write(
-            git_dir.join("topic_config"),
-            format!("[core]\n\texcludesFile = {}\n", path("ignore_logs")),
-        )
-        .unwrap();
+        // Written through git2, which escapes the backslashes of a Windows path.
+        let topic_config = git_dir.join("topic_config");
+        fs::write(&topic_config, "").unwrap();
+        git2::Config::open(&topic_config)
+            .unwrap()
+            .set_str("core.excludesFile", &path("ignore_logs"))
+            .unwrap();
         config
             .set_str("includeIf.onbranch:topic.path", &path("topic_config"))
             .unwrap();
