@@ -9,8 +9,9 @@ use crate::{
     type_check::type_compatible,
 };
 use nu_protocol::{
-    DidYouMean, ENV_VARIABLE_ID, ParseError, ShellError, Span, SyntaxShape, Type, Value, VarId,
-    ast::{Expr, MatchPattern, Pattern},
+    DidYouMean, ENV_VARIABLE_ID, ParseError, ParseWarning, ShellError, Span, SyntaxShape, Type,
+    Value, VarId,
+    ast::{Expr, Expression, MatchPattern, Pattern},
     engine::{RECORD_FOR_LIST_PATTERN_HELP, StateWorkingSet, TABLE_FOR_RECORD_PATTERN_HELP},
     eval_const::eval_constant,
     shell_error::generic::GenericError,
@@ -345,10 +346,13 @@ fn parse_value_pattern(working_set: &mut StateWorkingSet, span: Span) -> MatchPa
         // A range matches the numbers between its ends, as `in` finds them, so like `in` it
         // can't have a step.
         Ok(Value::Range { val, .. }) => match val.check_interval(span) {
-            Ok(()) => MatchPattern {
-                pattern: Pattern::Range(*val),
-                span,
-            },
+            Ok(()) => {
+                warn_if_range_pattern_has_no_start(working_set, &expr, span);
+                MatchPattern {
+                    pattern: Pattern::Range(*val),
+                    span,
+                }
+            }
             // A parse error of its own, not one met while evaluating the pattern.
             Err(ShellError::Generic(GenericError {
                 error, msg, help, ..
@@ -374,6 +378,27 @@ fn parse_value_pattern(working_set: &mut StateWorkingSet, span: Span) -> MatchPa
             working_set.error(e.wrap(working_set, span));
             garbage(span)
         }
+    }
+}
+
+/// Warn about a range pattern written without a start, like `..0`: it starts at 0, so it
+/// matches no number below 0, though it once matched every number up to its end. A range the
+/// parser already warned about, like `..-1.5`, which is empty, gets no second warning.
+fn warn_if_range_pattern_has_no_start(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+    span: Span,
+) {
+    let Expr::Range(range) = &expr.expr else {
+        return;
+    };
+    if range.from.is_none()
+        && !working_set
+            .parse_warnings
+            .iter()
+            .any(|warning| warning.span() == expr.span)
+    {
+        working_set.warning(ParseWarning::RangePatternWithoutStart { span });
     }
 }
 

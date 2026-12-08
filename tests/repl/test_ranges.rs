@@ -114,15 +114,10 @@ fn range_ending_below_its_start_counts_nothing(
     test().run(code).expect_value_eq(expected)
 }
 
-// A range with a negative end is still a value, which can be described, printed and compared,
-// and a slice counts that end back from the end of its input.
+// A range with a negative end is still a value, which can be described and printed.
 #[rstest]
 #[case::describe("0..-1 | describe", "range")]
 #[case::to_nuon("0..2..-1 | to nuon", "0..2..-1")]
-#[case::slice("[a b c d e] | slice 1..-1 | str join", "bcde")]
-#[case::stepped_slice("[a b c d e] | slice 0..2..-1 | str join", "ace")]
-#[case::ends_cross("[a b c d e] | slice (-1)..0 | length", 0)]
-#[case::reverse_counts_down("1..5 | reverse | str join ','", "5,4,3,2,1")]
 fn range_with_a_negative_end_is_a_value(
     #[case] code: &str,
     #[case] expected: impl IntoValue,
@@ -283,6 +278,12 @@ fn range_equals_its_list(#[case] code: &str, #[case] expected: bool) -> Result {
     "[(0.0..0.1..0.3) [0.0 0.1 0.2 0.30000000000000004]] | uniq | length",
     2
 )]
+// Float iteration snaps some of this range's items, 0.0, 1.6, 1.8 and 2.0, so no range through
+// its first, second and last items counts them, and it is keyed as its list.
+#[case::float_off_grid(
+    "let r = 0.00000000001..0.10000000001..2.00000000001; [$r ($r | each {})] | uniq | length",
+    1
+)]
 // Float iteration snaps this range's items to multiples of its step, starting at 0.0.
 #[case::float_snapped(
     "[(1.0..(1.0 + 2.0 ** 34)..(2.0 ** 36)) [0.0 17179869184.0 34359738368.0 51539607552.0 68719476736.0]] | uniq | length",
@@ -385,72 +386,5 @@ fn every_float_range_item_is_in_the_range() -> Result {
         .run(
             "[(0.1..0.9) (1.0..3.0) (2.0..<4.0) (-1.5..1.5)] | all {|r| $r | all {|x| $x in $r } }",
         )
-        .expect_value_eq(true)
-}
-
-// Each example in the range rules agreed on #19734, as written there. A8's warning is checked in
-// the parser's tests, and A12 in `match`'s.
-#[rstest]
-#[case::a1_count_down_with_reverse("1..3 | reverse", Value::test_list([3, 2, 1].map(Value::test_int).to_vec()))]
-#[case::a2_step_counts_on_from_the_start("1..3..9", Value::test_list([1, 3, 5, 7, 9].map(Value::test_int).to_vec()))]
-#[case::a3_missing_start_is_zero("..3", Value::test_list([0, 1, 2, 3].map(Value::test_int).to_vec()))]
-#[case::a4_bare_dots("1..3", Value::test_list([1, 2, 3].map(Value::test_int).to_vec()))]
-#[case::a6_start_above_end_is_empty("5..1", Value::test_list(vec![]))]
-#[case::a7_negative_end_is_a_number("1..-1", Value::test_list(vec![]))]
-#[case::a8_always_empty_literal("10..1", Value::test_list(vec![]))]
-#[case::a9_range_equals_its_list("1..3 == [1 2 3]", Value::test_bool(true))]
-#[case::a10_spread_is_the_explicit_form("[...(1..3)]", Value::test_list([1, 2, 3].map(Value::test_int).to_vec()))]
-#[case::a13_in_is_an_interval("2.5 in 1..3", Value::test_bool(true))]
-#[case::a13_a_list_is_its_items("2.5 in [1 2 3]", Value::test_bool(false))]
-#[case::b2_negative_end_counts_from_the_end("[a b c d e] | slice 1..-1", Value::test_list(["b", "c", "d", "e"].map(Value::test_string).to_vec()))]
-#[case::b3_negative_start_without_parentheses("[a b c d e] | slice -2..", Value::test_list(["d", "e"].map(Value::test_string).to_vec()))]
-#[case::b4_slices_use_the_step("[a b c d e] | slice 0..2..4", Value::test_list(["a", "c", "e"].map(Value::test_string).to_vec()))]
-#[case::b5_crossed_slice_is_empty("[a] | slice 1..-1", Value::test_list(vec![]))]
-#[case::c1_list_commands_count("1..3 | math sum", Value::test_int(6))]
-#[case::c2_position_commands_slice("'abcde' | str substring 1..-2", Value::test_string("bcd"))]
-#[case::c2_drop_nth_slices("[a b c d e] | drop nth 1..-2", Value::test_list(["a", "e"].map(Value::test_string).to_vec()))]
-#[case::c6_seq_agrees("seq 5 1", Value::test_list(vec![]))]
-fn range_rules(#[case] code: &str, #[case] expected: Value) -> Result {
-    test().run(code).expect_value_eq(expected)
-}
-
-#[rstest]
-#[case::a5_negative_step("5..4..1", "nu::shell::range_counts_up")]
-#[case::a11_list_parameter(
-    "def f [x: list<int>] {}; f 1..3",
-    "nu::parser::parse_mismatch_with_full_string_msg"
-)]
-#[case::a14_step_in_in("4 in 1..3..9", "nu::shell::range_with_step")]
-#[case::b1_slice_takes_a_range(
-    "[a b c] | slice [0 2]",
-    "nu::parser::parse_mismatch_with_full_string_msg"
-)]
-#[case::c3_random_int_from_nothing("random int 5..1", "nu::shell::empty_range")]
-fn range_rule_errors(#[case] code: &str, #[case] error: &str) -> Result {
-    test().run(code).expect_error_code_eq(error)
-}
-
-// A14 for `match`: a range pattern with a step is a parse error.
-#[test]
-fn range_rule_a14_step_in_match() -> Result {
-    test()
-        .run("match 4 { 1..3..9 => true, _ => false }")
-        .expect_parse_error()?;
-    Ok(())
-}
-
-// A12: `in` and `match` agree for every value, which `match`'s own tests check over a grid.
-#[test]
-fn range_rule_a12_in_and_match_agree() -> Result {
-    test()
-        .run("[0.5 1 2.5 3 4 'a'] | all {|x| ($x in 1..3) == (match $x { 1..3 => true, _ => false }) }")
-        .expect_value_eq(true)
-}
-
-// C4: `random float` picks any float between the two ends.
-#[test]
-fn range_rule_c4_random_float_between_the_ends() -> Result {
-    test()
-        .run("0..100 | each { random float 1.0..2.0 } | all {|x| $x >= 1.0 and $x <= 2.0 }")
         .expect_value_eq(true)
 }

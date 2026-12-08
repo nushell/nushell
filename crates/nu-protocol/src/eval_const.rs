@@ -275,7 +275,7 @@ fn eval_const_call(
     }
     let signature = decl.signature();
     // As the IR evaluator does, a range goes to a command that takes a list of numbers as one.
-    let input = input.prepare_range_input(&signature, working_set.permanent())?;
+    let input = input.prepare_range_input(&signature, working_set.permanent());
     let mut stack = Stack::new();
     let ir_call = build_const_ir_call(working_set, call, &signature, &mut stack)?;
     let result = decl.run_const(working_set, &mut stack, &ir_call, input);

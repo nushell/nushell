@@ -140,8 +140,8 @@ pub fn skip_by_closure(
 ///
 /// This ensures that two equal values produce the same serialized representation, even if
 /// their record fields appear in different orders. Lists and nested records are traversed
-/// recursively. A range that is a list (see [`Range::is_list`]) equals it, so the two share a
-/// form, which stays small however many items the range counts through. An int range, and a list
+/// recursively. A range with an end equals the list it counts through, so the two share a form,
+/// which stays small however many items the range counts through. An int range, and a list
 /// of two or more ints with one nonzero step between them, become the inclusive range from the
 /// first item to the last. A float range, and a list of two or more floats that one counts
 /// through, become the float range through their first, second and last items (see
@@ -173,7 +173,7 @@ pub fn sort_attributes(val: Value, signals: &Signals) -> Value {
                 .unwrap_or_else(|| Value::list(vals, span))
         }
         Value::Range { val, .. } => match *val {
-            range if !range.is_list() => Value::range(range, span),
+            range if !range.is_bounded() => Value::range(range, span),
             Range::IntRange(range) => int_range_key(range, span),
             Range::FloatRange(range) => float_range_key(range, span, signals),
         },
@@ -227,26 +227,38 @@ fn int_list_as_range(vals: &[Value], span: Span) -> Option<Value> {
     ))
 }
 
+/// The most items [`float_range_key`] reads into memory, for a float range that no range through
+/// its first, second and last items counts.
+const FLOAT_RANGE_KEY_MAX_ITEMS: u64 = 100_000;
+
 /// The form [`sort_attributes`] gives a bounded float range: the form [`float_list_as_range`]
-/// gives its list. A range whose items sit on its step gets it without counting: the range
-/// through its first, second and last items has its start, step and count, so it computes its
-/// items. A range whose items float iteration rounds or snaps off its step, as `0.0..0.25..1.0`
-/// counts 0.3 and 0.8, is read in full, with `signals`.
+/// gives its list. That is the range through its first, second and last items, when it counts
+/// through the same items. It usually has the same start, step and count, and then it does.
+/// Otherwise both ranges are counted through, with `signals`, without keeping their items:
+/// iteration can snap an item off the start, as `0.00000000001..3` counts 0.0, 1.0, 2.0 and
+/// 3.0. Any other range becomes its list, as does a range with fewer than two items. A range
+/// with more than [`FLOAT_RANGE_KEY_MAX_ITEMS`] keeps its own form instead, so it isn't read
+/// into memory, though then it differs from the list it counts through.
 fn float_range_key(range: FloatRange, span: Span, signals: &Signals) -> Value {
-    if let Some(count) = range.item_count().filter(|count| *count >= 2)
-        && let (Some(first), Some(next), Some(last)) =
-            (range.item(0), range.item(1), range.item(count - 1))
-    {
+    let count = range.item_count().unwrap_or(0);
+    let last = count.checked_sub(1).and_then(|last| range.item(last));
+    if let (Some(first), Some(next), Some(last)) = (range.item(0), range.item(1), last) {
         let key = FloatRange::from(Range::new_float(first, next, Bound::Included(last)));
-        if key.start() == range.start()
+        let same_items = (key.start() == range.start()
             && key.step() == range.step()
-            && key.item_count() == Some(count)
-        {
+            && key.item_count() == Some(count))
+            || key
+                .into_range_iter(signals.clone())
+                .eq(range.into_range_iter(signals.clone()));
+        if same_items {
             return Value::range(Range::FloatRange(key), span);
         }
     }
+    if count > FLOAT_RANGE_KEY_MAX_ITEMS {
+        return Value::range(Range::FloatRange(range), span);
+    }
     let items = Range::FloatRange(range).into_range_iter(span, signals.clone());
-    sort_attributes(Value::list(items.collect(), span), signals)
+    Value::list(items.collect(), span)
 }
 
 /// The float range a list of floats counts through, in the form [`float_range_key`] gives it,
@@ -286,7 +298,8 @@ pub fn value_to_key(
 ) -> Result<String, ShellError> {
     let signals = engine_state.signals();
     let value = sort_attributes(value.clone(), signals);
-    // An interrupted float range leaves a partial list, which must not become a key.
+    // Ctrl-C cuts short the counting that picks the form of a float range or list, so a form
+    // picked then must not become a key.
     signals.check(&head)?;
     nuon::to_nuon(
         engine_state,

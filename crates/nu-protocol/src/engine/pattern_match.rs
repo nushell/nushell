@@ -56,9 +56,6 @@ pub enum MismatchReason<'a> {
     },
     /// A list pattern without a rest, or with items after it, met a range that never ends.
     UnboundedRange,
-    /// A list pattern met a range that can't be counted, because its step isn't positive. Only
-    /// a range built outside the language, such as one a plugin sends, can have such a step.
-    UncountableRange,
     /// The value doesn't equal a literal, isn't in a range, or fits no side of an or-pattern.
     /// Only `match` arms have these patterns.
     Unmatched,
@@ -373,12 +370,6 @@ impl<'a> ListShape<'a> {
                 reason: MismatchReason::UnboundedRange,
             });
         }
-        if range.step() <= 0 {
-            return Err(PatternMismatch {
-                span,
-                reason: MismatchReason::UncountableRange,
-            });
-        }
         let start = i128::from(range.start());
         let step = i128::from(range.step());
         let len = usize::try_from(range.item_count()).unwrap_or(usize::MAX);
@@ -586,10 +577,6 @@ impl PatternMismatch<'_> {
                 Some(
                     "End the pattern with `..` or `..$rest` to take a range without an end.".into(),
                 ),
-            ),
-            MismatchReason::UncountableRange => (
-                "the range's step counts down, so it can't be counted".into(),
-                Some(Range::COUNT_DOWN_HELP.into()),
             ),
             MismatchReason::Unmatched => ("the value doesn't fit this pattern".into(), None),
         };

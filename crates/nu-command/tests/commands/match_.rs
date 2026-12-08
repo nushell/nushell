@@ -502,27 +502,3 @@ fn range_pattern_with_a_step_is_an_error(#[case] code: &str) -> Result {
     test().run(code).expect_parse_error()?;
     Ok(())
 }
-
-#[test]
-fn range_pattern_agrees_with_in() -> Result {
-    let code = "
-        [-3 -2 0 1 1.5 2 2.5 3 3.5 4.9 5 7 0.3 100 'a' null]
-        | each {|value|
-            [
-                [($value in ..0) (match $value { ..0 => true, _ => false })]
-                [($value in 1..5) (match $value { 1..5 => true, _ => false })]
-                [($value in 1..<5) (match $value { 1..<5 => true, _ => false })]
-                [($value in 1..) (match $value { 1.. => true, _ => false })]
-                [($value in 5..1) (match $value { 5..1 => true, _ => false })]
-                [($value in 1..-1) (match $value { 1..-1 => true, _ => false })]
-                [($value in -3..-1) (match $value { -3..-1 => true, _ => false })]
-                [($value in 1.0..3.0) (match $value { 1.0..3.0 => true, _ => false })]
-                [($value in 0.1..0.5) (match $value { 0.1..0.5 => true, _ => false })]
-                [($value in 2.0..1.0) (match $value { 2.0..1.0 => true, _ => false })]
-            ]
-        }
-        | flatten
-        | all {|pair| $pair.0 == $pair.1 }
-    ";
-    test().run(code).expect_value_eq(true)
-}

@@ -375,14 +375,12 @@ pub fn expand_range_input(
     input: PipelineData,
     call_span: Span,
 ) -> Result<PipelineData, ShellError> {
-    let span = input.span().unwrap_or(call_span);
-    match input.try_expand_range() {
-        Ok(val) => Ok(val),
-        Err(_) => Err(ShellError::IncorrectValue {
-            msg: "Range must be bounded".to_string(),
-            val_span: span,
-            call_span,
-        }),
+    match input {
+        PipelineData::Value(value @ Value::Range { .. }, _) => Ok(PipelineData::value(
+            value.expand_bounded_range(call_span)?,
+            None,
+        )),
+        _ => Ok(input),
     }
 }
 

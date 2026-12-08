@@ -114,11 +114,7 @@ impl Command for DropNth {
             return Ok(input);
         }
 
-        let RowsToDrop {
-            rows,
-            ranges,
-            cutoff,
-        } = get_rows_to_drop(&args, head)?;
+        let (rows, ranges, cutoff) = get_rows_to_drop(&args, head)?;
 
         // A negative end counts back from the end of the input, as it does in `slice`, so it
         // takes the input's length. Without one, a range selects the same rows from any input.
@@ -153,14 +149,9 @@ impl Command for DropNth {
     }
 }
 
-/// The rows to drop: the listed ones, sorted, and those one of the ranges selects, as `slice`
-/// reads a range. A range like `3..` drops every row from 3 on, so the input can stop at the
-/// cutoff.
-struct RowsToDrop {
-    rows: Vec<usize>,
-    ranges: Vec<IntRange>,
-    cutoff: Option<usize>,
-}
+/// The rows to drop: the listed ones, sorted, the ranges that select more, as `slice` reads a
+/// range, and a cutoff: a range like `3..` drops every row from 3 on, so the input can stop there.
+type RowsToDrop = (Vec<usize>, Vec<IntRange>, Option<usize>);
 
 fn get_rows_to_drop(args: &[Value], head: Span) -> Result<RowsToDrop, ShellError> {
     let mut rows = Vec::new();
@@ -210,11 +201,7 @@ fn get_rows_to_drop(args: &[Value], head: Span) -> Result<RowsToDrop, ShellError
     rows.sort_unstable();
     rows.dedup();
 
-    Ok(RowsToDrop {
-        rows,
-        ranges,
-        cutoff,
-    })
+    Ok((rows, ranges, cutoff))
 }
 
 struct DropNthIterator {

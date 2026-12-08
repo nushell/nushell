@@ -52,6 +52,21 @@ pub enum ParseWarning {
         #[help]
         help: String,
     },
+    /// A `match` pattern that is a range without a start, like `..0`. A missing start is 0, so
+    /// the pattern matches no number below 0. Code written when such a pattern matched every
+    /// number up to its end gets this warning when it's parsed.
+    #[error("Range pattern starts at 0")]
+    #[diagnostic(
+        code(nu::parser::range_pattern_without_start),
+        help(
+            "A range without a start starts at 0. To match every number up to the end, use a \
+             guard, like `$n if $n <= 5`."
+        )
+    )]
+    RangePatternWithoutStart {
+        #[label("this pattern matches no number below 0")]
+        span: Span,
+    },
 }
 
 impl ParseWarning {
@@ -83,7 +98,8 @@ impl ParseWarning {
         match self {
             ParseWarning::Deprecated { span, .. }
             | ParseWarning::InvalidExample { span, .. }
-            | ParseWarning::RangeCountsDown { span, .. } => *span,
+            | ParseWarning::RangeCountsDown { span, .. }
+            | ParseWarning::RangePatternWithoutStart { span } => *span,
         }
     }
 }
@@ -95,7 +111,8 @@ impl Reportable for ParseWarning {
             // A module that hasn't changed isn't parsed again, so this comes up once per edit.
             ParseWarning::InvalidExample { .. } => ReportMode::EveryUse,
             // Each literal is its own warning, reported whenever its code is parsed.
-            ParseWarning::RangeCountsDown { .. } => ReportMode::EveryUse,
+            ParseWarning::RangeCountsDown { .. }
+            | ParseWarning::RangePatternWithoutStart { .. } => ReportMode::EveryUse,
         }
     }
 }
@@ -115,6 +132,10 @@ impl Hash for ParseWarning {
                 span.start.hash(state);
                 span.end.hash(state);
                 label.hash(state);
+            }
+            ParseWarning::RangePatternWithoutStart { span } => {
+                span.start.hash(state);
+                span.end.hash(state);
             }
         }
     }

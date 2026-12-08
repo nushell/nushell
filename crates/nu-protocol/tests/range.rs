@@ -98,16 +98,16 @@ fn int_range_contains_extremes(#[case] input: &str, #[case] expected: bool) -> R
     tester.run(input).expect_value_eq(expected)
 }
 
-/// The values of the float range `start..next..end`, counted by the `FloatRange` itself. A
-/// `Range` refuses to count a step that counts down, but the decimal scale is the same for
-/// either sign of step, so the cases below that count down still check the rounding.
+/// The values of the float range `start..next..end`, counted by the `FloatRange` itself. Ranges
+/// count up, and rounding treats a value and its negation alike, so a case for rounding a
+/// range that would count down negates its numbers and counts up instead.
 fn float_values(start: f64, next: f64, end: Bound<f64>) -> impl Iterator<Item = f64> {
     FloatRange::from(Range::new_float(start, next, end)).into_range_iter(Signals::empty())
 }
 
 #[rstest]
 #[case::ascending(0.0, 0.25, Bound::Included(1.0), &[0.0, 0.25, 0.5, 0.75, 1.0])]
-#[case::descending(0.75, 0.5, Bound::Included(0.25), &[0.75, 0.5, 0.25])]
+#[case::negative(-0.75, -0.5, Bound::Included(-0.25), &[-0.75, -0.5, -0.25])]
 #[case::offset(0.125, 0.625, Bound::Excluded(1.125), &[0.125, 0.625])]
 #[case::large_offset(
     140_737_488_355_328.0,
@@ -138,7 +138,7 @@ fn float_values(start: f64, next: f64, end: Bound<f64>) -> impl Iterator<Item = 
     ],
 )]
 #[case::crossing_zero(-1.0, -0.7, Bound::Included(1.0), &[-1.0, -0.7, -0.4, -0.1, 0.2, 0.5, 0.8])]
-#[case::crossing_zero_desc(0.7, 0.4, Bound::Included(-0.5), &[0.7, 0.4, 0.1, -0.2, -0.5])]
+#[case::crossing_zero_short(-0.7, -0.4, Bound::Included(0.5), &[-0.7, -0.4, -0.1, 0.2, 0.5])]
 #[case::two_decimal_step(0.0, 0.15, Bound::Included(0.6), &[0.0, 0.15, 0.3, 0.45, 0.6])]
 #[case::two_decimal_offset(0.05, 0.15, Bound::Included(0.45), &[0.05, 0.15, 0.25, 0.35, 0.45])]
 #[case::computed_start(
@@ -225,8 +225,8 @@ fn float_range_tiny_steps_keep_their_decimals() {
         ]
     );
     assert_eq!(
-        first(1.25e-16, 1.2e-16, 6),
-        [1.25e-16, 1.2e-16, 1.15e-16, 1.1e-16, 1.05e-16, 1e-16]
+        first(-1.25e-16, -1.2e-16, 6),
+        [-1.25e-16, -1.2e-16, -1.15e-16, -1.1e-16, -1.05e-16, -1e-16]
     );
     // A computed start, 3.0000000000000007e-17, takes the loose pass past 15 places.
     let start = (0.1 + 0.2) * 1e-16;
@@ -275,10 +275,10 @@ fn float_range_subtracted_and_loop_summed_starts() {
     // Operands of up to 12 significant digits near 1e6: the starts are off by 5.7e-11 (5.7e-6 of a
     // 5-decimal cell), 2.5e-11 (2.5e-5 of a 6-decimal cell) and 1.16e-10 (1.16e-4 of a 6-decimal
     // cell, within `LOOSE_CELL_FRACTION`).
-    let sub_five_decimals = collect(995669.4335 - 995665.43389, 3.39961, -2.60039);
+    let sub_five_decimals = collect(995665.43389 - 995669.4335, -3.39961, 2.60039);
     assert_eq!(sub_five_decimals.len(), 12);
-    assert_eq!(sub_five_decimals.first(), Some(&3.99961));
-    assert_eq!(sub_five_decimals.last(), Some(&-2.60039));
+    assert_eq!(sub_five_decimals.first(), Some(&-3.99961));
+    assert_eq!(sub_five_decimals.last(), Some(&2.60039));
 
     let sub_six_decimals = collect(432763.914817 - 432761.645763, 3.239054, 16.819054);
     assert_eq!(sub_six_decimals.len(), 16);
@@ -301,13 +301,13 @@ fn float_range_subtracted_and_loop_summed_starts() {
     let big_operands = collect(8442999881.7 - 8442999879.5, 2.3, 2.8);
     assert_eq!(big_operands, [2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8]);
     assert_eq!(
-        collect(62304802710.2 - 62304802707.9, 1.9, -0.1),
-        [2.3, 1.9, 1.5, 1.1, 0.7, 0.3, -0.1]
+        collect(62304802707.9 - 62304802710.2, -1.9, 0.1),
+        [-2.3, -1.9, -1.5, -1.1, -0.7, -0.3, 0.1]
     );
-    let small_step = 954888215.6 - 954888215.2;
-    let small_step = collect(small_step, small_step - 0.01, 0.01);
+    let small_step = 954888215.2 - 954888215.6;
+    let small_step = collect(small_step, small_step + 0.01, -0.01);
     assert_eq!(small_step.len(), 40);
-    assert_eq!(small_step.last(), Some(&0.01));
+    assert_eq!(small_step.last(), Some(&-0.01));
 
     // A noisy endpoint must not pull a clean one with up to 11 significant digits onto a coarser
     // grid.
@@ -337,25 +337,25 @@ fn float_range_subtracted_and_loop_summed_starts() {
     );
 
     // Noise can land within 4 ULPs of a fine grid by chance and pass for a clean decimal. Here
-    // `next` is 0.0799999993667, near a 13-place grid.
-    let s = 5328188.51 - 5328187.44;
-    let coincidence = collect(s, s - 0.99, -8.83);
+    // `next` is -0.0799999993667, near a 13-place grid.
+    let s = 5328187.44 - 5328188.51;
+    let coincidence = collect(s, s + 0.99, 8.83);
     assert_eq!(coincidence.len(), 11);
-    assert_eq!(coincidence.last(), Some(&-8.83));
-    // Digits count on the larger endpoint: `next` 0.0006699999999000283 is within 4 ULPs of
-    // 0.0006699999999, 10 digits on its own but 13 at `start`.
+    assert_eq!(coincidence.last(), Some(&8.83));
+    // Digits count on the larger endpoint: `next` -0.0006699999999000283 is within 4 ULPs of
+    // -0.0006699999999, 10 digits on its own but 13 at `start`.
     assert_eq!(
-        collect(578.03748 - 577.9065, 577.90717 - 577.9065, -0.52),
-        [0.13098, 0.00067, -0.12964, -0.25995, -0.39026]
+        collect(577.9065 - 578.03748, 577.9065 - 577.90717, 0.52),
+        [-0.13098, -0.00067, 0.12964, 0.25995, 0.39026]
     );
-    // 0.0775000000001 has 12 digits; a lone 12th digit is taken as noise.
-    let chance_start = collect(712.4604 - 712.3829, 0.0766, 0.0568);
+    // -0.0775000000001 has 12 digits; a lone 12th digit is taken as noise.
+    let chance_start = collect(712.3829 - 712.4604, -0.0766, -0.0568);
     assert_eq!(chance_start.len(), 24);
-    assert_eq!(chance_start.first(), Some(&0.0775));
-    assert_eq!(chance_start.last(), Some(&0.0568));
+    assert_eq!(chance_start.first(), Some(&-0.0775));
+    assert_eq!(chance_start.last(), Some(&-0.0568));
     assert_eq!(
-        collect(3282.065 - 3281.967, 3282.062 - 3281.967, 0.095),
-        [0.098, 0.095]
+        collect(3281.967 - 3282.065, 3281.967 - 3282.062, -0.095),
+        [-0.098, -0.095]
     );
     assert_eq!(
         collect(422.142716 - 422.13321, 422.142719 - 422.13321, 0.009509),

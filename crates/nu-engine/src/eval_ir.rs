@@ -1862,7 +1862,7 @@ fn eval_call_frame<D: DebugContext>(
         let block = engine_state.get_block(block_id);
 
         // check types after acquiring block to avoid unnecessarily cloning Signature
-        input = input.prepare_range_input(&block.signature, engine_state)?;
+        input = input.prepare_range_input(&block.signature, engine_state);
         check_input_types(&input, &block.signature, head)?;
 
         // Expand record spreads into named flags; drop null named values.
@@ -1919,7 +1919,7 @@ fn eval_call_frame<D: DebugContext>(
                 .find_decl(b"ignore", &[])
                 .is_some_and(|ignore_decl_id| ignore_decl_id == decl_id);
         if !allow_error_input {
-            input = input.prepare_range_input(&signature, engine_state)?;
+            input = input.prepare_range_input(&signature, engine_state);
             check_input_types(&input, &signature, head)?;
         }
 
@@ -2712,10 +2712,6 @@ fn eval_iterate(
             Ok(InstructionResult::Branch(end_index))
         }
     } else {
-        // A `for` loop counts a range, so one that can't be counted is an error.
-        if let PipelineData::Value(value @ Value::Range { val, .. }, _) = &data.body {
-            val.check_countable(value.span())?;
-        }
         // Convert the PipelineData to an iterator, and wrap it in a ListStream so it can be
         // iterated on
         let metadata = data.body.take_metadata();

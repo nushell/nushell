@@ -241,7 +241,9 @@ fn first_parse_failure<'a>(
                 .iter()
                 .find_map(|warning| match warning {
                     ParseWarning::InvalidExample { error, .. } => Some(error.as_ref()),
-                    ParseWarning::Deprecated { .. } | ParseWarning::RangeCountsDown { .. } => None,
+                    ParseWarning::Deprecated { .. }
+                    | ParseWarning::RangeCountsDown { .. }
+                    | ParseWarning::RangePatternWithoutStart { .. } => None,
                 })
         })
 }

@@ -804,7 +804,6 @@ impl Value {
                 call_span,
             });
         }
-        val.check_countable(internal_span)?;
         let signals = signals.unwrap_or_else(Signals::empty);
         let vals = val
             .into_range_iter(internal_span, signals.clone())
@@ -2319,7 +2318,6 @@ fn get_value_member<'a>(
                     }
                 }
                 Value::Range { val, .. } => {
-                    val.check_countable(current.span())?;
                     if let Some(item) = val
                         .into_range_iter(current.span(), Signals::empty())
                         .nth(*count)
@@ -2885,7 +2883,7 @@ impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
         // A range with an end is the list it counts through, so it hashes as that list.
         if let Value::Range { val, .. } = self
-            && val.is_list()
+            && val.is_bounded()
         {
             std::mem::discriminant(&Value::list(Vec::new(), Span::unknown())).hash(state);
             match **val {
@@ -2923,8 +2921,7 @@ impl Hash for Value {
             Value::Duration { val, .. } => val.hash(state),
             // Dates hash the instant, so the offset does not matter, matching their `==`.
             Value::Date { val, .. } => val.hash(state),
-            // Only a range that isn't a list gets here: one without an end, or one that can't be
-            // counted, because its step counts down. Per variant, like `strict_eq`: `0..` and
+            // Only a range without an end gets here. Per variant, like `strict_eq`: `0..` and
             // `0.0..` are different keys.
             Value::Range { val, .. } => {
                 std::mem::discriminant(&**val).hash(state);
@@ -2963,12 +2960,8 @@ fn hash_list_items<H: Hasher>(len: usize, state: &mut H, mut hash_item: impl FnM
     }
 }
 
-/// Compare a range with a list the way two lists compare: item by item, then by length. A range
-/// that can't be counted, because its step counts down, comes after every list.
+/// Compare a range with a list the way two lists compare: item by item, then by length.
 fn cmp_range_with_list(range: &Range, list: &[Value]) -> Option<Ordering> {
-    if !range.is_countable() {
-        return Some(Ordering::Greater);
-    }
     let mut items = range.into_range_iter(Span::unknown(), Signals::empty());
     for val in list {
         let Some(item) = items.next() else {
@@ -2993,9 +2986,8 @@ fn either_signals<'a>(lhs: &'a Option<Signals>, rhs: &'a Option<Signals>) -> &'a
 }
 
 /// Whether two ranges count through the same items, compared the way [`Value::strict_eq`]
-/// compares lists: an int range never equals a float range, unless both are empty. A range that
-/// isn't a list, because it has no end or can't be counted, equals only another one with the
-/// same start, step and end.
+/// compares lists: an int range never equals a float range, unless both are empty. A range
+/// without an end equals only another one with the same start, step and end.
 ///
 /// Float ranges with different starts or steps are compared item by item, which stops on
 /// `signals`, and then the answer is `false`.
@@ -3007,9 +2999,11 @@ fn ranges_strict_eq(lhs: &Range, rhs: &Range, signals: &Signals) -> bool {
             .is_none()
     };
     match (lhs, rhs) {
-        (Range::IntRange(l), Range::IntRange(r)) if !lhs.is_list() || !rhs.is_list() => l == r,
-        (Range::FloatRange(l), Range::FloatRange(r)) if !lhs.is_list() || !rhs.is_list() => l == r,
-        _ if !lhs.is_list() || !rhs.is_list() => false,
+        _ if !lhs.is_bounded() || !rhs.is_bounded() => match (lhs, rhs) {
+            (Range::IntRange(l), Range::IntRange(r)) => l == r,
+            (Range::FloatRange(l), Range::FloatRange(r)) => l == r,
+            _ => false,
+        },
         (Range::IntRange(_), Range::IntRange(_)) => {
             lhs.cmp_items(rhs, &Signals::EMPTY) == Some(Ordering::Equal)
         }
@@ -3088,7 +3082,7 @@ impl Value {
             // A range is the list it counts through.
             (Value::Range { val, .. }, Value::List { vals, .. })
             | (Value::List { vals, .. }, Value::Range { val, .. }) => {
-                val.is_list() && {
+                val.is_bounded() && {
                     let mut items = val.into_range_iter(Span::unknown(), Signals::empty());
                     vals.iter()
                         .all(|val| items.next().is_some_and(|item| item.strict_eq(val)))
@@ -6635,70 +6629,6 @@ mod tests {
             assert_ne!(hash_value(&int), hash_value(&float));
         }
 
-        #[test]
-        fn bounded_range_is_its_list() {
-            let range = |start, next, end| {
-                Value::range(Range::new_int(start, next, end), Span::test_data())
-            };
-            let list = |items: &[i64]| {
-                Value::test_list(items.iter().map(|&item| Value::test_int(item)).collect())
-            };
-            let one_to_three = range(1, None, Some(Bound::Included(3)));
-            assert_strict_eq_same_hash(&one_to_three, &list(&[1, 2, 3]));
-            assert_strict_eq_same_hash(&one_to_three, &range(1, None, Some(Bound::Excluded(4))));
-            assert_strict_eq_same_hash(
-                &range(1, Some(3), Some(Bound::Included(5))),
-                &range(1, Some(3), Some(Bound::Included(6))),
-            );
-            // Empty ranges are all the empty list.
-            let empty = range(1, None, Some(Bound::Excluded(1)));
-            assert_strict_eq_same_hash(&empty, &range(5, None, Some(Bound::Excluded(5))));
-            assert_strict_eq_same_hash(&empty, &list(&[]));
-            assert_strict_eq_same_hash(
-                &empty,
-                &Value::range(
-                    Range::new_float(1.0, None, Some(Bound::Excluded(1.0))),
-                    Span::test_data(),
-                ),
-            );
-            // Long ranges hash their first and last items like a long list.
-            let long: Vec<i64> = (0..20).collect();
-            assert_strict_eq_same_hash(&range(0, None, Some(Bound::Excluded(20))), &list(&long));
-            assert_strict_ne(&one_to_three, &list(&[1, 2]));
-            assert_strict_ne(&one_to_three, &list(&[3, 2, 1]));
-            // An end below the start counts nothing, so the range is the empty list too.
-            assert_strict_eq_same_hash(&empty, &range(5, None, Some(Bound::Included(1))));
-            assert_strict_eq_same_hash(&empty, &range(1, None, Some(Bound::Included(-1))));
-            // A range whose step counts down can't be counted, so it is no list, not even an
-            // empty one.
-            let uncountable = range(5, Some(4), Some(Bound::Included(1)));
-            assert_strict_eq_same_hash(&uncountable, &range(5, Some(4), Some(Bound::Included(1))));
-            assert_strict_ne(&uncountable, &list(&[]));
-            assert_strict_ne(&uncountable, &empty);
-            assert_strict_ne(&uncountable, &range(5, Some(4), Some(Bound::Included(2))));
-            assert_eq!(uncountable.partial_cmp(&list(&[])), Some(Ordering::Greater));
-            assert_strict_ne(
-                &one_to_three,
-                &Value::test_list(vec![
-                    Value::test_float(1.0),
-                    Value::test_float(2.0),
-                    Value::test_float(3.0),
-                ]),
-            );
-            let float_range = Value::range(
-                Range::new_float(1.0, None, Some(Bound::Included(3.0))),
-                Span::test_data(),
-            );
-            assert_strict_eq_same_hash(
-                &float_range,
-                &Value::test_list(vec![
-                    Value::test_float(1.0),
-                    Value::test_float(2.0),
-                    Value::test_float(3.0),
-                ]),
-            );
-        }
-
         /// A float range with a slightly different step can count the same items, so
         /// `strict_eq` compares them one by one. Ctrl-C stops that, and then the ranges are not
         /// equal.
@@ -6771,6 +6701,11 @@ mod tests {
                 int(1, None, Some(Bound::Excluded(1))),
                 int(2, None, Some(Bound::Included(2))),
                 int(-2, None, Some(Bound::Included(2))),
+                // An end below the start counts nothing.
+                int(5, None, Some(Bound::Included(1))),
+                int(1, None, Some(Bound::Included(-1))),
+                // Past `HASH_ITEM_LIMIT`, so only the first and last items are hashed.
+                int(0, None, Some(Bound::Excluded(20))),
                 float(1.0, None, Some(Bound::Included(3.0))),
                 float(1.0, None, Some(Bound::Excluded(4.0))),
                 float(1.0, None, Some(Bound::Included(3.5))),
@@ -6785,6 +6720,8 @@ mod tests {
                 Value::test_list(vec![Value::test_int(2)]),
                 Value::test_list([1, 2, 3].map(Value::test_int).to_vec()),
                 Value::test_list([1, 2, 4].map(Value::test_int).to_vec()),
+                Value::test_list([3, 2, 1].map(Value::test_int).to_vec()),
+                Value::test_list((0..20).map(Value::test_int).collect()),
                 Value::test_list([1, 1].map(Value::test_int).to_vec()),
                 Value::test_list([1.0, 2.0, 3.0].map(Value::test_float).to_vec()),
                 Value::test_list([0.1, 0.2, 0.3, 0.4].map(Value::test_float).to_vec()),

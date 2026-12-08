@@ -1,7 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::Range;
 use rand::random_range;
-use std::ops::Bound;
 
 #[derive(Clone)]
 pub struct RandomInt;
@@ -83,28 +82,15 @@ fn integer(
     match range {
         Some(range) => {
             let range_span = range.span;
-            range.item.check_countable(range_span)?;
             match range.item {
                 Range::IntRange(range) => {
-                    let invalid_range = || ShellError::InvalidRange {
-                        left_flank: range.start().to_string(),
-                        right_flank: match range.end() {
-                            Bound::Included(end) => end.to_string(),
-                            Bound::Excluded(end) => format!("<{end}"),
-                            Bound::Unbounded => "".into(),
-                        },
-                        span: range_span,
-                    };
-
                     // The result is one of the numbers iterating the range gives, each as likely
                     // as the others: `0..2..10` picks an even number.
                     let count = range.item_count();
-                    if count == 0 {
-                        return Err(super::empty_range_error(range_span));
-                    }
-                    let value = range
-                        .item(random_range(0..count))
-                        .ok_or_else(invalid_range)?;
+                    let value = (count > 0)
+                        .then(|| random_range(0..count))
+                        .and_then(|index| range.item(index))
+                        .ok_or_else(|| super::empty_range_error(range_span))?;
 
                     Ok(PipelineData::value(Value::int(value, span), None))
                 }

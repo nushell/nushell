@@ -512,21 +512,6 @@ impl Signature {
         inputs().any(Type::takes_range_as_list) && !inputs().any(Type::holds_range)
     }
 
-    /// Whether this command counts a range sent to it: some input type it has is `range` or a
-    /// list of numbers. A command that takes only `any`, like `describe`, may not count it.
-    pub fn counts_range_input(&self) -> bool {
-        fn counts(ty: &Type) -> bool {
-            match ty {
-                Type::Range => true,
-                Type::OneOf(types) => types.iter().any(counts),
-                ty => ty.takes_range_as_list(),
-            }
-        }
-        self.input_output_types
-            .iter()
-            .any(|(input, _)| counts(input))
-    }
-
     /// The output type of the entries whose input type accepts `input`, as
     /// [`Signature::get_output_type`] gives it before it counts a range as a list.
     fn declared_output_type(&self, input: &Type) -> Option<Type> {

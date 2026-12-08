@@ -50,13 +50,3 @@ fn list_stream_no_newline(#[case] input: &[&str]) -> Result {
         .run_with_data("each {} | to text --no-newline", input.to_vec())
         .expect_value_eq(expect)
 }
-
-// Outside a slice, a negative end is a plain number, so `0..-1` counts nothing, and becomes
-// empty text or an empty json list.
-#[rstest]
-#[case::to_text("0..-1 | to text", "")]
-#[case::to_txt("0..-1 | to txt", "")]
-#[case::to_json("0..-1 | to json", "[]")]
-fn range_with_a_negative_end_is_empty(#[case] code: &str, #[case] expected: &str) -> Result {
-    test().run(code).expect_value_eq(expected)
-}

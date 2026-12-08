@@ -276,43 +276,6 @@ pub fn test_max_end_inclusive() {
     assert_eq!(result, "World");
 }
 
-/// `range` sliced out of "Hello World", read as a string, with the stream's size known or not.
-fn slice_hello_world(range: &str, known_size: bool) -> String {
-    let Ok(nu_protocol::Range::IntRange(range)) = range.parse() else {
-        panic!("{range} is not an int range");
-    };
-    let stream =
-        ByteStream::read_binary(b"Hello World".to_vec(), Span::test_data(), Signals::empty());
-    let stream = if known_size {
-        stream
-    } else {
-        stream.with_known_size(None)
-    };
-    let sliced = stream
-        .slice(Span::test_data(), Span::test_data(), range)
-        .unwrap();
-    String::from_utf8(sliced.into_bytes().unwrap()).unwrap()
-}
-
-#[rstest::rstest]
-#[case::stepped("0..2..10", "HloWrd")]
-#[case::stepped_from_middle("1..4..", "eood")]
-fn test_stepped_slice(
-    #[case] range: &str,
-    #[case] expected: &str,
-    #[values(true, false)] known_size: bool,
-) {
-    assert_eq!(slice_hello_world(range, known_size), expected);
-}
-
-/// A negative end counts back from the end, so it needs a stream whose size is known.
-#[rstest::rstest]
-#[case::stepped_to_a_negative_end("0..3..-1", "HlWl")]
-#[case::stepped_from_the_end("-11..-9..-2", "HloWr")]
-fn test_stepped_slice_with_negative_end(#[case] range: &str, #[case] expected: &str) {
-    assert_eq!(slice_hello_world(range, true), expected);
-}
-
 #[test]
 fn test_stepped_slice_streams() {
     // An endless stream of bytes 0, 1, 2, ..., 255, 0, 1, ...

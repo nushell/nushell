@@ -1,6 +1,7 @@
 use nu_parser::*;
 use nu_protocol::{
-    DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
+    DeclId, FilesizeUnit, ParseError, ParseWarning, Signature, Span, SyntaxShape, Type, Unit,
+    Value,
     ast::{
         Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
     },
@@ -4838,6 +4839,40 @@ fn match_block_type_with_a_guard(#[case] arm: &str, #[case] ty: &str) {
     };
     let match_block = call.positional_iter().nth(1).expect("a match block");
     assert_eq!(match_block.ty.to_string(), ty);
+}
+
+/// A range pattern without a start starts at 0, so it warns: such a pattern once matched every
+/// number up to its end. A pattern the range warning already covers, like the empty `..-1.5`,
+/// gets only that warning.
+#[rstest]
+#[case::no_start("..0", &["RangePatternWithoutStart"])]
+#[case::no_start_exclusive("..<5", &["RangePatternWithoutStart"])]
+#[case::no_start_negative_int_end("..-3", &["RangePatternWithoutStart"])]
+#[case::no_start_empty_float("..-1.5", &["RangeCountsDown"])]
+#[case::negative_start("-5..0", &[])]
+#[case::zero_start("0..5", &[])]
+fn range_pattern_without_start_warns(#[case] pattern: &str, #[case] warnings: &[&str]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let source = format!("match 1 {{ {pattern} => 1, _ => 2 }}");
+    parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let names: Vec<&str> = working_set
+        .parse_warnings
+        .iter()
+        .map(|warning| match warning {
+            ParseWarning::RangePatternWithoutStart { .. } => "RangePatternWithoutStart",
+            ParseWarning::RangeCountsDown { .. } => "RangeCountsDown",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(names, warnings);
 }
 
 /// `Traverse` reaches the expression in a match guard.

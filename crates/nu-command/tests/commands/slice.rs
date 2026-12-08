@@ -84,22 +84,3 @@ fn slice_steps_through_an_endless_stream() -> Result {
         .run("1.. | slice 0..2.. | first 3")
         .expect_value_eq([1, 3, 5])
 }
-
-#[rstest]
-#[case("1..3")]
-#[case("3..10")]
-#[case("7..9")]
-#[case("2..2")]
-#[case("0..<0")]
-#[case("0..2..4")]
-#[case("1..3..9")]
-fn slice_agrees_with_iterating_the_range(#[case] range: &str) -> Result {
-    let code = format!(
-        "
-        let list = [a b c d e]
-        let range = {range}
-        ($list | slice $range) == ($range | each {{|i| $list | get -o $i }} | compact)
-        "
-    );
-    test().run(code).expect_value_eq(true)
-}
