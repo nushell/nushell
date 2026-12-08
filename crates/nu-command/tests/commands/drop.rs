@@ -1,5 +1,20 @@
-use nu_protocol::{ParseError, ShellError};
+use nu_protocol::{
+    ListStream, ParseError, PipelineData, PipelineMetadata, ShellError, Signals, Span,
+};
 use nu_test_support::prelude::*;
+
+#[test]
+fn drop_column_preserves_metadata_on_empty_list_stream() -> Result {
+    let meta = Some(PipelineMetadata::default().with_content_type(Some("text/x-test".into())));
+    let stream = ListStream::new(std::iter::empty(), Span::test_data(), Signals::empty());
+    let data = PipelineData::list_stream(stream, meta.clone());
+    let out = test()
+        .run_raw_with_data("drop column", data)?
+        .body
+        .take_metadata();
+    assert_eq!(meta, out);
+    Ok(())
+}
 
 #[test]
 fn columns() -> Result {
