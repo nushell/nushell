@@ -30,7 +30,7 @@ export def fmt [
 @category "toolkit"
 @search-terms clippy lint clippy::unwrap_used linting warnings
 @example "Run clippy on the workspace" { toolkit clippy }
-@example "Run clippy with specific features" { toolkit clippy --features extra,stable }
+@example "Run clippy with specific features" { toolkit clippy --features [extra stable] }
 export def clippy [
     --verbose # print extra information about the command's progress
     --features: list<string> # the list of features to run *Clippy* on
@@ -89,7 +89,7 @@ export def clippy [
 @search-terms test cargo test nextest testing tests
 @example "Run all tests" { toolkit test }
 @example "Run tests with nextest for faster execution" { toolkit test --fast }
-@example "Run tests for specific features" { toolkit test --features extra,stable }
+@example "Run tests for specific features" { toolkit test --features [extra stable] }
 export def test [
     --fast # use the "nextext" `cargo` subcommand to speed up the tests (see [`cargo-nextest`](https://nexte.st/) and [`nextest-rs/nextest`](https://github.com/nextest-rs/nextest))
     --features: list<string> # the list of features to run the tests on
@@ -218,7 +218,7 @@ export def "test stdlib" [
 @search-terms check pr pull request fmt clippy test stdlib ci
 @example "Run the full PR check suite" { toolkit check pr }
 @example "Run checks with nextest for faster tests" { toolkit check pr --fast }
-@example "Run checks with specific features" { toolkit check pr --features extra,stable }
+@example "Run checks with specific features" { toolkit check pr --features [extra stable] }
 export def "check pr" [
     --fast # use the "nextext" `cargo` subcommand to speed up the tests (see [`cargo-nextest`](https://nexte.st/) and [`nextest-rs/nextest`](https://github.com/nextest-rs/nextest))
     --features: list<string> # the list of features to check the current PR on

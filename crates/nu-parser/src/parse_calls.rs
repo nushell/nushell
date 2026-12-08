@@ -1006,6 +1006,7 @@ pub(crate) fn parse_oneof(
         let starting_error_count = working_set.parse_errors.len();
         let starting_warning_count = working_set.parse_warnings.len();
         let starting_compile_error_count = working_set.compile_errors.len();
+        let starting_value_count = working_set.parse_time_values.len();
         *spans_idx = starting_spans_idx;
         let value = match multispan {
             true => parse_multispan_value(working_set, spans, spans_idx, shape, input_type),
@@ -1067,12 +1068,14 @@ pub(crate) fn parse_oneof(
         // Discard this attempt's errors, warnings and compile errors. A later shape parses the
         // same code again, or the attempt's closures go unused, so keeping them would report
         // duplicate or spurious problems. If every shape fails, the best guess's errors and
-        // warnings are restored below.
+        // warnings are restored below. Its parse-time values aren't: a pickle needs them only
+        // for a program without errors.
         working_set.parse_errors.truncate(starting_error_count);
         working_set.parse_warnings.truncate(starting_warning_count);
         working_set
             .compile_errors
             .truncate(starting_compile_error_count);
+        working_set.parse_time_values.truncate(starting_value_count);
     }
 
     // if best_guess results in new errors further than current span, then accept it

@@ -73,6 +73,185 @@ impl IrBlock {
             ir_block: self,
         }
     }
+
+    /// Check that the instructions use only the registers, data, file slots and list or record
+    /// capacity this block has room for, and that each has a span and a comment, so evaluating or
+    /// displaying the block can't index out of bounds or allocate more than its size warrants.
+    ///
+    /// A compiled block always passes. This is for blocks read from outside, like a pickle's.
+    /// Branch targets need no check: a branch past the end stops the block with an error.
+    pub fn check_bounds(&self) -> Result<(), String> {
+        let len = self.instructions.len();
+        if self.spans.len() != len || self.comments.len() != len {
+            return Err(format!(
+                "{len} instructions have {} spans and {} comments",
+                self.spans.len(),
+                self.comments.len()
+            ));
+        }
+        // The compiler writes every register it allocates and opens every file slot, so neither
+        // count can be larger than that.
+        if self.register_count as usize > len + 1 || self.file_count as usize > len {
+            return Err(format!(
+                "{len} instructions can't use {} registers and {} files",
+                self.register_count, self.file_count
+            ));
+        }
+
+        let reg = |reg: &RegId| match reg.get() < self.register_count {
+            true => Ok(()),
+            false => Err(format!("register {reg} is out of range")),
+        };
+        let data = |slice: &DataSlice| {
+            let end = (slice.start as usize).checked_add(slice.len as usize);
+            match end.is_some_and(|end| end <= self.data.len()) {
+                true => Ok(()),
+                false => Err(format!("data slice {slice:?} is out of range")),
+            }
+        };
+        let file = |file_num: &u32| match *file_num < self.file_count {
+            true => Ok(()),
+            false => Err(format!("file {file_num} is out of range")),
+        };
+        // Each item of a list or record literal takes an instruction to add.
+        let capacity = |capacity: &usize| match *capacity <= len {
+            true => Ok(()),
+            false => Err(format!("capacity {capacity} is out of range")),
+        };
+        let literal = |literal: &Literal| match literal {
+            Literal::Binary(slice)
+            | Literal::String(slice)
+            | Literal::RawString(slice)
+            | Literal::Filepath { val: slice, .. }
+            | Literal::Directory { val: slice, .. }
+            | Literal::GlobPattern { val: slice, .. } => data(slice),
+            Literal::Range {
+                start, step, end, ..
+            } => [start, step, end].into_iter().try_for_each(reg),
+            Literal::List { capacity: n } | Literal::Record { capacity: n } => capacity(n),
+            Literal::Bool(_)
+            | Literal::Int(_)
+            | Literal::Float(_)
+            | Literal::Filesize(_)
+            | Literal::Duration(_)
+            | Literal::Block(_)
+            | Literal::Closure(_)
+            | Literal::RowCondition(_)
+            | Literal::CellPath(_)
+            | Literal::Date(_)
+            | Literal::Nothing
+            | Literal::Empty => Ok(()),
+        };
+
+        for instruction in &self.instructions {
+            match instruction {
+                Instruction::Unreachable
+                | Instruction::DropVariable { .. }
+                | Instruction::Jump { .. }
+                | Instruction::UnwindJump { .. }
+                | Instruction::OnError { .. }
+                | Instruction::PopErrorHandler
+                | Instruction::BeginFinally
+                | Instruction::EndFinally => Ok(()),
+                Instruction::LoadLiteral { dst, lit } => reg(dst).and(literal(lit)),
+                Instruction::LoadValue { dst, .. }
+                | Instruction::LoadVariable { dst, .. }
+                | Instruction::OnErrorInto { dst, .. }
+                | Instruction::FinallyInto { dst, .. } => reg(dst),
+                Instruction::Collect { src_dst: src }
+                | Instruction::TryCollect { src_dst: src }
+                | Instruction::Span { src_dst: src }
+                | Instruction::Call { src_dst: src, .. }
+                | Instruction::GlobFrom { src_dst: src, .. }
+                | Instruction::Not { src_dst: src }
+                | Instruction::Drop { src }
+                | Instruction::Drain { src }
+                | Instruction::DrainIfEnd { src }
+                | Instruction::StoreVariable { src, .. }
+                | Instruction::PushPositional { src }
+                | Instruction::AppendRest { src }
+                | Instruction::CheckErrRedirected { src }
+                | Instruction::BranchIf { cond: src, .. }
+                | Instruction::BranchIfEmpty { src, .. }
+                | Instruction::Match { src, .. }
+                | Instruction::Destructure { src, .. }
+                | Instruction::CheckMatchGuard { src }
+                | Instruction::ReturnEarly { src }
+                | Instruction::Return { src } => reg(src),
+                Instruction::Move { dst, src }
+                | Instruction::Clone { dst, src }
+                | Instruction::StringAppend {
+                    src_dst: dst,
+                    val: src,
+                }
+                | Instruction::ListPush {
+                    src_dst: dst,
+                    item: src,
+                }
+                | Instruction::ListSpread {
+                    src_dst: dst,
+                    items: src,
+                }
+                | Instruction::RecordSpread {
+                    src_dst: dst,
+                    items: src,
+                }
+                | Instruction::BinaryOp {
+                    lhs_dst: dst,
+                    rhs: src,
+                    ..
+                }
+                | Instruction::FollowCellPath {
+                    src_dst: dst,
+                    path: src,
+                }
+                | Instruction::UpdateVarCellPath {
+                    cell_path: dst,
+                    new_value: src,
+                    ..
+                }
+                | Instruction::Iterate {
+                    dst, stream: src, ..
+                } => [dst, src].into_iter().try_for_each(reg),
+                Instruction::RecordInsert { src_dst, key, val } => {
+                    [src_dst, key, val].into_iter().try_for_each(reg)
+                }
+                Instruction::CloneCellPath { dst, src, path } => {
+                    [dst, src, path].into_iter().try_for_each(reg)
+                }
+                Instruction::UpsertCellPath {
+                    src_dst,
+                    path,
+                    new_value,
+                } => [src_dst, path, new_value].into_iter().try_for_each(reg),
+                Instruction::LoadEnv { dst, key } | Instruction::LoadEnvOpt { dst, key } => {
+                    reg(dst).and(data(key))
+                }
+                Instruction::StoreEnv { key, src }
+                | Instruction::PushNamed { name: key, src }
+                | Instruction::PushShortNamed { short: key, src } => reg(src).and(data(key)),
+                Instruction::PushFlag { name }
+                | Instruction::PushShortFlag { short: name }
+                | Instruction::PushParserInfo { name, .. } => data(name),
+                Instruction::RedirectOut { mode } | Instruction::RedirectErr { mode } => match mode
+                {
+                    RedirectMode::File { file_num } => file(file_num),
+                    RedirectMode::Pipe
+                    | RedirectMode::PipeRaw
+                    | RedirectMode::PipeSeparate
+                    | RedirectMode::Value
+                    | RedirectMode::Null
+                    | RedirectMode::Inherit
+                    | RedirectMode::Print
+                    | RedirectMode::Caller => Ok(()),
+                },
+                Instruction::OpenFile { file_num, path, .. } => file(file_num).and(reg(path)),
+                Instruction::WriteFile { file_num, src } => file(file_num).and(reg(src)),
+                Instruction::CloseFile { file_num } => file(file_num),
+            }?;
+        }
+        Ok(())
+    }
 }
 
 /// A slice into the `data` array of a block. This is a compact and cache-friendly way to store

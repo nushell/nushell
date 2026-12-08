@@ -1025,7 +1025,7 @@ fn get_positional_short_name(arg: &PositionalArg, is_required: bool) -> String {
 }
 
 /// An `@example` of a custom command or extern, as the `attr example` record holds it.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CustomExample {
     pub example: String,
     pub description: String,

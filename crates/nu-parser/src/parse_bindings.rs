@@ -13,7 +13,7 @@ use log::trace;
 use nu_protocol::{
     ParseError, Span, Type, Value, VarId,
     ast::{Argument, Call, Expr, Expression, MatchPattern, Pipeline},
-    engine::StateWorkingSet,
+    engine::{ParseTimeValue, StateWorkingSet},
     eval_const::eval_constant,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -246,6 +246,12 @@ pub fn parse_const(
                                 working_set.set_variable_type(var_id, const_type);
 
                                 working_set.set_variable_const_val(var_id, value);
+                                working_set.add_parse_time_value(var_id, || {
+                                    ParseTimeValue::Expression(
+                                        rvalue.clone(),
+                                        explicit_type.clone(),
+                                    )
+                                });
                             }
                             Err(err) => working_set.error(err.wrap(working_set, rvalue.span)),
                         }
@@ -340,18 +346,39 @@ fn bind_const_pattern(
         Ok(value) => value,
         Err(err) => return working_set.error(err.wrap(working_set, rvalue.span)),
     };
+    if bind_const_pattern_value(working_set, pattern, value, annotation, rvalue.span)
+        && let Some(&var_id) = pattern.variables().first()
+    {
+        working_set.add_parse_time_value(var_id, || {
+            ParseTimeValue::Pattern(pattern.clone(), rvalue.clone(), annotation.clone())
+        });
+    }
+}
+
+/// Give each variable of `pattern` its part of `value`, the value of a destructuring `const`
+/// whose expression is at `span`. Returns whether it could; if not, the error is added to
+/// `working_set`. A loaded pickle calls this too, with the value computed again.
+pub(crate) fn bind_const_pattern_value(
+    working_set: &mut StateWorkingSet,
+    pattern: &MatchPattern,
+    value: Value,
+    annotation: &Option<Type>,
+    span: Span,
+) -> bool {
     if let Some(annotation) = annotation
         && !type_compatible(annotation, &value.get_type())
     {
-        return working_set.error(ParseError::TypeMismatch(
+        working_set.error(ParseError::TypeMismatch(
             annotation.clone(),
             value.get_type(),
-            rvalue.span,
+            span,
         ));
+        return false;
     }
     let mut matches = vec![];
     if let Err(mismatch) = pattern.check(&value, &mut matches) {
-        return working_set.error(mismatch.into_parse_error());
+        working_set.error(mismatch.into_parse_error());
+        return false;
     }
     for (var_id, value) in matches {
         // A string bound to a variable annotated `glob` becomes a glob, as in `const g: glob`.
@@ -366,6 +393,7 @@ fn bind_const_pattern(
         working_set.set_variable_type(var_id, value.get_type());
         working_set.set_variable_const_val(var_id, value);
     }
+    true
 }
 
 pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline {
