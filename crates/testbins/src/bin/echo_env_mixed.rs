@@ -63,7 +63,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Mix echo of env keys from input
 
             Usage: echo_env_mixed <out-err|err-out> <FIRST_KEY> <SECOND_KEY>
@@ -75,7 +75,7 @@ impl Args {
 
             Options:
               -h, --help         Show this help text
-        "#};
+        "};
     }
 }
 

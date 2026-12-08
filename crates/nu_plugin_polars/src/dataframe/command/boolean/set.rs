@@ -51,9 +51,9 @@ impl PluginCommand for SetSeries {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Shifts the values by a given period",
-            example: r#"let s = ([1 2 2 3 3] | polars into-df | polars shift 2);
+            example: "let s = ([1 2 2 3 3] | polars into-df | polars shift 2);
     let mask = ($s | polars is-null);
-    $s | polars set 0 --mask $mask"#,
+    $s | polars set 0 --mask $mask",
             result: Some(
                 NuDataFrame::try_from_columns(
                     vec![Column::new(

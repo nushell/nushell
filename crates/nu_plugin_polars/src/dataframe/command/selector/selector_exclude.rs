@@ -60,10 +60,10 @@ polars collect"#,
                 ),
             },
             Example {
-                example: r#"[[a b c]; [1 2 3] [4 5 6]]
+                example: "[[a b c]; [1 2 3] [4 5 6]]
     | polars into-df
     | polars select (polars selector exclude c)
-    | polars collect"#,
+    | polars collect",
                 description: "Select all columns except 'c'",
                 result: None,
             },

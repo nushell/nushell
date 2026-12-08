@@ -21,7 +21,7 @@ impl PluginCommand for SelectorDigit {
     }
 
     fn description(&self) -> &str {
-        r#"Select columns whose names consist entirely of digit characters. By default uses Unicode decimal digits; use `--ascii-only` to restrict to ASCII 0-9."#
+        "Select columns whose names consist entirely of digit characters. By default uses Unicode decimal digits; use `--ascii-only` to restrict to ASCII 0-9."
     }
 
     fn signature(&self) -> Signature {

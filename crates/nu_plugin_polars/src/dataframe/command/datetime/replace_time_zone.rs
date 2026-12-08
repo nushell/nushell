@@ -52,17 +52,17 @@ impl PluginCommand for ReplaceTimeZone {
             .named(
                 "ambiguous",
                 SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
-                r#"Determine how to deal with ambiguous datetimes:
+                "Determine how to deal with ambiguous datetimes:
                     `raise` (default): raise error
                     `earliest`: use the earliest datetime
                     `latest`: use the latest datetime
-                    `null`: set to null"#,
+                    `null`: set to null",
                 Some('a'),
             )
             .named(
                 "nonexistent",
                 SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
-                r#"Determine how to deal with non-existent datetimes: raise (default) or null."#,
+                "Determine how to deal with non-existent datetimes: raise (default) or null.",
                 Some('n'),
             )
             .category(Category::Custom("dataframe".into()))

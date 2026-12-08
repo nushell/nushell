@@ -55,9 +55,9 @@ impl PluginCommand for GetOrdinal {
         vec![
             Example {
                 description: "Returns ordinal from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars get-ordinal"#,
+    $df | polars get-ordinal",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[217i16, 217]),
@@ -69,9 +69,9 @@ impl PluginCommand for GetOrdinal {
             },
             Example {
                 description: "Returns ordinal from a date in an expression",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars select (polars col 0 | polars get-ordinal)"#,
+    $df | polars select (polars col 0 | polars get-ordinal)",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[217i16, 217]),

@@ -21,13 +21,13 @@ impl SimplePluginCommand for QueryXml {
     }
 
     fn extra_description(&self) -> &str {
-        r#"Scalar results (Number, String, Boolean) are returned as nu scalars.
+        "Scalar results (Number, String, Boolean) are returned as nu scalars.
 Output of the nodeset results depends on the flags used:
     - No flags: returns a table with `string_value` column.
     - You have to specify `--output-string-value` to include `string_value` in the output when using any other `--output-*` flags.
     - `--output-type` includes `type` column with node type.
     - `--output-names` includes `local_name`, `prefixed_name`, and `namespace` columns.
-        "#
+        "
     }
 
     fn signature(&self) -> Signature {
@@ -72,8 +72,8 @@ Output of the nodeset results depends on the flags used:
             // scalar output
             Example {
                 description: "Query the language of Nushell blog (`xml:` prefix is always available)",
-                example: r#"http get --raw https://www.nushell.sh/atom.xml
-    | query xml 'string(/*/@xml:lang)'"#,
+                example: "http get --raw https://www.nushell.sh/atom.xml
+    | query xml 'string(/*/@xml:lang)'",
                 result: None,
             },
             // query attributes

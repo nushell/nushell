@@ -35,7 +35,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             With no parameters, will chop a character off the end of each line
 
             Usage: chop [ARGS...]
@@ -45,7 +45,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

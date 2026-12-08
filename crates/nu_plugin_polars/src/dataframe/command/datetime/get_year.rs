@@ -55,9 +55,9 @@ impl PluginCommand for GetYear {
         vec![
             Example {
                 description: "Returns year from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars get-year"#,
+    $df | polars get-year",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[2020i32, 2020]),
@@ -69,9 +69,9 @@ impl PluginCommand for GetYear {
             },
             Example {
                 description: "Returns year from a date in an expression",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars select (polars col 0 | polars get-year)"#,
+    $df | polars select (polars col 0 | polars get-year)",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[2020i32, 2020]),

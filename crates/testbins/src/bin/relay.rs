@@ -22,14 +22,14 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Relays anything received on stdin to stdout
 
             Usage: relay
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

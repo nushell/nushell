@@ -39,8 +39,8 @@ impl PluginCommand for NNull {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![Example {
             description: "Counts null values",
-            example: r#"let s = ([1 1 0 0 3 3 4] | polars into-df);
-    ($s / $s) | polars count-null"#,
+            example: "let s = ([1 1 0 0 3 3 4] | polars into-df);
+    ($s / $s) | polars count-null",
             result: Some(
                 NuDataFrame::try_from_columns(
                     vec![Column::new(

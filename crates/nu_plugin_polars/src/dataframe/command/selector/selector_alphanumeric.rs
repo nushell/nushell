@@ -98,7 +98,7 @@ impl PluginCommand for SelectorAlphanumeric {
                 polars sort-by '1st_col' 'last col' |
                 polars collect
                 "#,
-                description: r#"Select all columns *except* for those with alphanumeric names."#,
+                description: "Select all columns *except* for those with alphanumeric names.",
                 result: Some(
                     NuDataFrame::from(
                         df!(
@@ -122,7 +122,7 @@ impl PluginCommand for SelectorAlphanumeric {
                 polars select (polars selector alphanumeric --ignore-spaces | polars selector not) |
                 polars collect
                 "#,
-                description: r#"Select all columns *except* for those with alphanumeric names, ignoring spaces."#,
+                description: "Select all columns *except* for those with alphanumeric names, ignoring spaces.",
                 result: Some(
                     NuDataFrame::from(
                         df!(

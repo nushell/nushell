@@ -29,7 +29,7 @@ impl PluginCommand for ToLazyFrame {
             .named(
                 "schema",
                 SyntaxShape::Any,
-                r#"Polars Schema in format [{name: str}]."#,
+                "Polars Schema in format [{name: str}].",
                 Some('s'),
             )
             .input_output_type(Type::Any, PolarsPluginType::NuLazyFrame.into())
