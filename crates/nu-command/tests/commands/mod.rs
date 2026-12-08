@@ -81,6 +81,7 @@ mod move_;
 mod mut_;
 mod network;
 mod nu_check;
+mod nu_check_examples;
 mod open;
 mod par_each;
 mod parse;

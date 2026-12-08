@@ -103,5 +103,5 @@ export def pretty-print-duration [dur: record]: [nothing -> string] {
         }
     }
 
-    $result
+    $result | str trim --right
 }
