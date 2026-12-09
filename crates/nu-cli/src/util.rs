@@ -14,8 +14,7 @@ use nu_protocol::{
     report_error::report_compile_error,
     report_parse_error, report_parse_warning, report_shell_error,
     shell_error::generic::GenericError,
-    truncate_list_item, truncate_value_to_budget, value_from_bytes, value_from_truncated_bytes,
-    value_is_error_only,
+    truncate_list_item, truncate_value_to_budget, value_from_bytes, value_is_error_only,
 };
 #[cfg(windows)]
 use nu_utils::enable_vt_processing;
@@ -713,16 +712,20 @@ impl Drop for ByteStreamTee {
         prefix.shrink_to_fit();
 
         let whole = self.capture.exhausted && !self.capture.overflowed;
-        let copy = if whole {
-            value_from_bytes(
-                prefix,
-                self.capture.span,
-                self.type_,
-                self.trim_trailing_newline,
-            )
-        } else {
-            value_from_truncated_bytes(prefix, self.capture.span, self.type_)
-        };
+        if !whole
+            && !matches!(self.type_, ByteStreamType::Binary)
+            && let Err(err) = std::str::from_utf8(&prefix)
+            && err.error_len().is_none()
+            && err.valid_up_to() > 0
+        {
+            prefix.truncate(err.valid_up_to());
+        }
+        let copy = value_from_bytes(
+            prefix,
+            self.capture.span,
+            self.type_,
+            whole && self.trim_trailing_newline,
+        );
         self.capture.store(copy);
     }
 }

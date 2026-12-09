@@ -1179,48 +1179,19 @@ pub fn value_from_bytes(
     type_: ByteStreamType,
     trim_trailing_newline: bool,
 ) -> Value {
-    byte_stream_value(bytes, span, type_, trim_trailing_newline, false)
-}
-
-/// Convert a captured prefix of a byte stream into a [`Value`], preserving any trailing newline.
-///
-/// Applies the same decoding rules as [`value_from_bytes`]. For `String` or `Unknown` streams, if
-/// capture left an incomplete UTF-8 code point after a non-empty valid prefix, that prefix is
-/// returned as a string.
-pub fn value_from_truncated_bytes(bytes: Vec<u8>, span: Span, type_: ByteStreamType) -> Value {
-    byte_stream_value(bytes, span, type_, false, true)
-}
-
-fn byte_stream_value(
-    bytes: Vec<u8>,
-    span: Span,
-    type_: ByteStreamType,
-    trim_trailing_newline: bool,
-    allow_truncated_utf8: bool,
-) -> Value {
     if matches!(type_, ByteStreamType::Binary) {
         return Value::binary(bytes, span);
     }
 
-    let mut string = match String::from_utf8(bytes) {
-        Ok(string) => string,
-        Err(err) => {
-            let utf8_error = err.utf8_error();
-            let valid_up_to = utf8_error.valid_up_to();
-            let bytes = err.into_bytes();
-            if !allow_truncated_utf8 || utf8_error.error_len().is_some() || valid_up_to == 0 {
-                return Value::binary(bytes, span);
+    match String::from_utf8(bytes) {
+        Ok(mut string) => {
+            if trim_trailing_newline {
+                trim_end_newline(&mut string);
             }
-
-            // The bytes before the incomplete code point are valid UTF-8.
-            String::from_utf8_lossy(&bytes[..valid_up_to]).into_owned()
+            Value::string(string, span)
         }
-    };
-
-    if trim_trailing_newline {
-        trim_end_newline(&mut string);
+        Err(err) => Value::binary(err.into_bytes(), span),
     }
-    Value::string(string, span)
 }
 
 #[cfg(unix)]
@@ -1437,22 +1408,6 @@ mod tests {
                 &stream.into_value().expect("collect stdout"),
                 expected,
                 "input: {bytes:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn value_from_truncated_bytes_keeps_a_valid_utf8_prefix() {
-        let span = Span::test_data();
-        let type_ = ByteStreamType::Unknown;
-        assert_eq!(
-            value_from_truncated_bytes(b"hello\xe2\x82".to_vec(), span, type_),
-            Value::test_string("hello"),
-        );
-        for bytes in [b"\xe6".as_slice(), b"hello\xff"] {
-            assert_eq!(
-                value_from_truncated_bytes(bytes.to_vec(), span, type_),
-                Value::test_binary(bytes),
             );
         }
     }
