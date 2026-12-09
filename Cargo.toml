@@ -148,7 +148,7 @@ bstr = "1.13.1"
 byteorder = "1.5"
 bytes = "1.12.1"
 bytesize = "2.3.1"
-calamine = "0.39.0"
+calamine = "0.40.0"
 chardetng = "1.0.0"
 # Only for nu-protocol's optional `chrono` feature and its comparison tests, and for
 # nu_plugin_polars, whose polars API uses chrono.
@@ -202,7 +202,7 @@ lsp-server = "0.10.0"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 lsp-textdocument = "0.5.0"
 linkme = "0.3.37"
-mach2 = "0.7.0"
+mach2 = "0.8.1"
 md5 = { version = "0.11.0", package = "md-5" }
 miette = "7.6"
 mime = "0.3.17"
@@ -271,7 +271,7 @@ rustc-hash = "2.1.2"
 # Patch updates are allowed though.
 rustls = { version = "~0.23.46", default-features = false, features = ["std", "tls12"] }
 rustls-native-certs = "0.8.4"
-serde-saphyr = "2.0.0"
+serde-saphyr = "3.0.0"
 scopeguard = { version = "1.2.0" }
 ndarray = { version = "0.17", features = ["serde", "approx", "rayon", "matrixmultiply-threading"] }
 semver = "1.0.28"
@@ -296,7 +296,7 @@ typetag = "0.2.21"
 umask = "2.1"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
-ureq = { version = "~3.5.2", default-features = false, features = ["socks-proxy"] }
+ureq = { version = "~3.6.0", default-features = false, features = ["socks-proxy"] }
 url = "2.5"
 uu_cp = "0.13.0"
 uu_mkdir = "0.13.0"
