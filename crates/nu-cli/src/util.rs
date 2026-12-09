@@ -14,7 +14,8 @@ use nu_protocol::{
     report_error::report_compile_error,
     report_parse_error, report_parse_warning, report_shell_error,
     shell_error::generic::GenericError,
-    truncate_list_item, truncate_value_to_budget, value_from_bytes, value_is_error_only,
+    truncate_list_item, truncate_value_to_budget, value_from_bytes, value_from_truncated_bytes,
+    value_is_error_only,
 };
 #[cfg(windows)]
 use nu_utils::enable_vt_processing;
@@ -711,15 +712,17 @@ impl Drop for ByteStreamTee {
         let mut prefix = std::mem::take(&mut self.prefix);
         prefix.shrink_to_fit();
 
-        // Decode for `$ans.last` the same way collecting a byte stream does:
-        // Binary stays binary; String/Unknown become string when UTF-8, else binary.
         let whole = self.capture.exhausted && !self.capture.overflowed;
-        let copy = value_from_bytes(
-            prefix,
-            self.capture.span,
-            self.type_,
-            self.trim_trailing_newline && whole,
-        );
+        let copy = if whole {
+            value_from_bytes(
+                prefix,
+                self.capture.span,
+                self.type_,
+                self.trim_trailing_newline,
+            )
+        } else {
+            value_from_truncated_bytes(prefix, self.capture.span, self.type_)
+        };
         self.capture.store(copy);
     }
 }
@@ -735,8 +738,7 @@ fn tee_byte_stream(
     let span = stream.span();
     let type_ = stream.type_();
     let stream_signals = stream.signals().clone();
-    // Externals (and file-backed streams) trim a single trailing newline when
-    // decoded to string, matching [`ByteStream::into_value`].
+    // External streams trim a single trailing newline when decoded to string.
     let trim_trailing_newline = stream.source().is_external();
 
     // No capturable bytes (e.g. stdout was null or still inherited/TTY). Do not
@@ -1057,6 +1059,65 @@ mod test {
         assert_eq!(seen, "abcdef");
         drop(reader);
         assert_eq!(stored_last(&stack), Some(Value::test_string("abc")));
+        assert!(stack.last_result_was_truncated());
+    }
+
+    #[test]
+    fn byte_tee_whole_capture_decodes_only_valid_utf8() {
+        let cases: &[(&[u8], Value)] = &[
+            (b"", Value::test_string("")),
+            (b"\xe6", Value::test_binary(b"\xe6")),
+            (b"Nushell\xe6", Value::test_binary(b"Nushell\xe6")),
+            (b"hello\n\xe2\x82", Value::test_binary(b"hello\n\xe2\x82")),
+            (b"hello\n", Value::test_string("hello")),
+            (b"hello\r\n", Value::test_string("hello")),
+        ];
+
+        for type_ in [ByteStreamType::String, ByteStreamType::Unknown] {
+            for (bytes, expected) in cases {
+                let stack = Stack::new();
+                let span = Span::test_data();
+                let signals = Signals::empty();
+                let stream = ByteStream::read(*bytes, span, signals.clone(), type_);
+                let reader = stream.reader().expect("a readable stream");
+                let budget = std::mem::size_of::<Value>() + bytes.len();
+                let capture = StreamCapture::new(&stack, None, signals, span, budget);
+                let mut tee = ByteStreamTee::new(reader, capture, type_, true);
+
+                let mut seen = Vec::new();
+                tee.read_to_end(&mut seen).expect("read should succeed");
+                drop(tee);
+                assert_eq!(seen.as_slice(), *bytes);
+                assert_eq!(
+                    stored_last(&stack).as_ref(),
+                    Some(expected),
+                    "{type_:?} input: {bytes:?}",
+                );
+                assert!(!stack.last_result_was_truncated());
+            }
+        }
+    }
+
+    #[test]
+    fn byte_tee_budget_cut_keeps_the_valid_utf8_prefix() {
+        let stack = Stack::new();
+        let span = Span::test_data();
+        let signals = Signals::empty();
+        let type_ = ByteStreamType::Unknown;
+        let bytes = b"hello\n\xe2\x82\xac";
+        let stream = ByteStream::read(bytes.as_slice(), span, signals.clone(), type_);
+        let reader = stream.reader().expect("a readable stream");
+        let budget = std::mem::size_of::<Value>() + bytes.len() - 1;
+        let capture = StreamCapture::new(&stack, None, signals, span, budget);
+        let mut tee = ByteStreamTee::new(reader, capture, type_, true);
+
+        let mut seen = Vec::new();
+        tee.read_to_end(&mut seen).expect("read should succeed");
+        assert!(tee.capture.exhausted);
+        assert!(tee.capture.overflowed);
+        drop(tee);
+        assert_eq!(seen, bytes);
+        assert_eq!(stored_last(&stack), Some(Value::test_string("hello\n")));
         assert!(stack.last_result_was_truncated());
     }
 
