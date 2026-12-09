@@ -164,7 +164,7 @@ digest = { default-features = false, version = "0.11.3" }
 dirs = "7.0"
 dns-lookup = "4.0.1"
 encoding_rs = "0.8"
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 filesize = "0.2"
 filetime = "0.2.27"
 fff-search = { version = "=0.11.0", default-features = false, features = ["ripgrep"] }
