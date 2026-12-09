@@ -35,27 +35,21 @@ fn expand_tilde_with_home(path: impl AsRef<Path>, home: Option<PathBuf>) -> Path
     match home {
         None => path.into(),
         Some(mut h) => {
-            if h == Path::new("/") {
-                // Corner case: `h` is a root directory;
-                // don't prepend extra `/`, just drop the tilde.
-                path.strip_prefix("~").unwrap_or(path).into()
-            } else {
-                if let Ok(p) = path.strip_prefix("~/") {
-                    // Corner case: `p` is empty;
-                    // Don't append extra '/', just keep `h` as is.
-                    // This happens because PathBuf.push will always
-                    // add a separator if the pushed path is relative,
-                    // even if it's empty
-                    if p != Path::new("") {
-                        h.push(p)
-                    }
-
-                    if need_trailing_slash {
-                        h.push("");
-                    }
+            if let Ok(p) = path.strip_prefix("~/") {
+                // Corner case: `p` is empty;
+                // Don't append extra '/', just keep `h` as is.
+                // This happens because PathBuf.push will always
+                // add a separator if the pushed path is relative,
+                // even if it's empty
+                if p != Path::new("") {
+                    h.push(p)
                 }
-                h
+
+                if need_trailing_slash {
+                    h.push("");
+                }
             }
+            h
         }
     }
 }
@@ -169,7 +163,19 @@ mod tests {
         // Tests the special case in expand_tilde for "/" as home
         let home = Path::new("/");
         let buf = Some(PathBuf::from(home));
-        assert!(!expand_tilde_with_home(Path::new(s), buf).starts_with("//"));
+        assert!(
+            !expand_tilde_with_home(Path::new(s), buf)
+                .to_string_lossy()
+                .starts_with("//")
+        );
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn tilde_with_root_home_stays_absolute() {
+        let home = PathBuf::from("/");
+        assert_path_eq!(expand_tilde_with_home("~/foo", Some(home.clone())), "/foo");
+        assert_path_eq!(expand_tilde_with_home("~", Some(home)), "/");
     }
 
     fn check_not_expanded(s: &str) {
