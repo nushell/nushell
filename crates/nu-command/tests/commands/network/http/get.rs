@@ -1030,3 +1030,48 @@ fn http_get_content_type_without_converter_stays_a_byte_stream() -> Result {
 
     test().run(code).expect_value_eq("byte stream")
 }
+
+/// A `*` in the Content-Type is only valid in `Accept`. `mime_guess` reads it as
+/// "every extension", which would run a converter the body does not match (plain
+/// text sent as `text/*` became a CSV table, a binary download as `*/*` errored
+/// with invalid utf-8). The body keeps coming back unchanged, as on main (#19664).
+#[rstest::rstest]
+#[case::text_wildcard_subtype("text/*")]
+#[case::full_wildcard("*/*")]
+#[case::application_wildcard_subtype("application/*")]
+fn http_get_wildcard_content_type_text_stays_a_byte_stream(#[case] content_type: &str) -> Result {
+    let mut server = Server::new();
+
+    let _mock = server
+        .mock("GET", "/notes.txt")
+        .with_status(200)
+        .with_header("content-type", content_type)
+        .with_body("a,b\nc,d")
+        .create();
+
+    let code = format!("http get {url}/notes.txt | describe", url = server.url());
+
+    test().run(code).expect_value_eq("byte stream")
+}
+
+/// The same guard for a binary body: `*/*` (or `application/*`) with xlsx bytes
+/// used to error with invalid utf-8 when a converter ran on it (#19664).
+#[rstest::rstest]
+#[case::full_wildcard("*/*")]
+#[case::application_wildcard_subtype("application/*")]
+fn http_get_wildcard_content_type_binary_stays_a_byte_stream(#[case] content_type: &str) -> Result {
+    let body = std::fs::read(FIXTURES.join("formats").join("sample_data.xlsx"))?;
+
+    let mut server = Server::new();
+
+    let _mock = server
+        .mock("GET", "/book.bin")
+        .with_status(200)
+        .with_header("content-type", content_type)
+        .with_body(body)
+        .create();
+
+    let code = format!("http get {url}/book.bin | describe", url = server.url());
+
+    test().run(code).expect_value_eq("byte stream")
+}

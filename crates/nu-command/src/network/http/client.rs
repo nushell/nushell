@@ -1149,10 +1149,13 @@ fn transform_response_using_content_type(
                 // The subtype is not a nushell file extension (`text/tab-separated-values`,
                 // `text/markdown`, vendor spreadsheet types). Map the full MIME type back
                 // to its file extensions, as `open` maps them forward, and take the first
-                // one that has a `from <ext>` command (#19662).
+                // one that has a `from <ext>` command (#19662). A `*` is only valid in
+                // `Accept`: `get_extensions` would read it as "every extension" and run a
+                // converter the body does not match, so leave those alone (#19664).
                 content_type
                     .essence_str()
                     .split_once('/')
+                    .filter(|(type_, subtype)| *type_ != "*" && *subtype != "*")
                     .and_then(|(type_, subtype)| mime_guess::get_extensions(type_, subtype))
                     .and_then(|extensions| {
                         extensions
