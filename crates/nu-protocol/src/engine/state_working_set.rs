@@ -1427,7 +1427,6 @@ impl<'a> StateWorkingSet<'a> {
             if let Some(last_name) = scope_frame
                 .active_overlay_names(&mut removed_overlays)
                 .iter()
-                .rev()
                 .next_back()
             {
                 return last_name;
@@ -1443,7 +1442,6 @@ impl<'a> StateWorkingSet<'a> {
         for scope_frame in self.delta.scope.iter().rev() {
             if let Some(last_overlay) = scope_frame
                 .active_overlays(&mut removed_overlays)
-                .rev()
                 .next_back()
             {
                 return last_overlay;
@@ -2096,5 +2094,16 @@ mod tests {
             assert!(!working_set.find_custom_type(b"matrix"), "{command_type}");
             assert!(!working_set.find_custom_type(b"vector"), "{command_type}");
         }
+    }
+
+    #[test]
+    fn last_overlay_name_is_the_last_activated_overlay() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let empty = || ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]);
+        working_set.add_overlay(b"first-extra".to_vec(), ModuleId::new(0), empty(), false);
+        working_set.add_overlay(b"second-extra".to_vec(), ModuleId::new(0), empty(), false);
+
+        assert_eq!(working_set.last_overlay_name(), b"second-extra");
     }
 }
