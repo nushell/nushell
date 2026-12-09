@@ -4433,11 +4433,12 @@ dependencies = [
 
 [[package]]
 name = "mq-markdown"
-version = "0.10.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77a34c2913877119fa13c868329146a3b979d146718ce142b8ed079127cf579e"
+checksum = "9e9cdfbf498e770c2abc30af3ed0b25aa8dc81b623dc14d65aceb2d2205592c7"
 dependencies = [
  "itertools 0.15.0",
+ "memchr",
  "miette 7.6.0",
  "rustc-hash",
  "smol_str",
