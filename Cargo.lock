@@ -3651,12 +3651,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cc767b5763de45e810109520123bb2829a653f3a7ed9be40b2bc4f81158f595"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
  "jiff-core",
- "jiff-static 1.0.0",
+ "jiff-static 1.1.0",
  "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "js-sys",
@@ -3670,9 +3670,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "894f7ac42105f584100691b3bf6e6b92dd12fcfa225f6c397f95c8a94b47b68f"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
 ]
@@ -3690,9 +3690,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "955491488dc99b572ea6d67b172dcd98787d00744b1fb44a5689b4e6413695a6"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
 dependencies = [
  "jiff-core",
  "proc-macro2",
@@ -4734,7 +4734,7 @@ dependencies = [
  "fancy-regex",
  "indoc",
  "is_executable",
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "libc",
  "log",
  "lru",
@@ -4883,7 +4883,7 @@ dependencies = [
  "indicatif",
  "indoc",
  "itertools 0.15.0",
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "kdl 6.7.1",
  "log",
  "lscolors",
@@ -5093,7 +5093,7 @@ dependencies = [
  "base64 0.23.1",
  "better_default",
  "indoc",
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "miette 7.6.0",
  "nu-protocol",
  "nu-test-support",
@@ -5158,7 +5158,7 @@ version = "0.117.1"
 dependencies = [
  "futures",
  "hyper-util",
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "miette 7.6.0",
  "nix 0.32.0",
  "nu-cmd-lang",
@@ -5182,7 +5182,7 @@ name = "nu-parser"
 version = "0.117.1"
 dependencies = [
  "itertools 0.15.0",
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "log",
  "memchr",
  "nu-engine",
@@ -5307,7 +5307,7 @@ dependencies = [
  "indexmap 2.14.1",
  "indoc",
  "itertools 0.15.0",
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "log",
  "lru",
  "miette 7.6.0",
@@ -6160,7 +6160,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b8df45e76bfb0c4f1882f3129c468b0c1d53123ebd1b42eb5b9755fc30bdd5e"
 dependencies = [
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "num-traits",
  "winnow 1.0.4",
 ]
@@ -9554,7 +9554,7 @@ version = "5.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7363f9516b65bd2e855f4e6c3338b1a98efc2773c25349c958908897e1170ded"
 dependencies = [
- "jiff 1.0.0",
+ "jiff 1.1.0",
  "libc",
  "log",
  "objc2",
