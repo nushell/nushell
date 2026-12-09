@@ -92,8 +92,9 @@ impl KeptRepo {
 /// `include.path` as well, so this follows the config on disk even through a handle that is kept
 /// open. The values libgit2 has already acted on do not follow, which is why a different
 /// fingerprint means opening the repository again. Two inputs that no config file records go in
-/// too: the branch HEAD points at, for `onbranch` includes, and whether the default global ignore
-/// file exists. So every branch switch reopens the handle, which is rare next to prompt redraws.
+/// too: the branch HEAD points at, for `onbranch` includes, and whether the `config`, `attributes`
+/// and `ignore` files in the XDG git directory exist, since libgit2 only picks those up at open. So
+/// every branch switch reopens the handle, which is rare next to prompt redraws.
 fn config_fingerprint(repo: &Repository) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
     repo.config()
@@ -114,13 +115,16 @@ fn config_fingerprint(repo: &Repository) -> Option<u64> {
         .ok()
         .and_then(|head| head.symbolic_target_bytes().map(<[u8]>::to_vec))
         .hash(&mut hasher);
-    // Without `core.excludesFile`, libgit2 looks for the default global ignore file only when the
-    // repository is opened.
+    // libgit2 looks for its files in the XDG git directory only when the repository is opened: the
+    // config file, and without `core.attributesFile` or `core.excludesFile`, the default global
+    // attributes and ignore files.
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
-        .map(|dir| dir.join("git").join("ignore").exists())
+        .map(|dir| {
+            ["config", "attributes", "ignore"].map(|file| dir.join("git").join(file).exists())
+        })
         .hash(&mut hasher);
     Some(hasher.finish())
 }
