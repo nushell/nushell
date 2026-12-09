@@ -1184,11 +1184,11 @@ pub fn value_from_bytes(
     }
 
     match String::from_utf8(bytes) {
-        Ok(mut string) => {
+        Ok(mut s) => {
             if trim_trailing_newline {
-                trim_end_newline(&mut string);
+                trim_end_newline(&mut s);
             }
-            Value::string(string, span)
+            Value::string(s, span)
         }
         Err(err) => Value::binary(err.into_bytes(), span),
     }

@@ -707,10 +707,7 @@ impl Drop for ByteStreamTee {
             return;
         }
 
-        // `Value::memory_size` counts capacity, so spare capacity would use up the budget.
         let mut prefix = std::mem::take(&mut self.prefix);
-        prefix.shrink_to_fit();
-
         let whole = self.capture.exhausted && !self.capture.overflowed;
         if !whole
             && !matches!(self.type_, ByteStreamType::Binary)
@@ -720,11 +717,13 @@ impl Drop for ByteStreamTee {
         {
             prefix.truncate(err.valid_up_to());
         }
+        // `Value::memory_size` counts capacity, so spare capacity would use up the budget.
+        prefix.shrink_to_fit();
         let copy = value_from_bytes(
             prefix,
             self.capture.span,
             self.type_,
-            whole && self.trim_trailing_newline,
+            self.trim_trailing_newline && whole,
         );
         self.capture.store(copy);
     }
@@ -1121,6 +1120,10 @@ mod test {
         drop(tee);
         assert_eq!(seen, bytes);
         assert_eq!(stored_last(&stack), Some(Value::test_string("hello\n")));
+        assert_eq!(
+            stack.last_result_memory_size(),
+            std::mem::size_of::<Value>() + "hello\n".len()
+        );
         assert!(stack.last_result_was_truncated());
     }
 
