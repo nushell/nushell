@@ -606,9 +606,7 @@ pub fn run(
             Duration::from_millis(50)
         };
 
-        if event::poll(poll)
-            .map_err(|e| io_error("failed to poll terminal events", e.to_string(), opts.span))?
-        {
+        if wait_for_event(&mut session, poll, opts.span)? {
             for event in drain_events(opts.span)? {
                 if let Event::Resize(_, _) = event {
                     let _ = terminal.autoresize();
@@ -673,6 +671,30 @@ pub fn run(
     free_kitty_images(&session, terminal.backend_mut());
     drop(terminal);
     Ok(Value::record(session.result_fields(opts.span, None), opts.span).into_pipeline_data())
+}
+
+/// Sleep until a terminal event arrives (true), or until `timeout` passes
+/// or a preview job delivers (false), so its result is drawn when it is
+/// ready and not at the next tick. Nothing here wakes the event poll, so a
+/// running job cuts the sleep into slices of [`Session::image_wait`].
+fn wait_for_event(
+    session: &mut Session,
+    timeout: Duration,
+    span: Span,
+) -> Result<bool, ShellError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let slice = session.image_wait().map_or(left, |wait| wait.min(left));
+        if event::poll(slice)
+            .map_err(|e| io_error("failed to poll terminal events", e.to_string(), span))?
+        {
+            return Ok(true);
+        }
+        if session.poll_images(false) || slice == left {
+            return Ok(false);
+        }
+    }
 }
 
 /// Read every pending event. A run of drag events collapses to its last

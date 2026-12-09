@@ -82,3 +82,39 @@ pub fn test_drops_content_type() -> Result {
     assert!(content_type.is_none());
     Ok(())
 }
+
+#[test]
+pub fn test_value_returns_empty_for_descending_negative_range() -> Result {
+    let code = "\"abcde\" | encode utf8 | bytes at (-1)..(-3) | decode";
+    test().run(code).expect_value_eq("")
+}
+
+#[rstest::rstest]
+#[case::stepped("0..2..4", "ace")]
+#[case::stepped_to_a_negative_end("1..3..-1", "bd")]
+#[case::ends_cross("(-1)..0", "")]
+pub fn test_value_follows_range_positions_and_steps(
+    #[case] range: &str,
+    #[case] expected: &str,
+) -> Result {
+    test()
+        .run(format!(
+            "\"abcde\" | encode utf8 | bytes at {range} | decode"
+        ))
+        .expect_value_eq(expected)
+}
+
+#[test]
+pub fn test_sized_stream_steps(playground: Playground) -> Result {
+    playground.file("data.txt", "abcde")?;
+    test()
+        .cwd(playground.path())
+        .run("open --raw data.txt | bytes at 0..2.. | decode")
+        .expect_value_eq("ace")
+}
+
+#[test]
+pub fn test_bare_negative_start_is_a_range() -> Result {
+    let code = "\"abcde\" | encode utf8 | bytes at -3.. | decode";
+    test().run(code).expect_value_eq("cde")
+}

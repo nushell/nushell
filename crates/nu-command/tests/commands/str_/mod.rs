@@ -2,6 +2,7 @@ mod into_string;
 mod join;
 
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn trims(playground: Playground) -> Result {
@@ -459,4 +460,61 @@ fn test_redirection_trim() -> Result {
     ";
 
     test().run(code).expect_value_eq(7)
+}
+
+#[rstest]
+#[case::bare_negative_ends("'abcde' | str substring -3..-1", "cde")]
+#[case::negative_end_on_short_input(r#"'"x"' | str substring 1..-2"#, "x")]
+#[case::ends_cross_on_shorter_input(r#"'""' | str substring 1..-2"#, "")]
+#[case::exclusive_on_short_input(r#"'""' | str substring 1..<-1"#, "")]
+#[case::ends_cross("'abcde' | str substring (-1)..0", "")]
+#[case::stepped("'abcdef' | str substring 0..2..5", "ace")]
+#[case::stepped_to_a_negative_end("'abcdef' | str substring 1..3..-1", "bdf")]
+#[case::stepped_graphemes("'aébc' | str substring --grapheme-clusters 1..3..3", "éc")]
+#[case::keeps_characters_whole("'aéb' | str substring 1..2", "é")]
+#[case::graphemes("'🇯🇵ほげ' | str substring --grapheme-clusters 0..1", "🇯🇵ほ")]
+fn substring_takes_the_positions_of_the_range(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+// A slice whose start comes after its end is empty.
+#[rstest]
+#[case::descending("'abcde' | str substring 3..1")]
+#[case::descending_negative("'abcde' | str substring (-1)..(-3)")]
+#[case::ends_cross("'abcde' | str substring 3..-4")]
+fn substring_range_ending_before_its_start_is_empty(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq("")
+}
+
+#[test]
+fn substring_range_stepping_down_is_an_error() -> Result {
+    test()
+        .run("'abcdef' | str substring 5..3..0")
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}
+
+#[rstest]
+#[case::forward("'abcabc' | str index-of --range 1..3 c", 2)]
+#[case::from_the_end("'abcabc' | str index-of --range 1..-1 c", 2)]
+#[case::ends_cross("'abcabc' | str index-of --range (-1)..0 c", -1)]
+#[case::descending("'abcabc' | str index-of --range 3..1 c", -1)]
+#[case::descending_negative("'abcabc' | str index-of --range (-1)..(-3) c", -1)]
+// A range that selects nothing still has a place, where `''` is found.
+#[case::empty_window("'abcabc' | str index-of --range 3..<3 ''", 3)]
+#[case::empty_window_past_end("'abcabc' | str index-of --range 9.. ''", 6)]
+#[case::empty_window_descending("'abcabc' | str index-of --range 4..2 ''", 4)]
+#[case::empty_window_negative("'abcabc' | str index-of --range (-2)..<(-2) ''", 4)]
+#[case::empty_string("'' | str index-of --range 0.. ''", 0)]
+fn index_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn index_of_rejects_stepped_range() -> Result {
+    test()
+        .run("'abcabc' | str index-of --range 0..2..4 c")
+        .expect_error_code_eq("nu::shell::incorrect_value")
 }

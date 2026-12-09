@@ -579,6 +579,22 @@ pub enum ShellError {
         span: Span,
     },
 
+    /// A range's step counts down, as in `5..4..1`. Ranges count up, so a step must be positive.
+    /// A range whose end is below its start, like `5..1`, is fine: it counts nothing.
+    ///
+    /// ## Resolution
+    ///
+    /// Count up and reverse the result, as in `1..5 | reverse`.
+    #[error("Ranges count up")]
+    #[diagnostic(code(nu::shell::range_counts_up))]
+    RangeCountsUp {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
+    },
+
     /// You attempted to access an index beyond the available length of a value.
     ///
     /// ## Resolution

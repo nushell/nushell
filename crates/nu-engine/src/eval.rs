@@ -189,7 +189,7 @@ impl CallEval {
         value: Value,
         spread_span: Span,
     ) -> Result<&mut Self, ShellError> {
-        match value {
+        match value.expand_bounded_range(spread_span)? {
             Value::Record { val, .. } => {
                 for arg in expand_flag_record(signature, val.into_owned(), spread_span)? {
                     match arg {

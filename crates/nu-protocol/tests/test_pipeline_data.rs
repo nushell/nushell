@@ -1,4 +1,4 @@
-use nu_protocol::{IntoPipelineData, Range, Signals, Span, Value, engine::EngineState};
+use nu_protocol::{IntoPipelineData, Range, ShellError, Signals, Span, Value, engine::EngineState};
 use std::{
     ops::Bound,
     sync::{Arc, atomic::AtomicBool},
@@ -35,13 +35,13 @@ fn interrupted_range_stops_when_iterated_strictly() {
     assert_eq!(values.count(), 0);
 }
 
+/// A range cut short by Ctrl-C is an error, not a shorter list.
 #[test]
 fn interrupted_range_stops_when_expanded() {
     let pipeline_data = interrupted_range().into_pipeline_data();
-    let value = pipeline_data
-        .try_expand_range()
-        .unwrap()
-        .into_value(Span::test_data())
-        .unwrap();
-    assert_eq!(value.as_list().unwrap().len(), 0);
+    let result = pipeline_data.try_expand_range();
+    assert!(
+        matches!(result, Err(ShellError::Interrupted { .. })),
+        "{result:?}"
+    );
 }

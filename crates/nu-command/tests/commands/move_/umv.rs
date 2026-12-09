@@ -717,3 +717,104 @@ fn mv_literal_directory(playground: Playground) -> Result {
     assert!(playground.path().join("dest/subdir/test.txt").exists());
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn mv_exact_replaces_empty_directory(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact foo bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+
+    assert!(!playground.path().join("foo").exists());
+    assert!(playground.path().join("bar/a.txt").exists());
+    assert!(!playground.path().join("bar/foo").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_on_non_empty_directory(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.empty_file("bar/b.txt")?;
+
+    let code = "mv --exact foo bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    assert!(playground.path().join("foo/a.txt").exists());
+    assert!(playground.path().join("bar/b.txt").exists());
+    assert!(!playground.path().join("bar/foo").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_moving_file_to_directory(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact a.txt bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    assert!(playground.path().join("a.txt").exists());
+    assert!(!playground.path().join("bar/a.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_with_multiple_sources(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact a.txt b.txt bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("--exact takes one source", &result.stderr);
+    assert_contains("2 sources given", &result.stderr);
+
+    assert!(playground.path().join("a.txt").exists());
+    assert!(playground.path().join("b.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_errors_with_glob_matching_multiple_sources(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact *.txt bar";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("--exact takes one source", &result.stderr);
+    assert_contains("2 sources given", &result.stderr);
+
+    assert!(playground.path().join("a.txt").exists());
+    assert!(playground.path().join("b.txt").exists());
+    assert!(!playground.path().join("bar/a.txt").exists());
+    assert!(!playground.path().join("bar/b.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn mv_exact_verbose_reports_target_as_destination(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.dir("bar")?;
+
+    let code = "mv --exact -v foo bar | get 0.destination | path basename";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "bar");
+
+    assert!(!playground.path().join("foo").exists());
+    assert!(playground.path().join("bar/a.txt").exists());
+    Ok(())
+}

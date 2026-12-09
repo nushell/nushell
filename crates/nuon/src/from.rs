@@ -1,6 +1,6 @@
 use nu_protocol::{
-    DEFAULT_ERROR_CONTEXT, Filesize, IntoValue, ParseError, Range, Record, ShellError, Span, Unit,
-    Value,
+    DEFAULT_ERROR_CONTEXT, ErrorLabel, ErrorSource, Filesize, IntoValue, LabeledError, ParseError,
+    Range, Record, ShellError, Span, Unit, Value,
     ast::{Expr, Expression, ListItem, RecordItem},
     engine::{EngineState, StateWorkingSet},
     shell_error::generic::GenericError,
@@ -15,6 +15,26 @@ fn truncated_nuon_error(src: &str, err_span: Span, msg: impl Into<String>) -> Sh
         error: "Error when loading".into(),
         msg: msg.into(),
         span,
+    }
+}
+
+/// `err`, an error at `err_span` in the nuon text `src`, with that text as its source, keeping
+/// its message, label and help.
+fn with_nuon_source(src: &str, err_span: Span, err: &ShellError) -> ShellError {
+    let (src, span) = truncated_source_window(src, err_span, DEFAULT_ERROR_CONTEXT);
+    let LabeledError {
+        msg, labels, help, ..
+    } = LabeledError::from_diagnostic(err);
+    let text = labels
+        .first()
+        .map(|label| label.text.clone())
+        .unwrap_or_default();
+    ShellError::OutsideSourceNoUrl {
+        src: ErrorSource::new(Some("nuon".into()), src).into(),
+        msg,
+        help,
+        labels: vec![ErrorLabel { text, span }.into()],
+        inner: vec![],
     }
 }
 
@@ -327,10 +347,9 @@ fn convert_to_value(
                 Value::nothing(expr.span)
             };
 
-            Ok(Value::range(
-                Range::new(from, next, to, range.operator.inclusion, expr.span)?,
-                expr.span,
-            ))
+            let range = Range::new(from, next, to, range.operator.inclusion, expr.span)
+                .map_err(|err| with_nuon_source(original_text, expr.span, &err))?;
+            Ok(Value::range(range, expr.span))
         }
         Expr::Record(key_vals) => {
             let mut record = Record::with_capacity(key_vals.len());
@@ -548,6 +567,44 @@ mod tests {
             "1e30sec",
             "the label should cover the literal that overflowed"
         );
+    }
+
+    #[test]
+    fn range_error_points_at_the_range() {
+        // A range whose step counts down can't be made, like `1..0..-1`, which older versions
+        // wrote for `1..-1`. Its error needs the nuon text as its source, since its span is in
+        // that text.
+        let input = "[1..5, 1..0..-1]";
+        let err = from_nuon(input, Some(Span::new(0, 4096)))
+            .expect_err("a range whose step counts down must not decode");
+        let ShellError::OutsideSourceNoUrl {
+            src,
+            msg,
+            help,
+            labels,
+            ..
+        } = &err
+        else {
+            panic!("expected an error with the nuon text as its source, got {err:?}");
+        };
+        assert_eq!(msg, "Ranges count up");
+        assert_eq!(help.as_deref(), Some(Range::COUNT_DOWN_HELP));
+        let [label] = labels.as_slice() else {
+            panic!("expected one label, got {labels:?}");
+        };
+        assert_eq!(label.label(), Some("this range's step counts down"));
+        let text = src.inner();
+        assert_eq!(
+            &text[label.offset()..label.offset() + label.len()],
+            "1..0..-1"
+        );
+    }
+
+    #[test]
+    fn range_ending_below_its_start_decodes() {
+        // It counts nothing, and is still a range.
+        let value = from_nuon("5..1", Some(Span::test_data())).expect("`5..1` decodes");
+        assert!(matches!(value, Value::Range { .. }), "{value:?}");
     }
 
     #[test]

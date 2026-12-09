@@ -1,6 +1,7 @@
 use nu_parser::*;
 use nu_protocol::{
-    DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
+    DeclId, FilesizeUnit, ParseError, ParseWarning, Signature, Span, SyntaxShape, Type, Unit,
+    Value,
     ast::{
         Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
     },
@@ -2476,7 +2477,10 @@ fn test_semi_open_brace(#[case] phrase: &[u8]) {
 
 mod range {
     use super::*;
-    use nu_protocol::ast::{RangeInclusion, RangeOperator};
+    use nu_protocol::{
+        ParseWarning,
+        ast::{RangeInclusion, RangeOperator},
+    };
 
     #[rstest]
     #[case(b"0..10", RangeInclusion::Inclusive, "inclusive")]
@@ -2542,6 +2546,43 @@ mod range {
         } else {
             panic!("{tag}: expression mismatch.")
         };
+    }
+
+    // A literal range written to count down gets a warning, and parses. One whose end is below
+    // its start is always empty, and one whose step counts down errors when it runs. A negative
+    // end after a start that isn't negative gets none: a slice counts it from the end.
+    #[rstest]
+    #[case::descending(b"5..1", true)]
+    #[case::descending_exclusive(b"2..<1", true)]
+    #[case::descending_negative(b"-1..-3", true)]
+    #[case::descending_stepped(b"5..6..1", true)]
+    #[case::step_down(b"5..4..1", true)]
+    #[case::unbounded_step_down(b"5..4..", true)]
+    #[case::float_descending(b"2.0..1.0", true)]
+    #[case::float_to_a_negative_end(b"1.0..-1.0", true)]
+    #[case::ascending(b"1..5", false)]
+    #[case::single(b"1..1", false)]
+    #[case::exclusive_at_start(b"3..<3", false)]
+    #[case::float_single(b"2.0..2.0", false)]
+    #[case::negative_end(b"1..-1", false)]
+    #[case::stepped_negative_end(b"0..2..-1", false)]
+    #[case::no_start_negative_end(b"..-3", false)]
+    #[case::negative_ends(b"-3..-1", false)]
+    #[case::negative_start(b"-1..0", false)]
+    #[case::unbounded(b"5..", false)]
+    #[case::variable(b"$in..1", false)]
+    fn literal_range_counting_down_warns(#[case] phrase: &[u8], #[case] warns: bool) {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        parse(&mut working_set, None, phrase, true);
+
+        assert!(working_set.parse_errors.is_empty());
+        let warned = working_set
+            .parse_warnings
+            .iter()
+            .any(|warning| matches!(warning, ParseWarning::RangeCountsDown { .. }));
+        assert_eq!(warned, warns, "{:?}", working_set.parse_warnings);
     }
 
     #[rstest]
@@ -4798,6 +4839,40 @@ fn match_block_type_with_a_guard(#[case] arm: &str, #[case] ty: &str) {
     };
     let match_block = call.positional_iter().nth(1).expect("a match block");
     assert_eq!(match_block.ty.to_string(), ty);
+}
+
+/// A range pattern without a start starts at 0, so it warns: such a pattern once matched every
+/// number up to its end. A pattern the range warning already covers, like the empty `..-1.5`,
+/// gets only that warning.
+#[rstest]
+#[case::no_start("..0", &["RangePatternWithoutStart"])]
+#[case::no_start_exclusive("..<5", &["RangePatternWithoutStart"])]
+#[case::no_start_negative_int_end("..-3", &["RangePatternWithoutStart"])]
+#[case::no_start_empty_float("..-1.5", &["RangeCountsDown"])]
+#[case::negative_start("-5..0", &[])]
+#[case::zero_start("0..5", &[])]
+fn range_pattern_without_start_warns(#[case] pattern: &str, #[case] warnings: &[&str]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let source = format!("match 1 {{ {pattern} => 1, _ => 2 }}");
+    parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let names: Vec<&str> = working_set
+        .parse_warnings
+        .iter()
+        .map(|warning| match warning {
+            ParseWarning::RangePatternWithoutStart { .. } => "RangePatternWithoutStart",
+            ParseWarning::RangeCountsDown { .. } => "RangeCountsDown",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(names, warnings);
 }
 
 /// `Traverse` reaches the expression in a match guard.
