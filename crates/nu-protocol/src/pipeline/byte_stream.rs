@@ -694,16 +694,14 @@ impl ByteStream {
 
     /// Collect all the bytes of the [`ByteStream`] into a [`Value`].
     ///
-    /// If this is a `String` stream, the stream is decoded to UTF-8. If the stream came from an
-    /// external process or file, the trailing new line (`\n` or `\r\n`), if any, is removed from
-    /// the [`String`] prior to being returned.
+    /// If this is a `String` stream, invalid UTF-8 returns an error. For streams from an external
+    /// process, the trailing newline (`\n` or `\r\n`), if any, is removed from the decoded string.
     ///
     /// If this is a `Binary` stream, a [`Value::Binary`] is returned with any trailing new lines
     /// preserved.
     ///
-    /// If this is an `Unknown` stream, the behavior depends on whether the stream parses as valid
-    /// UTF-8 or not. If it does, this is uses the `String` behavior; if not, it uses the `Binary`
-    /// behavior.
+    /// If this is an `Unknown` stream, valid UTF-8 follows the `String` behavior. Otherwise, all
+    /// bytes are preserved as a [`Value::Binary`].
     pub fn into_value(self) -> Result<Value, ShellError> {
         let span = self.span;
         let trim = self.stream.is_external();
@@ -1187,19 +1185,13 @@ fn trim_end_newline(string: &mut String) {
     }
 }
 
-/// Convert already-collected stream bytes into a [`Value`].
-///
-/// Shared by [`ByteStream::into_value`] (for [`ByteStreamType::Unknown`]) and interactive
-/// last-result capture of a byte-stream prefix.
+/// Convert all bytes of a collected stream into a [`Value`].
 ///
 /// - [`ByteStreamType::Binary`] → binary (no decode)
 /// - [`ByteStreamType::String`] / [`ByteStreamType::Unknown`] → UTF-8 string when valid, else binary
 ///
-/// Incomplete multi-byte sequences at the end (typical when a prefix is truncated to a budget)
-/// keep the valid UTF-8 prefix as a string rather than failing the whole buffer to binary.
-///
-/// When `trim_trailing_newline` is true, a single trailing `\n` or `\r\n` is stripped, matching
-/// collected external/file values.
+/// Invalid UTF-8, including an incomplete code point at EOF, is preserved as binary.
+/// Set `trim_trailing_newline` to remove one trailing `\n` or `\r\n` from a decoded string.
 pub fn value_from_bytes(
     bytes: Vec<u8>,
     span: Span,
@@ -1217,23 +1209,7 @@ pub fn value_from_bytes(
             }
             Value::string(s, span)
         }
-        Err(err) => {
-            let valid_up_to = err.utf8_error().valid_up_to();
-            // `error_len() == None` means unexpected EOF mid-sequence (truncation).
-            let incomplete_at_end = err.utf8_error().error_len().is_none();
-            let bytes = err.into_bytes();
-            if incomplete_at_end && valid_up_to > 0 {
-                // SAFETY: `valid_up_to` is the end of a valid UTF-8 prefix.
-                let mut s = String::from_utf8(bytes[..valid_up_to].to_vec())
-                    .expect("valid_up_to marks a valid UTF-8 prefix");
-                if trim_trailing_newline {
-                    trim_end_newline(&mut s);
-                }
-                Value::string(s, span)
-            } else {
-                Value::binary(bytes, span)
-            }
-        }
+        Err(err) => Value::binary(err.into_bytes(), span),
     }
 }
 
@@ -1399,6 +1375,60 @@ mod tests {
 
         assert_eq!(SharedCow::ref_count(&data), 2);
         assert_eq!(stream.into_bytes().expect("error"), data.as_slice());
+    }
+
+    #[test]
+    fn into_value_unknown_from_reader() {
+        let cases: &[(&[u8], Value)] = &[
+            (b"", Value::test_string("")),
+            (b"\xe6", Value::test_binary(b"\xe6")),
+            (b"Nushell\xe6", Value::test_binary(b"Nushell\xe6")),
+            (b"hello\xe2\x82", Value::test_binary(b"hello\xe2\x82")),
+            (b"hello\n\xe2\x82", Value::test_binary(b"hello\n\xe2\x82")),
+            (b"hello\n", Value::test_string("hello\n")),
+            (b"hello\r\n", Value::test_string("hello\r\n")),
+        ];
+
+        for (bytes, expected) in cases {
+            let stream = ByteStream::read(
+                *bytes,
+                Span::test_data(),
+                Signals::empty(),
+                ByteStreamType::Unknown,
+            );
+            assert_eq!(
+                &stream.into_value().expect("collect stream"),
+                expected,
+                "input: {bytes:?}",
+            );
+        }
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn into_value_unknown_from_child() {
+        let cases: &[(&[u8], Value)] = &[
+            (b"", Value::test_string("")),
+            (b"\xe6", Value::test_binary(b"\xe6")),
+            (b"Nushell\xe6", Value::test_binary(b"Nushell\xe6")),
+            (b"hello\n\xe2\x82", Value::test_binary(b"hello\n\xe2\x82")),
+            (b"hello\n", Value::test_string("hello")),
+            (b"hello\r\n", Value::test_string("hello")),
+        ];
+
+        for (bytes, expected) in cases {
+            let span = Span::test_data();
+            let (reader, mut writer) = os_pipe::pipe().expect("create pipe");
+            writer.write_all(bytes).expect("write stdout");
+            drop(writer);
+            let child = ChildProcess::from_raw(Some(reader), None, None, span);
+            let stream = ByteStream::child(child, span);
+            assert_eq!(
+                &stream.into_value().expect("collect stdout"),
+                expected,
+                "input: {bytes:?}",
+            );
+        }
     }
 
     #[test]
