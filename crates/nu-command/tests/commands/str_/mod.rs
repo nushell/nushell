@@ -460,3 +460,21 @@ fn test_redirection_trim() -> Result {
 
     test().run(code).expect_value_eq(7)
 }
+
+#[test]
+fn const_grapheme_flags_reject_chars_conflict() -> Result {
+    let err = test()
+        .run("const x = 'hello' | str length -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--chars (-c)", err.to_string());
+    Ok(())
+}
+
+#[test]
+fn const_grapheme_flags_name_code_points_in_error() -> Result {
+    let err = test()
+        .run("const x = 'abc' | split chars -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--code-points (-c)", err.to_string());
+    Ok(())
+}
