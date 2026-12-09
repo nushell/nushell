@@ -177,6 +177,8 @@
           # Libraries and build tools that nushell and its plugins link or run:
           # openssl and curl for the gstat, polars and query plugins, python for
           # the virtualenv tests, libx11 for the `system-clipboard` feature.
+          # libgit2 and sqlite are the system copies the packages link, see
+          # `linkSystemLibs`.
           nativeDeps =
             with pkgs;
             [
@@ -184,6 +186,7 @@
               libgit2
               openssl
               pkg-config
+              sqlite
               zstd
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
@@ -194,6 +197,14 @@
               zlib
               nghttp2
             ];
+
+          # Makes cargo link the system libgit2 and sqlite instead of building
+          # the bundled ones, so a build in the shell links what the packages
+          # in ./scripts/nix do.
+          linkSystemLibs = {
+            LIBGIT2_NO_VENDOR = 1;
+            LIBSQLITE3_SYS_USE_PKG_CONFIG = 1;
+          };
 
           # What the checks before a hand-off call next to cargo: `typos`, and
           # nextest for `toolkit test --fast`.
@@ -219,6 +230,7 @@
           shell =
             rust: packages:
             pkgs.mkShell {
+              env = linkSystemLibs;
               packages = [
                 rust
                 (bindgenHook pkgs rust)
