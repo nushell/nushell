@@ -49,7 +49,7 @@ impl Command for FromNuon {
 
     fn run(
         &self,
-        _engine_state: &EngineState,
+        engine_state: &EngineState,
         _stack: &mut Stack,
         call: &Call,
         input: PipelineData,
@@ -58,8 +58,13 @@ impl Command for FromNuon {
         let (string_input, _span, metadata) = input.collect_string_strict(head)?;
 
         match nuon::from_nuon(&string_input, Some(head)) {
-            Ok(result) => Ok(result
-                .into_pipeline_data_with_metadata(metadata.map(|md| md.with_content_type(None)))),
+            Ok(mut result) => {
+                // Ranges in the text stop on Ctrl-C, as ranges written in code do.
+                result.inject_signals_recursive(engine_state.signals());
+                Ok(result.into_pipeline_data_with_metadata(
+                    metadata.map(|md| md.with_content_type(None)),
+                ))
+            }
             Err(err) => Err(ShellError::Generic(
                 GenericError::new(
                     "error when loading nuon text",
