@@ -240,7 +240,11 @@ rustls-tls = [
 	"dep:rustls-native-certs",
 	"dep:rustls",
 	"nu-test-support/rustls-tls",
-	"ureq/rustls",
+	# Not `ureq/rustls`: since ureq 3.6 it also builds aws-lc-rs as ureq's fallback
+	# provider. Nushell passes its own provider (`tls::CRYPTO_PROVIDER`, ring by default)
+	# to every `TlsConfig`, so ureq doesn't need one.
+	"ureq/rustls-no-provider",
+	"ureq/rustls-webpki-roots",
 ]
 
 plugin = ["nu-parser/plugin", "nu-test-support/plugin", "os"]

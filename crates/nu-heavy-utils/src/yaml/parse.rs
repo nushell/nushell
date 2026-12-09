@@ -209,16 +209,16 @@ pub fn parse(yaml: Spanned<&str>, span: Span, options: ParseOptions) -> Result<V
 
     let start = ctx.next_event()?;
     match start {
-        Event::StreamStart => (),
+        Event::StreamStart { .. } => (),
         event => return Err(ctx.unexpected_event(event).into()),
     }
 
     let mut documents = Vec::new();
     loop {
         match ctx.next_event()? {
-            Event::DocumentStart(..) => documents.push(parse_document(ctx)?),
-            Event::StreamEnd => break,
-            Event::Comment(..) => continue,
+            Event::DocumentStart { .. } => documents.push(parse_document(ctx)?),
+            Event::StreamEnd { .. } => break,
+            Event::Comment { .. } => continue,
             event => return Err(ctx.unexpected_event(event).into()),
         }
     }
@@ -334,19 +334,35 @@ fn parse_document<'i>(ctx: &mut ParseCtx<'i>) -> Result<Value, ShellError> {
 
     let value = loop {
         match ctx.next_event()? {
-            Event::Comment(..) => continue,
-            Event::Alias(anchor_id) => break ctx.get_anchor(ctx.alias(anchor_id)?)?,
-            Event::Scalar(value, scalar_style, anchor_id, tag) => {
+            Event::Comment { .. } => continue,
+            Event::Alias { anchor_id, .. } => break ctx.get_anchor(ctx.alias(anchor_id)?)?,
+            Event::Scalar {
+                value,
+                style: scalar_style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 let value = parse_scalar(ctx, value, scalar_style, tag)?;
                 ctx.maybe_set_anchor(anchor_id, &value);
                 break value;
             }
-            Event::SequenceStart(structure_style, anchor_id, tag) => {
+            Event::SequenceStart {
+                style: structure_style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 let value = parse_sequence(ctx, structure_style, tag)?;
                 ctx.maybe_set_anchor(anchor_id, &value);
                 break value;
             }
-            Event::MappingStart(structure_style, anchor_id, tag) => {
+            Event::MappingStart {
+                style: structure_style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 let value = parse_mapping(ctx, structure_style, tag)?;
                 ctx.maybe_set_anchor(anchor_id, &value);
                 break value;
@@ -357,8 +373,8 @@ fn parse_document<'i>(ctx: &mut ParseCtx<'i>) -> Result<Value, ShellError> {
 
     loop {
         match ctx.next_event()? {
-            Event::Comment(..) => continue,
-            Event::DocumentEnd => return Ok(value),
+            Event::Comment { .. } => continue,
+            Event::DocumentEnd { .. } => return Ok(value),
             event => return Err(ctx.unexpected_event(event).into()),
         }
     }
@@ -386,14 +402,9 @@ fn parse_scalar_untagged<'i>(
 ) -> Result<Value, ShellError> {
     let span = ctx.parser_span;
 
-    match scalar_style {
-        ScalarStyle::Plain => (),
-
-        // without tags, these can only be strings.
-        ScalarStyle::SingleQuoted
-        | ScalarStyle::DoubleQuoted
-        | ScalarStyle::Literal
-        | ScalarStyle::Folded => return Ok(Value::string(value, span)),
+    // Without tags, quoted and block scalars (every style but plain) can only be strings.
+    if !matches!(scalar_style, ScalarStyle::Plain { .. }) {
+        return Ok(Value::string(value, span));
     }
 
     use Spec::{V1_1, V1_2};
@@ -591,24 +602,40 @@ fn parse_sequence<'i>(
     let mut values = Vec::new();
     loop {
         match ctx.next_event()? {
-            Event::Comment(..) => continue,
-            Event::Alias(anchor_id) => values.push(ctx.get_anchor(ctx.alias(anchor_id)?)?),
-            Event::Scalar(value, scalar_style, anchor_id, tag) => {
+            Event::Comment { .. } => continue,
+            Event::Alias { anchor_id, .. } => values.push(ctx.get_anchor(ctx.alias(anchor_id)?)?),
+            Event::Scalar {
+                value,
+                style: scalar_style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 let value = parse_scalar(ctx, value, scalar_style, tag)?;
                 ctx.maybe_set_anchor(anchor_id, &value);
                 values.push(value);
             }
-            Event::SequenceStart(structure_style, anchor_id, tag) => {
+            Event::SequenceStart {
+                style: structure_style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 let value = parse_sequence(ctx, structure_style, tag)?;
                 ctx.maybe_set_anchor(anchor_id, &value);
                 values.push(value);
             }
-            Event::MappingStart(structure_style, anchor_id, tag) => {
+            Event::MappingStart {
+                style: structure_style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 let value = parse_mapping(ctx, structure_style, tag)?;
                 ctx.maybe_set_anchor(anchor_id, &value);
                 values.push(value);
             }
-            Event::SequenceEnd => break,
+            Event::SequenceEnd { .. } => break,
             event => return Err(ctx.unexpected_event(event).into()),
         }
     }
@@ -733,8 +760,14 @@ fn parse_mapping<'i>(
         let key = 'key: loop {
             // expect a key or end
             match ctx.next_event()? {
-                Event::Comment(..) => continue,
-                Event::Scalar(value, scalar_style, anchor_id, tag) => {
+                Event::Comment { .. } => continue,
+                Event::Scalar {
+                    value,
+                    style: scalar_style,
+                    anchor_id,
+                    tag,
+                    ..
+                } => {
                     let value = parse_key(ctx, value, scalar_style, tag)?;
                     if anchor_id != 0 {
                         return Err(ShellError::from(ParseError::UnsupportedKeyAnchor {
@@ -743,7 +776,7 @@ fn parse_mapping<'i>(
                     }
                     break 'key value;
                 }
-                Event::MappingEnd => {
+                Event::MappingEnd { .. } => {
                     let record = Record::from_iter(values);
                     // Without `<<` there is nothing to merge into, and the keys are already
                     // unique, so merging into the empty record would only copy it key by key.
@@ -752,14 +785,14 @@ fn parse_mapping<'i>(
                         false => merge.merge(record, merge_strategy, ctx.parser_span)?,
                     };
                 }
-                Event::MappingStart(..) => {
+                Event::MappingStart { .. } => {
                     return Err(ShellError::from(ParseError::UnsupportedKey {
                         attempted: None,
                         ty: Type::record(),
                         span: ctx.parser_span,
                     }));
                 }
-                Event::SequenceStart(..) => {
+                Event::SequenceStart { .. } => {
                     return Err(ShellError::from(ParseError::UnsupportedKey {
                         attempted: None,
                         ty: Type::list(Type::Any),
@@ -773,19 +806,37 @@ fn parse_mapping<'i>(
         let value = 'value: loop {
             // expect a value
             match ctx.next_event()? {
-                Event::Comment(..) => continue,
-                Event::Alias(anchor_id) => break 'value ctx.get_anchor(ctx.alias(anchor_id)?)?,
-                Event::Scalar(value, scalar_style, anchor_id, tag) => {
+                Event::Comment { .. } => continue,
+                Event::Alias { anchor_id, .. } => {
+                    break 'value ctx.get_anchor(ctx.alias(anchor_id)?)?;
+                }
+                Event::Scalar {
+                    value,
+                    style: scalar_style,
+                    anchor_id,
+                    tag,
+                    ..
+                } => {
                     let value = parse_scalar(ctx, value, scalar_style, tag)?;
                     ctx.maybe_set_anchor(anchor_id, &value);
                     break 'value value;
                 }
-                Event::SequenceStart(structure_style, anchor_id, tag) => {
+                Event::SequenceStart {
+                    style: structure_style,
+                    anchor_id,
+                    tag,
+                    ..
+                } => {
                     let value = parse_sequence(ctx, structure_style, tag)?;
                     ctx.maybe_set_anchor(anchor_id, &value);
                     break 'value value;
                 }
-                Event::MappingStart(structure_style, anchor_id, tag) => {
+                Event::MappingStart {
+                    style: structure_style,
+                    anchor_id,
+                    tag,
+                    ..
+                } => {
                     let value = parse_mapping(ctx, structure_style, tag)?;
                     ctx.maybe_set_anchor(anchor_id, &value);
                     break 'value value;
@@ -903,8 +954,8 @@ fn parse_key<'i>(
     let tag = ctx.resolve_tag(tag.as_deref())?;
     match tag {
         None => match (value.as_ref(), scalar_style, ctx.options.key_resolution) {
-            ("<<", ScalarStyle::Plain, _) => Ok(MapKey::Merge),
-            (_, ScalarStyle::Plain, KeyResolution::Strict) => {
+            ("<<", ScalarStyle::Plain { .. }, _) => Ok(MapKey::Merge),
+            (_, ScalarStyle::Plain { .. }, KeyResolution::Strict) => {
                 match parse_scalar_untagged(ctx, value.as_ref(), scalar_style)? {
                     Value::String { val, .. } => Ok(MapKey::Normal(val)),
                     v => Err(ShellError::from(ParseError::UnsupportedKey {
