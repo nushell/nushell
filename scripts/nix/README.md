@@ -6,12 +6,20 @@
 $ nix run
 $ nix build
 $ nix develop
+$ nix flake check
 $ nix run github:nushell/nushell/<rev or branch>
 ```
 
-The flake builds nushell and its plugins with `scripts/nix/default.nix`, which uses nixpkgs'
-`buildRustPackage`. That file stays here and not in the root, since configs outside this repo
-`callPackage` it by this path, and it works without flakes; see "Using without flakes".
+The expressions the flake calls live here in `scripts/nix`:
+
+- `crane.nix` builds nushell, its plugins and the CI checks with
+  [crane](https://github.com/ipetkov/crane). It is what the flake's packages and
+  `overlays.default` use. Crane compiles the third-party dependencies in derivations of their
+  own, which only rebuild when `Cargo.toml` or `Cargo.lock` change. Editing the sources then
+  recompiles just the workspace crates, and a binary cache can serve the dependency builds to
+  every commit that shares a lock file.
+- `default.nix` builds nushell or one plugin with nixpkgs' `buildRustPackage`. It is opt-in from
+  the flake, and it works without flakes; see "Building with `buildRustPackage`".
 
 ## Outputs
 
@@ -20,15 +28,34 @@ The flake builds nushell and its plugins with `scripts/nix/default.nix`, which u
 | `packages.<system>.default`, `.nushell` | `nu`, built with the toolchain from `rust-toolchain.toml` |
 | `packages.<system>.nu_plugin_<name>` | One plugin: `formats`, `gstat`, `inc`, `polars`, `query` |
 | `packages.<system>.full` | `nu` and all the plugins in one package |
-| `packages.<system>.dev` | `nu` in the debug build type |
+| `packages.<system>.dev` | `nu` in the `dev` cargo profile |
+| `packages.<system>.rustPlatform`, `.rustPlatform-full`, `.rustPlatform-dev` | `nushell`, `full` and `dev`, built with `buildRustPackage` |
 | `legacyPackages.<system>.nushellPlugins` | The plugins as a set, like nixpkgs' `nushellPlugins` |
+| `legacyPackages.<system>.nushellRustPlatform` | `nushell` and `plugins`, built with `buildRustPackage` |
 | `overlays.default` | Replaces `nushell` and the in-tree `nushellPlugins` in a package set |
+| `overlays.rustPlatform` | The same replacement, built with `buildRustPackage` |
+| `checks.<system>` | `fmt`, `clippy`, `test`, `typos`, `nixfmt` |
 | `devShells.<system>` | `default`, `full`, `latest` |
+| `formatter.<system>` | `nix fmt` for the Nix files |
 
-The packages are one derivation each and run their tests while building. They take the arguments
-of `default.nix` through `.override`, for example `.override { buildType = "debug"; }`. The flake
-passes its own git revision as `NU_COMMIT_HASH`, so `version` shows the commit the package was
-built from.
+The default packages do not run the tests; they are a check. The flake passes its own git revision
+as `NU_COMMIT_HASH`, so `version` shows the commit the package was built from.
+
+## Building with `buildRustPackage`
+
+The default packages are not shaped like the ones in nixpkgs: `.overrideAttrs` reaches the last
+derivation but not the dependency build, and `.override` is on `pkgs.nushellCrane`, not on the
+package. For packages that behave like nixpkgs' own, the flake also builds `default.nix`:
+
+```console
+$ nix build .#rustPlatform
+$ nix build .#rustPlatform-full
+$ nix build .#nushellRustPlatform.plugins.polars
+```
+
+These are one derivation each, so any change to the source rebuilds every dependency, and they
+run their tests while building. They take the arguments of `default.nix` through `.override`,
+for example `.override { buildType = "debug"; }`.
 
 ## Dev shells
 
@@ -48,6 +75,17 @@ $ nix develop .#full
 
 With direnv, a `.envrc` containing `use flake .#full` loads the shell on `cd`.
 
+## Checks
+
+`nix flake check` runs the same fmt, clippy and test steps as CI, in the `ci` profile, plus the
+spell check and a format check of the Nix files. One at a time:
+
+```console
+$ nix build .#checks.x86_64-linux.clippy
+```
+
+The clippy check reads its lint flags from the `nuclippy` alias in `.cargo/config.toml`.
+
 ## Including in another flake
 
 ```nix
@@ -63,6 +101,12 @@ With direnv, a `.envrc` containing `use flake .#full` loads the shell on `cd`.
   };
 }
 ```
+
+> [!WARNING]
+> `follows` puts your nixpkgs into every derivation, so their store paths differ from the ones
+> built with the lock file here and a binary cache cannot serve them: you compile everything
+> yourself once. The same holds for the overlay, which builds inside your package set. Leave
+> `follows` out and use the flake's `packages` to get cache hits.
 
 ### Using the overlay
 
@@ -89,8 +133,26 @@ It needs no other overlay next to it.
 Without the overlay, the same packages are `inputs.nushell.packages.<system>.default` and
 `inputs.nushell.legacyPackages.<system>.nushellPlugins`.
 
+`inputs.nushell.overlays.rustPlatform` replaces the same two attributes with the
+`buildRustPackage` builds. Use it in place of `overlays.default`, not next to it.
+
+### Building another revision, or with another toolchain
+
+The default overlay also adds `pkgs.nushellCrane`, the result of `crane.nix`, which takes
+`.override`:
+
+```nix
+# Another source tree, built with this flake's expression. Useful for a
+# revision from before the flake existed, or a fork without it.
+(pkgs.nushellCrane.override { nushellSrc = inputs.other-nushell.outPath; }).nushell
+
+# nixpkgs' own rustc instead of the pinned toolchain
+(pkgs.nushellCrane.override { craneLib = inputs.crane.mkLib pkgs; }).nushell
+```
+
 To run a specific revision that has the flake, point the input at it. Inside a configuration that
-is `--override-input nushell github:nushell/nushell/<rev>`.
+is `--override-input nushell github:nushell/nushell/<rev>`. Because crane's dependency build only
+depends on `Cargo.lock`, the toolchain and nixpkgs, it is reused between revisions that share them.
 
 ## Using without flakes
 
@@ -109,5 +171,7 @@ in
 
 - When `rust-toolchain.toml` moves to a newer Rust, run `nix flake update rust-overlay`. The
   locked rust-overlay only knows the releases that existed when it was locked.
-- A new plugin crate, or a new native dependency of one, goes into `pluginArgs` in `flake.nix`.
-- A new top-level directory that the build reads goes into the file list in `default.nix`.
+- A new plugin crate, or a new native dependency of one, goes into `pluginArgs` in `flake.nix`
+  and into the `plugins` set in `crane.nix`.
+- A new top-level directory that the build reads goes into the file lists in `default.nix` and
+  `crane.nix`.

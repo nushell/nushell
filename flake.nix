@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -108,9 +109,33 @@
           ) (pluginArgs pkgs nushell);
         };
 
+      # The whole result of ./scripts/nix/crane.nix for a package set: `nushell`,
+      # `plugins` and `checks`. It takes `.override`: `nushellSrc` builds another
+      # checkout with this expression, `craneLib` swaps the toolchain, `profile`
+      # the cargo profile.
+      craneFor =
+        pkgs:
+        pkgs.callPackage ./scripts/nix/crane.nix {
+          # A function, so that crane picks the package set the toolchain has
+          # to come from when `pkgs` is a cross-compiling one.
+          craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
+          bindgenHook = bindgenHook pkgs (toolchain pkgs);
+          inherit commitHash;
+        };
+
       # Replaces nixpkgs' nushell and its in-tree plugins with builds of this
-      # source tree.
-      overlay =
+      # source tree. Crane is the default since it is what a binary cache can
+      # serve across commits: its dependency builds only change with Cargo.lock,
+      # the toolchain or nixpkgs.
+      overlay = final: previous: {
+        nushellCrane = craneFor final;
+        nushell = final.nushellCrane.nushell;
+        nushellPlugins = previous.nushellPlugins // final.nushellCrane.plugins;
+      };
+
+      # The opt-in alternative to `overlay`: the same two attributes from
+      # ./scripts/nix, for consumers who want packages shaped like nixpkgs'.
+      rustPlatformOverlay =
         final: previous:
         let
           built = rustPlatformBuild final;
@@ -133,12 +158,16 @@
         );
     in
     {
-      overlays.default = overlay;
+      overlays = {
+        default = overlay;
+        rustPlatform = rustPlatformOverlay;
+      };
 
       packages = forEachSupportedSystem (
         { pkgs, ... }:
         let
-          inherit (rustPlatformBuild pkgs) plugins;
+          inherit (pkgs.nushellCrane) plugins;
+          built = rustPlatformBuild pkgs;
 
           # nu and all the plugins in one profile entry. The plugins still have
           # to be registered with `plugin add`.
@@ -158,8 +187,13 @@
         // {
           inherit (pkgs) nushell;
           default = pkgs.nushell;
-          dev = pkgs.nushell.override { buildType = "debug"; };
+          dev = (pkgs.nushellCrane.override { profile = "dev"; }).nushell;
           full = full pkgs.nushell plugins;
+
+          # The same packages built with `buildRustPackage`.
+          rustPlatform = built.nushell;
+          rustPlatform-dev = built.nushell.override { buildType = "debug"; };
+          rustPlatform-full = full built.nushell built.plugins;
         }
       );
 
@@ -167,9 +201,32 @@
         { pkgs, ... }:
         {
           # The plugins as a set, in the shape of nixpkgs' `nushellPlugins`.
-          nushellPlugins = (rustPlatformBuild pkgs).plugins;
+          nushellPlugins = pkgs.nushellCrane.plugins;
+          # `nushell` and `plugins` built with `buildRustPackage`, e.g.
+          # `.#nushellRustPlatform.plugins.polars`.
+          nushellRustPlatform = rustPlatformBuild pkgs;
         }
       );
+
+      checks = forEachSupportedSystem (
+        { pkgs, ... }:
+        pkgs.nushellCrane.checks
+        // {
+          # Spell check over the whole tree, as CI's typos workflow does. The
+          # crane checks see a filtered source without typos.toml or the docs.
+          typos = pkgs.runCommand "nushell-typos" { nativeBuildInputs = [ pkgs.typos ]; } ''
+            cd ${inputs.self}
+            typos
+            touch $out
+          '';
+          nixfmt = pkgs.runCommand "nushell-nixfmt" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+            find ${inputs.self} -name '*.nix' -exec nixfmt --check {} +
+            touch $out
+          '';
+        }
+      );
+
+      formatter = forEachSupportedSystem ({ pkgs, ... }: pkgs.nixfmt-tree);
 
       devShells = forEachSupportedSystem (
         { pkgs, ... }:
@@ -200,7 +257,7 @@
 
           # Makes cargo link the system libgit2 and sqlite instead of building
           # the bundled ones, so a build in the shell links what the packages
-          # in ./scripts/nix do.
+          # in ./scripts/nix/crane.nix do.
           linkSystemLibs = {
             LIBGIT2_NO_VENDOR = 1;
             LIBSQLITE3_SYS_USE_PKG_CONFIG = 1;
