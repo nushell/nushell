@@ -594,14 +594,17 @@ mod tests {
                 .map(|s| (s.value.clone(), s.span))
                 .collect::<Vec<_>>()
         );
+        // The inner menu keeps `rol` and `ror` over the spliced `o`, which both
+        // extend (nushell/reedline#1359), so only the wrapper asks again.
         assert_eq!(
-            completer.calls, 3,
-            "a Diff splice refreshes pre, post, and wrapper post"
+            completer.calls, 2,
+            "a Diff splice refreshes pre and wrapper post"
         );
     }
 
-    /// Outside `Diff` reedline hands the live buffer, so the inner post-splice
-    /// evaluation already answers against it: no wrapper re-evaluation.
+    /// Outside `Diff` reedline hands the live buffer, and the inner menu keeps
+    /// its values over the spliced prefix: neither it nor the wrapper evaluates
+    /// again.
     #[test]
     fn cursor_prefix_partial_completion_reuses_the_handed_line() {
         let mut editor = Editor::default();
@@ -646,13 +649,13 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            completer.calls, 2,
-            "a non-Diff splice pays only for the inner pre/post evaluations"
+            completer.calls, 1,
+            "a non-Diff splice pays only for the inner pre evaluation"
         );
     }
 
-    /// Sourceless menus carry no line and already saw the spliced buffer, so a
-    /// splicing Tab must not pay for a third engine evaluation.
+    /// Sourceless menus carry no line and keep their values over the spliced
+    /// prefix, so a splicing Tab must not pay for another engine evaluation.
     #[test]
     fn abandoning_partial_completion_skips_the_third_evaluation() {
         let mut editor = Editor::default();
@@ -677,7 +680,7 @@ mod tests {
         );
         assert_eq!(editor.get_buffer(), "bits ro");
         assert_eq!(
-            completer.calls, 2,
+            completer.calls, 1,
             "abandoning menus must not add a wrapper evaluation"
         );
     }
