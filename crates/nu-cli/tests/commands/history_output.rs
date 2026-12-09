@@ -70,7 +70,7 @@ fn sqlite_history_select_preserves_pipeline_metadata(playground: Playground) -> 
     let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
 
     tester
-        .run("history | select command | metadata | get path_columns.0")
+        .run("history | select command cwd | metadata | get path_columns.0")
         .expect_value_eq("cwd")
 }
 
