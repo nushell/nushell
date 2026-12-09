@@ -241,11 +241,18 @@ fn action(
 
             if *graphemes {
                 if substring.is_empty() {
-                    // An empty pattern matches at every grapheme boundary, including the
-                    // position right after the last grapheme -- the same set
-                    // `match_indices("")` produces at the byte level.
-                    let total = s.graphemes(true).count() as i64;
-                    let mut indices: Vec<i64> = (0..=total).collect();
+                    // An empty pattern matches at every grapheme boundary of the searched range,
+                    // including the one at its end -- the same set `match_indices("")` produces
+                    // at the byte level.
+                    let searched = start_index..=start_index + search_str.len();
+                    let mut indices: Vec<i64> = s
+                        .grapheme_indices(true)
+                        .map(|(offset, _)| offset)
+                        .chain(std::iter::once(s.len()))
+                        .enumerate()
+                        .filter(|(_, offset)| searched.contains(offset))
+                        .map(|(index, _)| index as i64)
+                        .collect();
                     if *end {
                         indices.reverse();
                     }
@@ -775,6 +782,63 @@ mod tests {
         assert_eq!(
             actual,
             Value::test_list([0, 1, 2].into_iter().map(Value::test_int).collect())
+        );
+    }
+
+    #[test]
+    fn empty_pattern_with_grapheme_clusters_respects_range() {
+        // "a🇯🇵bc" has its grapheme boundaries at bytes 0, 1, 9, 10 and 11. The byte range 1..<10
+        // holds "🇯🇵b", so only the boundaries at bytes 1, 9 and 10 (graphemes 1, 2 and 3) are
+        // inside it; byte 5, in the middle of the flag, is not a grapheme boundary.
+        let word = Value::test_string("a🇯🇵bc");
+        let range = IntRange::new(
+            Value::int(1, Span::test_data()),
+            Value::nothing(Span::test_data()),
+            Value::int(10, Span::test_data()),
+            RangeInclusion::RightExclusive,
+            Span::test_data(),
+        )
+        .expect("valid range");
+
+        let all = Arguments {
+            substring: String::new(),
+            range: Some(Spanned {
+                item: range,
+                span: Span::test_data(),
+            }),
+            cell_paths: None,
+            end: false,
+            all: true,
+            graphemes: true,
+        };
+        assert_eq!(
+            action(&word, &all, Span::test_data()),
+            Value::test_list([1, 2, 3].into_iter().map(Value::test_int).collect())
+        );
+
+        let all_from_end = Arguments { end: true, ..all };
+        assert_eq!(
+            action(&word, &all_from_end, Span::test_data()),
+            Value::test_list([3, 2, 1].into_iter().map(Value::test_int).collect())
+        );
+
+        let single = Arguments {
+            all: false,
+            end: false,
+            ..all_from_end
+        };
+        assert_eq!(
+            action(&word, &single, Span::test_data()),
+            Value::test_int(1)
+        );
+
+        let single_from_end = Arguments {
+            end: true,
+            ..single
+        };
+        assert_eq!(
+            action(&word, &single_from_end, Span::test_data()),
+            Value::test_int(3)
         );
     }
 
