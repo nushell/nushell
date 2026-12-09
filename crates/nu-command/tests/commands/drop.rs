@@ -17,6 +17,13 @@ fn drop_column_preserves_metadata_on_empty_list_stream() -> Result {
 }
 
 #[test]
+fn drop_column_on_empty_list_returns_empty_list() -> Result {
+    test()
+        .run("[] | drop column | to nuon")
+        .expect_value_eq("[]")
+}
+
+#[test]
 fn columns() -> Result {
     let code = "
         echo [
