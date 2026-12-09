@@ -355,6 +355,19 @@ fn test_to_json_content_type_metadata() -> Result {
 }
 
 #[test]
+fn to_json_preserves_metadata() -> Result {
+    let code = "
+        {a: 1}
+        | metadata set --content-type 'text/plain' --path-columns [name]
+        | to json
+        | metadata
+        | get path_columns.0
+    ";
+
+    test().run(code).expect_value_eq("name")
+}
+
+#[test]
 fn to_json_escapes_control_characters() -> Result {
     let code = r#""a\u{1}b\u{1b}[31mc\u{1f}" | to json"#;
     test()

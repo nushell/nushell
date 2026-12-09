@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{FromValue, PipelineMetadata};
+use nu_protocol::FromValue;
 
 #[derive(Clone)]
 pub struct ToJson;
@@ -55,7 +55,11 @@ impl Command for ToJson {
 
         let span = call.head;
         // allow ranges to expand and turn into array
-        let input = input.try_expand_range()?;
+        let mut input = input.try_expand_range()?;
+        let metadata = input
+            .take_metadata()
+            .unwrap_or_default()
+            .with_content_type(Some(mime::APPLICATION_JSON.to_string()));
         let value = input.into_value(span)?;
         // Serialize straight from the nushell value, without a JSON value tree in between.
         let json_result =
@@ -75,11 +79,6 @@ impl Command for ToJson {
         match json_result {
             Ok(serde_json_string) => {
                 let res = Value::string(serde_json_string, span);
-                let metadata = PipelineMetadata {
-                    data_source: nu_protocol::DataSource::None,
-                    content_type: Some(mime::APPLICATION_JSON.to_string()),
-                    ..Default::default()
-                };
                 Ok(PipelineData::value(res, Some(metadata)))
             }
             _ => Err(ShellError::CantConvert {
