@@ -64,6 +64,17 @@ fn sqlite_history_select_command_works(playground: Playground) -> Result {
 }
 
 #[test]
+fn sqlite_history_select_preserves_pipeline_metadata(playground: Playground) -> Result {
+    let config_home = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(config_home);
+    let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
+
+    tester
+        .run("history | select command cwd | metadata | get path_columns.0")
+        .expect_value_eq("cwd")
+}
+
+#[test]
 fn sqlite_history_select_projection_preserves_order(playground: Playground) -> Result {
     let config_home = playground.path().join("nushell");
     let mut tester = test().with_sqlite_history(config_home);
