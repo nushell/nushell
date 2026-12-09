@@ -308,6 +308,11 @@ pub fn glob_with<I: Interruptible>(
         pattern[cmp::min(root_len, pattern.len())..].split_terminator(path::is_separator);
 
     for component in components {
+        // Repeated separators produce empty components that no file name can match.
+        // Keep the first one, which is used for root-only patterns.
+        if component.is_empty() && !dir_patterns.is_empty() {
+            continue;
+        }
         dir_patterns.push(Pattern::new(component)?);
     }
 
@@ -1731,5 +1736,23 @@ mod test {
     fn test_path_join() {
         let pattern = Path::new("one").join(Path::new("**/*.rs"));
         assert!(Pattern::new(pattern.to_str().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn test_repeated_separator_in_recursive_glob() {
+        let root = std::env::temp_dir().join(format!("nu_glob_rep_sep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.txt"), b"x").unwrap();
+        std::fs::write(root.join("sub/b.txt"), b"x").unwrap();
+
+        let got =
+            super::glob_with_parent("**//*.txt", MatchOptions::default(), &root, Uninterruptible)
+                .unwrap()
+                .filter_map(Result::ok)
+                .count();
+
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, 2, "repeated separators must be collapsed");
     }
 }
