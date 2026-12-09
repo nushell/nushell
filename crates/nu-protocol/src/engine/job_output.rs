@@ -94,7 +94,7 @@ impl JobOutput {
     ///
     /// Whoever prints it puts each drained piece on lines of its own, so a line still being
     /// written stays queued while more of it may follow: until its newline arrives, or no job
-    /// thread is running, or no output was queued for [`PARTIAL_LINE_IDLE`].
+    /// thread is running, or no output was queued for `PARTIAL_LINE_IDLE`.
     pub fn drain(&self) -> Option<String> {
         let mut state = self.lock();
         let jobs_running = state.running_jobs > 0;
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(write(&output, true, b"after\n"), b"after\n");
     }
 
-    /// Make the queued output look as if nothing was written for [`PARTIAL_LINE_IDLE`].
+    /// Make the queued output look as if nothing was written for `PARTIAL_LINE_IDLE`.
     fn go_idle(output: &JobOutput) {
         output.lock().last_queued = Instant::now().checked_sub(PARTIAL_LINE_IDLE);
     }

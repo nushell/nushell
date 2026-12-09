@@ -42,7 +42,7 @@ impl LaunchArgs {
 
 /// `initialize` arguments. Only the coordinate bases are read: the client
 /// states how it numbers lines and columns, and everything inside the adapter
-/// is 1-based. See [`crate::state::ClientCoords`].
+/// is 1-based. See `crate::state::ClientCoords`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeArgs {
@@ -77,7 +77,7 @@ pub struct SourceBreakpoint {
     pub line: i64,
     /// Set by an *inline* breakpoint (VS Code's Shift+F9), which binds to one
     /// instruction on the line rather than the whole line. Absent for an
-    /// ordinary gutter breakpoint. See [`crate::state::BpPos`].
+    /// ordinary gutter breakpoint. See `crate::state::BpPos`.
     #[serde(default)]
     pub column: Option<i64>,
     #[serde(default)]

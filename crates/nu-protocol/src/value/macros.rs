@@ -7,7 +7,7 @@ macro_rules! record {
     };
 }
 
-/// Helper for constructing [Value::Record] instances for use in tests and
+/// Helper for constructing [`Value::Record`](crate::Value::Record) instances for use in tests and
 /// [Example](crate::Example)s
 /// ```
 /// # use nu_protocol::{Value, test_record, record};
@@ -87,7 +87,7 @@ macro_rules! test_table {
     }};
 }
 
-/// Helper macro for constructing [`Value::List`] instances for use in tests and
+/// Helper macro for constructing [`Value::List`](crate::Value::List) instances for use in tests and
 /// [Examples](crate::Example)s.
 ///
 /// ```
@@ -116,7 +116,7 @@ macro_rules! test_list {
     };
 }
 
-/// Helper macro for constructing [`Value`] instances for use in tests and
+/// Helper macro for constructing [`Value`](crate::Value) instances for use in tests and
 /// [Examples](crate::Example)s.
 ///
 /// Can be used to create simple scalar values with anything implementing
@@ -156,7 +156,7 @@ macro_rules! test_list {
 /// assert_eq!(test, expected);
 /// ```
 ///
-/// The most important feature of [`test_value!`] is that it works recursively for all values.
+/// The most important feature of [`test_value!`](crate::test_value!) is that it works recursively for all values.
 /// That makes it very powerful for constructing complex and nested values:
 /// ```
 /// # use nu_protocol::*;

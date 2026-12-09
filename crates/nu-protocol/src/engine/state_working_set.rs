@@ -1894,7 +1894,7 @@ impl FileIdentity {
 /// Attempting to add files that are already in the stack (circular import) results in an error.
 ///
 /// Files on disk are recognized however the path to their directory was spelled, through `..`
-/// or symlinks (see [`FileIdentity`]). Virtual files are compared by their path as given.
+/// or symlinks (see `FileIdentity`). Virtual files are compared by their path as given.
 #[derive(Debug, Default)]
 pub struct FileStack(Vec<StackedFile>);
 

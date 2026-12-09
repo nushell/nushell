@@ -1,6 +1,6 @@
 //! JSON-in-KDL (JiK) mapping between Nushell values and KDL documents.
 //!
-//! Spec: https://github.com/kdl-org/kdl/blob/main/JSON-IN-KDL.md
+//! Spec: <https://github.com/kdl-org/kdl/blob/main/JSON-IN-KDL.md>
 
 use super::identifier_for;
 use super::types::{

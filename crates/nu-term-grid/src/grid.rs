@@ -405,7 +405,7 @@ impl Grid {
     }
 }
 
-/// A displayable representation of a [`Grid`](struct.Grid.html).
+/// A displayable representation of a [`Grid`].
 ///
 /// This type implements `Display`, so you can get the textual version
 /// of the grid by calling `.to_string()`.
