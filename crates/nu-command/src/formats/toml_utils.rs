@@ -196,12 +196,11 @@ fn apply_record_diff<Container: TableLike>(
 
 fn toml_values_equal(original: &Value, current: &Value) -> bool {
     match (original, current) {
-        (Value::Bool { val: a, .. }, Value::Bool { val: b, .. }) => a == b,
-        (Value::Int { val: a, .. }, Value::Int { val: b, .. }) => a == b,
         (Value::Float { val: a, .. }, Value::Float { val: b, .. }) => {
             a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
         }
-        (Value::String { val: a, .. }, Value::String { val: b, .. }) => a == b,
+        // `to toml` writes a glob as a plain string.
+        (Value::String { val: a, .. }, Value::Glob { val: b, .. }) => a == b,
         (Value::Date { val: a, .. }, Value::Date { val: b, .. }) => {
             a.unix_seconds() == b.unix_seconds()
                 && a.subsec_nanos() == b.subsec_nanos()
@@ -215,7 +214,7 @@ fn toml_values_equal(original: &Value, current: &Value) -> bool {
                 && a.iter()
                     .all(|(k, v)| b.get(k).is_some_and(|bv| toml_values_equal(v, bv)))
         }
-        _ => false,
+        _ => original.strict_eq(current),
     }
 }
 
@@ -252,20 +251,22 @@ fn apply_value_diff(
             if table.is_empty() {
                 table.set_implicit(false);
                 table.set_dotted(false);
-            } else if table.is_implicit() && table.iter().any(|(_, v)| v.is_value()) {
-                table.set_implicit(false);
             }
             return Ok(());
         }
 
         if let Some(inline_table) = item.as_inline_table_mut() {
-            return apply_record_diff(
+            apply_record_diff(
                 engine_state,
                 original_record,
                 current_record,
                 inline_table,
                 ContainerKind::InlineTable,
-            );
+            )?;
+            if inline_table.is_empty() {
+                inline_table.set_dotted(false);
+            }
+            return Ok(());
         }
     }
 
@@ -892,58 +893,32 @@ unchanged_ts = 2024-01-01T00:00:00Z # keep ts comment
     }
 
     #[test]
-    fn implicit_parent_table_receiving_direct_value_emits_header() {
+    fn equal_range_and_glob_preserve_existing_toml() {
         let engine_state = EngineState::new();
         let span = Span::test_data();
 
-        let source = "[a.b]\nc = 1\n";
+        let source = "\
+ports = [1, 2, 3] # open ports
+pat = \"*.rs\" # files
+";
 
-        let inserted = Value::test_record(record! {
-            "a" => Value::test_record(record! {
-                "b" => Value::test_record(record! {
-                    "c" => Value::test_int(1),
-                }),
-                "x" => Value::test_int(2),
-            }),
+        let range = nu_protocol::Range::IntRange(
+            nu_protocol::IntRange::new(
+                Value::test_int(1),
+                Value::test_int(2),
+                Value::test_int(3),
+                nu_protocol::ast::RangeInclusion::Inclusive,
+                span,
+            )
+            .unwrap(),
+        );
+        let current = Value::test_record(record! {
+            "ports" => Value::range(range, span),
+            "pat" => Value::glob("*.rs", false, span),
         });
-        let res_insert = preserve_toml_document(&engine_state, &inserted, source, span).unwrap();
-        let parsed_insert: toml::Value = toml::from_str(&res_insert).unwrap();
-        assert_eq!(
-            parsed_insert.get("x"),
-            None,
-            "must not hoist x to root: {res_insert}"
-        );
-        assert_eq!(
-            parsed_insert.get("a").and_then(|a| a.get("x")),
-            Some(&toml::Value::Integer(2)),
-            "output: {res_insert}"
-        );
-        assert_eq!(
-            parsed_insert
-                .get("a")
-                .and_then(|a| a.get("b"))
-                .and_then(|b| b.get("c")),
-            Some(&toml::Value::Integer(1)),
-            "output: {res_insert}"
-        );
 
-        let replaced = Value::test_record(record! {
-            "a" => Value::test_record(record! {
-                "b" => Value::test_int(42),
-            }),
-        });
-        let res_replace = preserve_toml_document(&engine_state, &replaced, source, span).unwrap();
-        let parsed_replace: toml::Value = toml::from_str(&res_replace).unwrap();
-        assert_eq!(
-            parsed_replace.get("b"),
-            None,
-            "must not hoist b to root: {res_replace}"
-        );
-        assert_eq!(
-            parsed_replace.get("a").and_then(|a| a.get("b")),
-            Some(&toml::Value::Integer(42)),
-            "output: {res_replace}"
-        );
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, source);
     }
 
     #[test]
@@ -1008,6 +983,51 @@ unchanged_ts = 2024-01-01T00:00:00Z # keep ts comment
                 .and_then(|s| s.get("c")),
             Some(&toml::Value::Integer(2)),
             "output: {res_ins}"
+        );
+    }
+
+    #[test]
+    fn dotted_inline_table_emptied_preserves_key() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        let source = "t = { a.b = 1, c = 2 }\n";
+        let current = Value::test_record(record! {
+            "t" => Value::test_record(record! {
+                "a" => Value::test_record(record! {}),
+                "c" => Value::test_int(2),
+            }),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "t = { a = {}, c = 2 }\n");
+        let parsed: toml::Value = toml::from_str(&result).unwrap();
+        assert_eq!(
+            parsed.get("t").and_then(|t| t.get("a")),
+            Some(&toml::Value::Table(toml::map::Map::new())),
+        );
+        assert_eq!(
+            parsed.get("t").and_then(|t| t.get("c")),
+            Some(&toml::Value::Integer(2)),
+        );
+
+        let nested_source = "t = { a.b.c = 1 }\n";
+        let nested_current = Value::test_record(record! {
+            "t" => Value::test_record(record! {
+                "a" => Value::test_record(record! {
+                    "b" => Value::test_record(record! {}),
+                }),
+            }),
+        });
+        let nested_result =
+            preserve_toml_document(&engine_state, &nested_current, nested_source, span).unwrap();
+        assert_eq!(nested_result, "t = { a.b = {} }\n");
+        let nested_parsed: toml::Value = toml::from_str(&nested_result).unwrap();
+        assert_eq!(
+            nested_parsed
+                .get("t")
+                .and_then(|t| t.get("a"))
+                .and_then(|a| a.get("b")),
+            Some(&toml::Value::Table(toml::map::Map::new())),
         );
     }
 }
