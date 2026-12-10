@@ -296,3 +296,44 @@ fn nth_range_with_a_negative_end(
 ) -> Result {
     test().run_with_data(code, input).expect_value_eq(expected)
 }
+
+#[rstest]
+#[case::default("drop", [0, 1, 2], [0, 1])]
+#[case::zero("drop 0", [0, 1, 2], [0, 1, 2])]
+#[case::some("drop 2", [0, 1, 2, 3], [0, 1])]
+#[case::as_many_as_there_are("drop 3", [0, 1, 2], [0; 0])]
+#[case::more_than_there_are("drop 10", [0, 1, 2], [0; 0])]
+fn rows_of_a_stream(
+    #[case] code: &str,
+    #[case] input: impl IntoValue,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test()
+        .run_with_data(format!("each {{ $in }} | {code}"), input)
+        .expect_value_eq(expected)
+}
+
+// The rows must flow through before the input ends, so `first` can stop an infinite stream.
+#[test]
+fn drop_rows_streams_lazily() -> Result {
+    test()
+        .run("1.. | drop 2 | first 3")
+        .expect_value_eq([1, 2, 3])
+}
+
+#[test]
+fn drop_rows_preserves_metadata_on_list_stream() -> Result {
+    let meta = Some(PipelineMetadata::default().with_content_type(Some("text/x-test".into())));
+    let stream = ListStream::new(
+        [Value::test_int(1), Value::test_int(2)].into_iter(),
+        Span::test_data(),
+        Signals::empty(),
+    );
+    let data = PipelineData::list_stream(stream, meta.clone());
+    let out = test()
+        .run_raw_with_data("drop 1", data)?
+        .body
+        .take_metadata();
+    assert_eq!(meta, out);
+    Ok(())
+}
