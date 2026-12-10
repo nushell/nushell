@@ -1,0 +1,572 @@
+//! The single-pass scanner of a call's words directly over a [`CallView`].
+//!
+//! Option spellings are inferred from the view's options: exact spelling, glued spellings
+//! (`-I<dir>`, `+<toolchain>`, `"-c:<stream>"`), unique `--prefix` (`@prefix`), and one-letter
+//! clusters (`-xvf`); `--long=value` attaches a value. Options and positionals intermix, `--` ends
+//! options unless `@no-terminator`, a command tail stops them unless `--lazy`, and `@bundle` reads
+//! a first word of option letters (`tar xvf`).
+
+use crate::{
+    call_view::{
+        CallView, OptionArity, PosKind, PosShape, is_sequence_shape, list_words, parse_terminators,
+        shape_and_completion,
+    },
+    earley::{Compiled, Cursor, Input},
+    router::{Declarations, TailDelegation, command_delegation, tail_delegation},
+};
+use nu_protocol::{Completion, SyntaxShape};
+use std::{collections::VecDeque, ops::Range};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Terminator,
+    Option { slot: usize },
+    Attached { slot: usize },
+    Operand { slot: usize },
+    Positional { slot: Option<usize> },
+    Tail { slot: usize },
+    Body { slot: usize },
+    Ends { slot: usize },
+    Name,
+    Unknown,
+    Spread,
+    Unproved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Event {
+    pub atom: usize,
+    pub sub: Range<usize>,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    pub from: usize,
+    pub events: Vec<Event>,
+    pub pending: Option<usize>,
+    pub options_allowed_at_hole: bool,
+}
+
+type Spelled = (Vec<(Kind, Range<usize>)>, Option<usize>);
+
+impl Scan {
+    /// Scan `words` starting at `from` with active cursor atom `hole`.
+    pub fn of(
+        view: &CallView,
+        catalog: &dyn Declarations,
+        words: &[Option<&str>],
+        spreads: &[bool],
+        from: usize,
+        hole: usize,
+    ) -> Self {
+        let is_rest = |p: usize| view.positionals[p].kind == PosKind::Rest;
+        let mut positionals = positionals_for(view, false);
+        let after_term: Vec<usize> = (0..view.positionals.len())
+            .filter(|&p| view.positionals[p].post_terminator)
+            .collect();
+        let mut rest_slot = positionals.last().copied().filter(|&p| is_rest(p));
+        let owe = |opt: usize| match view.options[opt].arity {
+            OptionArity::Words(n) => (opt, Some(n.max(1))),
+            OptionArity::UntilOption => (opt, None),
+            _ => (opt, Some(1)),
+        };
+
+        let (mut options, mut pos, mut options_allowed_at_hole) = (true, 0usize, false);
+        let (mut owed, mut queued) = (None::<(usize, Option<usize>)>, VecDeque::new());
+        let (mut unproved, mut tail, mut body, mut rest_started) = (false, None, None, None);
+        let mut events = Vec::new();
+
+        for atom in from..words.len() {
+            let (typing, said) = (atom == hole, words[atom]);
+            let whole = 0..said.map_or(0, str::len);
+            let mut push = |kind, sub: Range<usize>| events.push(Event { atom, sub, kind });
+
+            if let Some(slot) = tail {
+                let lazy = matches!(
+                    rest_shape(view, slot),
+                    Some(PosShape::Single(s)) if command_delegation(catalog, s).is_some_and(|c| c.lazy)
+                );
+                if lazy && let Some((opt, left)) = owed {
+                    owed = left.filter(|&n| n > 1).map(|n| (opt, Some(n - 1)));
+                    push(Kind::Operand { slot: opt }, whole);
+                } else if let Some((parts, pend)) = said
+                    .filter(|w| lazy && !typing && starts_option(view, w))
+                    .and_then(|w| spelled(view, catalog, w))
+                {
+                    owed = pend.map(owe);
+                    parts.into_iter().for_each(|(k, sub)| push(k, sub));
+                } else {
+                    push(Kind::Tail { slot }, whole);
+                }
+                continue;
+            }
+            if unproved || spreads.get(atom).copied().unwrap_or(false) {
+                push(
+                    if unproved {
+                        Kind::Unproved
+                    } else {
+                        Kind::Spread
+                    },
+                    whole,
+                );
+                unproved = true;
+                continue;
+            }
+            if let Some((slot, start)) = body {
+                if let Some(until) = option_until(view, catalog, slot) {
+                    let terms = parse_terminators(&until);
+                    let ended = !typing
+                        && said
+                            .is_some_and(|w| terms.iter().any(|t| t.ends(w, &words[start..atom])));
+                    if ended {
+                        body = None;
+                    }
+                    push(
+                        if ended {
+                            Kind::Ends { slot }
+                        } else {
+                            Kind::Body { slot }
+                        },
+                        whole,
+                    );
+                    continue;
+                }
+                body = None;
+            }
+            match owed {
+                Some((_, None))
+                    if said.is_some_and(|w| starts_option(view, w) || is_leader(view, w)) =>
+                {
+                    owed = None
+                }
+                Some((slot, None)) => {
+                    push(Kind::Operand { slot }, whole);
+                    continue;
+                }
+                Some((slot, Some(left))) => {
+                    owed = (left > 1)
+                        .then_some((slot, Some(left - 1)))
+                        .or_else(|| queued.pop_front().map(owe));
+                    if option_until(view, catalog, slot).is_some() {
+                        body = Some((slot, atom));
+                        push(Kind::Body { slot }, whole);
+                    } else {
+                        push(Kind::Operand { slot }, whole);
+                    }
+                    continue;
+                }
+                None => {}
+            }
+            if typing {
+                options_allowed_at_hole = options;
+            }
+            let positional = positionals.get(pos).or(rest_slot.as_ref());
+            if said == Some("--") && !view.no_terminator && !typing && options {
+                options = false;
+                if !after_term.is_empty() {
+                    positionals.clone_from(&after_term);
+                    rest_slot = positionals.last().copied().filter(|&p| is_rest(p));
+                    pos = 0;
+                }
+                push(Kind::Terminator, whole);
+                continue;
+            }
+            if said.is_some_and(|w| options && typing && is_leader(view, w)) {
+                push(Kind::Name, whole);
+                continue;
+            }
+            if let Some(opt) = said.filter(|w| options && starts_option(view, w)) {
+                if let Some((parts, pend)) = spelled(view, catalog, opt) {
+                    owed = pend.map(owe);
+                    parts.into_iter().for_each(|(k, sub)| push(k, sub));
+                    continue;
+                }
+                let matches_prefix = spellings(view).any(|sp| sp.starts_with(opt));
+                if typing && (opt.starts_with('-') || matches_prefix) {
+                    let tail_slot = (!matches_prefix)
+                        .then_some(positional)
+                        .flatten()
+                        .copied()
+                        .filter(|&p| {
+                            matches!(rest_shape(view, p), Some(PosShape::Words(_)))
+                                || argv_of_words_command(view, catalog, p).is_some()
+                        });
+                    match tail_slot {
+                        Some(slot) => {
+                            tail = Some(slot);
+                            push(Kind::Tail { slot }, whole);
+                        }
+                        None => push(Kind::Name, whole),
+                    }
+                    continue;
+                }
+                if !typing && opt.starts_with('-') {
+                    if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, catalog, p, opt)) {
+                        tail = Some(slot);
+                        push(Kind::Tail { slot }, whole);
+                    } else if let Some(&slot) = positional.filter(|&&p| {
+                        rest_started == Some(p)
+                            && matches!(
+                                &view.positionals[p].shape,
+                                PosShape::Single(s) if matches!(shape_and_completion(catalog, s).1, Some(Completion::Command(_)))
+                            )
+                    }) {
+                        push(Kind::Positional { slot: Some(slot) }, whole);
+                    } else {
+                        // An option the command does not declare is read as the parser reads
+                        // it, as a switch: the words after it keep their places. A declaration
+                        // that lacks an option is a common one, and must not cost the command
+                        // all that it does declare.
+                        push(Kind::Unknown, whole);
+                    }
+                    continue;
+                }
+            }
+            if let Some(word) = said.filter(|w| {
+                view.bundle && atom == from && !typing && !w.is_empty() && !w.starts_with('-')
+            }) && let Some((parts, waiting)) = spelled_bundle(view, word)
+            {
+                queued = waiting.into();
+                owed = queued.pop_front().map(owe);
+                parts.into_iter().for_each(|(k, sub)| push(k, sub));
+                continue;
+            }
+            match typed_positional(view, catalog, &positionals, pos, said, typing) {
+                Some(&slot) if reads_words(view, catalog, slot) => {
+                    tail = Some(slot);
+                    push(Kind::Tail { slot }, whole);
+                }
+                Some(&slot) => {
+                    pos = positionals.iter().position(|&p| p == slot).unwrap_or(pos);
+                    if is_rest(slot) {
+                        rest_started = Some(slot)
+                    } else {
+                        pos += 1
+                    }
+                    push(Kind::Positional { slot: Some(slot) }, whole);
+                }
+                None => push(Kind::Positional { slot: None }, whole),
+            }
+        }
+        Self {
+            from,
+            events,
+            pending: owed.map(|(slot, _)| slot),
+            options_allowed_at_hole,
+        }
+    }
+
+    pub fn of_atom(&self, atom: usize) -> impl Iterator<Item = &Event> + '_ {
+        self.events.iter().filter(move |e| e.atom == atom)
+    }
+
+    pub fn at(&self, atom: usize, byte_in_atom: usize) -> Option<&Event> {
+        self.of_atom(atom)
+            .filter(|e| e.sub.start <= byte_in_atom && byte_in_atom <= e.sub.end)
+            .last()
+    }
+
+    pub fn tail_start(&self) -> Option<usize> {
+        self.events
+            .iter()
+            .find(|e| matches!(e.kind, Kind::Tail { .. }))
+            .map(|e| e.atom)
+    }
+}
+
+fn rest_shape(view: &CallView, slot: usize) -> Option<&PosShape> {
+    view.positionals
+        .get(slot)
+        .filter(|p| p.kind == PosKind::Rest)
+        .map(|p| &p.shape)
+}
+
+pub(crate) fn positionals_for(view: &CallView, after_term: bool) -> Vec<usize> {
+    let (mut before, after): (Vec<usize>, Vec<usize>) =
+        (0..view.positionals.len()).partition(|&p| !view.positionals[p].post_terminator);
+    if after_term {
+        return if after.is_empty() { before } else { after };
+    }
+    if !before
+        .last()
+        .is_some_and(|&p| view.positionals[p].kind == PosKind::Rest)
+    {
+        before.extend(&after);
+    }
+    before
+}
+
+pub fn spellings(view: &CallView) -> impl Iterator<Item = &str> + '_ {
+    view.options
+        .iter()
+        .flat_map(|opt| [Some(opt.leading.as_str()), opt.short.as_deref()])
+        .flatten()
+}
+
+fn leads_options(view: &CallView, c: char) -> bool {
+    c == '-' || (!c.is_alphanumeric() && spellings(view).any(|sp| sp.starts_with(c)))
+}
+
+pub fn starts_option(view: &CallView, word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| leads_options(view, c)) && chars.next().is_some()
+}
+
+pub fn is_leader(view: &CallView, word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| leads_options(view, c)) && chars.next().is_none()
+}
+
+pub fn spelling_of(s: &str) -> &str {
+    if !s.starts_with(['-', '+', '/']) {
+        return s;
+    }
+    let eq = s
+        .bytes()
+        .take_while(|b| !matches!(b, b'"' | b'\'' | b'`' | b'\\'))
+        .position(|b| b == b'=');
+    match eq {
+        Some(idx) if idx >= 2 => &s[..idx],
+        _ => s,
+    }
+}
+
+fn short_option(view: &CallView, ch: char) -> Option<usize> {
+    let mut buf = [b'-', 0, 0, 0, 0];
+    let len = ch.encode_utf8(&mut buf[1..]).len() + 1;
+    view.option(std::str::from_utf8(&buf[..len]).ok()?)
+}
+
+pub(crate) fn cluster_mentions_option(view: &CallView, word: &str, opt_idx: usize) -> bool {
+    word.starts_with('-')
+        && !word.starts_with("--")
+        && word.len() > 2
+        && !word.contains('=')
+        && view.options.get(opt_idx).map(|o| o.arity) == Some(OptionArity::Switch)
+        && word[1..]
+            .chars()
+            .filter_map(|ch| short_option(view, ch))
+            .take_while(|&i| i == opt_idx || view.options[i].arity == OptionArity::Switch)
+            .any(|i| i == opt_idx)
+}
+
+fn option_until(view: &CallView, catalog: &dyn Declarations, slot: usize) -> Option<Vec<String>> {
+    command_delegation(catalog, view.options.get(slot)?.value_shape()?)
+        .filter(|c| !c.until.is_empty())
+        .map(|c| c.until)
+}
+
+fn chars_viable(compiled: &Compiled, s: &str) -> bool {
+    let fits = |typed: &str, candidate: &str| candidate.starts_with(typed);
+    compiled
+        .parse(
+            Input::Chars(s),
+            Some(Cursor {
+                at: s.len(),
+                offset: 0,
+                fits: &fits,
+            }),
+        )
+        .is_ok_and(|p| p.complete || p.viable || !p.candidates.is_empty())
+}
+
+fn typed_positional<'p>(
+    view: &CallView,
+    catalog: &dyn Declarations,
+    positionals: &'p [usize],
+    pos: usize,
+    word: Option<&str>,
+    typing: bool,
+) -> Option<&'p usize> {
+    let rest = positionals
+        .last()
+        .filter(|&&p| view.positionals[p].kind == PosKind::Rest);
+    let mut at = pos;
+    while let (Some(&slot), Some(word)) = (positionals.get(at), word)
+        && view.positionals[slot].kind == PosKind::Optional
+        && positionals
+            .get(at + 1)
+            .is_some_and(|&next| reads_words(view, catalog, next))
+        && !fits_type(view, catalog, slot, word, typing)
+    {
+        at += 1;
+    }
+    positionals.get(at).or(rest)
+}
+
+fn fits_type(
+    view: &CallView,
+    catalog: &dyn Declarations,
+    slot: usize,
+    word: &str,
+    typing: bool,
+) -> bool {
+    let word_eq = |cand: &str| {
+        if typing {
+            cand.starts_with(word)
+        } else {
+            cand == word
+        }
+    };
+    match &view.positionals[slot].shape {
+        PosShape::Literal(lit) => word == lit,
+        PosShape::Words(_) => true,
+        PosShape::Single(shape) if is_sequence_shape(catalog, shape) => {
+            let c = Compiled::chars(
+                catalog,
+                shape,
+                Some(&view.positionals[slot].name),
+                &view.join_keys,
+            );
+            if typing {
+                chars_viable(&c, word)
+            } else {
+                c.parse(Input::Chars(word), None).is_ok_and(|p| p.complete)
+            }
+        }
+        PosShape::Single(shape) => match shape_and_completion(catalog, shape) {
+            (_, Some(Completion::List(ws))) => list_words(ws).iter().any(|w| word_eq(w)),
+            (SyntaxShape::Int, _) => {
+                let s = word.strip_prefix('-').unwrap_or(word);
+                !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+            }
+            (SyntaxShape::Boolean, _) => ["true", "false"].into_iter().any(word_eq),
+            _ => true,
+        },
+    }
+}
+
+fn finish_long(view: &CallView, slot: usize, name_len: usize, s_len: usize) -> Option<Spelled> {
+    let arity = view.options[slot].arity;
+    if name_len < s_len {
+        return (arity != OptionArity::Switch).then(|| {
+            (
+                vec![
+                    (Kind::Option { slot }, 0..name_len),
+                    (Kind::Attached { slot }, name_len + 1..s_len),
+                ],
+                None,
+            )
+        });
+    }
+    Some((
+        vec![(Kind::Option { slot }, 0..s_len)],
+        arity.expects_operand().then_some(slot),
+    ))
+}
+
+fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spelled> {
+    let name = spelling_of(s);
+    if let Some(slot) = view.option(name).filter(|&i| !view.options[i].is_glued()) {
+        return finish_long(view, slot, name.len(), s.len());
+    }
+    if let Some((slot, lead)) = view
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(_, opt)| opt.is_glued() && s.starts_with(&opt.leading))
+        .filter(|(_, opt)| {
+            chars_viable(
+                &Compiled::for_glued(catalog, &opt.flag, &view.join_keys, true),
+                s,
+            )
+        })
+        .map(|(i, opt)| (i, opt.leading.as_str()))
+        .max_by_key(|(_, lead)| lead.len())
+    {
+        return Some((
+            vec![
+                (Kind::Option { slot }, 0..lead.len()),
+                (Kind::Attached { slot }, lead.len()..s.len()),
+            ],
+            view.options[slot].arity.expects_operand().then_some(slot),
+        ));
+    }
+    if view.prefix && s.starts_with("--") && name.len() > 2 {
+        let mut m = (0..view.options.len()).filter(|&i| {
+            !view.options[i].is_glued()
+                && view.options[i].leading.starts_with("--")
+                && view.options[i].leading.starts_with(name)
+        });
+        if let (Some(only), None) = (m.next(), m.next()) {
+            return finish_long(view, only, name.len(), s.len());
+        }
+    }
+    if !s.starts_with('-') || s.starts_with("--") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (rel, ch) in s[1..].char_indices() {
+        let (at, end, slot) = (1 + rel, 1 + rel + ch.len_utf8(), short_option(view, ch)?);
+        out.push((Kind::Option { slot }, (if at == 1 { 0 } else { at })..end));
+        let arity = view.options[slot].arity;
+        if arity != OptionArity::Switch {
+            if end < s.len() {
+                let val_start = if s.as_bytes().get(end) == Some(&b'=') {
+                    end + 1
+                } else {
+                    end
+                };
+                out.push((Kind::Attached { slot }, val_start..s.len()));
+                return Some((out, None));
+            }
+            return Some((out, arity.expects_operand().then_some(slot)));
+        }
+    }
+    (!out.is_empty()).then_some((out, None))
+}
+
+type KindSpans = Vec<(Kind, Range<usize>)>;
+
+fn spelled_bundle(view: &CallView, word: &str) -> Option<(KindSpans, Vec<usize>)> {
+    let (mut parts, mut waiting) = (Vec::new(), Vec::new());
+    for (at, ch) in word.char_indices() {
+        let slot = short_option(view, ch)?;
+        parts.push((Kind::Option { slot }, at..at + ch.len_utf8()));
+        if view.options[slot].arity.expects_operand() {
+            waiting.push(slot);
+        }
+    }
+    Some((parts, waiting))
+}
+
+pub(crate) fn argv_of_words_command(
+    view: &CallView,
+    catalog: &dyn Declarations,
+    slot: usize,
+) -> Option<String> {
+    let PosShape::Single(shape) = rest_shape(view, slot)? else {
+        return None;
+    };
+    match tail_delegation(catalog, shape) {
+        Some(TailDelegation::ArgvWords(cmd)) => Some(cmd),
+        _ => None,
+    }
+}
+
+fn reads_words(view: &CallView, catalog: &dyn Declarations, slot: usize) -> bool {
+    match rest_shape(view, slot) {
+        Some(PosShape::Words(_)) => true,
+        Some(PosShape::Single(s)) => tail_delegation(catalog, s).is_some(),
+        Some(PosShape::Literal(_)) | None => false,
+    }
+}
+
+fn starts_argv_tail(view: &CallView, catalog: &dyn Declarations, slot: usize, word: &str) -> bool {
+    if argv_of_words_command(view, catalog, slot).is_some() {
+        return true;
+    }
+    let Some(PosShape::Words(holes)) = rest_shape(view, slot) else {
+        return false;
+    };
+    let compiled = Compiled::for_words(catalog, holes, &view.join_keys, true);
+    let as_cmd = |r: &crate::earley::Reading| {
+        r.bindings.iter().any(|b| {
+            b.atom == 0 && command_delegation(catalog, &compiled.hole(b.hole).shape).is_some()
+        })
+    };
+    compiled
+        .parse(Input::Words(&[Some(word)]), None)
+        .is_ok_and(|p| p.viable && !(p.complete && p.readings.iter().all(as_cmd)))
+}
