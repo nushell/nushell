@@ -169,8 +169,7 @@ impl ForegroundChild {
         pipeline_state: &Arc<ForegroundState>,
     ) -> io::Result<Self> {
         let interactive = interactive && io::stdin().is_terminal();
-        #[cfg(target_os = "macos")]
-        before_fork::settle();
+        settle_before_fork();
 
         let uses_dedicated_process_group = interactive || background;
 
@@ -439,8 +438,16 @@ impl Drop for ForegroundGuard {
     }
 }
 
-/// What a fork waits for on macOS, where a command that is prepared by [`child_pgroup`] is
-/// forked, and not spawned by the system.
+/// Have the system libraries ready for a fork that follows. On macOS, the system spawns most
+/// commands without forking, but std forks one that [`child_pgroup`] prepares, and one whose
+/// program is looked up in a `PATH` of its own, such as a script plugin's interpreter. Elsewhere
+/// this does nothing.
+pub fn settle_before_fork() {
+    #[cfg(target_os = "macos")]
+    before_fork::settle();
+}
+
+/// What a fork waits for on macOS.
 ///
 /// The child of a fork runs the handlers of the system libraries before anything else, and the
 /// one of `libnotify` reads what the library sets up the first time it is used. A fork that is
