@@ -25,6 +25,7 @@ pub use format::*;
 pub use parse::*;
 pub use split::*;
 pub use str_::*;
+pub(crate) use str_::{Utf8Validator, for_each_byte_stream_chunk};
 
 use nu_engine::CallExt;
 use nu_protocol::{
