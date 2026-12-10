@@ -8,8 +8,7 @@ use nu_protocol::{
     shell_error::io::IoError,
 };
 use rusqlite::{
-    Connection, Error as SqliteError, OpenFlags, Row, Statement, ToSql, backup::NO_PROGRESS,
-    types::ValueRef,
+    Connection, Error as SqliteError, Row, Statement, ToSql, backup::NO_PROGRESS, types::ValueRef,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,21 +24,26 @@ use std::{
 };
 
 const SQLITE_MAGIC_BYTES: &[u8] = "SQLite format 3\0".as_bytes();
+/// The path of the in-memory database in the `SQLiteDatabase` values that stand for it. It is
+/// never opened by name: [`get_shared_mem_conn`] is the one connection to it.
 pub const MEMORY_DB: &str = "file:memdb1?mode=memory&cache=shared";
 const DATABASE_NAME: &str = "main";
 
-// A single mutex-guarded connection to the shared in-memory SQLite database.
+// A single mutex-guarded connection to the in-memory SQLite database.
 //
 // Every `stor` command, `query db`, `schema`, cell-path access, etc. must go
 // through this connection (via `open_sqlite_db` / `OpenedConnection`). Opening
-// additional connections to the same shared-cache URI under concurrency
-// (`par-each`, `job spawn`) produces SQLITE_BUSY and can drop statements.
-// The static connection also acts as the process lifetime anchor for
-// `mode=memory&cache=shared` (the DB lives as long as at least one connection
-// remains open).
+// additional connections under concurrency (`par-each`, `job spawn`) produces
+// SQLITE_BUSY and can drop statements.
+//
+// The database is private to the connection, not a shared cache that others
+// could join by name. A process can hold two copies of this crate, as the unit
+// tests do next to the examples `nu-test-support` runs, and each copy has its
+// own mutex: a cache shared by name would let one copy's statements lock the
+// other out of the schema.
 static SHARED_MEM_CONN: OnceLock<Mutex<Connection>> = OnceLock::new();
 
-/// True when `path` is the process-wide in-memory shared-cache database URI.
+/// True when `path` is [`MEMORY_DB`], the process-wide in-memory database.
 pub fn is_memory_db(path: &Path) -> bool {
     path.to_string_lossy() == MEMORY_DB
 }
@@ -59,7 +63,7 @@ fn shared_mem_mutex() -> Result<&'static Mutex<Connection>, ShellError> {
     }
 
     // First open (or race: losers drop their connection; one Mutex remains).
-    let conn = open_connection_in_memory_custom()?;
+    let conn = open_connection_in_memory()?;
     let _ = SHARED_MEM_CONN.set(Mutex::new(conn));
     SHARED_MEM_CONN.get().ok_or_else(|| {
         ShellError::Generic(GenericError::new_internal(
@@ -71,8 +75,8 @@ fn shared_mem_mutex() -> Result<&'static Mutex<Connection>, ShellError> {
 
 /// Ensures the shared in-memory connection exists without holding the mutex.
 ///
-/// Call this early in process startup so the static connection is the lifetime
-/// anchor for the shared-cache memory DB.
+/// Call this early in process startup, so that a failure to open the database
+/// shows then rather than at its first use.
 pub fn init_shared_memory_db() -> Result<(), ShellError> {
     shared_mem_mutex().map(|_| ())
 }
@@ -880,26 +884,6 @@ pub fn convert_sqlite_value_to_nu_value(
         },
         ValueRef::Blob(u) => Value::binary(u.to_vec(), span),
     }
-}
-
-pub fn open_connection_in_memory_custom() -> Result<Connection, ShellError> {
-    let flags = OpenFlags::default();
-    let mut conn = Connection::open_with_flags(MEMORY_DB, flags).map_err(|e| {
-        ShellError::Generic(GenericError::new(
-            "Failed to open SQLite custom connection in memory",
-            e.to_string(),
-            Span::test_data(),
-        ))
-    })?;
-    conn.busy_handler(Some(SQLiteDatabase::sleeper))
-        .map_err(|e| {
-            ShellError::Generic(GenericError::new(
-                "Failed to set busy handler for SQLite custom connection in memory",
-                e.to_string(),
-                Span::test_data(),
-            ))
-        })?;
-    Ok(conn)
 }
 
 pub fn open_connection_in_memory() -> Result<Connection, ShellError> {
