@@ -143,33 +143,19 @@ impl Command for PathExpand {
 }
 
 fn expand(path: &Path, span: Span, args: &Arguments) -> Value {
-    if args.strict {
-        match canonicalize_with(path, &args.cwd) {
-            Ok(p) => {
-                if args.not_follow_symlink {
-                    Value::string(
-                        expand_path_with(path, &args.cwd, true).to_string_lossy(),
-                        span,
-                    )
-                } else {
-                    Value::string(p.to_string_lossy(), span)
-                }
-            }
-            Err(_) => Value::error(
-                ShellError::Generic(GenericError::new(
-                    "Could not expand path",
-                    "could not be expanded (path might not exist, non-final \
-                            component is not a directory, or other cause)",
-                    span,
-                )),
-                span,
-            ),
-        }
-    } else if args.not_follow_symlink {
+    if args.not_follow_symlink {
+        // Expansion without following symlinks performs no filesystem lookups
+        // beyond tilde expansion, so it cannot fail for a path that simply
+        // does not exist; `--strict` therefore has nothing to gate on here.
         Value::string(
             expand_path_with(path, &args.cwd, true).to_string_lossy(),
             span,
         )
+    } else if args.strict {
+        match canonicalize_with(path, &args.cwd) {
+            Ok(p) => Value::string(p.to_string_lossy(), span),
+            Err(_) => Value::error(could_not_expand_error(span), span),
+        }
     } else {
         canonicalize_with(path, &args.cwd)
             .map(|p| Value::string(p.to_string_lossy(), span))
@@ -180,6 +166,15 @@ fn expand(path: &Path, span: Span, args: &Arguments) -> Value {
                 )
             })
     }
+}
+
+fn could_not_expand_error(span: Span) -> ShellError {
+    ShellError::Generic(GenericError::new(
+        "Could not expand path",
+        "could not be expanded (path might not exist, non-final \
+                component is not a directory, or other cause)",
+        span,
+    ))
 }
 
 #[cfg(test)]
