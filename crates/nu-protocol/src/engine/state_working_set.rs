@@ -4,9 +4,10 @@ use crate::{
     SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
-        BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
-        ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility, VisibilityStack,
-        description::build_desc, engine_state::FileHint, signature_cache::SignatureCache,
+        BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, ExternIndexKey,
+        OverlayFrame, ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility,
+        VisibilityStack, description::build_desc, engine_state::FileHint,
+        signature_cache::SignatureCache,
     },
     parser_path::ParserPath,
 };
@@ -136,7 +137,9 @@ impl CustomTypeNames {
     fn add_shape(&mut self, shape: &SyntaxShape) {
         match shape {
             SyntaxShape::Custom(name) => self.add_name(name),
-            SyntaxShape::List(item) | SyntaxShape::Keyword(_, item) => self.add_shape(item),
+            SyntaxShape::List(item)
+            | SyntaxShape::Keyword(_, item)
+            | SyntaxShape::WithCompletion(item, _) => self.add_shape(item),
             SyntaxShape::OneOf(shapes) | SyntaxShape::Closure(Some(shapes)) => {
                 shapes.iter().for_each(|shape| self.add_shape(shape))
             }
@@ -248,22 +251,36 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn add_decl(&mut self, decl: Box<dyn Command>) -> DeclId {
         let name = decl.name().as_bytes().to_vec();
+        let index_key = ExternIndexKey::of(&name, decl.as_ref());
 
         self.delta.decls.push(decl);
-        let decl_id = self.num_decls() - 1;
-        let decl_id = DeclId::new(decl_id);
+        let decl_id = DeclId::new(self.num_decls() - 1);
 
-        self.last_overlay_mut().insert_decl(name, decl_id);
+        let overlay_frame = self.last_overlay_mut();
+        overlay_frame.insert_decl(name.clone(), decl_id);
+        if let Some(key) = index_key {
+            overlay_frame.index_extern(key, name, decl_id);
+        }
 
         decl_id
     }
 
     pub fn use_decls(&mut self, decls: Vec<(Vec<u8>, DeclId)>) {
-        let overlay_frame = self.last_overlay_mut();
+        let indexed: Vec<(Vec<u8>, DeclId, Option<ExternIndexKey>)> = decls
+            .into_iter()
+            .map(|(name, decl_id)| {
+                let key = ExternIndexKey::of(&name, self.get_decl(decl_id));
+                (name, decl_id, key)
+            })
+            .collect();
 
-        for (name, decl_id) in decls {
-            overlay_frame.insert_decl(name, decl_id);
+        let overlay_frame = self.last_overlay_mut();
+        for (name, decl_id, index_key) in indexed {
+            overlay_frame.insert_decl(name.clone(), decl_id);
             overlay_frame.visibility.use_decl_id(&decl_id);
+            if let Some(key) = index_key {
+                overlay_frame.index_extern(key, name, decl_id);
+            }
         }
     }
 
@@ -339,15 +356,15 @@ impl<'a> StateWorkingSet<'a> {
     pub fn merge_predecl(&mut self, name: &[u8]) -> Option<DeclId> {
         self.move_one_predecl_to_overlay(name);
 
+        let decl_id = self.last_overlay_mut().predecls.remove(name)?;
+        let index_key = ExternIndexKey::of(name, self.get_decl(decl_id));
         let overlay_frame = self.last_overlay_mut();
-
-        if let Some(decl_id) = overlay_frame.predecls.remove(name) {
-            overlay_frame.insert_decl(name.into(), decl_id);
-
-            return Some(decl_id);
+        overlay_frame.insert_decl(name.into(), decl_id);
+        if let Some(key) = index_key {
+            overlay_frame.index_extern(key, name.to_vec(), decl_id);
         }
 
-        None
+        Some(decl_id)
     }
 
     /// Drop the predeclaration of `name` without defining it, wherever [`Self::merge_predecl`]
@@ -531,22 +548,34 @@ impl<'a> StateWorkingSet<'a> {
         type_alias_id
     }
 
-    /// Record that the block being parsed has a `type` statement for `name` at `span`.
+    /// Reserve a [`TypeAliasId`] for a `type` statement in the block being parsed before its
+    /// statement runs, without exposing it in the overlay yet.
     ///
-    /// The record lasts as long as the scope frame and is only used to report a use before the
-    /// definition (see [`Self::find_type_predecls`]).
-    pub fn add_type_predecl(&mut self, name: Vec<u8>, span: Span) {
+    /// Sequence types may resolve it via [`Self::find_type_predecls`]; [`Self::finish_type_alias`]
+    /// fills in its final shape and exposes it in the overlay when the statement is parsed.
+    pub fn add_type_predecl(&mut self, name: Vec<u8>, span: Span) -> TypeAliasId {
+        let alias = TypeAlias::new(
+            String::from_utf8_lossy(&name).into_owned(),
+            SyntaxShape::Any,
+            span,
+        );
+        self.delta.type_aliases.push(alias);
+        let id = TypeAliasId::new(self.num_type_aliases() - 1);
         self.delta
             .last_scope_frame_mut()
             .type_predecls
             .entry(name)
             .or_default()
-            .push(span);
+            .push((id, span));
+        id
     }
 
-    /// Spans of the `type` statements recorded for `name` by [`Self::add_type_predecl`] in every
-    /// enclosing scope, innermost first.
-    pub fn find_type_predecls<'b>(&'b self, name: &'b [u8]) -> impl Iterator<Item = Span> + 'b {
+    /// Predeclared `type` statements for `name` that have not yet finished parsing, innermost
+    /// scope first.
+    pub fn find_type_predecls<'b>(
+        &'b self,
+        name: &'b [u8],
+    ) -> impl Iterator<Item = (TypeAliasId, Span)> + 'b {
         self.delta
             .scope
             .iter()
@@ -554,6 +583,118 @@ impl<'a> StateWorkingSet<'a> {
             .filter_map(move |scope_frame| scope_frame.type_predecls.get(name))
             .flatten()
             .copied()
+    }
+
+    /// Whether the current scope frame has predeclared `type` statements awaiting their RHS.
+    pub fn has_pending_type_predecls(&self) -> bool {
+        self.delta.scope.last().is_some_and(|frame| {
+            frame
+                .type_predecls
+                .values()
+                .any(|entries| !entries.is_empty())
+        })
+    }
+
+    /// Whether `id` is a predeclared type alias whose statement has not yet finished parsing.
+    pub fn is_type_predeclared(&self, id: TypeAliasId) -> bool {
+        self.delta.scope.iter().rev().any(|frame| {
+            frame
+                .type_predecls
+                .values()
+                .any(|entries| entries.iter().any(|(predecl, _)| *predecl == id))
+        })
+    }
+
+    /// Record a reference to predeclared alias `id`, to be verified when the scope frame that
+    /// predeclared `id` finishes parsing.
+    pub fn record_forward_type_ref(
+        &mut self,
+        id: TypeAliasId,
+        used_as: super::TypeUse,
+        use_span: Span,
+        def_span: Span,
+    ) {
+        let entry = super::ForwardTypeRef {
+            id,
+            used_as,
+            use_span,
+            def_span,
+        };
+        if let Some(frame) = self.delta.scope.iter_mut().rev().find(|frame| {
+            frame
+                .type_predecls
+                .values()
+                .any(|entries| entries.iter().any(|(predecl, _)| *predecl == id))
+        }) {
+            frame.forward_type_refs.push(entry);
+        } else {
+            self.delta
+                .last_scope_frame_mut()
+                .forward_type_refs
+                .push(entry);
+        }
+    }
+
+    /// Record a route flag on a predeclared type alias (`extern "ff-output -f mp4"` above
+    /// `type ff-output`), to be checked once the block's types have their final shapes.
+    pub fn record_deferred_type_route(&mut self, id: TypeAliasId, flag: crate::Spanned<String>) {
+        if let Some(frame) = self.delta.scope.iter_mut().rev().find(|frame| {
+            frame
+                .type_predecls
+                .values()
+                .any(|entries| entries.iter().any(|(predecl, _)| *predecl == id))
+        }) {
+            frame.deferred_type_routes.push((id, flag));
+        } else {
+            self.delta
+                .last_scope_frame_mut()
+                .deferred_type_routes
+                .push((id, flag));
+        }
+    }
+
+    /// Fill in a predeclared `type` alias (matching `name` and `statement_span` in the current
+    /// scope frame) and expose it in the active overlay, or define a new alias if none was
+    /// predeclared.
+    pub fn finish_type_alias(
+        &mut self,
+        name: Vec<u8>,
+        statement_span: Span,
+        alias: TypeAlias,
+    ) -> TypeAliasId {
+        let predeclared = self
+            .delta
+            .last_scope_frame_mut()
+            .type_predecls
+            .get_mut(&name)
+            .and_then(|entries| {
+                let pos = entries
+                    .iter()
+                    .position(|(_, span)| *span == statement_span)?;
+                Some(entries.remove(pos).0)
+            });
+        match predeclared {
+            Some(id) => {
+                *self.get_type_alias_mut(id) = alias;
+                self.last_overlay_mut().type_aliases.insert(name, id);
+                id
+            }
+            None => self.add_type_alias(alias),
+        }
+    }
+
+    /// Drain the pending post-block type checks recorded on the current scope frame.
+    pub fn take_block_type_checks(
+        &mut self,
+    ) -> (
+        Vec<super::ForwardTypeRef>,
+        Vec<(TypeAliasId, crate::Spanned<String>)>,
+    ) {
+        let frame = self.delta.last_scope_frame_mut();
+        (
+            std::mem::take(&mut frame.forward_type_refs),
+            std::mem::take(&mut frame.deferred_type_routes),
+        )
     }
 
     pub fn get_module_comments(&self, module_id: ModuleId) -> Option<&[Span]> {
@@ -671,6 +812,19 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn exit_scope(&mut self) {
         self.delta.exit_scope();
+    }
+
+    /// The predeclaration of `name` made by the block being parsed, not by an enclosing one.
+    pub fn find_predecl_in_current_scope(&self, name: &[u8]) -> Option<DeclId> {
+        self.delta.scope.last()?.predecls.get(name).copied()
+    }
+
+    /// The declaration of `name` that the block being parsed has defined so far, in its active
+    /// overlay; a declaration of an enclosing block or an earlier parse does not count.
+    pub fn find_decl_in_current_scope(&self, name: &[u8]) -> Option<DeclId> {
+        let scope_frame = self.delta.scope.last()?;
+        let overlay_id = scope_frame.active_overlays.last()?;
+        scope_frame.overlays.get(overlay_id.get())?.1.get_decl(name)
     }
 
     /// Find the [`DeclId`](crate::DeclId) corresponding to a predeclaration with `name`.
@@ -878,6 +1032,19 @@ impl<'a> StateWorkingSet<'a> {
         }
         self.custom_types.scanned = num_decls;
         self.custom_types.names.contains(name)
+    }
+
+    /// The type alias `type_alias_id` defined in this working set, to fill in the definition of
+    /// an alias declared ahead of its statement.
+    pub fn get_type_alias_mut(&mut self, type_alias_id: TypeAliasId) -> &mut TypeAlias {
+        let num_permanent_type_aliases = self.permanent_state.num_type_aliases();
+        if type_alias_id.get() < num_permanent_type_aliases {
+            panic!("internal error: can only mutate type aliases in working set")
+        }
+        self.delta
+            .type_aliases
+            .get_mut(type_alias_id.get() - num_permanent_type_aliases)
+            .expect("internal error: missing type alias")
     }
 
     pub fn get_type_alias(&self, type_alias_id: TypeAliasId) -> &TypeAlias {
@@ -1262,15 +1429,12 @@ impl<'a> StateWorkingSet<'a> {
         if self.get_decl(decl_id).block_id().is_none() {
             return self.get_signature_shared(decl_id);
         }
+        let build = || Arc::new(self.get_decl(decl_id).signature());
         if decl_id.get() >= self.permanent_state.num_decls() {
-            return Arc::new(self.get_decl(decl_id).signature());
+            return build();
         }
         let mut cache = SignatureCache::lock(&self.permanent_state.signature_cache.declared);
-        Arc::clone(
-            cache
-                .entry(decl_id)
-                .or_insert_with(|| Arc::new(self.get_decl(decl_id).signature())),
-        )
+        Arc::clone(cache.entry(decl_id).or_insert_with(build))
     }
 
     /// The output type of a call to `decl_id` whose pipeline input is `input_type`, as the parser
@@ -1342,6 +1506,72 @@ impl<'a> StateWorkingSet<'a> {
         }
 
         self.permanent_state.traverse_commands(f);
+    }
+
+    /// Collect visible `KnownExternal` declarations across active overlays matching `entries_of`,
+    /// delegating visibility, `hide`, `overlay hide`, and shadowing resolution to [`Self::find_decl`].
+    fn collect_indexed_externs<'s>(
+        &'s self,
+        entries_of: impl Fn(&'s OverlayFrame) -> Option<&'s [(Vec<u8>, DeclId)]>,
+    ) -> Vec<(Vec<u8>, DeclId)> {
+        let mut removed_overlays = Vec::new();
+        let mut seen: HashSet<&'s [u8]> = HashSet::new();
+        let mut out = Vec::new();
+
+        let mut visit = |overlay: &'s OverlayFrame| {
+            let Some(entries) = entries_of(overlay) else {
+                return;
+            };
+            for (name, _) in entries {
+                if !seen.insert(name.as_slice()) {
+                    continue;
+                }
+                if let Some(decl_id) = self.find_decl(name.as_slice())
+                    && self.get_decl(decl_id).as_extern().is_some()
+                {
+                    out.push((name.clone(), decl_id));
+                }
+            }
+        };
+
+        for scope_frame in self.delta.scope.iter().rev() {
+            for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
+                visit(overlay_frame);
+            }
+        }
+        for overlay_frame in self
+            .permanent_state
+            .scope
+            .active_overlays(&mut removed_overlays)
+            .rev()
+        {
+            visit(overlay_frame);
+        }
+
+        out
+    }
+
+    /// All visible `KnownExternal` declarations in the active overlays whose family head is
+    /// `head` (respecting `hide`, `overlay hide`, `use ... as`, and shadowing by a `def`).
+    pub fn extern_family(&self, head: &[u8]) -> Vec<(Vec<u8>, DeclId)> {
+        let mut out = self.collect_indexed_externs(|overlay| {
+            overlay.extern_families.get(head).map(Vec::as_slice)
+        });
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Whether any visible extern owns command family `head`.
+    pub fn has_extern_family(&self, head: &[u8]) -> bool {
+        !self.extern_family(head).is_empty()
+    }
+
+    /// All visible type-scoped extern sections (`extern "ff-output -f mp4"`) targeting `alias`.
+    pub fn type_sections(&self, alias: TypeAliasId) -> Vec<DeclId> {
+        self.collect_indexed_externs(|overlay| overlay.type_sections.get(&alias).map(Vec::as_slice))
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect()
     }
 
     pub fn find_commands_by_predicate(
