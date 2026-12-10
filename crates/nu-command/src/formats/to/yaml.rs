@@ -1,6 +1,20 @@
 use nu_engine::command_prelude::*;
 use nu_heavy_utils::yaml::{NonRoundtrip, SerializeOptions};
 
+macro_rules! yaml_ex {
+    ($self:ident, $desc:literal, $yaml:literal, $yml:literal, $res:literal) => {
+        Example::with_result(
+            $desc,
+            match $self.name() {
+                "to yaml" => $yaml,
+                "to yml" => $yml,
+                _ => unreachable!("only implemented for `yaml` and `yml`"),
+            },
+            $res,
+        )
+    };
+}
+
 #[derive(Clone)]
 pub struct ToYamlLike(&'static str);
 pub const TO_YAML: ToYamlLike = ToYamlLike("to yaml");
@@ -86,6 +100,62 @@ impl Command for ToYamlLike {
                 },
                 result: Some(Value::test_string("!cell-path $.1.abc\n")),
             },
+            yaml_ex!(
+                self,
+                "Serialize nested records and lists as block YAML.",
+                "{a: 1, b: [2 3]} | to yaml",
+                "{a: 1, b: [2 3]} | to yml",
+                "a: 1\nb:\n- 2\n- 3\n"
+            ),
+            yaml_ex!(
+                self,
+                "Add YAML directives and emit the 1.1 spec version.",
+                "{a: 1} | to yaml --add-directives --spec 1.1",
+                "{a: 1} | to yml --add-directives --spec 1.1",
+                "%YAML 1.1\n%TAG ! tag:nushell.sh,2026:\n---\na: 1\n"
+            ),
+            yaml_ex!(
+                self,
+                "Serialize a list as a multi-document stream.",
+                "[{a: 1} {b: 2}] | to yaml --multiple",
+                "[{a: 1} {b: 2}] | to yml --multiple",
+                "a: 1\n---\nb: 2\n"
+            ),
+            yaml_ex!(
+                self,
+                "Nest mappings with a four-space indent.",
+                "{a: {b: 1}} | to yaml --indent 4",
+                "{a: {b: 1}} | to yml --indent 4",
+                "a:\n    b: 1\n"
+            ),
+            yaml_ex!(
+                self,
+                "Indent nested lists under their parent list item.",
+                "{list: [1 [2 3]]} | to yaml --list-indent indented",
+                "{list: [1 [2 3]]} | to yml --list-indent indented",
+                "list:\n  - 1\n  - - 2\n    - 3\n"
+            ),
+            yaml_ex!(
+                self,
+                "Quote every string with single quotes.",
+                r#"{a: "1", b: "true"} | to yaml --quote single"#,
+                r#"{a: "1", b: "true"} | to yml --quote single"#,
+                "a: '1'\nb: 'true'\n"
+            ),
+            yaml_ex!(
+                self,
+                "Serialize a closure with its type tag.",
+                "{f: {|| 1 + 1}} | to yaml --serialize",
+                "{f: {|| 1 + 1}} | to yml --serialize",
+                "f: !closure \"{|| 1 + 1}\"\n"
+            ),
+            yaml_ex!(
+                self,
+                "Write a non-roundtrippable closure as null instead of failing.",
+                "{f: {|| 1 + 1}} | to yaml --non-roundtrip null",
+                "{f: {|| 1 + 1}} | to yml --non-roundtrip null",
+                "f: null\n"
+            ),
         ]
     }
 
