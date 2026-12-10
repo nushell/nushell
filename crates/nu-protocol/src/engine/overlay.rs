@@ -417,6 +417,12 @@ impl ScopeFrame {
         }
     }
 
+    /// Whether `id` is one of this frame's [`Self::type_predecls`], a `type` statement of its
+    /// block that is not parsed yet.
+    pub fn predeclares_type(&self, id: TypeAliasId) -> bool {
+        (self.type_predecls.values().flatten()).any(|(predecl, _)| *predecl == id)
+    }
+
     pub fn get_var(&self, var_name: &[u8]) -> Option<&VarId> {
         for overlay_id in self.active_overlays.iter().rev() {
             if let Some(var_id) = self
