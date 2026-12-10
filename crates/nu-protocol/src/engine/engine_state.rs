@@ -468,49 +468,6 @@ impl EngineState {
         self.file_reads.is_some()
     }
 
-    /// Merge the non-scope tables (files, vars, decls, blocks, modules, type aliases, spans) of
-    /// `delta` into `self`.
-    fn merge_delta_tables(&mut self, delta: &mut StateDelta) {
-        // Take the mutable reference and extend the permanent state from the working set,
-        // avoiding potentially cloning the Arcs if we aren't adding anything.
-        if !delta.files.is_empty() {
-            Arc::make_mut(&mut self.files).extend(std::mem::take(&mut delta.files));
-        }
-        if !delta.virtual_paths.is_empty() {
-            Arc::make_mut(&mut self.virtual_paths).extend(std::mem::take(&mut delta.virtual_paths));
-        }
-        if !delta.vars.is_empty() {
-            Arc::make_mut(&mut self.vars).extend(std::mem::take(&mut delta.vars));
-        }
-        if !delta.spans.is_empty() {
-            Arc::make_mut(&mut self.spans).extend(std::mem::take(&mut delta.spans));
-        }
-        let doccomments = std::mem::take(&mut delta.doccomments);
-        self.doccomments.merge_with(doccomments);
-
-        if !delta.decls.is_empty() {
-            // Clones that share the signature cache must agree on every declaration it holds, so
-            // an engine that adds declarations the other clones don't have stops sharing it. It
-            // starts over with an empty cache rather than a copy. Copying would clone every
-            // signature and remembered output type, while later parses rebuild only the entries
-            // they use.
-            Arc::make_mut(&mut self.decls).extend(std::mem::take(&mut delta.decls));
-            match Arc::get_mut(&mut self.signature_cache) {
-                Some(cache) => cache.effective.resize_with(self.decls.len(), OnceLock::new),
-                None => self.signature_cache = Arc::new(SignatureCache::new(self.decls.len())),
-            }
-        }
-        if !delta.blocks.is_empty() {
-            Arc::make_mut(&mut self.blocks).extend(std::mem::take(&mut delta.blocks));
-        }
-        if !delta.modules.is_empty() {
-            Arc::make_mut(&mut self.modules).extend(std::mem::take(&mut delta.modules));
-        }
-        if !delta.type_aliases.is_empty() {
-            Arc::make_mut(&mut self.type_aliases).extend(std::mem::take(&mut delta.type_aliases));
-        }
-    }
-
     /// Merges a `StateDelta` onto the current state. These deltas come from a system, like the parser, that
     /// creates a new set of definitions and visible symbols in the current scope. We make this transactional
     /// as there are times when we want to run the parser and immediately throw away the results (namely:
@@ -519,8 +476,45 @@ impl EngineState {
     /// When we want to preserve what the parser has created, we can take its output (the `StateDelta`) and
     /// use this function to merge it into the global state.
     pub fn merge_delta(&mut self, mut delta: StateDelta) -> Result<(), ShellError> {
+        // Take the mutable reference and extend the permanent state from the working set,
+        // avoiding potentially cloning the Arcs if we aren't adding anything
+        if !delta.files.is_empty() {
+            Arc::make_mut(&mut self.files).extend(delta.files);
+        }
+        if !delta.virtual_paths.is_empty() {
+            Arc::make_mut(&mut self.virtual_paths).extend(delta.virtual_paths);
+        }
+        if !delta.vars.is_empty() {
+            Arc::make_mut(&mut self.vars).extend(delta.vars);
+        }
+        if !delta.spans.is_empty() {
+            Arc::make_mut(&mut self.spans).extend(delta.spans);
+        }
+        self.doccomments.merge_with(delta.doccomments);
+
         let mut command_scope_changed = !delta.decls.is_empty() || !delta.modules.is_empty();
-        self.merge_delta_tables(&mut delta);
+
+        if !delta.decls.is_empty() {
+            // Clones that share the signature cache must agree on every declaration it holds, so
+            // an engine that adds declarations the other clones don't have stops sharing it. It
+            // starts over with an empty cache rather than a copy. Copying would clone every
+            // signature and remembered output type, while later parses rebuild only the entries
+            // they use.
+            Arc::make_mut(&mut self.decls).extend(delta.decls);
+            match Arc::get_mut(&mut self.signature_cache) {
+                Some(cache) => cache.effective.resize_with(self.decls.len(), OnceLock::new),
+                None => self.signature_cache = Arc::new(SignatureCache::new(self.decls.len())),
+            }
+        }
+        if !delta.blocks.is_empty() {
+            Arc::make_mut(&mut self.blocks).extend(delta.blocks);
+        }
+        if !delta.modules.is_empty() {
+            Arc::make_mut(&mut self.modules).extend(delta.modules);
+        }
+        if !delta.type_aliases.is_empty() {
+            Arc::make_mut(&mut self.type_aliases).extend(delta.type_aliases);
+        }
 
         let first = delta.scope.remove(0);
         command_scope_changed |= !first.hidden_modules.is_empty();
