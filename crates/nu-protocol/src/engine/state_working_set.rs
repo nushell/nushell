@@ -1,7 +1,7 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
-    SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, RoutePart, Signature, Span,
+    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, ExternIndexKey,
@@ -1510,9 +1510,12 @@ impl<'a> StateWorkingSet<'a> {
 
     /// Collect visible `KnownExternal` declarations across active overlays matching `entries_of`,
     /// delegating visibility, `hide`, `overlay hide`, and shadowing resolution to [`Self::find_decl`].
+    /// A name an overlay indexed may now find another overlay's extern, which counts only when
+    /// its route starts as `starts` asks: as the index it was found in does.
     fn collect_indexed_externs<'s>(
         &'s self,
         entries_of: impl Fn(&'s OverlayFrame) -> Option<&'s [(Vec<u8>, DeclId)]>,
+        starts: impl Fn(&RoutePart) -> bool,
     ) -> Vec<(Vec<u8>, DeclId)> {
         let mut removed_overlays = Vec::new();
         let mut seen: HashSet<&'s [u8]> = HashSet::new();
@@ -1527,7 +1530,8 @@ impl<'a> StateWorkingSet<'a> {
                     continue;
                 }
                 if let Some(decl_id) = self.find_decl(name.as_slice())
-                    && self.get_decl(decl_id).as_extern().is_some()
+                    && let Some(ext) = self.get_decl(decl_id).as_extern()
+                    && ext.route.first().is_some_and(&starts)
                 {
                     out.push((name.clone(), decl_id));
                 }
@@ -1554,9 +1558,10 @@ impl<'a> StateWorkingSet<'a> {
     /// All visible `KnownExternal` declarations in the active overlays whose family head is
     /// `head` (respecting `hide`, `overlay hide`, `use ... as`, and shadowing by a `def`).
     pub fn extern_family(&self, head: &[u8]) -> Vec<(Vec<u8>, DeclId)> {
-        let mut out = self.collect_indexed_externs(|overlay| {
-            overlay.extern_families.get(head).map(Vec::as_slice)
-        });
+        let mut out = self.collect_indexed_externs(
+            |overlay| overlay.extern_families.get(head).map(Vec::as_slice),
+            |first| matches!(first, RoutePart::Word(_)),
+        );
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
@@ -1568,10 +1573,13 @@ impl<'a> StateWorkingSet<'a> {
 
     /// All visible type-scoped extern sections (`extern "ff-output -f mp4"`) targeting `alias`.
     pub fn type_sections(&self, alias: TypeAliasId) -> Vec<DeclId> {
-        self.collect_indexed_externs(|overlay| overlay.type_sections.get(&alias).map(Vec::as_slice))
-            .into_iter()
-            .map(|(_, id)| id)
-            .collect()
+        self.collect_indexed_externs(
+            |overlay| overlay.type_sections.get(&alias).map(Vec::as_slice),
+            |first| matches!(first, RoutePart::Type(of) if of.item == alias),
+        )
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect()
     }
 
     pub fn find_commands_by_predicate(
@@ -2326,5 +2334,67 @@ mod tests {
             assert!(!working_set.find_custom_type(b"matrix"), "{command_type}");
             assert!(!working_set.find_custom_type(b"vector"), "{command_type}");
         }
+    }
+
+    /// An extern bound under its own name, as the parser's `KnownExternal` is.
+    #[derive(Clone)]
+    struct Extern(crate::ExternDecl);
+
+    impl Command for Extern {
+        fn name(&self) -> &str {
+            &self.0.name
+        }
+
+        fn signature(&self) -> Signature {
+            Signature::new(self.name())
+        }
+
+        fn description(&self) -> &str {
+            "An extern."
+        }
+
+        fn run(
+            &self,
+            _: &EngineState,
+            _: &mut crate::engine::Stack,
+            _: &crate::engine::Call,
+            _: crate::PipelineData,
+        ) -> Result<crate::PipelineData, crate::ShellError> {
+            unreachable!("only parsed")
+        }
+
+        fn as_extern(&self) -> Option<&crate::ExternDecl> {
+            Some(&self.0)
+        }
+    }
+
+    /// Each module that exports a `type out` and an `extern "out -f mp4"` indexes the extern
+    /// under its own type, and the last one used hides the name. Neither index may then hand out
+    /// the extern of another: not a section of another type, nor a section to a family.
+    #[test]
+    fn indexed_externs_are_the_ones_their_names_find() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let mut bind = |route: RoutePart| {
+            let decl = crate::ExternDecl::new("out -f mp4".into(), vec![route], vec![]);
+            working_set.add_decl(Box::new(Extern(decl)))
+        };
+        let section = |alias| {
+            RoutePart::Type(crate::Spanned {
+                item: alias,
+                span: Span::unknown(),
+            })
+        };
+        bind(RoutePart::Word(crate::Spanned {
+            item: "out".into(),
+            span: Span::unknown(),
+        }));
+        let (first, second) = (TypeAliasId::new(0), TypeAliasId::new(1));
+        bind(section(first));
+        let last = bind(section(second));
+
+        assert_eq!(working_set.extern_family(b"out"), []);
+        assert_eq!(working_set.type_sections(first), []);
+        assert_eq!(working_set.type_sections(second), [last]);
     }
 }
