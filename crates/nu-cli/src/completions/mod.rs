@@ -1,49 +1,63 @@
 mod arg_value_completion;
-mod attribute_completions;
 mod base;
+mod cache;
 mod cell_path_completions;
 mod command_completions;
-mod completer;
+mod command_help;
+pub(crate) mod completer;
 mod completion_common;
 mod completion_options;
+pub(crate) mod condition;
 mod custom_completions;
-mod directory_completions;
+mod data;
+pub(crate) mod declared;
+mod delegation;
 mod dotnu_completions;
-mod env_var_completions;
-mod exportable_completions;
-mod file_completions;
-mod flag_completions;
+mod examples;
+pub(crate) mod host;
+mod language;
 mod operator_completions;
-mod overlay_completions;
-mod static_completions;
-mod variable_completions;
+pub(crate) mod preview;
+pub mod quote;
+pub mod rank;
+mod records;
+mod sources;
+mod system;
+pub(crate) mod tables;
+mod taking;
+mod tldr;
+mod trace;
+mod usage;
 
-pub use arg_value_completion::ArgValueCompletion;
-pub use attribute_completions::{AttributableCompletion, AttributeCompletion};
+/// The stack of a thread that parses or evaluates a line. Reading and evaluating recurse for each
+/// level of nesting, and a line deep enough to overflow the default 2 MiB stack aborts the
+/// process, which no panic guard can catch.
+pub(crate) const EVALUATION_STACK_SIZE: usize = 32 * 1024 * 1024;
+
+pub(crate) use arg_value_completion::ArgValueCompletion;
 pub(crate) use base::to_reedline_span;
-pub use base::{Completer, Fetched, SemanticSuggestion};
-pub use cell_path_completions::CellPathCompletion;
-pub use command_completions::{CommandCompletion, CommandScope};
-pub(crate) use completer::{
-    Buffer, Context, NarrowingCache, TerminalTaken, block_is_interactive, pending_flag_value,
-};
+pub use base::{Detail, Origin, SemanticSuggestion};
+pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, HelpFor, Kinds, Slot, kind_name};
+pub(crate) use base::{Source, ask, ask_fallback, ask_open};
+pub(crate) use cache::CompletionCache;
+pub use command_completions::CommandScope;
 pub use completer::{CompletionEngine, NuCompleter};
-pub use completion_options::{CompletionOptions, MatchAlgorithm, NuMatcher};
+pub(crate) use completer::{Context, Request};
+pub(crate) use completer::{TerminalTaken, block_is_interactive};
+pub(crate) use completion_options::{Candidates, Order};
+pub use completion_options::{CompletionOptions, MatchAlgorithm};
 pub use custom_completions::DeclaredInputs;
 pub use custom_completions::completion_source_is_active;
-pub use custom_completions::flush_completion_warnings;
 pub(crate) use custom_completions::{
     LegacyInputs, Returned, SpanClamp, bind_declared_inputs, catch_completion_panic,
-    map_value_completions, panic_to_shell_error, report,
+    map_menu_completions, panic_to_shell_error, report,
 };
-pub use directory_completions::DirectoryCompletion;
-pub use dotnu_completions::DotNuCompletion;
-pub use env_var_completions::EnvVarCompletion;
-pub use exportable_completions::ExportableCompletion;
-pub use file_completions::FileCompletion;
-pub use flag_completions::FlagCompletion;
+pub(crate) use data::evaluate_text;
+pub(crate) use examples::{Index as ExampleIndex, preview as example_preview};
 pub use nu_protocol::SuggestionKind;
-pub use operator_completions::OperatorCompletion;
-pub use overlay_completions::OverlayCompletion;
-pub use static_completions::StaticCompletion;
-pub use variable_completions::VariableCompletion;
+pub use preview::preview_path;
+#[allow(unused_imports)]
+pub(crate) use preview::{Preview, cut};
+pub(crate) use system::System;
+pub(crate) use trace::{Fault, Trace};
+pub(crate) use usage::history_reader;

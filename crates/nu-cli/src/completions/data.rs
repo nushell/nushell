@@ -1,0 +1,608 @@
+//! Completing from the data the line before the cursor holds.
+//!
+//! Where what is before the cursor only holds values (its literals, its variables and their cell
+//! paths), [`evaluate`] reads them within a row/cell budget, and completion takes columns, keys
+//! and operand values from what they hold. Nothing on the line is run: a line that calls a
+//! command or a program is not read (see [`nu_parser::flow::runs_something`]).
+
+use super::{
+    Candidates, Context, Detail, Order, Origin, SemanticSuggestion, Trace,
+    quote::{Quote, Spelling, quote},
+    tables::{Given, LeftOut},
+    to_reedline_span,
+    trace::{Outcome, Role},
+};
+use nu_engine::eval_block;
+use nu_protocol::{
+    DateTime, PipelineData, ShellError, Span, SuggestionKind, Type, Value,
+    ast::{Block, Comparison, PathMember},
+    debugger::WithoutDebug,
+    engine::{EngineState, Stack, StateWorkingSet},
+};
+use nu_utils::time::Instant;
+use reedline::Suggestion;
+use std::{collections::HashMap, sync::Arc};
+
+const ROWS: usize = 2_000;
+const CELLS: usize = 100_000;
+const COLUMNS: usize = 200;
+const TEXT: usize = 200;
+const DISTINCT: usize = 50;
+const POOL: usize = 1_000;
+const GIVES_BYTES: &str = "it gives bytes, not data";
+
+const SPANS_OF_TIME: &[(&str, i64)] = &[
+    ("1hr", 3_600),
+    ("1day", 86_400),
+    ("1wk", 604_800),
+    ("4wk", 2_419_200),
+    ("52wk", 31_449_600),
+];
+
+/// The values `span` before the cursor holds, recording what came of reading them in `ctx.trace`.
+pub(crate) fn evaluate(ctx: &Context, span: Span) -> Option<Arc<Value>> {
+    let started = Instant::now();
+    if let Some(trace) = ctx.trace {
+        trace.open("evaluation", Role::Fallback);
+    }
+    let text = String::from_utf8_lossy(ctx.working_set.get_span_contents(span));
+    let text = match ctx.feed() {
+        Some(feed) if starts_with_in(&text) => {
+            format!(
+                "{} | {text}",
+                String::from_utf8_lossy(ctx.working_set.get_span_contents(feed))
+            )
+        }
+        _ => text.into_owned(),
+    };
+    let (outcome, data) = read_text(
+        ctx.working_set.permanent_state,
+        ctx.stack,
+        ctx.trace,
+        &with_prelude(ctx, &text),
+    );
+    if let Some(trace) = ctx.trace {
+        let count = data.as_deref().map_or(0, |d| rows(d).len());
+        trace.close(outcome, count, count, started.elapsed());
+    }
+    data
+}
+
+fn starts_with_in(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix("$in")
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-')))
+}
+
+fn with_prelude(ctx: &Context, text: &str) -> String {
+    let reads = |hay: &str, name: &str| {
+        let var = format!("${name}");
+        hay.match_indices(&var).any(|(at, _)| {
+            !hay[at + var.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        })
+    };
+    let (mut wanted, mut declared) = (text.to_owned(), Vec::new());
+    for span in ctx.prelude().iter().rev() {
+        let stmt = String::from_utf8_lossy(ctx.working_set.get_span_contents(*span));
+        if stmt
+            .split_whitespace()
+            .nth(1)
+            .map(|n| n.trim_end_matches(':'))
+            .is_some_and(|name| reads(&wanted, name))
+        {
+            wanted.push('\n');
+            wanted.push_str(&stmt);
+            declared.push(stmt.into_owned());
+        }
+    }
+    declared.reverse();
+    declared.push(text.to_owned());
+    declared.join("; ")
+}
+
+/// The values `text` holds, for a request that stands on its own.
+pub(crate) fn evaluate_text(
+    engine_state: &EngineState,
+    stack: &Stack,
+    text: &str,
+) -> Option<Arc<Value>> {
+    read_text(engine_state, stack, None, text).1
+}
+
+/// Read the values `text` holds, unless reading them would run something, and say what came of
+/// it.
+fn read_text(
+    engine_state: &EngineState,
+    stack: &Stack,
+    trace: Option<&Trace>,
+    text: &str,
+) -> (Outcome, Option<Arc<Value>>) {
+    let note = |reason: String| {
+        if let Some(trace) = trace {
+            trace.note(reason);
+        }
+    };
+    let mut ws = StateWorkingSet::new(engine_state);
+    let block = nu_parser::parse(&mut ws, None, text.as_bytes(), false);
+    if !ws.parse_errors.is_empty() || !ws.compile_errors.is_empty() {
+        note("it does not parse on its own".into());
+        return (Outcome::Refused, None);
+    }
+    if let Some(reason) = nu_parser::flow::runs_something(&ws, &block) {
+        note(reason);
+        return (Outcome::Refused, None);
+    }
+    let mut state = engine_state.clone();
+    if let Err(err) = state.merge_delta(ws.render()) {
+        note(err.to_string());
+        return (Outcome::Declined, None);
+    }
+    match give(&state, stack.clone(), &block) {
+        Ok(given) => (Outcome::Ran, Some(given.value)),
+        Err(err) => {
+            note(err);
+            (Outcome::Declined, None)
+        }
+    }
+}
+
+fn give(state: &EngineState, mut stack: Stack, block: &Block) -> Result<Given, String> {
+    let said = |error: ShellError| {
+        use miette::Diagnostic;
+        error
+            .labels()
+            .into_iter()
+            .flatten()
+            .find_map(|l| l.label().map(str::to_owned))
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| error.to_string())
+    };
+    match eval_block::<WithoutDebug>(state, &mut stack, block, PipelineData::empty())
+        .map_err(said)?
+        .body
+    {
+        PipelineData::ByteStream(..) => Err(GIVES_BYTES.into()),
+        data => bounded(data).map_err(said),
+    }
+}
+
+/// What a source's `data` gives, within the bounds: [`ROWS`] rows of a stream, which is not
+/// read to its end (it may have none), and then [`CELLS`], [`ROWS`], [`COLUMNS`] and [`TEXT`]
+/// of the value. A row of a stream that is an error is the error of all of it.
+pub(crate) fn bounded(data: PipelineData) -> Result<Given, ShellError> {
+    let span = Span::unknown();
+    let (value, unread) = match data {
+        PipelineData::ListStream(stream, _) => {
+            let mut rows = stream.into_iter();
+            let kept = rows
+                .by_ref()
+                .take(ROWS)
+                .map(|row| match row {
+                    Value::Error { error, .. } => Err(*error),
+                    row => Ok(row),
+                })
+                .collect::<Result<_, _>>()?;
+            (Value::list(kept, span), rows.next().is_some())
+        }
+        data => (data.into_value(span)?, false),
+    };
+    let given = rows(&value).len();
+    let value = clip(value, &mut { CELLS });
+    let left_out = match given - rows(&value).len() {
+        _ if unread => LeftOut::Unread,
+        0 => LeftOut::Nothing,
+        more => LeftOut::Rows(more),
+    };
+    Ok(Given::new(value, left_out))
+}
+
+fn clip(value: Value, budget: &mut usize) -> Value {
+    let span = value.span();
+    *budget = budget.saturating_sub(1);
+    match value {
+        Value::String { val, .. } if val.chars().count() > TEXT => {
+            Value::string(val.chars().take(TEXT).collect::<String>(), span)
+        }
+        Value::List { vals, .. } => {
+            let mut kept = Vec::new();
+            for item in vals.into_iter().take(ROWS) {
+                if *budget == 0 {
+                    break;
+                }
+                kept.push(clip(item, budget));
+            }
+            Value::list(kept, span)
+        }
+        Value::Record { val, .. } => {
+            let mut kept = nu_protocol::Record::new();
+            for (key, item) in val.into_owned().into_iter().take(COLUMNS) {
+                if *budget == 0 {
+                    break;
+                }
+                kept.push(key, clip(item, budget));
+            }
+            Value::record(kept, span)
+        }
+        Value::Error { .. }
+        | Value::Binary { .. }
+        | Value::Closure { .. }
+        | Value::Custom { .. } => Value::nothing(span),
+        other => other,
+    }
+}
+
+pub(crate) fn rows(data: &Value) -> &[Value] {
+    match data {
+        Value::List { vals, .. } => vals,
+        other => std::slice::from_ref(other),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Operand {
+    Text(String),
+    Literal(String),
+}
+
+impl Operand {
+    fn of(value: &Value, operator: Comparison) -> Option<Self> {
+        use Comparison::*;
+        let text = matches!(
+            operator,
+            RegexMatch | NotRegexMatch | StartsWith | NotStartsWith | EndsWith | NotEndsWith
+        );
+        let ordered = matches!(
+            operator,
+            LessThan | LessThanOrEqual | GreaterThan | GreaterThanOrEqual
+        );
+        let equal = matches!(operator, Equal | NotEqual);
+        match value {
+            Value::String { val, .. } if equal || text => Some(Self::Text(val.clone())),
+            Value::Int { val, .. } if equal || ordered => Some(Self::Literal(val.to_string())),
+            Value::Float { val, .. } if (equal || ordered) && val.is_finite() => {
+                Some(Self::Literal(format!("{val:?}")))
+            }
+            Value::Bool { val, .. } if equal => Some(Self::Literal(val.to_string())),
+            Value::Filesize { val, .. } if equal || ordered => {
+                Some(Self::Literal(format!("{}b", val.get())))
+            }
+            Value::Duration { val, .. } if equal || ordered => {
+                Some(Self::Literal(format!("{val}ns")))
+            }
+            Value::Nothing { .. } if equal => Some(Self::Literal("null".into())),
+            _ => None,
+        }
+    }
+
+    fn haystack(&self) -> &str {
+        match self {
+            Self::Text(t) | Self::Literal(t) => t,
+        }
+    }
+}
+
+fn value_suggestion(
+    value: String,
+    span: reedline::Span,
+    ty: Type,
+    rows_count: Option<usize>,
+    origin: Origin,
+) -> SemanticSuggestion {
+    let description = rows_count.map(|n| {
+        if n == 1 {
+            "1 row".into()
+        } else {
+            format!("{n} rows")
+        }
+    });
+    SemanticSuggestion {
+        suggestion: Suggestion {
+            value,
+            span,
+            description,
+            append_whitespace: true,
+            ..Suggestion::default()
+        },
+        detail: Detail {
+            kind: Some(SuggestionKind::Value(ty)),
+            origin,
+            ..Detail::default()
+        },
+        ..SemanticSuggestion::default()
+    }
+}
+
+/// Distinct values in column `members` compatible with `operator`, most frequent first.
+pub(crate) fn operands(members: &[PathMember], operator: Comparison, ctx: &Context) -> Candidates {
+    let mut candidates = Candidates::default();
+    let Some(data) = ctx.prior.and_then(|span| evaluate(ctx, span)) else {
+        return candidates;
+    };
+    if let Some(moments) = dated(rows(&data), members) {
+        return relative_dates(&moments, operator, ctx);
+    }
+
+    let (mut seen, mut counted) = (
+        HashMap::<Operand, usize>::new(),
+        Vec::<(Operand, Type, usize)>::new(),
+    );
+    for row in rows(&data) {
+        let Ok(cell) = row.follow_cell_path(members) else {
+            continue;
+        };
+        let Some(operand) = Operand::of(&cell, operator) else {
+            continue;
+        };
+        match seen.get(&operand) {
+            Some(&at) => counted[at].2 += 1,
+            None => {
+                seen.insert(operand.clone(), counted.len());
+                counted.push((operand, cell.get_type(), 1));
+            }
+        }
+    }
+    // Many distinct numbers are measurements (sizes, times, counts): a few of them are noise, and
+    // what is offered is the units to write one in, where the type has any.
+    let wall = counted.len() > DISTINCT
+        && counted
+            .iter()
+            .any(|(op, ..)| matches!(op, Operand::Literal(_)));
+    counted.sort_by_key(|(.., count)| std::cmp::Reverse(*count));
+
+    let typed = ctx.prefix_str();
+    let inside = Quote::opened_by(&typed);
+    let needle = inside
+        .map_or(&*typed, |_| &typed[1..])
+        .trim_end_matches(['"', '\'', '`']);
+    candidates.needle = Some(needle.to_owned());
+    candidates.order = Order::RankedThenGiven;
+    candidates.typos = false;
+    if let Some((_, ty, _)) = counted.first() {
+        let before = candidates.items.len();
+        push_units(&mut candidates, ty, needle, ctx);
+        if candidates.items.len() != before {
+            candidates.order = Order::Given;
+        }
+    }
+    if wall {
+        return candidates;
+    }
+    let shown = if needle.is_empty() { DISTINCT } else { POOL };
+    let spelling = Spelling {
+        inside: inside.or(Some(Quote::Single)),
+        ..Spelling::default()
+    };
+    let span = to_reedline_span(ctx.span, ctx.offset);
+    for (operand, ty, count) in counted.into_iter().take(shown) {
+        let value = match &operand {
+            Operand::Text(t) => quote(t, spelling).into_owned(),
+            Operand::Literal(l) => l.clone(),
+        };
+        let held = value_suggestion(value, span, ty, Some(count), Origin::Derived);
+        // A value the column holds may be one a unit was put to: it is offered once, as the
+        // value that is held, which says of how many rows it is.
+        match candidates
+            .items
+            .iter_mut()
+            .find(|(_, unit)| unit.suggestion.value == held.suggestion.value)
+        {
+            Some((_, unit)) => *unit = held,
+            None => candidates.push_as(operand.haystack(), held),
+        }
+    }
+    candidates
+}
+
+fn dated(rows: &[Value], members: &[PathMember]) -> Option<Vec<DateTime>> {
+    let moments: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r.follow_cell_path(members).ok()?.as_ref() {
+            Value::Date { val, .. } => Some(*val),
+            _ => None,
+        })
+        .collect();
+    (!moments.is_empty()).then_some(moments)
+}
+
+fn relative_dates(moments: &[DateTime], operator: Comparison, ctx: &Context) -> Candidates {
+    use Comparison::*;
+    let now = DateTime::now();
+    let spans = matches!(operator, OlderThan | NewerThan);
+    let newer = matches!(operator, GreaterThan | GreaterThanOrEqual | NewerThan);
+    let older = matches!(operator, LessThan | LessThanOrEqual | OlderThan);
+    let mut candidates = Candidates {
+        order: Order::RankedThenGiven,
+        typos: false,
+        needle: Some(ctx.prefix_str().into_owned()),
+        ..Candidates::default()
+    };
+    if !newer && !older {
+        return candidates;
+    }
+    let span = to_reedline_span(ctx.span, ctx.offset);
+    let ty = if spans { Type::Duration } else { Type::Date };
+    for (written, seconds) in SPANS_OF_TIME {
+        let Some(since) = now.checked_sub_nanos(seconds.saturating_mul(1_000_000_000)) else {
+            continue;
+        };
+        let count = moments
+            .iter()
+            .filter(|&&m| if newer { m > since } else { m < since })
+            .count();
+        let value = if spans {
+            (*written).to_owned()
+        } else {
+            format!("(date now) - {written}")
+        };
+        candidates.push_as(
+            &value,
+            value_suggestion(
+                value.clone(),
+                span,
+                ty.clone(),
+                Some(count),
+                Origin::Derived,
+            ),
+        );
+    }
+    candidates
+}
+
+/// Spans of time that can follow `(date now) - `, or duration units for a number being written.
+pub(crate) fn durations(ctx: &Context) -> Candidates {
+    let needle = ctx.prefix_str().into_owned();
+    let mut candidates = Candidates {
+        order: Order::Given,
+        typos: false,
+        needle: Some(needle.clone()),
+        ..Candidates::default()
+    };
+    if needle.is_empty() {
+        let span = to_reedline_span(ctx.span, ctx.offset);
+        for &(written, _) in SPANS_OF_TIME {
+            candidates.push_as(
+                written,
+                value_suggestion(written.to_owned(), span, Type::Duration, None, Origin::Live),
+            );
+        }
+    } else {
+        push_units(&mut candidates, &Type::Duration, &needle, ctx);
+    }
+    candidates
+}
+
+fn number_being_written(needle: &str) -> Option<(&str, &str)> {
+    let digits = needle
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(needle.len());
+    (digits > 0 && needle.starts_with(|c: char| c.is_ascii_digit()))
+        .then(|| needle.split_at(digits))
+}
+
+/// Offer `needle`'s numeric prefix with each matching unit of `ty` (`1kb`, `1mb`, `1gb`, …).
+pub(crate) fn push_units(candidates: &mut Candidates, ty: &Type, needle: &str, ctx: &Context) {
+    const SIZES: &[&str] = &["kb", "mb", "gb", "tb", "b", "kib", "mib", "gib"];
+    const TIMES: &[&str] = &["sec", "min", "hr", "day", "wk", "ms"];
+    let units = match ty {
+        Type::Filesize => SIZES,
+        Type::Duration => TIMES,
+        _ => return,
+    };
+    let Some((number, unit)) = number_being_written(needle) else {
+        return;
+    };
+    let unit = unit.to_ascii_lowercase();
+    let span = to_reedline_span(ctx.span, ctx.offset);
+    for name in units.iter().filter(|n| n.starts_with(unit.as_str())) {
+        let value = format!("{number}{name}");
+        candidates.push_as(
+            &value,
+            value_suggestion(value.clone(), span, ty.clone(), None, Origin::Live),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::record;
+    use std::sync::OnceLock;
+
+    fn engine() -> EngineState {
+        static BASE: OnceLock<EngineState> = OnceLock::new();
+        let mut eng = BASE
+            .get_or_init(|| {
+                nu_command::add_shell_command_context(nu_cmd_lang::create_default_context())
+            })
+            .clone();
+        eng.completion = Default::default();
+        eng
+    }
+
+    /// Why the values of `source` are not read: it would run something.
+    fn refusal(engine: &EngineState, source: &str) -> Option<String> {
+        let mut ws = StateWorkingSet::new(engine);
+        let block = nu_parser::parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "{source}: {:?}",
+            ws.parse_errors
+        );
+        nu_parser::flow::runs_something(&ws, &block)
+    }
+
+    /// A line is read for the values it holds, and never run: what calls a command or a program,
+    /// assigns or redirects is not read at all, however harmless the command.
+    #[test]
+    fn a_line_is_read_for_its_values_and_never_run() {
+        let eng = engine();
+        let stack = Stack::new();
+        assert_eq!(
+            evaluate_text(&eng, &stack, "{a: 1, b: {c: 2}}.b").as_deref(),
+            Some(&Value::test_record(record! { "c" => Value::test_int(2) }))
+        );
+        assert_eq!(evaluate_text(&eng, &stack, "[1 2 3] | length"), None);
+
+        for ok in [
+            "{a: 1, b: {c: 2}}",
+            "[[a b]; [1 2]]",
+            "$env.PATH",
+            "1 + 2",
+            "let rows = [[a]; [1]]; $rows",
+            "const rows = [[a]; [1]]; $rows.a",
+        ] {
+            assert_eq!(refusal(&eng, ok), None, "{ok}");
+        }
+        for bad in [
+            "ls",
+            "rm foo",
+            "[1 2 3] | length",
+            "open Cargo.toml",
+            "^ls",
+            "ls out> out.txt",
+            "mut x = 1; $x = 2",
+            "let rows = (ls); $rows",
+            "{a: (date now)}",
+        ] {
+            assert!(refusal(&eng, bad).is_some(), "{bad}");
+        }
+    }
+
+    /// What is read is clipped to the bounds: so many rows of a stream, cells and characters.
+    #[test]
+    fn what_is_read_is_clipped() {
+        let span = Span::unknown();
+        let rows_of = |v: &Value| match v {
+            Value::List { vals, .. } => vals.len(),
+            _ => 0,
+        };
+        let many = (0..ROWS * 2).map(|i| Value::int(i as i64, span)).collect();
+        let given = bounded(PipelineData::value(Value::list(many, span), None)).expect("rows");
+        assert_eq!(rows_of(&given.value), ROWS);
+        assert_eq!(given.left_out, LeftOut::Rows(ROWS));
+        assert_eq!(
+            given.left_out_notice("brews").as_deref(),
+            Some("brews: the first 2000 of 4000 rows are offered")
+        );
+        let table = (0..100)
+            .map(|_| Value::list((0..100).map(|i| Value::int(i, span)).collect(), span))
+            .collect();
+        let cells: usize = rows(&clip(Value::list(table, span), &mut 1_000))
+            .iter()
+            .map(rows_of)
+            .sum();
+        assert!(cells > 0 && cells < 1_000, "{cells}");
+        assert_eq!(
+            clip(Value::string("x".repeat(TEXT * 2), span), &mut 10)
+                .as_str()
+                .unwrap()
+                .len(),
+            TEXT
+        );
+        assert!(matches!(
+            clip(Value::binary(vec![0; 1 << 20], span), &mut 10),
+            Value::Nothing { .. }
+        ));
+    }
+}
