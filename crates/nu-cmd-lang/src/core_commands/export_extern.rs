@@ -57,11 +57,28 @@ impl Command for ExportExtern {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Export the signature for an external command.",
-            example: "export extern echo [text: string]",
-            result: None,
-        }]
+        vec![
+            Example::with_result(
+                "Export the signature for an external command.",
+                "module git { export extern \"git status\" [] }",
+                (),
+            ),
+            Example::with_result(
+                "Import the exported signature and check it is in scope.",
+                r#"module git { export extern "git status" [] }; use git *; scope externs | where name == "git status" | length"#,
+                1,
+            ),
+            Example::with_result(
+                "Export a signature with a typed positional parameter.",
+                "module ext { export extern echo [text: string] }; use ext *; scope externs | where name == echo | length",
+                1,
+            ),
+            Example::with_result(
+                "Export an extern that rejects undeclared flags with `--strict`.",
+                r#"module ext { export extern --strict mycmd [--known: string] }; use ext mycmd; scope externs | where name == "mycmd" | length"#,
+                1,
+            ),
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {
