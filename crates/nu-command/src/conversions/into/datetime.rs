@@ -860,7 +860,7 @@ mod tests {
 
     /// The wall-clock `text` in the system time zone.
     fn local(text: &str) -> Value {
-        let civil: civil::DateTime = text.parse().unwrap();
+        let civil: jiff::civil::DateTime = text.parse().unwrap();
         Value::test_date(DateTime::from_civil_local(civil).unwrap())
     }
 
