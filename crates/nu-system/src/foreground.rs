@@ -169,6 +169,8 @@ impl ForegroundChild {
         pipeline_state: &Arc<ForegroundState>,
     ) -> io::Result<Self> {
         let interactive = interactive && io::stdin().is_terminal();
+        #[cfg(target_os = "macos")]
+        before_fork::settle();
 
         let uses_dedicated_process_group = interactive || background;
 
@@ -438,6 +440,46 @@ impl Drop for ForegroundGuard {
 }
 
 // It's a simpler version of fish shell's external process handling.
+/// What a fork waits for on macOS, where a command that is prepared by [`child_pgroup`] is
+/// forked, and not spawned by the system.
+///
+/// The child of a fork runs the handlers of the system libraries before anything else, and the
+/// one of `libnotify` reads what the library sets up the first time it is used. A fork that is
+/// made while another thread is setting it up gives the child the half of it, held by a thread
+/// the child does not have: the child is ended there ("os_once_t is corrupt"), and is seen as
+/// a program that a signal killed before it ran. The library is first used by whichever
+/// thread first reads the accounts of the system, the zone of the clock or the preferences
+/// of the log, long after the shell has other threads.
+#[cfg(target_os = "macos")]
+mod before_fork {
+    use std::{
+        ffi::{c_char, c_int},
+        sync::Once,
+    };
+
+    unsafe extern "C" {
+        fn notify_register_check(name: *const c_char, token: *mut c_int) -> u32;
+        fn notify_cancel(token: c_int) -> u32;
+    }
+
+    /// Have `libnotify` set up before the caller forks. Asking the library for anything sets
+    /// it up, and waits for a thread that is doing so: no fork the caller makes afterwards can
+    /// fall within it.
+    pub fn settle() {
+        static SETTLED: Once = Once::new();
+        SETTLED.call_once(|| {
+            let mut token = 0;
+            // SAFETY: the name is a C string and the token is written to where it is read from;
+            // a token is cancelled once, and only where one was given.
+            unsafe {
+                if notify_register_check(c"org.nushell.before-fork".as_ptr(), &mut token) == 0 {
+                    notify_cancel(token);
+                }
+            }
+        });
+    }
+}
+
 #[cfg(unix)]
 mod child_pgroup {
     use nix::{
