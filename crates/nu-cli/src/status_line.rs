@@ -13,7 +13,7 @@ use crate::{
     validation::is_incomplete,
 };
 use nu_ansi_term::{Color, Style};
-use nu_color_config::StyleComputer;
+use nu_color_config::{StyleComputer, get_shape_color};
 use nu_completion::{ActiveSlot, Atom, CallHelp, Declarations, SlotSummary, Stop};
 use nu_parser::{
     FlatShape, TokenContents,
@@ -101,25 +101,29 @@ impl StatusStyles {
         }
     }
 
-    pub(crate) fn default_types() -> Style {
-        Style::new().fg(Color::Fixed(108))
-    }
+    /// The color of the status line when `color_config.status_line` is not set: blue, apart
+    /// from the dark gray of `hints`, so that the two are not taken for each other.
+    pub(crate) const DEFAULT_COLOR: Color = Color::Blue;
+
     pub(crate) fn default_text() -> Style {
-        Style::new().fg(Color::Fixed(67))
+        Style::new().fg(Self::DEFAULT_COLOR)
     }
 
+    /// The styles `color_config` sets: `status_line`, `status_line_error`, and
+    /// `status_line_type`, whose color is `shape_type`'s when it is not set, so that a type has
+    /// one color in the line and under it.
     pub(crate) fn from_config(config: &Config, style_computer: &StyleComputer) -> Self {
         let nothing = Value::nothing(Span::unknown());
-        let pick = |key: &str, fallback: fn() -> Style| {
+        let pick = |key: &str, fallback: Style| {
             if config.color_config.contains_key(key) {
                 style_computer.compute(key, &nothing)
             } else {
-                fallback()
+                fallback
             }
         };
         let err = style_computer.compute("status_line_error", &nothing);
-        Self::new(pick("status_line", Self::default_text), err)
-            .with_types(pick("status_line_type", Self::default_types))
+        let types = pick("status_line_type", get_shape_color("shape_type", config));
+        Self::new(pick("status_line", Self::default_text()), err).with_types(types)
     }
 
     pub(crate) fn text_style(engine_state: &EngineState, stack: &Stack, config: &Config) -> Style {
@@ -2056,21 +2060,24 @@ mod tests {
         let err_rec =
             record! { "fg" => Value::test_string("yellow"), "attr" => Value::test_string("b") };
         let custom = make_styles(&[
-            ("status_line", Value::test_string("blue")),
+            ("status_line", Value::test_string("cyan")),
             ("status_line_error", Value::test_record(err_rec)),
+            ("shape_type", Value::test_string("purple")),
         ]);
-        let blue = Style::new().fg(Color::Blue);
+        let cyan = Style::new().fg(Color::Cyan);
         assert_eq!(
-            (custom.text, custom.active, custom.error),
+            (custom.text, custom.active, custom.error, custom.types),
             (
-                blue,
-                blue.bold().underline(),
-                Style::new().fg(Color::Yellow).bold()
+                cyan,
+                cyan.bold().underline(),
+                Style::new().fg(Color::Yellow).bold(),
+                cyan.bold().underline().fg(Color::Purple),
             ),
         );
         let def = make_styles(&[("hints", Value::test_string("dark_gray"))]);
         assert_eq!(def.text, StatusStyles::default_text());
         assert_eq!(def.error, Style::new().fg(Color::Red));
+        assert_eq!(def.types, def.active.fg(Color::LightGreen));
 
         let mut sl_mb = status_line_with(
             "extern デモ [名前: string, --モード(-m): string]",
