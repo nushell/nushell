@@ -46,7 +46,7 @@ impl Command for ToJson {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let raw = call.has_flag(engine_state, stack, "raw")?;
         let use_tabs = call.get_flag(engine_state, stack, "tabs")?;
@@ -54,12 +54,15 @@ impl Command for ToJson {
         let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
 
         let span = call.head;
-        // allow ranges to expand and turn into array
-        let mut input = input.try_expand_range()?;
-        let metadata = input
+        let mut metadata = input
             .take_metadata()
-            .unwrap_or_default()
-            .with_content_type(Some(mime::APPLICATION_JSON.to_string()));
+            .and_then(|md| md.for_collect())
+            .unwrap_or_default();
+        // The JSON output is a new value, so a KDL format hint no longer describes it.
+        crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+        let metadata = metadata.with_content_type(Some(mime::APPLICATION_JSON.to_string()));
+        // allow ranges to expand and turn into array
+        let input = input.try_expand_range()?;
         let value = input.into_value(span)?;
         // Serialize straight from the nushell value, without a JSON value tree in between.
         let json_result =
