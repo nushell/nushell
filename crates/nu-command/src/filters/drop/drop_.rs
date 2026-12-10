@@ -145,11 +145,14 @@ impl Command for Drop {
             _ => {
                 // Hold back the last `rows` items in a ring buffer: once it is full, every new
                 // item pushes the oldest one out downstream, so the input is never collected.
-                let mut iter = input.into_iter_strict(head)?;
-                let mut held: VecDeque<Value> = iter.by_ref().take(rows).collect();
-                let dropped = iter.filter_map(move |value| {
+                let mut held = VecDeque::with_capacity(rows.min(1024).saturating_add(1));
+                let dropped = input.into_iter_strict(head)?.filter_map(move |value| {
+                    // An error must surface even when it sits among the dropped items.
+                    if matches!(value, Value::Error { .. }) {
+                        return Some(value);
+                    }
                     held.push_back(value);
-                    held.pop_front()
+                    (held.len() > rows).then(|| held.pop_front()).flatten()
                 });
                 Ok(PipelineData::list_stream(
                     ListStream::new(dropped, head, engine_state.signals().clone()),
