@@ -464,7 +464,8 @@ mod before_fork {
 
     /// Have `libnotify` set up before the caller forks. Asking the library for anything sets
     /// it up, and waits for a thread that is doing so: no fork the caller makes afterwards can
-    /// fall within it.
+    /// fall within it. A name that starts with `self.` is kept by the library itself, so
+    /// asking for it sets the library up without a round trip to `notifyd`.
     pub fn settle() {
         static SETTLED: Once = Once::new();
         SETTLED.call_once(|| {
@@ -472,7 +473,7 @@ mod before_fork {
             // SAFETY: the name is a C string and the token is written to where it is read from;
             // a token is cancelled once, and only where one was given.
             unsafe {
-                if notify_register_check(c"org.nushell.before-fork".as_ptr(), &mut token) == 0 {
+                if notify_register_check(c"self.nushell.before-fork".as_ptr(), &mut token) == 0 {
                     notify_cancel(token);
                 }
             }
