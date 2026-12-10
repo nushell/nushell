@@ -118,8 +118,8 @@ impl Command for IntoRecord {
                 })),
             },
             Example {
-                description: "convert date components to table columns.",
-                example: "2020-04-12T22:10:57+02:00 | into record | transpose | transpose -r",
+                description: "Convert date components to a one-row table.",
+                example: "2020-04-12T22:10:57+02:00 | into record | transpose | transpose -r | to nuon",
                 result: None,
             },
         ]
