@@ -91,9 +91,10 @@ with cobra, such as gh, docker or kubectl, completes its own arguments through i
 command. Any other extern gets `@complete external`, so an argument none of these covers is \
 completed by the external completer set in $env.config.completions.external, when there is one.
 
-Flags with an optional value (--color[=when]) and single-dash long options (-name) can't be \
-declared in a signature. They are listed in the extern's description and still reach the \
-command.
+The externs are written in the completion language: a flag with an optional value is \
+declared `--color[=]: string`, taking it only `=`-attached, and a single-dash long option as \
+`-name`. A flag whose name is no word can't be declared; it is listed in the extern's \
+description and still reaches the command.
 
 An extern that declares --help shows nushell's help for it, so by default `git status --help` \
 lists the flags of the extern. With --tool-help, --help is left undeclared and reaches the \

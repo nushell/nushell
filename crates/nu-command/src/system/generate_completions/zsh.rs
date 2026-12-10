@@ -31,9 +31,17 @@ pub(super) fn parse(script: &str, tool: &str, path: &[String]) -> Vec<CommandSpe
         for path in &group.paths {
             let spec = spec_at(&mut specs, path);
             if group.value == Value::Optional {
-                for (name, long) in &group.names {
-                    spec.skip(format!("{}{name}", if *long { "--" } else { "-" }));
-                }
+                let (longs, shorts): (Vec<_>, Vec<_>) =
+                    group.names.iter().partition(|(_, long)| *long);
+                spec.add_optional(
+                    longs.into_iter().map(|(name, _)| name.clone()).collect(),
+                    shorts.into_iter().map(|(name, _)| name.clone()).collect(),
+                    FlagSpec {
+                        completions: group.completions.clone(),
+                        description: group.description.clone(),
+                        ..FlagSpec::default()
+                    },
+                );
                 continue;
             }
             let (longs, shorts): (Vec<_>, Vec<_>) = group.names.iter().partition(|(_, long)| *long);
@@ -942,6 +950,18 @@ _git () {
                 ),
                 (Some("short"), Some('s'), None, "output in short format"),
                 (
+                    Some("porcelain"),
+                    None,
+                    Some(SyntaxShape::String),
+                    "produce machine-readable output"
+                ),
+                (
+                    Some("untracked-files"),
+                    Some('u'),
+                    Some(SyntaxShape::String),
+                    "show untracked files"
+                ),
+                (
                     Some("ignore-submodules"),
                     None,
                     Some(SyntaxShape::String),
@@ -950,9 +970,11 @@ _git () {
                 (Some("mode"), None, Some(SyntaxShape::String), "pick a mode"),
             ]
         );
-        assert_eq!(status.flags[2].completions.values, ["all", "dirty"]);
-        assert_eq!(status.flags[3].completions.values, ["fast", "safe"]);
-        assert_eq!(status.skipped, ["--porcelain", "-u", "--untracked-files"]);
+        assert_eq!(status.flags[4].completions.values, ["all", "dirty"]);
+        assert_eq!(status.flags[5].completions.values, ["fast", "safe"]);
+        // Optional values are declared `=`-attached.
+        assert!(status.skipped.is_empty());
+        assert!(status.flags[2].optional_value && status.flags[3].optional_value);
     }
 
     #[test]
