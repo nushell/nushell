@@ -55,8 +55,7 @@ use nu_protocol::{
     engine::{EngineState, Stack},
 };
 use nu_table::{
-    ExpandedTable, TableOpts, TableTheme, count_lam_alef_pairs,
-    string_display_width as display_width, string_width,
+    ExpandedTable, TableOpts, TableTheme, string_display_width as display_width, string_width,
 };
 use tabled::grid::{records::vec_records::Text, util::string::get_char_width};
 
@@ -446,6 +445,11 @@ impl<'a> Drawn<'a> {
     }
 }
 
+// Width lost to Lam-Alef shaping on this single line.
+fn lam_alef_width_difference(text: &str) -> usize {
+    display_width(text).saturating_sub(string_width(text))
+}
+
 /// Whether every misaligned cell of `line` is a Lam-Alef ligature that a trim
 /// rewrote, drifting by exactly the width of its ligatures: a wrapped or cut
 /// cell is rebuilt from its plain text and so loses the column the renderer
@@ -468,7 +472,7 @@ fn only_trimmed_ligatures_misalign(line: &str, drawn: &Drawn<'_>, natural: &[usi
             continue;
         }
 
-        let ligatures = count_lam_alef_pairs(cell);
+        let ligatures = lam_alef_width_difference(cell);
         let shrunk = natural.get(col).is_some_and(|&natural| width < natural);
         if !shrunk || ligatures == 0 || cell_width != width + ligatures {
             return false;
@@ -497,7 +501,7 @@ fn check_layout(
     // and a rewritten one drifts by no more than its ligatures.
     let excused = |line: &str| match (drawn.as_ref(), spec) {
         (Some(drawn), Some(spec)) => only_trimmed_ligatures_misalign(line, drawn, &spec.natural),
-        _ => display_width(line).saturating_sub(width) <= count_lam_alef_pairs(line),
+        _ => display_width(line).saturating_sub(width) <= lam_alef_width_difference(line),
     };
     if let Some(line) = out
         .lines()

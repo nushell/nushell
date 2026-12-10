@@ -71,6 +71,46 @@ fn lam_alef_ligature_keeps_row_borders_aligned() {
 }
 
 #[test]
+fn plain_single_line_tables_account_for_marked_and_variant_lams() {
+    for (text, width) in [
+        ("لَا", 2),
+        ("إِلَّا", 3),
+        ("لٱ", 2),
+        ("باڵا", 4),
+        ("\u{06b6}ا", 2),
+        ("\u{06b7}ا", 2),
+        ("\u{06b8}ا", 2),
+        ("\u{076a}ا", 2),
+        ("\u{08a6}ا", 2),
+        ("\u{08c7}ا", 2),
+    ] {
+        let mut table = NuTable::new(2, 1);
+        table.insert((0, 0), text.into());
+        table.insert((1, 0), "abcd".into());
+        let drawn = table.draw(80).unwrap();
+        assert_eq!(
+            drawn.lines().nth(1).unwrap(),
+            format!("| {text}{} |", " ".repeat(4 - width)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn plain_table_preserves_noncharacters_and_styled_text() {
+    let text = concat!(
+        "\u{fdd0}\u{fdd1}\u{fdd2}\u{fdd3}\u{fdd4}\u{fdd5}\u{fdd6}\u{fdd7}",
+        "\x1b]8;;https://example.com/لا\x1b\\l\x1b]8;;\x1b\\",
+        "\x1b[31mلَا\x1b[0m",
+    );
+    let mut table = NuTable::new(2, 1);
+    table.insert((0, 0), text.into());
+    table.insert((1, 0), "abcdefghijk".into());
+    let drawn = table.draw(80).unwrap();
+    assert_eq!(drawn.lines().nth(1).unwrap(), format!("| {text} |"));
+}
+
+#[test]
 fn termwidth_too_small() {
     let tests = [
         TrimStrategy::truncate(None),

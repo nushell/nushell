@@ -1,6 +1,6 @@
 use crate::{
     common::RowStripes, convert_style, is_color_empty, make_cell, string_width,
-    table_theme::TableTheme,
+    table_theme::TableTheme, util::single_line_lam_width,
 };
 use nu_ansi_term::Style;
 use nu_color_config::TextStyle;
@@ -126,7 +126,10 @@ impl NuTable {
 
         let row = row
             .into_iter()
-            .map(|text| make_cell(text.into_inner()))
+            .map(|cell| match single_line_lam_width(cell.as_ref()) {
+                Some(width) => Text::exact(cell.into_inner(), width, Vec::new()),
+                None => cell,
+            })
             .collect::<Vec<_>>();
 
         for (i, text) in row.iter().enumerate() {
