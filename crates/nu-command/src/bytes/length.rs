@@ -64,6 +64,11 @@ impl Command for BytesLen {
                     Span::test_data(),
                 )),
             },
+            Example::with_result(
+                "Return the length of binary data at specific cell paths.",
+                "{a: 0x[01 02], b: 0x[03]} | bytes length a b",
+                test_record! { "a" => 2, "b" => 1 },
+            ),
         ]
     }
 
