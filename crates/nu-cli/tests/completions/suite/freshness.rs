@@ -1,0 +1,250 @@
+//! How long what a source gave is kept: as its `@refresh` says, and when nothing says, until a
+//! file it read has changed.
+//!
+//! No test here waits for time to pass. A source that is to take long waits for a file the test
+//! writes, and rows that are to be past their time are kept for a nanosecond. That a source is
+//! stopped once the prompt has left its line is told of a program, whose end can be seen: see
+//! `programs`.
+
+use super::shell::Shell;
+use nu_utils::time::Instant;
+use rstest::rstest;
+use std::{fs, thread, time::Duration};
+
+/// A shell where `tool` takes what the source `vers` gives, which is `body` declared after
+/// `refresh`. The file `ver` says `v1`.
+fn shell(refresh: &str, body: &str) -> Shell {
+    let shell = Shell::new().by_prefix().with_source(&format!(
+        "{refresh}
+         def vers [] {{ {body} }}
+         extern tool [version: string@vers]"
+    ));
+    shell.write("ver", "v1");
+    shell.settled()
+}
+
+/// A [`shell`] whose source gives the lines of `ver`, and adds a line to `runs` each time it
+/// is run. It is one that says when it is run again: what writes a file is not kept for long
+/// when nothing says.
+fn counted(refresh: &str) -> Shell {
+    shell(refresh, r#""x\n" | save --append runs; open ver | lines"#)
+}
+
+/// How many times the source of a [`counted`] shell ran.
+fn runs(shell: &Shell) -> usize {
+    fs::read_to_string(shell.here().join("runs")).map_or(0, |runs| runs.lines().count())
+}
+
+/// Has `ver` say `v2` and puts the file `new` beside it. What a file says is longer than it
+/// was: a file that is written twice in one tick of the clock is seen to change by its size.
+fn change(shell: &Shell) {
+    shell.write("ver", "v2\n");
+    shell.write("new", "");
+}
+
+/// What is kept of the source `vers`, as `debug complete` tells it: how fresh it is, when
+/// it is read again, and the files that are watched for it, each as the shell's directory has
+/// it.
+fn kept(shell: &Shell) -> String {
+    let kept = shell.eval(
+        "debug complete x | get kept | where source starts-with vers
+         | each { $'($in.freshness) ($in.refresh) ($in.watched | str join ,)' }
+         | str join ';' | str trim",
+    );
+    kept.replace(&*shell.here().join("").to_string_lossy(), "")
+}
+
+/// Who asks: a script, which waits for what is being read, or a prompt, which shows the first
+/// answer that offers something.
+#[derive(Debug, Clone, Copy)]
+enum Asks {
+    Script,
+    Prompt,
+}
+
+impl Asks {
+    fn tool(self, shell: &Shell) -> Vec<String> {
+        match self {
+            Self::Script => {
+                let asked = shell.at("tool ⌶");
+                asked.values().into_iter().map(str::to_owned).collect()
+            }
+            Self::Prompt => shell.session().shows("tool ⌶", || true),
+        }
+    }
+}
+
+/// Asks until `done`, and fails when it is not within ten seconds: for what a run that is not
+/// waited for is to do.
+#[track_caller]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let asked = Instant::now();
+    while !done() {
+        assert!(asked.elapsed() < Duration::from_secs(10), "never {what}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A source is run as often as it says, whoever asks: a prompt waits for a source it has
+/// nothing of as a script does.
+#[rstest]
+#[case::once("@refresh once", 1)]
+#[case::for_a_time("@refresh 1hr", 1)]
+#[case::while_a_file_is_as_it_was("@refresh --watch [marker]", 1)]
+#[case::each_time("@refresh live", 2)]
+fn a_source_is_run_as_often_as_it_says(
+    #[case] refresh: &str,
+    #[case] ran: usize,
+    #[values(Asks::Script, Asks::Prompt)] asks: Asks,
+) {
+    let shell = counted(refresh);
+    for _ in 0..2 {
+        assert_eq!(asks.tool(&shell), ["v1"]);
+    }
+    assert_eq!(runs(&shell), ran);
+}
+
+/// A shell that is set to keep nothing runs a source each time, whatever the source says.
+#[test]
+fn a_shell_that_keeps_nothing_runs_a_source_each_time() {
+    let shell = counted("@refresh once").with_source("$env.config.completions.cache_size = 0");
+    for _ in 0..2 {
+        shell.at("tool ⌶").offers(&["v1"]);
+    }
+    assert_eq!(runs(&shell), 2);
+}
+
+/// What a source says is all that has it run again. A file it reads and does not name is not
+/// watched: a source that is costly to run is run when its author said, and no sooner.
+#[rstest]
+fn a_source_that_says_when_is_not_run_again_for_a_file_it_read(
+    #[values("@refresh once", "@refresh 1hr", "@refresh --watch [marker]")] refresh: &str,
+) {
+    let shell = counted(refresh);
+    shell.at("tool ⌶").offers(&["v1"]);
+    change(&shell);
+    shell.at("tool ⌶").offers(&["v1"]);
+    assert_eq!(runs(&shell), 1);
+}
+
+/// A file a source names is watched, with a time or without one, and the source is run again
+/// by the first question after the file changed: the rows it gave before are not offered.
+#[rstest]
+fn a_source_is_run_again_when_a_file_it_names_changed(
+    #[values(
+        "@refresh --watch [marker]",
+        "@refresh once --watch [marker]",
+        "@refresh 1hr --watch [marker other]"
+    )]
+    refresh: &str,
+) {
+    let shell = counted(refresh);
+    shell.at("tool ⌶").offers(&["v1"]);
+    change(&shell);
+    shell.write("marker", "");
+    shell.at("tool ⌶").offers(&["v2"]);
+    assert_eq!(runs(&shell), 2);
+}
+
+/// A source that says nothing is kept until a file it read changes: one it opened, a
+/// directory it listed, or what its pattern matched.
+#[rstest]
+#[case::a_file_it_opened("open ver | lines", &["v1"], &["v2"])]
+#[case::a_directory_it_listed("ls | get name", &["ver"], &["new", "ver"])]
+#[case::what_its_pattern_matched("glob * | path basename", &["ver"], &["new", "ver"])]
+fn a_source_that_says_nothing_is_run_again_when_a_file_it_read_changed(
+    #[case] body: &str,
+    #[case] before: &[&str],
+    #[case] after: &[&str],
+) {
+    let shell = shell("", body);
+    shell.at("tool ⌶").offers(before);
+    assert!(kept(&shell).starts_with("fresh once "), "{}", kept(&shell));
+    change(&shell);
+    shell.at("tool ⌶").offers(after);
+}
+
+/// A source that failed is run again before long, whatever it says of the rows it gives: it
+/// gave none.
+#[test]
+fn a_source_that_failed_is_run_again_before_long() {
+    let shell = shell("@refresh once", "open nothing.txt | lines");
+    shell.at("tool ⌶").offers_nothing();
+    assert_eq!(kept(&shell), "fresh 2s");
+}
+
+/// A file a source wanted and did not find is one it read: the source is run again by the
+/// first question after the file is there.
+#[test]
+fn a_source_that_failed_is_run_again_when_the_file_it_wanted_is_there() {
+    let shell = shell("", "open list.txt | lines");
+    shell.at("tool ⌶").offers_nothing();
+    assert_eq!(kept(&shell), "fresh 2s list.txt");
+    shell.write("list.txt", "v1");
+    shell.at("tool ⌶").offers(&["v1"]);
+}
+
+/// What nothing says is told from what the source does. Rows are kept for two seconds when a
+/// change cannot be seen: the source runs a program, or reads more files than are watched.
+/// What the source says stands where it says something.
+#[cfg(unix)]
+#[rstest]
+#[case::a_file_is_read("", "open ver | lines", "fresh once ver")]
+#[case::a_program_is_run("", "^say | lines", "fresh 2s")]
+#[case::a_program_is_run_and_a_file_read("", "open ver | ^say | lines", "fresh 2s ver")]
+#[case::too_many_files_are_read("", "0..70 | each { open $'f($in)' }", "fresh 2s")]
+#[case::too_many_files_are_read_once(
+    "@refresh once",
+    "0..70 | each { open $'f($in)' }",
+    "fresh once"
+)]
+#[case::a_file_is_read_for_a_time("@refresh 1hr", "open ver | lines", "fresh 3600s")]
+#[case::a_file_is_named(
+    "@refresh --watch [marker]",
+    "open ver | lines",
+    "fresh --watch [marker] marker"
+)]
+fn what_is_kept_says_when_it_is_read_again(
+    #[case] refresh: &str,
+    #[case] body: &str,
+    #[case] is_kept: &str,
+) {
+    let shell = shell(refresh, body).with_script("say", "echo v1");
+    for file in 0..=70 {
+        shell.write(&format!("f{file}"), "v1");
+    }
+    shell.at("tool ⌶").offers(&["v1"]);
+    assert_eq!(kept(&shell), is_kept);
+}
+
+/// Rows that are past their time are shown while the source is run again, and those it gives
+/// are shown once it has: a prompt does not wait for what it has an answer to.
+#[test]
+fn rows_past_their_time_are_shown_while_they_are_read_again() {
+    let shell = shell(
+        "@refresh 1ns",
+        "while not ('go' | path exists) { sleep 1ms }; open ver | lines",
+    );
+    let go = shell.write("go", "");
+    // A script is answered once the source has run for it, though what it gave is past its
+    // time by then: it is not run for the same question again.
+    assert_eq!(Asks::Script.tool(&shell), ["v1"]);
+
+    fs::remove_file(&go).expect("the file was written");
+    change(&shell);
+    assert_eq!(Asks::Prompt.tool(&shell), ["v1"]);
+    assert_eq!(kept(&shell), "refreshing 1ns");
+
+    shell.write("go", "");
+    until("showed what was read again", || {
+        Asks::Prompt.tool(&shell) == ["v2"]
+    });
+}
+
+/// A source that gives rows without end is read as far as rows are kept, and no further.
+#[test]
+fn a_source_without_end_is_read_to_a_bound() {
+    shell("", "1.. | each { $'v($in)' }")
+        .at("tool v10⌶")
+        .includes(&["v10", "v100", "v1000"]);
+}

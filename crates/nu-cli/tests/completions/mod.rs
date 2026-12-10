@@ -1,4 +1,4 @@
-mod regressions;
+pub(crate) mod suite;
 pub mod support;
 
 use std::{
@@ -18,12 +18,15 @@ use nu_protocol::{
 use nu_std::load_standard_library;
 
 use nu_test_support::prelude::*;
-use reedline::{Completer, CompletionResult, Span, Suggestion, Suggestions};
+use reedline::{Span, Suggestion};
 use rstest::{fixture, rstest};
+
+/// What `NuCompleter::complete_blocking` answers.
+type Suggestions = Arc<[Suggestion]>;
 use support::{
     completions_helpers::{
-        new_dotnu_engine, new_engine_helper, new_external_engine, new_partial_engine,
-        new_quote_engine,
+        match_by_prefix, new_dotnu_engine, new_engine_helper, new_external_engine,
+        new_partial_engine, new_quote_engine,
     },
     file, folder, match_suggestions, match_suggestions_by_string, new_engine,
 };
@@ -192,8 +195,10 @@ fn custom_completer() -> NuCompleter {
 
     // Add record value as example
     let record = "
+        # The buffer in brackets, so that the spaces it ends with are kept apart from the
+        # space a value ending in one asks for.
         let external_completer = {|buffer|
-            [$buffer]
+            [$'[($buffer)]']
         }
 
         $env.config.completions.external = {
@@ -227,13 +232,13 @@ fn fuzzy_alpha_sort_completer() -> NuCompleter {
 #[rstest]
 #[case::uppercase_subcommand_head("STR up", None, vec!["str upcase", "str uppercase"])]
 #[case::double_dash_long_flag("tst --", None, vec!["--help", "--mod"])]
-#[case::single_dash_all_flags("tst -", None, vec!["--help", "--mod", "-h", "-s"])]
-#[case::flags_after_cursor("tst -h", Some(5), vec!["--help", "--mod", "-h", "-s"])]
-#[case::flags_after_cursor_piped("tst -h | ls", Some(5), vec!["--help", "--mod", "-h", "-s"])]
-#[case::flags_in_nested_block1("somecmd | lines | each { tst - }", Some(30), vec!["--help", "--mod", "-h", "-s"])]
-#[case::flags_in_nested_block2("somecmd | lines | each { tst -}", Some(30), vec!["--help", "--mod", "-h", "-s"])]
-#[case::flags_in_incomplete_nested_block("somecmd | lines | each { tst -", None, vec!["--help", "--mod", "-h", "-s"])]
-#[case::flags_in_deeply_nested_block("somecmd | lines | each { print ([each (print) (tst -)]) }", Some(52), vec!["--help", "--mod", "-h", "-s"])]
+#[case::single_dash_all_flags("tst -", None, vec!["--help", "--mod", "-s"])]
+#[case::flags_after_cursor("tst -h", Some(5), vec!["--help", "--mod", "-s"])]
+#[case::flags_after_cursor_piped("tst -h | ls", Some(5), vec!["--help", "--mod", "-s"])]
+#[case::flags_in_nested_block1("somecmd | lines | each { tst - }", Some(30), vec!["--help", "--mod", "-s"])]
+#[case::flags_in_nested_block2("somecmd | lines | each { tst -}", Some(30), vec!["--help", "--mod", "-s"])]
+#[case::flags_in_incomplete_nested_block("somecmd | lines | each { tst -", None, vec!["--help", "--mod", "-s"])]
+#[case::flags_in_deeply_nested_block("somecmd | lines | each { print ([each (print) (tst -)]) }", Some(52), vec!["--help", "--mod", "-s"])]
 #[case::dynamic_long_flag_value("fake-cmd --flag ", None, vec!["flag:0", "flag:1", "flag:2"])]
 #[case::dynamic_short_flag_value("fake-cmd arg0:0 -f ", None, vec!["flag:0", "flag:1", "flag:2"])]
 #[case::dynamic_1st_positional("fake-cmd -f flag:0 ", None, vec!["arg0:0"])]
@@ -292,14 +297,14 @@ fn customcompletions_override_options() {
     let mut completer = custom_completer_with_options(
         r#"$env.config.completions.algorithm = "fuzzy"
            $env.config.completions.case_sensitive = false"#,
-        r#"completion_algorithm: "substring",
+        r#"completion_algorithm: "prefix",
            case_sensitive: true,
            sort: true"#,
         &["Foo Abcdef", "Abcdef", "Acd Bar"],
     );
 
-    // sort: true should force sorting
-    let expected: Vec<_> = vec!["Abcdef", "Foo Abcdef"];
+    // `prefix` replaces the configured `fuzzy`, which would also match `Foo Abcdef`.
+    let expected: Vec<_> = vec!["Abcdef"];
     let suggestions = completer.complete_blocking("my-command Abcd", 15);
     match_suggestions(&expected, &suggestions);
 
@@ -459,7 +464,7 @@ fn custom_completions_override_display_value() {
                     { value: second, display_override: "sir\u{1b}[1mlancelot" },
                     { value: nonmatching, display_override: "asdf" },
                 ],
-                options: { completion_algorithm: "substring" }
+                options: { completion_algorithm: "fuzzy" }
             }
         }
         def my-command [arg: string@comp] {}"#;
@@ -468,7 +473,8 @@ fn custom_completions_override_display_value() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let completion_str = "my-command sir";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
-    match_suggestions(&vec!["first", "second"], &suggestions);
+    // The text that is shown is matched, not the value; the one that starts with `sir` is first.
+    match_suggestions(&vec!["second", "first"], &suggestions);
 }
 
 #[test]
@@ -529,7 +535,8 @@ fn custom_completions_strip_ansi_from_values() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let completion_str = "my-command ";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
-    match_suggestions(&vec!["bar", "baz", "foo"], &suggestions);
+    // With nothing typed, the completer's order is kept.
+    match_suggestions(&vec!["foo", "bar", "baz"], &suggestions);
 }
 
 #[test]
@@ -613,10 +620,10 @@ fn custom_completions_wraps_builtin_commandline_complete_path() {
 }
 
 #[rstest]
-/// Fallback to file completions if custom completer returns null
+/// A custom completer that returns null declines, and the argument's type answers: files for a path
 #[case::fallback("
     def comp [] { null }
-    def my-command [arg: string@comp] {}",
+    def my-command [arg: path@comp] {}",
     "my-command test", None,
     vec![folder("test_a"), folder("test_a_symlink"), folder("test_b")],
     4
@@ -686,13 +693,14 @@ fn custom_completions_wraps_builtin_commandline_complete_path() {
     vec!["spam bar".into()],
     3
 )]
+// The parameter is untyped: a `string` one takes no path here.
 #[case::fuzzy_private_module_alias_falls_back_to_files(r#"
     $env.config.completions.algorithm = "fuzzy"
-    module spam { def foo [i?: string] {}; export alias f = foo }
+    module spam { def foo [i?] {}; export alias f = foo }
     use spam f
     def "foo test bar" [] {}"#,
     "f test", None,
-    vec![folder("test_a"), folder("test_a_symlink"), folder("test_b")],
+    vec![folder("test_a"), folder("test_b"), folder("test_a_symlink")],
     4
 )]
 /// Custom function flags mixed with subcommands
@@ -793,7 +801,7 @@ fn command_argument_completions(
 }
 
 #[rstest]
-#[case::list_flag_value1("foo --foo=", None, vec!["[f, bar]", "[f, baz]", "[foo]"])]
+#[case::list_flag_value1("foo --foo=", None, vec!["[foo]", "[f, bar]", "[f, baz]"])]
 #[case::list_flag_value2("foo --foo=[foo", None, vec!["[foo]"])]
 #[case::list_flag_value3("foo --foo [f, b", None, vec!["[f, bar]", "[f, baz]"])]
 #[case::positional1("foo [f, b", None, vec!["[f, bar]", "[f, baz]"])]
@@ -986,8 +994,9 @@ fn external_commands() {
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
     #[cfg(windows)]
     let expected: Vec<_> = vec!["sleep", "sleep.exe"];
+    // The program `sleep` hides behind the builtin: `^` asks for it, so no `^sleep` copy.
     #[cfg(not(windows))]
-    let expected: Vec<_> = vec!["sleep", "%sleep", "^sleep"];
+    let expected: Vec<_> = vec!["sleep"];
     match_suggestions(&expected, &suggestions);
 
     let completion_str = "ls; %sl";
@@ -1076,8 +1085,9 @@ fn which_command_completions() {
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
     #[cfg(windows)]
     let expected: Vec<_> = vec!["sleep", "sleep.exe"];
+    // The program `sleep` hides behind the builtin: `^` asks for it, so no `^sleep` copy.
     #[cfg(not(windows))]
-    let expected: Vec<_> = vec!["sleep", "%sleep", "^sleep"];
+    let expected: Vec<_> = vec!["sleep"];
     match_suggestions(&expected, &suggestions);
 }
 
@@ -1131,12 +1141,7 @@ fn which_command_quoted_completions() {
     // Commands with quotes
     let completion_str = "which foo";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
-    let expected: Vec<_> = vec![
-        r#""foo's""#,
-        r#""foo\"b\"a'r""#,
-        r#""foo\"s""#,
-        r#""foo\\'s'""#,
-    ];
+    let expected: Vec<_> = vec![r#"`foo"b"a'r`"#, r#"`foo"s`"#, "`foo's`", r#"`foo\'s'`"#];
     match_suggestions(&expected, &suggestions);
 }
 
@@ -1197,23 +1202,25 @@ fn the_interactive_attribute_decides_inline_or_worker(
     let (_, _, mut engine, mut stack) = new_engine();
     let command = format!(
         "{attribute}\
-         def comp [token] {{ [alpha beta] }}\n\
+         def comp [] {{ [alpha beta] }}\n\
          def my-command [arg: string@comp] {{}}"
     );
     assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
 
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let line = "my-command al";
-    let result = completer.complete(line, line.len());
 
     assert_eq!(
-        matches!(result, CompletionResult::Fresh { .. }),
+        completer.is_interactive_at(line, line.len()),
         runs_inline,
-        "@interactive={runs_inline:?} should decide inline-vs-worker, got {result:?}"
+        "@interactive={runs_inline:?} should decide inline-vs-worker"
     );
 
     if runs_inline {
-        match_suggestions(&vec!["alpha"], result.suggestions());
+        match_suggestions(
+            &vec!["alpha"],
+            &completer.complete_blocking(line, line.len()),
+        );
     }
 }
 
@@ -1229,18 +1236,17 @@ fn interactive_completer_on_a_shorter_head_argument_runs_inline() {
         def \"foo bar\" [] {}";
     assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
 
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let line = "foo bar";
-    let result = completer.complete(line, line.len());
     assert!(
-        matches!(result, CompletionResult::Fresh { .. }),
-        "an @interactive completer on a shorter-head argument must run inline, got {result:?}"
+        completer.is_interactive_at(line, line.len()),
+        "an @interactive completer on a shorter-head argument must run inline"
     );
 }
 
 /// A cancelled picker answers empty; the next Tab on the same line must run it again
-/// rather than reuse that answer. A non-empty answer is still reused for the repeated
-/// asks of one keystroke.
+/// rather than reuse that answer. Neither answer is kept by the completer: reedline holds
+/// the one it was given for as long as the line stays the same.
 #[test]
 fn interactive_completer_reruns_after_an_empty_answer() {
     let (_, _, mut engine, mut stack) = new_engine();
@@ -1256,16 +1262,16 @@ fn interactive_completer_reruns_after_an_empty_answer() {
 
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let line = "my-command ";
-    let first = completer.complete(line, line.len());
-    assert!(first.suggestions().is_empty(), "got {first:?}");
+    let first = completer.complete_blocking(line, line.len());
+    assert!(first.is_empty(), "got {first:?}");
 
-    let second = completer.complete(line, line.len());
-    match_suggestions(&vec!["alpha"], second.suggestions());
+    let second = completer.complete_blocking(line, line.len());
+    match_suggestions(&vec!["alpha"], &second);
 
-    // Without the marker a rerun would answer empty again, so `alpha` is the kept answer.
+    // Without the marker a rerun answers empty again: the `alpha` answer was not kept.
     std::fs::remove_file(&marker).expect("remove marker");
-    let third = completer.complete(line, line.len());
-    match_suggestions(&vec!["alpha"], third.suggestions());
+    let third = completer.complete_blocking(line, line.len());
+    assert!(third.is_empty(), "got {third:?}");
 }
 
 /// Detection sees through aliases as execution does: an alias of an `@interactive`
@@ -1280,12 +1286,11 @@ fn interactive_completer_through_an_alias_runs_inline() {
         def my-command [arg: string@comp-alias] {}";
     assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
 
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let line = "my-command al";
-    let result = completer.complete(line, line.len());
     assert!(
-        matches!(result, CompletionResult::Fresh { .. }),
-        "an aliased @interactive completer must run inline, got {result:?}"
+        completer.is_interactive_at(line, line.len()),
+        "an aliased @interactive completer must run inline"
     );
 }
 
@@ -1301,12 +1306,11 @@ fn interactive_command_wide_completer_runs_inline_at_a_flag_name() {
         def my-command [--alpha, --beta] {}";
     assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
 
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let line = "my-command --al";
-    let result = completer.complete(line, line.len());
     assert!(
-        matches!(result, CompletionResult::Fresh { .. }),
-        "an @interactive command-wide completer must run inline at a flag name, got {result:?}"
+        completer.is_interactive_at(line, line.len()),
+        "an @interactive command-wide completer must run inline at a flag name"
     );
 }
 
@@ -1324,52 +1328,20 @@ fn external_completer_is_interactive_through_the_command_it_calls() {
         def pick [buffer] { [$buffer] }
         $env.config.completions.external.completer = {|buffer| pick $buffer }";
     assert!(support::merge_input(config.as_bytes(), &mut engine, &mut stack).is_ok());
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-    let result = completer.complete(line, line.len());
+    let completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     assert!(
-        matches!(result, CompletionResult::Fresh { .. }),
-        "a completer calling an @interactive command must run inline, got {result:?}"
+        completer.is_interactive_at(line, line.len()),
+        "a completer calling an @interactive command must run inline"
     );
 
     // A plain closure has no @interactive command to see through, so it stays on the worker.
     let (_, _, mut engine, mut stack) = new_engine();
     let config = "$env.config.completions.external.completer = {|buffer| [$buffer] }";
     assert!(support::merge_input(config.as_bytes(), &mut engine, &mut stack).is_ok());
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-    let result = completer.complete(line, line.len());
+    let completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     assert!(
-        !matches!(result, CompletionResult::Fresh { .. }),
-        "a plain external completer must stay on the worker, got {result:?}"
-    );
-}
-
-/// Interactive completer caches answer per line.
-#[test]
-fn an_interactive_completer_runs_once_per_line() {
-    let (_, _, mut engine, mut stack) = new_engine();
-    let command = "\
-        @interactive
-        def comp [token] { [$'($token.text)(random chars --length 8)'] }
-        def my-command [arg: string@comp] {}";
-    assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-
-    let answered = |completer: &mut NuCompleter, line: &str| {
-        let suggestions = completer.complete_blocking(line, line.len());
-        assert_eq!(suggestions.len(), 1, "the picker answered {suggestions:?}");
-        suggestions[0].value.clone()
-    };
-
-    let asked = answered(&mut completer, "my-command ");
-    assert_eq!(
-        answered(&mut completer, "my-command "),
-        asked,
-        "the picker was put back on screen for a line it had already answered"
-    );
-    assert_ne!(
-        answered(&mut completer, "my-command a"),
-        asked,
-        "a different line is a new question"
+        !completer.is_interactive_at(line, line.len()),
+        "a plain external completer must stay on the worker"
     );
 }
 
@@ -1960,12 +1932,12 @@ fn exportable_completions() {
     // without providing any prefix to match items against
     let completion_str = "use std/math ";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
-    match_suggestions(&vec!["GAMMA", "E", "PI", "TAU", "PHI"], &suggestions);
+    match_suggestions(&vec!["E", "GAMMA", "PHI", "PI", "TAU"], &suggestions);
 
     // without a prefix within the list style importy
     let completion_str = "use std/math [";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
-    match_suggestions(&vec!["GAMMA", "E", "PI", "TAU", "PHI"], &suggestions);
+    match_suggestions(&vec!["E", "GAMMA", "PHI", "PI", "TAU"], &suggestions);
 
     let completion_str = "use 🤔🐘 'foo";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
@@ -2098,6 +2070,13 @@ fn external_completer_override_span(
     let expected = [Suggestion {
         value: "foobarbaz".to_string(),
         span: Span::new(start, end),
+        // A completer that says nothing of a space gets one after a finished argument.
+        append_whitespace: true,
+        // A string is painted as the highlighter paints one.
+        style: Some(nu_color_config::get_shape_color(
+            "shape_string",
+            &Config::default(),
+        )),
         ..Default::default()
     }];
     assert_eq!(expected.as_slice(), suggestions.as_ref());
@@ -2127,16 +2106,30 @@ fn external_completer_wraps_builtin_commandline_complete() {
     let block = "{|token|
         $token.text | commandline complete | prepend 'bar'
     }";
-    let input = "foo test";
+    let input = "foo ./test";
 
+    // The `/` that was typed ends each directory, on Windows too.
     let expected = vec![
         "bar".to_string(),
-        folder("test_a"),
-        folder("test_a_symlink"),
-        folder("test_b"),
+        "./test_a/".to_string(),
+        "./test_a_symlink/".to_string(),
+        "./test_b/".to_string(),
     ];
     let suggestions = run_external_completion(block, input);
     match_suggestions_by_string(&expected, &suggestions);
+}
+
+/// A word at the start of a statement that no command starts with is a program only when it is
+/// a path to one: the directories and files of the working directory are not offered for `test`,
+/// as they are for `./test`.
+#[test]
+fn a_word_that_is_no_command_completes_to_files_only_as_a_path() {
+    let (_, _, engine, stack) = new_engine();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let word = completer.complete_blocking("test_", 5);
+    assert!(word.is_empty(), "{word:?}");
+    let path = completer.complete_blocking("./test_", 7);
+    assert!(!path.is_empty());
 }
 
 /// A bare value from an external completer is one suggestion, the way a picker answers.
@@ -2297,7 +2290,8 @@ fn command_wide_completion_wrapped_untyped_equals_flag_value() {
 fn command_wide_completion_fallback(#[case] code: &str) {
     // Create a new engine with PWD
     let pwd = AbsolutePathBuf::try_from(FIXTURES.as_path()).expect("fixtures is absolute");
-    let (_, _, mut engine, mut stack) = new_engine_helper(pwd.clone());
+    let (_, _, engine, mut stack) = new_engine_helper(pwd.clone());
+    let mut engine = match_by_prefix(engine);
 
     let config_code = format!(
         r#"{code}
@@ -2369,7 +2363,7 @@ fn command_wide_completion_flag_completion() {
         cmd -"#;
 
     let suggestions = completer.complete_blocking(sample, sample.len());
-    let expected = vec!["--flag", "--switch", "-f", "-s", "--with", "--external"];
+    let expected = vec!["--flag", "--switch", "--with", "--external"];
     match_suggestions(&expected, &suggestions);
 
     let span = suggestions[0].span;
@@ -3007,14 +3001,22 @@ fn partial_completion_with_dot_expansions() {
     match_suggestions_by_string(&expected_paths, &suggestions);
 }
 
-#[test]
-fn command_ls_with_filecompletion() {
+/// Each command whose argument is a path lists the directory, and narrows it.
+#[rstest]
+#[case::ls("ls")]
+#[case::open("open")]
+#[case::rm("rm")]
+#[case::cp("cp")]
+#[case::save("save")]
+#[case::touch("touch")]
+#[case::watch("watch")]
+fn command_with_filecompletion(#[case] command: &str) {
     let (_, _, engine, stack) = new_engine();
 
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
 
-    let target_dir = "ls ";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
+    let target_dir = format!("{command} ");
+    let suggestions = completer.complete_blocking(&target_dir, target_dir.len());
 
     #[cfg(windows)]
     let expected_paths: Vec<_> = vec![
@@ -3043,93 +3045,12 @@ fn command_ls_with_filecompletion() {
 
     match_suggestions(&expected_paths, &suggestions);
 
-    let target_dir = "ls custom_completion.";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
+    let target_dir = format!("{command} custom_completion.");
+    let suggestions = completer.complete_blocking(&target_dir, target_dir.len());
 
     let expected_paths: Vec<_> = vec!["custom_completion.nu"];
 
     match_suggestions(&expected_paths, &suggestions);
-}
-
-#[test]
-fn command_open_with_filecompletion() {
-    let (_, _, engine, stack) = new_engine();
-
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-
-    let target_dir = "open ";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
-
-    #[cfg(windows)]
-    let expected_paths: Vec<_> = vec![
-        "another\\",
-        "custom_completion.nu",
-        "directory_completion\\",
-        "nushell",
-        "test_a\\",
-        "test_a_symlink\\",
-        "test_b\\",
-        ".hidden_file",
-        ".hidden_folder\\",
-    ];
-    #[cfg(not(windows))]
-    let expected_paths: Vec<_> = vec![
-        "another/",
-        "custom_completion.nu",
-        "directory_completion/",
-        "nushell",
-        "test_a/",
-        "test_a_symlink/",
-        "test_b/",
-        ".hidden_file",
-        ".hidden_folder/",
-    ];
-
-    match_suggestions(&expected_paths, &suggestions);
-
-    let target_dir = "open custom_completion.";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
-
-    let expected_paths: Vec<_> = vec!["custom_completion.nu"];
-
-    match_suggestions(&expected_paths, &suggestions);
-}
-
-#[test]
-fn command_rm_with_globcompletion() {
-    let (_, _, engine, stack) = new_engine();
-
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-
-    let target_dir = "rm ";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
-
-    #[cfg(windows)]
-    let expected_paths: Vec<_> = vec![
-        "another\\",
-        "custom_completion.nu",
-        "directory_completion\\",
-        "nushell",
-        "test_a\\",
-        "test_a_symlink\\",
-        "test_b\\",
-        ".hidden_file",
-        ".hidden_folder\\",
-    ];
-    #[cfg(not(windows))]
-    let expected_paths: Vec<_> = vec![
-        "another/",
-        "custom_completion.nu",
-        "directory_completion/",
-        "nushell",
-        "test_a/",
-        "test_a_symlink/",
-        "test_b/",
-        ".hidden_file",
-        ".hidden_folder/",
-    ];
-
-    match_suggestions(&expected_paths, &suggestions)
 }
 
 #[rstest]
@@ -3180,117 +3101,6 @@ fn command_with_globcompletion(#[case] target_dir: &str, #[case] algorithm: &str
 }
 
 #[test]
-fn command_save_with_filecompletion() {
-    let (_, _, engine, stack) = new_engine();
-
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-
-    let target_dir = "save ";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
-
-    #[cfg(windows)]
-    let expected_paths: Vec<_> = vec![
-        "another\\",
-        "custom_completion.nu",
-        "directory_completion\\",
-        "nushell",
-        "test_a\\",
-        "test_a_symlink\\",
-        "test_b\\",
-        ".hidden_file",
-        ".hidden_folder\\",
-    ];
-    #[cfg(not(windows))]
-    let expected_paths: Vec<_> = vec![
-        "another/",
-        "custom_completion.nu",
-        "directory_completion/",
-        "nushell",
-        "test_a/",
-        "test_a_symlink/",
-        "test_b/",
-        ".hidden_file",
-        ".hidden_folder/",
-    ];
-
-    match_suggestions(&expected_paths, &suggestions)
-}
-
-#[test]
-fn command_touch_with_filecompletion() {
-    let (_, _, engine, stack) = new_engine();
-
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-
-    let target_dir = "touch ";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
-
-    #[cfg(windows)]
-    let expected_paths: Vec<_> = vec![
-        "another\\",
-        "custom_completion.nu",
-        "directory_completion\\",
-        "nushell",
-        "test_a\\",
-        "test_a_symlink\\",
-        "test_b\\",
-        ".hidden_file",
-        ".hidden_folder\\",
-    ];
-    #[cfg(not(windows))]
-    let expected_paths: Vec<_> = vec![
-        "another/",
-        "custom_completion.nu",
-        "directory_completion/",
-        "nushell",
-        "test_a/",
-        "test_a_symlink/",
-        "test_b/",
-        ".hidden_file",
-        ".hidden_folder/",
-    ];
-
-    match_suggestions(&expected_paths, &suggestions)
-}
-
-#[test]
-fn command_watch_with_filecompletion() {
-    let (_, _, engine, stack) = new_engine();
-
-    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-
-    let target_dir = "watch ";
-    let suggestions = completer.complete_blocking(target_dir, target_dir.len());
-
-    #[cfg(windows)]
-    let expected_paths: Vec<_> = vec![
-        "another\\",
-        "custom_completion.nu",
-        "directory_completion\\",
-        "nushell",
-        "test_a\\",
-        "test_a_symlink\\",
-        "test_b\\",
-        ".hidden_file",
-        ".hidden_folder\\",
-    ];
-    #[cfg(not(windows))]
-    let expected_paths: Vec<_> = vec![
-        "another/",
-        "custom_completion.nu",
-        "directory_completion/",
-        "nushell",
-        "test_a/",
-        "test_a_symlink/",
-        "test_b/",
-        ".hidden_file",
-        ".hidden_folder/",
-    ];
-
-    match_suggestions(&expected_paths, &suggestions)
-}
-
-#[test]
 fn subcommand_vs_external_completer() {
     let (_, _, mut engine, mut stack) = new_engine();
     let commands = r#"
@@ -3304,25 +3114,36 @@ fn subcommand_vs_external_completer() {
     assert!(support::merge_input(commands.as_bytes(), &mut engine, &mut stack).is_ok());
     let mut subcommand_completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
 
+    // The words before the last must be the start of a word of the command: `fod` is not.
     let prefix = "fod br";
     let suggestions = subcommand_completer.complete_blocking(prefix, prefix.len());
+    match_suggestions(&vec!["external"], &suggestions);
+
+    // A start of a word is enough for the words before the last.
+    let prefix = "foo bar";
+    let suggestions = subcommand_completer.complete_blocking(prefix, prefix.len());
     match_suggestions(
-        &vec![
-            "external",
-            "food bar",
-            "foo-test-command bar",
-            "foo-test-command aagap bcr",
-        ],
+        &vec!["external", "food bar", "foo-test-command bar"],
         &suggestions,
     );
 
-    let prefix = "foot bar";
+    // ... and the last word is fuzzy: `br` is in `bar` and in `bcr`.
+    let prefix = "foo-test-command br";
     let suggestions = subcommand_completer.complete_blocking(prefix, prefix.len());
-    match_suggestions(&vec!["external", "foo-test-command bar"], &suggestions);
+    match_suggestions(
+        &vec!["foo-test-command bar", "foo-test-command aagap bcr"],
+        &suggestions,
+    );
+
+    let prefix = "food br";
+    let suggestions = subcommand_completer.complete_blocking(prefix, prefix.len());
+    match_suggestions(&vec!["external", "food bar"], &suggestions);
 }
 
+// `fod` is not the start of a word of `food test`, so it names none of its subcommands: the words
+// before the last must start the command's (see `subcommand_vs_external_completer`).
 #[rstest]
-#[case::unresolved("fod test", Some("food test"))]
+#[case::unresolved("fod test", None)]
 #[case::resolved_external("sleep test", None)]
 fn fuzzy_command_correction_keeps_file_completion(
     #[case] input: &str,
@@ -3345,7 +3166,8 @@ fn fuzzy_command_correction_keeps_file_completion(
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let suggestions = completer.complete_blocking(input, input.len());
 
-    let mut expected = vec![folder("test_a"), folder("test_a_symlink"), folder("test_b")];
+    // Shorter paths rank first.
+    let mut expected = vec![folder("test_a"), folder("test_b"), folder("test_a_symlink")];
     expected.extend(correction.map(str::to_owned));
     match_suggestions_by_string(&expected, &suggestions);
     for suggestion in suggestions.iter() {
@@ -3383,18 +3205,19 @@ fn fuzzy_command_correction_keeps_file_completion(
     "prefix",
     "open 'test dir/'",
     vec![
-        ("`test dir/double quote`", "test dir/double quote", vec![0, 1, 2, 3, 4, 5, 6, 7]),
-        ("`test dir/single quote`", "test dir/single quote", vec![0, 1, 2, 3, 4, 5, 6, 7]),
+        // The quote the user opened is kept when the name needs quoting.
+        ("'test dir/double quote'", "test dir/double quote", vec![0, 1, 2, 3, 4, 5, 6, 7]),
+        ("'test dir/single quote'", "test dir/single quote", vec![0, 1, 2, 3, 4, 5, 6, 7]),
     ]
 )]
 #[case::same_dir(
     "fuzzy",
     "open .t",
     vec![
-        ("\'[a] bc.txt\'", "[a] bc.txt", vec![6, 7]),
         ("`te st.txt`", "te st.txt", vec![5, 6]),
         ("`te#st.txt`", "te#st.txt", vec![5, 6]),
         ("`te'st.txt`", "te'st.txt", vec![5, 6]),
+        ("\'[a] bc.txt\'", "[a] bc.txt", vec![6, 7]),
         ("`te(st).txt`", "te(st).txt", vec![6, 7]),
         ("`semicolon_;.txt`", "semicolon_;.txt", vec![11, 12]),
         ("`curly-bracket_{.txt`", "curly-bracket_{.txt", vec![15, 16]),
@@ -3495,9 +3318,9 @@ fn flag_completions() {
 
     // Instantiate a new completer
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
-    // Test completions for the 'ls' flags
+    // Test completions for the 'ls' flags: each once, its short form beside it.
     let suggestions = completer.complete_blocking("ls -", 4);
-    assert_eq!(18, suggestions.len());
+    assert_eq!(9, suggestions.len());
     let expected: Vec<_> = vec![
         "--all",
         "--directory",
@@ -3508,27 +3331,22 @@ fn flag_completions() {
         "--mime-type",
         "--short-names",
         "--threads",
-        "-a",
-        "-D",
-        "-d",
-        "-f",
-        "-h",
-        "-l",
-        "-m",
-        "-s",
-        "-t",
     ];
     // Match results
     match_suggestions(&expected, &suggestions);
 
     // https://github.com/nushell/nushell/issues/16375
     let suggestions = completer.complete_blocking("table -", 7);
-    assert_eq!(23, suggestions.len());
+    assert_eq!(13, suggestions.len());
     assert!(
         suggestions
             .iter()
             .any(|suggestion| suggestion.value == "--no-headers")
     );
+
+    // A short form being typed is offered as itself.
+    let suggestions = completer.complete_blocking("ls -l", 5);
+    assert!(suggestions.iter().any(|s| s.value == "-l"));
 }
 
 #[test]
@@ -3921,9 +3739,22 @@ fn variables_completions() {
     match_suggestions(&expected, &suggestions);
 
     let suggestions = completer.complete_blocking("$", 1);
-    let expected: Vec<_> = vec!["$actor", "$ans", "$env", "$in", "$nu"];
+    let expected: Vec<_> = vec!["$actor", "$ans", "$env", "$nu"];
 
     match_suggestions(&expected, &suggestions);
+
+    // `$in` stands for what flows in, so it is offered where something does.
+    let suggestions = completer.complete_blocking("ls | $", 6);
+    assert!(
+        suggestions
+            .iter()
+            .any(|suggestion| suggestion.value == "$in"),
+        "{:?}",
+        suggestions
+            .iter()
+            .map(|suggestion| &suggestion.value)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -4239,7 +4070,8 @@ fn run_external_completion_at_within_pwd(
     let completer = format!("$env.config.completions.external.completer = {completer}");
 
     // Create a new engine
-    let (_, _, mut engine_state, mut stack) = new_engine_helper(pwd);
+    let (_, _, engine_state, mut stack) = new_engine_helper(pwd);
+    let mut engine_state = match_by_prefix(engine_state);
     let (block, delta) = {
         let mut working_set = StateWorkingSet::new(&engine_state);
         let block = parse(&mut working_set, None, completer.as_bytes(), false);
@@ -4424,16 +4256,16 @@ fn a_returned_span_is_clamped_to_the_buffer() {
 /// Text past the cursor never reaches a completer, so one cache entry serves every tail.
 #[test]
 fn the_text_after_the_cursor_never_reaches_the_completer() {
-    let block = "{|buffer| [$buffer]}";
+    let block = "{|buffer| [$'[($buffer)]']}";
     let cursor = "ext ".len();
 
     // Same prefix, different tails: the completer sees the same buffer either way.
     match_suggestions(
-        &vec!["ext "],
+        &vec!["[ext ]"],
         &run_external_completion_at(block, "ext bar", cursor),
     );
     match_suggestions(
-        &vec!["ext "],
+        &vec!["[ext ]"],
         &run_external_completion_at(block, "ext qux", cursor),
     );
 }
@@ -4533,17 +4365,12 @@ fn filecompletions_for_redirection_target() {
 
 #[rstest]
 #[case::positional("spam ", "animal")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::optional("spam foo -f bar ", "fruit")]
 #[case::rest1("spam foo -f bar baz ", "animal")]
 #[case::rest2("spam foo -f bar baz qux ", "animal")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::long_flag1("spam --foo=", "animal")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::long_flag1("spam --foo=", "animal")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::long_flag_short("spam -f ", "animal")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::short_flag("spam -b ", "animal")]
 /// When we're completing the flag name itself, not its value,
 /// custom completions should not be used
@@ -4551,13 +4378,9 @@ fn filecompletions_for_redirection_target() {
 #[case::short_flag_name_not_value("spam -f", "-f")]
 #[case::flags("spam -", "flags")]
 // https://github.com/nushell/nushell/issues/16860
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::options_with_quotes1("spam --options ", "options")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::options_with_quotes2("spam --options \"", "options")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::options_with_quotes3("spam --options `", "options")]
-#[ignore = "a known extern's call is kept word for word, so its flags are not found"]
 #[case::options_with_quotes4("spam --options 'third", "\"third item")]
 fn extern_custom_completion(
     mut extern_completer: NuCompleter,
@@ -4569,7 +4392,7 @@ fn extern_custom_completion(
         "animal" => vec!["cat", "dog", "eel"],
         "fruit" => vec!["apple", "banana"],
         "options" => vec!["\"first item\"", "\"second item\"", "\"third item"],
-        "flags" => vec!["--foo", "--options", "-b", "-f"],
+        "flags" => vec!["--foo", "--options", "-b"],
         _ => vec![answer],
     };
     match_suggestions(&expected, &suggestions);
@@ -4578,10 +4401,10 @@ fn extern_custom_completion(
 /// The external completer triggers wherever the cursor sits in an argument position — in a
 /// gap, on a word boundary, or after a word — and receives the line up to that cursor.
 #[rstest]
-#[case::cursor_before_word(8, "cmd foo ")]
-#[case::cursor_on_word_left_boundary(9, "cmd foo  ")]
-#[case::cursor_next_to_word(12, "cmd foo  bar")]
-#[case::cursor_after_word(13, "cmd foo  bar ")]
+#[case::cursor_before_word(8, "[cmd foo ]")]
+#[case::cursor_on_word_left_boundary(9, "[cmd foo  ]")]
+#[case::cursor_next_to_word(12, "[cmd foo  bar]")]
+#[case::cursor_after_word(13, "[cmd foo  bar ]")]
 fn custom_completer_triggers_at_the_cursor(
     mut custom_completer: NuCompleter,
     #[case] position: usize,
@@ -4657,10 +4480,11 @@ fn exact_match_case_insensitive(playground: Playground) -> Result {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
 
     let target = format!("open {}", folder(dir.join("aa")));
+    // Under default fuzzy ranking, exact-case `aa/` outranks case-folded `AA/`.
     match_suggestions(
         &vec![
-            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aa").join("foo")).as_str(),
+            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aaa").join("foo")).as_str(),
         ],
         &completer.complete_blocking(&target, target.len()),
@@ -4715,10 +4539,10 @@ fn operator_completions(mut custom_completer: NuCompleter) {
     assert_eq!(20, suggestions.len());
 
     let suggestions = custom_completer.complete_blocking("'str' ", 6);
-    // == != > < >= <= in not-in
+    // == != in not-in
     // has not-has starts-with not-starts-with ends-with not-ends-with
     // =~ !~ like not-like ++
-    assert_eq!(19, suggestions.len());
+    assert_eq!(15, suggestions.len());
     let suggestions = custom_completer.complete_blocking("'str' +", 7);
     let expected: Vec<_> = vec!["++"];
     match_suggestions(&expected, &suggestions);
@@ -4757,7 +4581,7 @@ fn operator_completions(mut custom_completer: NuCompleter) {
     match_suggestions(&expected, &suggestions);
 
     // default operators for all types
-    let expected: Vec<_> = vec!["!=", "==", "in", "not-in"];
+    let expected: Vec<_> = vec!["==", "!=", "in", "not-in"];
     let suggestions = custom_completer.complete_blocking("{1} ", 4);
     match_suggestions(&expected, &suggestions);
     let suggestions = custom_completer.complete_blocking("null ", 5);
@@ -4785,10 +4609,10 @@ fn cell_path_operator_completions(mut custom_completer: NuCompleter) {
 
     let suggestions =
         custom_completer.complete_blocking("const f = {'foo': [1, '1']}; $f.foo.1 ", 38);
-    // == != > < >= <= in not-in
+    // == != in not-in
     // has not-has starts-with not-starts-with ends-with not-ends-with
     // =~ !~ like not-like ++
-    assert_eq!(19, suggestions.len());
+    assert_eq!(15, suggestions.len());
     let suggestions =
         custom_completer.complete_blocking("const f = {'foo': [1, '1']}; $f.foo.1 ++", 40);
     let expected: Vec<_> = vec!["++"];
@@ -4798,11 +4622,11 @@ fn cell_path_operator_completions(mut custom_completer: NuCompleter) {
 #[rstest]
 fn assignment_operator_completions(mut custom_completer: NuCompleter) {
     let suggestions = custom_completer.complete_blocking("mut foo = ''; $foo ", 19);
-    // == != > < >= <= in not-in
+    // == != in not-in
     // has not-has starts-with not-starts-with ends-with not-ends-with
     // =~ !~ like not-like ++
     // = ++=
-    assert_eq!(21, suggestions.len());
+    assert_eq!(17, suggestions.len());
     let suggestions = custom_completer.complete_blocking("mut foo = ''; $foo ++", 21);
     let expected: Vec<_> = vec!["++", "++="];
     match_suggestions(&expected, &suggestions);
@@ -4835,7 +4659,7 @@ fn assignment_operator_completions(mut custom_completer: NuCompleter) {
     match_suggestions(&expected, &suggestions);
 
     // default operators for all mutables
-    let expected: Vec<_> = vec!["!=", "=", "==", "in", "not-in"];
+    let expected: Vec<_> = vec!["==", "!=", "in", "not-in", "="];
     let suggestions = custom_completer.complete_blocking("mut foo = null; $foo ", 21);
     match_suggestions(&expected, &suggestions);
 
@@ -4849,9 +4673,13 @@ fn assignment_operator_completions(mut custom_completer: NuCompleter) {
     let suggestions = custom_completer.complete_blocking("$env.config.keybindings +", 25);
     match_suggestions(&expected, &suggestions);
 
-    // all operators for type any
-    let suggestions = custom_completer.complete_blocking("ls | where name ", 16);
+    // all operators for type any: `ls` has no such column
+    let suggestions = custom_completer.complete_blocking("ls | where nope ", 16);
     assert_eq!(34, suggestions.len());
+    // only those of its type for a column `ls` has
+    let suggestions = custom_completer.complete_blocking("ls | where size ", 16);
+    assert!(suggestions.iter().all(|s| s.value != "starts-with"));
+    assert!(suggestions.iter().any(|s| s.value == "*"));
     let expected: Vec<_> = vec!["starts-with"];
     let suggestions = custom_completer.complete_blocking("ls | where name starts", 22);
     match_suggestions(&expected, &suggestions);
@@ -4869,11 +4697,11 @@ fn cellpath_assignment_operator_completions() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let completion_str = "$foo.foo.1 ";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
-    // == != > < >= <= in not-in
+    // == != in not-in
     // has not-has starts-with not-starts-with ends-with not-ends-with
     // =~ !~ like not-like ++
     // = ++=
-    assert_eq!(21, suggestions.len());
+    assert_eq!(17, suggestions.len());
     let completion_str = "$foo.foo.1 ++";
     let suggestions = completer.complete_blocking(completion_str, completion_str.len());
     let expected: Vec<_> = vec!["++", "++="];
@@ -4916,44 +4744,20 @@ fn external_completer_receives_the_raw_line_with_aliases_unexpanded() {
     match_suggestions(&expected, &suggestions);
 }
 
-// TODO: type inference
-#[ignore]
 #[rstest]
-fn type_inferenced_operator_completions(mut custom_completer: NuCompleter) {
-    let suggestions =
-        custom_completer.complete_blocking("let f = {'foo': [1, '1']}; $f.foo.1 ", 36);
-    // == != > < >= <= in not-in
-    // has not-has starts-with not-starts-with ends-with not-ends-with
-    // =~ !~ like not-like ++
-    assert_eq!(19, suggestions.len());
-    let suggestions =
-        custom_completer.complete_blocking("const f = {'foo': [1, '1']}; $f.foo.1 ++", 38);
-    let expected: Vec<_> = vec!["++"];
-    match_suggestions(&expected, &suggestions);
-
-    let suggestions = custom_completer.complete_blocking("mut foo = [(date now)]; $foo.0 ", 31);
-    // == != > < >= <= in not-in
-    // older-than newer-than
-    // =
-    assert_eq!(11, suggestions.len());
-    let suggestions = custom_completer.complete_blocking("mut foo = [(date now)]; $foo.0 =", 32);
-    let expected: Vec<_> = vec!["=", "=="];
-    match_suggestions(&expected, &suggestions);
-}
-
-#[rstest]
-#[case::substring(
+// `substring` is deprecated and read as `fuzzy`.
+#[case::substring_is_fuzzy(
     "substring", "😏foo かなfoo abfoo", "f",
-    vec!["abfoo", "かなfoo", "😏foo"],
-    vec![vec![2], vec![2], vec![1]]
+    vec!["😏foo", "abfoo", "かなfoo"],
+    vec![vec![1], vec![2], vec![2]]
 )]
 #[case::fuzzy(
     "fuzzy", "😏foo かなfoo abfoo", "f",
     vec!["😏foo", "abfoo", "かなfoo"],
     vec![vec![1], vec![2], vec![2]]
 )]
-#[case::substring_unicode_with_quotes(
-    "substring", "かなfoo '`かなbar`'", "な",
+#[case::fuzzy_unicode_with_quotes(
+    "fuzzy", "かなfoo '`かなbar`'", "な",
     vec!["`かなbar`", "かなfoo"],
     vec![vec![2], vec![1]]
 )]
@@ -5020,44 +4824,34 @@ fn clip_subcommands_show_before_and_after_use() {
     assert!(suggestions2_no_space.iter().any(|s| s.value == "clip copy"));
 }
 
-/// A cached result must never answer a token that has since become a flag. Typing `--sep`
+/// A cached result must never answer a token that has since become a flag. Typing `--ra`
 /// appends no whitespace, so it looks like the same token growing; stale file names were
 /// once spliced in place of the flag being typed.
 #[test]
 fn stale_file_completions_do_not_answer_a_flag_token() {
-    use reedline::Completer as _;
-
     let dir = tempfile::tempdir().expect("tempdir");
-    // A file whose name a `--sep` prefix would match.
-    std::fs::write(dir.path().join("--separator-notes.md"), "").expect("write");
+    // A file whose name a `--ra` prefix would match.
+    std::fs::write(dir.path().join("--raw-notes.md"), "").expect("write");
     std::fs::write(dir.path().join("data.csv"), "a,b\n").expect("write");
 
     let pwd = AbsolutePathBuf::try_from(dir.path().to_path_buf()).expect("absolute tempdir");
     let (_, _, engine, stack) = new_engine_helper(pwd);
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
 
-    // Warm the cache at the positional slot; the assertion is load-bearing.
-    let base = "open data.csv | from csv ";
+    // Warm the cache at the path slot; the assertion is load-bearing.
+    let base = "open ";
     let warmed = completer.complete_blocking(base, base.len());
     assert!(
-        warmed.iter().any(|s| s.value.contains("separator-notes")),
-        "expected the positional slot to be answered with file names"
+        warmed.iter().any(|s| s.value.contains("raw-notes")),
+        "expected the path slot to be answered with file names"
     );
 
-    // `complete` is the per-keystroke path reedline drives, so a stale entry surfaces here.
-    let flag_line = "open data.csv | from csv --sep";
-    let stale = completer.complete(flag_line, flag_line.len());
+    let flag_line = "open --ra";
+    let stale = completer.complete_blocking(flag_line, flag_line.len());
     assert!(
-        !stale
-            .suggestions()
-            .iter()
-            .any(|s| s.value.contains("separator-notes")),
+        !stale.iter().any(|s| s.value.contains("raw-notes")),
         "file name leaked into a flag token: {:?}",
-        stale
-            .suggestions()
-            .iter()
-            .map(|s| (&s.value, s.span))
-            .collect::<Vec<_>>()
+        stale.iter().map(|s| (&s.value, s.span)).collect::<Vec<_>>()
     );
 }
 
