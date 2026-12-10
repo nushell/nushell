@@ -106,6 +106,22 @@ impl Command for Move {
                     "index" => Value::test_int(1),
                 })),
             },
+            Example::with_result(
+                "Move a column to the front.",
+                "[[name value index]; [foo a 1] [bar b 2]] | move index --first",
+                vec![
+                    test_record! { "index" => 1, "name" => "foo", "value" => "a" },
+                    test_record! { "index" => 2, "name" => "bar", "value" => "b" },
+                ],
+            ),
+            Example::with_result(
+                "Move a column to the back.",
+                "[[name value index]; [foo a 1] [bar b 2]] | move name --last",
+                vec![
+                    test_record! { "value" => "a", "index" => 1, "name" => "foo" },
+                    test_record! { "value" => "b", "index" => 2, "name" => "bar" },
+                ],
+            ),
         ]
     }
 

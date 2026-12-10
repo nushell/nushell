@@ -42,10 +42,21 @@ impl Command for Shuffle {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Shuffle rows randomly (execute it several times and see the difference).",
-            example: "[[version patch]; ['1.0.0' false] ['3.0.1' true] ['2.0.0' false]] | shuffle",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Shuffle rows randomly (execute it several times and see the difference).",
+                "[[version patch]; ['1.0.0' false] ['3.0.1' true] ['2.0.0' false]] | shuffle",
+            ),
+            Example::with_result(
+                "Randomly pick one item from a list.",
+                "['rock' 'paper' 'scissors'] | shuffle | first | describe",
+                "string",
+            ),
+            Example::with_result(
+                "Shuffle a table, then sort it back into a known order.",
+                "[[n]; [3] [1] [2]] | shuffle | sort-by n | get n",
+                [1, 2, 3],
+            ),
+        ]
     }
 }

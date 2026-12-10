@@ -66,6 +66,11 @@ impl Command for Reverse {
                     }),
                 ])),
             },
+            Example::with_result(
+                "Reverse the characters of a string.",
+                r#""abc" | split chars | reverse | str join """#,
+                "cba",
+            ),
         ]
     }
 

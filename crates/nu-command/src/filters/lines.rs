@@ -116,6 +116,15 @@ impl Command for Lines {
                     Span::test_data(),
                 )),
             },
+            Example::with_result(
+                "Join the lines of a string back together",
+                r#""a\nb\nc" | lines | str join ",""#,
+                "a,b,c",
+            ),
+            Example::plain(
+                "Validate UTF-8 strictly when reading the lines of a byte stream",
+                "^cat fixture.txt | lines --strict",
+            ),
         ]
     }
 }

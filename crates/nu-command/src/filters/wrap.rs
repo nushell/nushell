@@ -96,6 +96,11 @@ impl Command for Wrap {
                     }),
                 ])),
             },
+            Example::with_result(
+                "Wrap a single value into a record with a given column name.",
+                "1 | wrap one",
+                test_record! { "one" => 1 },
+            ),
         ]
     }
 }

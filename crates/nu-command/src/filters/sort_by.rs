@@ -120,6 +120,11 @@ impl Command for SortBy {
                     Value::test_int(8),
                 ])),
             },
+            Example::with_result(
+                "Sort names naturally, so that file2 comes before file10.",
+                "[[name]; [file1] [file10] [file2]] | sort-by --natural name | get name",
+                ["file1", "file2", "file10"],
+            ),
         ]
     }
 
