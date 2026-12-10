@@ -71,7 +71,7 @@ fn known_external_from_module() -> TestResult {
 
 #[test]
 fn known_external_short_flag_batch_arg_allowed() -> TestResult {
-    run_test_contains("extern echo [-a, -b: int]; echo -ab 10", "-b 10")
+    run_test_contains("extern --strict echo [-a, -b: int]; echo -ab 10", "-ab 10")
 }
 
 /// The program reads `b` as the value of `-a`, as `git commit -amf` does (#5923, #19639).
@@ -91,23 +91,26 @@ fn known_external_short_flag_batch_attached_value_with_positionals() -> TestResu
 /// `b` is the value of `-a`, so it must be an int, as in `echo -a b 10`.
 #[test]
 fn known_external_short_flag_batch_attached_value_wrong_type() -> TestResult {
-    fail_test("extern echo [-a: int, -b]; echo -ab 10", "expected int")
+    fail_test(
+        "extern --strict echo [-a: int, -b]; echo -ab 10",
+        "expected int",
+    )
 }
 
 #[test]
 fn known_external_missing_positional() -> TestResult {
-    fail_test("extern echo [a]; echo", "missing_positional")
+    fail_test("extern --strict echo [a]; echo", "missing_positional")
 }
 
 #[test]
 fn known_external_type_mismatch() -> TestResult {
-    fail_test("extern echo [a: int]; echo 1.234", "mismatch")
+    fail_test("extern --strict echo [a: int]; echo 1.234", "expected int")
 }
 
 #[test]
 fn known_external_missing_flag_param() -> TestResult {
     fail_test(
-        "extern echo [--foo: string]; echo --foo",
+        "extern --strict echo [--foo: string]; echo --foo",
         "missing_flag_param",
     )
 }

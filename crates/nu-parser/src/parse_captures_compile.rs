@@ -515,7 +515,7 @@ pub fn discover_captures_in_expr(
                 }
             }
         }
-        Expr::ExternSignature(_) | Expr::TypeAlias(_) => {}
+        Expr::TypeAlias(_) | Expr::ExternSignature(_) => {}
         Expr::Signature(sig) => {
             // Something with a declaration, similar to a var decl, will introduce more VarIds into the stack at eval
             for pos in &sig.required_positional {
