@@ -159,23 +159,16 @@ mod tests {
         let home = Path::new("/home");
         let buf = Some(PathBuf::from(home));
         assert!(expand_tilde_with_home(Path::new(s), buf).starts_with(home));
-
-        // Tests the special case in expand_tilde for "/" as home
-        let home = Path::new("/");
-        let buf = Some(PathBuf::from(home));
-        assert!(
-            !expand_tilde_with_home(Path::new(s), buf)
-                .to_string_lossy()
-                .starts_with("//")
-        );
     }
 
     #[test]
     #[cfg(not(windows))]
     fn tilde_with_root_home_stays_absolute() {
-        let home = PathBuf::from("/");
-        assert_path_eq!(expand_tilde_with_home("~/foo", Some(home.clone())), "/foo");
-        assert_path_eq!(expand_tilde_with_home("~", Some(home)), "/");
+        let expand = |path| expand_tilde_with_home(path, Some(PathBuf::from("/")));
+        assert_path_eq!(expand("~"), "/");
+        assert_path_eq!(expand("~/foo"), "/foo");
+        assert_path_eq!(expand("~/foo/"), "/foo/");
+        assert_path_eq!(expand("~//foo"), "/foo");
     }
 
     fn check_not_expanded(s: &str) {
