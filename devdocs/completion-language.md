@@ -1,79 +1,804 @@
-# The Completion Language
+# The completion language
 
-This document explains Nushell's declarative completion language: what problems it solves, how
-declarations work, which crate owns each layer, and the runtime contracts and limits the engine
-observes. It reflects the current implementation; open limitations are listed under
-[Remaining gaps](#remaining-gaps).
+Nushell can only help with a command line it understands. For its own commands it knows every
+parameter. For `git`, `tar`, `ffmpeg` or `kubectl` it knows only what an `extern` declaration
+tells it, and a plain `extern` can only say so much: that `git checkout` takes a branch and a
+`--force(-f)` switch, but not that `tar xvf` packs three options into one word, that `ssh` takes
+`user@host:port`, that `-I` may be given many times, that `--color` takes a value only as
+`--color=always`, or that `find -exec` runs a whole other command up to `;`.
 
-## Why this exists
+The completion language lets an `extern` say those things. It adds no keywords: it is a set of
+notations inside `extern [ … ]` and `type` declarations, plus ten attributes. Completion, syntax
+highlighting, the status line, `extern --strict` checks and the LSP all read the same declaration.
+A plain `extern` keeps working as it did.
 
-External CLIs are... difficult.
-There has never been, and never will be a standard way to define a CLI interface, in the way that there is (even loosely) for the Web.
-This means that we live in a reality where Nushell in the aims of supporting a comprehensive completion ecosystem, needs to provide to users a way to properly express the contracts that CLIs impose on their input.
+This document starts from the `extern` nushell already has and adds one idea at a time, each with
+an example and what it does at the prompt. [What works where](#what-works-where) sums up which
+syntax belongs to `extern`, `def` and `type`. The reference, caching, memory and debugging sections
+follow, and [For contributors](#for-contributors) covers the code.
 
-If you know nushell, you're (likely) more than capable of defining these external completions, so PLEASE contribute! It avoids using any new keywords, and opts to just re-interpret and overload some of the meanings of function scaffolding and annotations. In this kind of way writing these externs is kind of a pseudo-language, and are exclusive to externs, so keep that in mind as you read below...
+- [What nushell already has](#what-nushell-already-has)
+- [Flags, written the way the program spells them](#flags-written-the-way-the-program-spells-them)
+- [The shape of one word: sequences](#the-shape-of-one-word-sequences)
+- [The shape of the call](#the-shape-of-the-call)
+- [Where values come from: sources](#where-values-come-from-sources)
+- [Attributes](#attributes)
+- [What works where](#what-works-where)
+- [Reference](#reference)
+- [Caching](#caching)
+- [Memory](#memory)
+- [Debugging](#debugging)
+- [Remaining gaps](#remaining-gaps)
+- [For contributors](#for-contributors)
 
-Without further to do, here's a short example:
+The examples were run with `debug complete`, which completes a line the way Tab does and says
+why. A `|` at the end of the line stands for the cursor:
+
 ```nu
-type ssh-target = [(user: string@ssh-hosts.user "@")? host: string@ssh-hosts.host (":" port: int)?]
+extern grep [--color[=]: string@[always never auto], pattern: string, ...files: path]
+debug complete "grep --color=|" | get shown.value
+# => [always, auto, never]
+```
 
-extern ssh [
-  destination: ssh-target
-  -J: list<ssh-target>
-  -o*: record<ControlMaster: string@[yes no ask auto autoask], Compression: bool, IdentityFile: path>
-  -i*: path, -p: int, -v*
-  ...command: string@(remote destination)
+## What nushell already has
+
+An `extern` declares another program's arguments with the same signature syntax as a `def`:
+
+```nu
+def git-branches [] { [main dev feature/login] }
+
+extern "git checkout" [
+  branch?: string@git-branches   # the branch to switch to
+  --force(-f)                    # throw away local changes
+  --quiet(-q)                    # say less
 ]
 ```
 
-To drive it home, that one interface does a lot more than just completions, it powers:
+At the prompt:
 
-1. **Command-line syntax highlighting** Determining delimiters like '@' or ':' and coloring them properly, or typed holes where there's a nested shell call (find's -exec, for example), and more.
-2. **Status-line signature help** Figuring out exactly what kind of command is currently being hovered, remaining positionals, the alternates for a flag or command, and helping organize the examples to find what is the most relevant for a given use-case.
-3. **Parse-time analysis** for working within the LSP, validating the valid state of the commandline, and future use-cases (access many of them through commandline-complete)
-
-Plain Nushell `extern` declarations (`--long(-s)`, typed positionals, `@completer`) lower into `ExternDecl` and run through the same router, keeping custom completers working unchanged.
-
-## Architecture
-
-| Crate | Responsibility |
+| Typed | Offered |
 |---|---|
-| `nu-protocol` | Serializable AST/IR (`extern_decl.rs`: `ExternDecl`, `Sequence`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`, `Ledger`), unified call-site `Slot<Flag>`, `KnownExternal` (owns `Arc<ExternDecl>`, projects `Signature` lazily for `help`/`scope commands`), overlay indices (`extern_families`, `type_sections`), `FileReadWatcher` hooks on `EngineState`, and shared `CompletionState`. |
-| `nu-parser` | Parses `extern` and sequence `type` bodies (predeclaring mutually recursive sequence `type`s), validates columns/joins/provider params/rules and `extern --strict` calls, provides lexer-backed cursor analysis (`cursor.rs`) and pipeline flow typing (`flow.rs`), and flattens specs + declared calls (`flatten_block_with_externs`). |
-| `nu-completion` | Engine-independent runtime (depends only on `nu-protocol` and `nu-utils`). Splits read-only **`Declarations`** from **`Catalog: Declarations`** so syntax-only passes cannot run providers. Owns `call_view` (`...type` spreads, `@global`, sections), unified `Chars`/`Words` `earley` chart (hash-consed `Envs`, deterministic `Work`), `scan`/`rules`, `router`, `values` (joins, SemVer sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, and `script`. |
-| `nu-cmd-lang` | Attributes: `@refresh` plus `extern_attrs!` (`@alias`, `@at-most-one`, `@bundle`, `@expand`, `@global`, `@last-wins`, `@no-terminator`, `@prefix`, `@requires`). |
-| `nu-cli` | Host integration: `NuCatalog` / `HighlightCatalog`, `TableCache` bridge (`tables.rs`), bounded `EvalPool` + `LatestSlot` (`host.rs`), value completions (`data.rs`), spec completion (`language.rs`), streaming `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, and `debug complete` / `commandline complete`. |
-| `nu-lsp` | Spec hover, go-to-definition, semantic tokens (`flatten_block_with_externs`), and unified file completion via `nu-cli`. |
-| `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate` (byte offset or param name), and the `ssh` extern. |
+| `git checkout ` | `dev`, `feature/login`, `main` (from `git-branches`) |
+| `git checkout -` | `--force`, `--quiet`, with the comments as descriptions |
+| `git checkout -f -` | `--quiet`: a flag already given is not offered again |
+| `git checkout main ` | the flags: the only positional is taken |
 
-### Request flow
+The parts are the ones a `def` has: `--long(-s)` flags, typed positionals (`name: T`, `name?: T`,
+`...name: T`), and `@completer` after a type, which names a command, a list (`@[a b]`) or a
+constant (`@$names`). All of it means the same as before.
 
-1. When completing a call which has a head that matches a family of `externs` in an active overlay, it's immediately routed through the `nu-completion` setup.
-2. Said router builds ephemeral `CallView`s (splicing `...type` spreads on demand), then proceeds to scan the full call,
-   including words right of the cursor, through nesting and duplication.
-3. Table holes talk directly to the session's `TableCache` through an isolated non-interactive `EvalPool` worker. The ugly(slow) ducklings file into the open menu as their commands wrap-up, signaled by the relevant indicator in your menu.
+A call to an `extern` runs the program with its words exactly as written, as `^git` would. A flag
+the extern does not declare is read as a switch, so a partial declaration still completes the
+positionals after it. `extern --strict` turns undeclared flags, missing values and extra
+positionals into parse errors.
 
-## Language & API reference
+## Flags, written the way the program spells them
 
-### Grammar summary
+Nushell's flags are `--long` and `-s`. Other programs have other conventions, and the completion
+language lets an `extern` write each flag the way the program's man page does. None of these
+spellings exist for a `def`: a `def` parameter binds a nushell variable, and these describe
+someone else's command line. Writing one in a `def` is the parse error `ExternOnlySyntax`.
+
+### Single-dash long flags, `+x` and `/X`
+
+`find` spells its options with one dash, `xterm` turns some off with `+`, and Windows tools use
+`/`:
+
+```nu
+extern find [...start: path, -name: string, -type: string@[f d l], -maxdepth: int]
+extern xterm [-ls, +ls, -sb, +sb, -e: string]
+extern robocopy [source: directory, destination: directory, /MIR, /R: int]
+```
+
+| Typed | Offered |
+|---|---|
+| `find . -` | `-maxdepth`, `-name`, `-type` |
+| `find . -type ` | `d`, `f`, `l` |
+| `xterm +` | `+ls`, `+sb` |
+| `robocopy src dst /M` | `/MIR` |
+
+`-name` is one flag named `name`, not `-n -a -m -e`. In a `def`, `-name` is an error.
+
+### A flag given more than once: `-I*`
+
+Without a marker, a flag is offered once. A `*` after the spelling says the program accepts it
+again, as `cc -I include -I src` does:
+
+```nu
+extern cc [-I*: directory, -o: path, -c, ...files: path]
+```
+
+| Typed | Offered |
+|---|---|
+| `cc -I include -` | `-I`, `-c`, `-o`: `-I` again |
+| `cc -o out -` | `-I`, `-c`: no second `-o` |
+
+A flag inside a repeated group, `( … )*` or `( … )+` (see [Groups](#groups-one-of-at-most-one-at-least-one)),
+can also come again.
+
+### A flag and its negation: `--[no-]track`
+
+`git branch` reads both `--track` and `--no-track`, and the later one wins:
+
+```nu
+extern "git branch" [--[no-]track, --force(-f), name?: string]
+```
+
+| Typed | Offered |
+|---|---|
+| `git branch --` | `--force`, `--no-track`, `--track` |
+| `git branch --track --` | `--force`, `--no-track`: it may still override `--track` |
+
+`help "git branch"` lists both flags. The pair is one flag: a rule that names `--track` covers
+`--no-track` too.
+
+### A value that must be attached: `--color[=]: T`
+
+GNU `grep` writes `--color[=WHEN]` in its man page: `--color` alone is allowed, and a value is
+taken only when it is attached with `=`. A value in the next word is not the flag's: it is the
+next argument. getopt calls this an optional argument. The completion language writes it with
+`[=]` after the name:
+
+```nu
+extern grep [--color[=]: string@[always never auto], pattern: string, ...files: path]
+```
+
+| Line | How it reads |
+|---|---|
+| `grep --color foo a.txt` | `--color` with no value, then the pattern `foo` |
+| `grep --color=always foo a.txt` | `--color` with the value `always` |
+| `grep --color always a.txt` | `--color` with no value; `always` is the pattern |
+
+At the prompt, `grep --color=` offers `always`, `auto`, `never`, and `grep --c` offers `--color`
+and its attached forms (`--color=always`, …). The highlighter paints `always` as the flag's value
+in the second line and as an ordinary argument in the third.
+
+### A value glued to the flag: `-I<dir>: T`
+
+Some options take their value in the same word, as `cc -Isrc -O2` does. A `<name>` in the
+spelling marks where the value goes, and the type after `:` is the value's:
+
+```nu
+extern cc [-I<dir>: directory, -O<level>: string@[0 1 2 3 s fast], -o: path, ...files: path]
+```
+
+| Typed | Offered |
+|---|---|
+| `cc -` | `-I`, `-O`, `-o` |
+| `cc -Iinc` | `include/`, replacing only `inc` |
+| `cc -O` | `0`, `1`, `2`, `3`, `fast`, `s` |
+
+### A named part inside the flag: `"-c:<stream: T>": U`
+
+`ffmpeg` spells some options with a part of their own, `-c:v libx264` (the codec of the video
+stream) or `-c:a aac` (of the audio). Here the `<stream>` has a type of its own inside the
+brackets, so it is part of the flag's name, and the value is the next word as usual. The spelling
+is quoted because a bare `:` would end it:
+
+```nu
+extern ffmpeg [
+  -i*: path
+  "-c:<stream: string@[v a s]>": string@[copy libx264 libx265 aac libopus]
+  -y
+  output?: path
+]
+```
+
+| Typed | Offered |
+|---|---|
+| `ffmpeg -i in.mp4 -c:` | `a`, `s`, `v` |
+| `ffmpeg -i in.mp4 -c:v ` | `aac`, `copy`, `libopus`, `libx264`, `libx265` |
+
+The difference from `-I<dir>` is only whether the hole has its own type: `<dir>` without one *is*
+the value; `<stream: T>` with one is part of the name.
+
+### A flag that takes several words: `--arg: [a: T, b: U]` and `--ids: ...T`
+
+`jq --arg name value` gives `--arg` two words. A bracketed list of named holes, separated by
+commas, after the flag says how many words it takes and what each is:
+
+```nu
+extern jq [
+  --arg*: [name: string, value: string]
+  --slurpfile*: [name: string, file: path]
+  --raw-output(-r)
+  filter: string
+  ...files: path
+]
+```
+
+| Typed | Offered |
+|---|---|
+| `jq --slurpfile data ` | files: the second word of `--slurpfile` is a path |
+| `jq --slurpfile data a.json ` | nothing: the next word is the filter |
+| `jq --slurpfile data a.json . ` | files |
+
+The commas matter: without them, `[ … ]` is the shape of a single word (see
+[sequences](#the-shape-of-one-word-sequences)).
+
+The AWS CLI takes a list after one flag, up to the next flag:
+`aws ec2 terminate-instances --instance-ids i-0abc i-0def --dry-run`. A `...` before the type says
+so:
+
+```nu
+def instances [] { [i-0abc i-0def i-0123] }
+extern "aws ec2 terminate-instances" [
+  --instance-ids: ...string@instances
+  --dry-run
+  --region: string@[us-east-1 eu-west-1]
+]
+```
+
+| Typed | Offered |
+|---|---|
+| `aws ec2 terminate-instances --instance-ids i-0abc ` | the instance ids again |
+| `aws ec2 terminate-instances --instance-ids i-0abc --` | `--dry-run`, `--region` |
+
+## The shape of one word: sequences
+
+Many arguments have structure inside one word: `user@host:port`, `s/from/to/g`, `key=value`. A
+*sequence* describes it: a `[ … ]` of named holes (`name: T`), literal text in quotes, and
+optional parts in `( … )?`.
+
+```nu
+type ssh-target = [(user: string@users "@")? host: string@hosts (":" port: int)?]
+
+extern ssh [destination: ssh-target, -p: int, -v*, ...command: string]
+```
+
+| Typed | Offered |
+|---|---|
+| `ssh ` | user names and hosts: either can start the word |
+| `ssh bob@` | hosts, inserted after the `@` |
+
+The highlighter paints `@` and `:` in `ssh bob@web1:22 uptime` as delimiters, and the status line
+names the part under the cursor (`host: string`).
+
+`type` gives a sequence a name so several externs can share it. A sequence can also be written in
+place: `extern ssh [destination: [(user: string "@")? host: string@hosts], …]`.
+
+Elements of a sequence are separated by spaces, commas or newlines. Inside a sequence, a bare
+type name is a hole without a name (`[text "." ext: string]`). Its holes can't be optional
+(`name?:`) or rest (`...name:`): the parts that may be left out or repeated are groups, `( … )?`
+and `( … )*`.
+
+### Matching what came earlier: `$name`
+
+In `sed s:a/b:c:g` the character after `s` is the delimiter, and the same character has to come
+twice more. `$d` matches exactly the text the hole `d` matched:
+
+```nu
+type sed-subst = ["s" d: string@["/" ":" ","] from: text $d to: text $d (flags: string@[g i p])?]
+extern sed [-n, -E, --in-place(-i), script: sed-subst, ...files: path]
+```
+
+| Typed | Offered |
+|---|---|
+| `sed s` | `,`, `/`, `:` |
+| `sed s:usr` | `:`: the delimiter chosen, not `/` |
+| `sed s:usr:opt:` | `g`, `i`, `p` |
+
+### Parts of words nushell has no type for: `text`, `ws`, `quoted`
+
+Inside a sequence, three more types read parts of a word:
+
+| Type | Matches |
+|---|---|
+| `text` | one or more characters, up to the literal that follows it. Before a final part, it runs to the *last* such literal: in `[text "." ext: string]`, `my.song.mp3` reads `ext` as `mp3`. |
+| `ws` | optional whitespace |
+| `quoted` | a `'…'` or `"…"` string |
+
+Two `text` holes in a row are an error (`AdjacentText`): nothing says where the first one ends.
+
+### Lists, records and argument lists inside a word
+
+The container types read words too:
+
+| Type | Word | Example |
+|---|---|---|
+| `list<T>` | comma-separated values | `--state: list<string@[NEW ESTABLISHED]>` reads `NEW,ESTABLISHED` |
+| `record<k: T, …>` | `key=value`, or one per word as a rest | `extern dd [...ops: record<if: path, of: path, bs: string@[4k 1M]>]`: `dd if=a.txt bs=` offers `1M`, `4k` |
+| `list<CMD>`, where `CMD` is an extern | the arguments of `CMD`, comma-separated | `gcc "-Wl,<args>": list<ld>`: `gcc -Wl,--g` offers `ld`'s `--gc-sections` |
+
+## The shape of the call
+
+### Groups: one of, at most one, at least one
+
+`tar` needs exactly one of `-c`, `-x` and `-t`. Parentheses with `|` between the choices say so,
+and a mark after the group says how many may be given:
+
+```nu
+extern tar [
+  (--create(-c) | --extract(-x) | --list(-t))
+  --file(-f): path
+  --verbose(-v)
+  ...members: path
+]
+```
+
+| Typed | Offered |
+|---|---|
+| `tar -` | `--create`, `--extract`, `--file`, `--list`, `--verbose` |
+| `tar -x -` | `--file`, `--verbose`; `--create` and `--list` are shown dimmed, "conflicts with --extract" |
+
+With `extern --strict tar […]`, `tar -c -x -f a.tar` is a parse error (`--extract` cannot be used
+with `--create`), and so is `tar -f a.tar` (one of the three is missing).
+
+| Group | Means | Example |
+|---|---|---|
+| `( a \| b )` | exactly one | `tar (-c \| -x \| -t)` |
+| `( a \| b )?` | at most one | `git log (--oneline \| --format: string)?` |
+| `( a \| b )+` | at least one, and they may repeat | `git clean (--force(-f) \| --dry-run(-n) \| --interactive(-i))+` |
+| `( a \| b )*` | any number, the last one wins | `rm (--force(-f) \| --interactive(-i))*` |
+
+A choice can hold several flags, `((--a --b) | --c)?`: `--a` and `--b` go together and neither
+goes with `--c`. A group that mixes flags and positionals, as `(--from-file(-f): path | filter:
+string)` does for `jq`, is read as two forms of the command instead (see
+[Readings](#more-than-one-form-readings)).
+
+### Sharing flags between commands: `...type`
+
+`git diff`, `git show` and `git log` share dozens of output flags. A `type` holding them is
+spread into each extern with `...`:
+
+```nu
+# Diff output options
+type git-diff-flags = [--stat, --name-only, --color[=]: string@[always never auto]]
+
+extern "git diff" [...git-diff-flags, --cached, ...paths: path]
+extern "git show" [...git-diff-flags, object?: string]
+```
+
+`git show --` offers `--color`, `--name-only` and `--stat`. In the completion panel the spread
+flags sit under a heading: the first line of the `type`'s comment ("Diff output options"), or its
+name in words ("git diff flags"). A flag the extern declares itself wins over a spread flag of the
+same spelling. Types may spread other types, and two that share a third (`...a ...b`, both
+spreading `...base`) spread it once.
+
+In a `def`, `...name` is a rest parameter, as it always was; there is no spread.
+
+### `--` in the body
+
+Most programs read every word after `--` as an operand. A `--` in the body splits the positionals
+into those before it and those after:
+
+```nu
+def git-branches [] { [main dev] }
+extern "git checkout" [--force(-f), branch?: string@git-branches, --, ...paths: path]
+```
+
+| Typed | Offered |
+|---|---|
+| `git checkout ` | `dev`, `main` |
+| `git checkout -- ` | files: after `--` only the paths are left |
+| `git checkout -- -` | nothing: no flags after `--` |
+
+In a `def`, `--` is an error. Inside a sequence, write the literal word as `"--"`.
+
+### Subcommands and sections
+
+An extern whose name has several words declares a subcommand, as before: `extern "git checkout"`.
+The words are matched as the line is typed, and in the panel and the highlighter a subcommand
+word is painted as one.
+
+An extern whose name holds a flag (and optionally its value) is a *section*: its body applies
+only while that flag is on the line. `iptables -m state` loads the `state` match, whose options
+then follow:
+
+```nu
+extern iptables [
+  --append(-A): string@[INPUT OUTPUT FORWARD]
+  --match(-m)*: string@[state tcp comment]
+  --jump(-j): string@[ACCEPT DROP]
+]
+extern "iptables -m state" [--state: list<string@[NEW ESTABLISHED RELATED]>]
+extern "iptables -m tcp" [--dport: int, --sport: int]
+```
+
+| Typed | Offered |
+|---|---|
+| `iptables -m ` | `comment`, `state`, `tcp` |
+| `iptables -A INPUT -m state --` | `--jump`, `--match`, `--state` |
+| `iptables -A INPUT -m tcp --` | `--dport`, `--jump`, `--match`, `--sport` |
+| `iptables -m state -m tcp --` | the options of both sections |
+
+A section opens wherever its flag is: alone, with `=value`, or inside a cluster of short flags
+(`pacman -Sy` opens `extern "pacman -S"`). The parent has to declare the flag; a section of an
+undeclared flag is an error (`RouteFlagNotDeclared`). When only the last value of a flag should
+keep its section open, see [`@last-wins`](#last-wins).
+
+### More than one form: readings
+
+GNU `ln` has several synopses: `ln TARGET LINK` and `ln -t DIR TARGET…`. Declaring an extern
+again in the same scope adds a *reading* instead of replacing it:
+
+```nu
+extern ln [--symbolic(-s), target: path, link_name?: path]
+extern ln [--symbolic(-s), --target-directory(-t): directory, ...targets: path]
+```
+
+Completion follows every reading the line still fits and merges what they offer. `ln -t ` offers
+directories (only the second reading has `-t`). With `--strict`, a call is fine when it fits one
+of the readings. An `extern` in a nested block shadows the outer ones rather than adding to them.
+
+## Where values come from: sources
+
+The `@` after a type says where a value's candidates come from. What a `def` already has works
+the same in an `extern`:
+
+| Source | Example | Offers |
+|---|---|---|
+| A list | `string@[always never auto]` | the words |
+| A command | `string@git-branches` | what the command returns, as any completer |
+| A constant | `string@$colors` | the items of the list `const colors = […]` |
+
+The completion language adds tables, built-in lists and delegation.
+
+### Tables: `@provider.column`
+
+A command whose output is a table can serve several holes at once, each with a column. Written
+with a `.column`, it is a *provider*: it is run once, its rows are kept (see
+[Caching](#caching)), and each hole takes the values of its column:
+
+```nu
+def git-refs []: nothing -> table<name: string, kind: string, description: string> {
+  [[name kind description]; [main branch "default branch"] [dev branch "work in progress"] [v1.0 tag "first release"]]
+}
+
+extern "git switch" [branch?: string@git-refs.name(kind: branch)]
+```
+
+`git switch ` offers `dev` and `main`, described as "work in progress" and "default branch". The
+`(kind: branch)` keeps only the rows whose `kind` is `branch`. A `description` column becomes the
+menu description; other columns are shown beside the value.
+
+A constant table works the same: `string@$kinds.name` for `const kinds = [[name description]; …]`.
+
+### Joins: a value elsewhere on the line narrows the rows
+
+When a provider has a column named like another hole or flag of the call, the value written there
+narrows its rows, left or right of the cursor:
+
+```nu
+def k8s-objects []: nothing -> table<kind: string, name: string, namespace: string> {
+  [[kind name namespace];
+   [pod web-1 default] [pod web-2 default] [service web default] [pod coredns kube-system]]
+}
+
+extern "kubectl logs" [
+  --namespace(-n): string@k8s-objects.namespace
+  name: string@k8s-objects.name(kind: pod)
+]
+```
+
+| Typed | Offered |
+|---|---|
+| `kubectl logs ` | `coredns`, `web-1`, `web-2` |
+| `kubectl logs -n kube-system ` | `coredns` |
+| `kubectl logs web-1 -n ` | `default`: the pod already says which namespace |
+
+The flag `--namespace` and the hole `name` join the columns `namespace` and `name` by name (`-`
+and `_` count as the same). A hole named otherwise (`pod: string@k8s-objects.name`) narrows
+nothing. A column whose type differs from the hole's is an error (`JoinTypeMismatch`).
+
+### Provider parameters
+
+A provider can take parameters, bound by name from the call:
+
+```nu
+def pods [--namespace: string]: nothing -> table<name: string> {
+  ^kubectl get pods --namespace ($namespace | default default) -o name
+  | lines | str replace 'pod/' '' | wrap name
+}
+
+extern kubectl [--namespace(-n): string]
+extern "kubectl logs" [pod: string@pods.name]
+```
+
+In `kubectl -n kube-system logs `, `pods` is run with `--namespace kube-system`: parameters bind
+from the holes and flags of the call and of its parent commands, by long name or short letter. A
+required parameter that nothing can bind is an error (`UnboundProviderParameter`). A provider may
+also declare `token`, `place` or `buffer`, which it then receives as any completer does (see
+`completions.external.completer` in `doc_config.nu`).
+
+### Built-in lists
+
+| Source | Offers |
+|---|---|
+| `@hosts` | the `Host` names of `~/.ssh/config` |
+| `@users`, `@groups` | user and group names |
+| `@signals` | `TERM`, `KILL`, `HUP`, … with what each does |
+| `@processes` | process ids, described by their names |
+| `@env` | environment variable names |
+| `@cwd` | on a `directory` hole: the directory later paths and providers are relative to, as in `git -C repo add ` |
+| `@none` | nothing, not even files: a value the user makes up |
+
+```nu
+extern kill [-s: string@signals, ...pids: int@processes]
+extern git [-C: directory@cwd]
+extern "git add" [...paths: path]
+```
+
+`kill -s TE` offers `TERM`; `git -C src add ` offers the files in `src`.
+
+### Delegation: an argument that is a command line
+
+`sudo`, `find -exec`, `xargs` and `ssh host cmd` take another command as their arguments. A
+delegating source completes those words as the command line they are:
+
+```nu
+extern sudo [-u: string@users, ...command: string@command]
+extern find [...start: path, -name: string, -print, -exec: string@(command --until [";" "+"])]
+```
+
+| Typed | Offered |
+|---|---|
+| `sudo -u root git checkout ` | what `git checkout` offers |
+| `find . -exec rm -` | `rm`'s flags |
+| `find . -exec rm '{}' ';' -` | `find`'s flags again: `;` ended the command |
+
+| Source | Reads |
+|---|---|
+| `@command` | the rest of the words as a command line |
+| `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
+| `@(argv-of CMD)` | the words as the arguments of the extern `CMD`; `--split ","` splits one word into them, as `list<CMD>` does |
+| `@(script sh)` | on a rest positional: the words as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
+| `@remote`, `@(remote dest)` | a command line run on the host that the hole `dest` names (see below) |
+
+`@(remote dest)` is how `std/completions`' `ssh` completes `ssh host git ch`. When the extern has a
+command-wide completer (`@complete`), that completer answers; the standard `ssh` asks the remote
+host. Without one, the line completes from what is declared for that host, and never offers local
+files.
+
+### Labels declared on the line: `@(labels …)`
+
+`qemu -netdev user,id=n0 -device e1000,netdev=n0` names a network backend and then refers to it.
+A label ledger offers back the names the line has declared:
+
+```nu
+extern qemu [
+  -netdev*: [kind: string@[user tap] ",id=" id: string@(labels netdevs --declare)]
+  -device*: [model: string@[e1000 virtio-net-pci] ",netdev=" netdev: string@(labels netdevs --consume)]
+]
+```
+
+| Typed | Offered |
+|---|---|
+| `qemu -netdev user,id=n0 -netdev tap,id=n1 -device e1000,netdev=` | `n0`, `n1` |
+| `… -device e1000,netdev=n0 -device e1000,netdev=` | `n1`: `n0` was used up |
+
+`--declare` records a label, `--consume` offers one not used yet and uses it, and a plain
+`@(labels NAME)` offers those not used yet without using them.
+
+## Attributes
+
+Attributes are written on the lines above a declaration, like `@example`. The completion language
+adds the ten in this table, and these ten are all of them. Nushell's own attributes (`@example`,
+`@search-terms`, `@category`, `@complete`, `@complete external`, `@deprecated`, `@interactive` and
+`@structured`) are unchanged. `help attr` lists every attribute.
+
+| Attribute | Goes on | What it says |
+|---|---|---|
+| `@global` / `@global [flags]` | `extern` | the flags (all, or those listed) may also follow its subcommands |
+| `@prefix` | `extern` | a unique prefix stands for a long flag or a subcommand |
+| `@alias [names]` | `extern` | other names of the extern's last word |
+| `@expand provider` | `extern` | the first word may be a user alias that a provider expands |
+| `@bundle` | `extern` | the first word may pack option letters without a dash |
+| `@no-terminator` | `extern` | `--` does not end the options |
+| `@at-most-one [flags]` | `extern` | at most one of the flags may be given |
+| `@requires [when] [needs]` | `extern` | giving one of `when` requires one of `needs` |
+| `@last-wins [flags]` | `extern` | only the last value of the flag counts for opening sections |
+| `@refresh policy` | `def` (a provider) | when the provider's kept rows go stale |
+
+The nine `extern` attributes on a `def` are an error ("only applies to an `extern`"), and so is
+`@refresh` on an `extern` ("only applies to a `def`"). An attribute that names a flag must name
+one the extern declares.
+
+### `@global`
+
+kubectl's `--namespace` can come after any subcommand: `kubectl get pods -n kube-system`.
+
+```nu
+@global [-n]
+extern kubectl [--namespace(-n): string@[default kube-system], --context: string]
+extern "kubectl get" [resource?: string@[pods services]]
+```
+
+Without `@global`, `kubectl get -` offers nothing, and in `kubectl get -n ` the `-n` is an unknown
+switch, so the resource list is offered. With it, `kubectl get -` offers `--namespace` and
+`kubectl get -n ` offers `default`, `kube-system`. Bare `@global` makes every flag global. A
+subcommand's own flag of the same spelling shadows the inherited one.
+
+### `@prefix`
+
+tmux, git and getopt_long programs accept any unique prefix: `tmux new-w` is `new-window`.
+
+```nu
+@prefix
+extern tmux [-L: string]
+extern "tmux new-window" [-d, --name(-n): string, -t: string@[main work]]
+extern "tmux new-session" [-s: string, -d]
+```
+
+Without `@prefix`, `tmux new-w` is an unknown subcommand and `tmux new-w -` offers only `-L`.
+With it, `new-w` binds `new-window` (and is painted as a subcommand), so `tmux new-w -` offers
+`--name`, `-d`, `-t`. `tmux new` stays unknown: it starts two subcommands. On `extern "git log"`,
+`@prefix` lets `--form` stand for `--format`.
+
+### `@alias`
+
+```nu
+extern tmux [-L: string]
+@alias [neww]
+extern "tmux new-window" [-d, -t: string@[main work]]
+```
+
+Without `@alias`, `tmux neww -` offers only `-L`. With it, `tmux neww -` offers `-d`, `-t`, and
+the subcommand is listed as `new-window (neww)`.
+
+### `@expand`
+
+git aliases are the user's own: `git co` may mean `git checkout`. A provider lists them as a table
+of `name` and `expansion`:
+
+```nu
+def git-aliases [] { [[name expansion]; [co checkout] [sw "switch --create"]] }
+
+@expand git-aliases
+extern git [--version]
+extern "git checkout" [--force(-f), branch?: string@[main dev]]
+extern "git switch" [--create(-c): string, --detach, branch?: string@[main dev]]
+```
+
+Without `@expand`, `git co ` offers only `--version`. With it, `git co ` offers the branches and
+`git co -` offers `--force`, as `git checkout` does; `git sw x -` offers `--detach`, since `x` is
+the value of the expanded `--create`. A real provider would read `git config --get-regexp alias`.
+
+### `@bundle`
+
+tar's first word may be its option letters without a dash, with each letter that takes a value
+taking the next word:
+
+```nu
+@bundle
+extern tar [-x, -c, -t, -v, -z, -b: int@[10 20], -f: path, ...members: path]
+```
+
+Without `@bundle`, `tar xbf ` offers files (`xbf` is an argument). With it, `tar xbf ` offers `10`,
+`20` (the value of `b`), and `tar xbf 20 ` offers files (the value of `f`).
+
+### `@no-terminator`
+
+For a program whose parser gives `--` no meaning:
+
+```nu
+@no-terminator
+extern tool [--verbose, ...args: string]
+```
+
+Without the attribute, `tool -- --` offers nothing; with it, `--verbose`.
+
+### `@at-most-one`
+
+A `( a | b )?` group covers flags written side by side. `@at-most-one` is for sets that overlap:
+curl's `--silent` excludes both `--verbose` and `--progress-bar`, which go together.
+
+```nu
+@at-most-one [--silent --verbose]
+@at-most-one [--silent --progress-bar]
+extern curl [--silent(-s), --verbose(-v), --progress-bar(-#), --output(-o): path, url?: string]
+```
+
+`curl -s -` offers `--output`, with `--verbose` and `--progress-bar` dimmed. `curl -v -` offers
+`--output` and `--progress-bar`.
+
+### `@requires`
+
+```nu
+@requires [--key] [--cert]
+extern curl [--cert(-E): path, --key: path, --insecure(-k), url?: string]
+```
+
+`curl -` offers `--cert` and `--insecure`, with `--key` dimmed ("requires --cert"). Once `--cert`
+is on the line, `--key` is offered. With `extern --strict`, `curl --key k.pem https://example.com`
+is a parse error.
+
+### `@last-wins`
+
+An ffmpeg output takes one format; written twice, `-f mp4 -f hls`, the last one counts, and so do
+its options.
+
+```nu
+@last-wins [-f]
+extern ffmpeg [-i*: path, -f*: string@[mp4 hls], -y, output?: path]
+extern "ffmpeg -f mp4" [-movflags: string@[faststart frag_keyframe]]
+extern "ffmpeg -f hls" [-hls_time: int, -hls_list_size: int]
+```
+
+`ffmpeg -i in.mov -f mp4 -f hls -` offers `-hls_list_size` and `-hls_time`, not `-movflags`.
+Without the attribute, both sections stay open, which is right for `iptables -m`, where every
+match stays loaded.
+
+### `@refresh`
+
+A provider's rows are kept between requests. `@refresh` says how long:
+
+```nu
+@refresh --watch [.git/HEAD .git/refs .git/packed-refs]
+def git-refs []: nothing -> table<name: string> {
+  ^git for-each-ref --format '%(refname:short)' | lines | wrap name
+}
+```
+
+| Policy | Rows are fetched again |
+|---|---|
+| `@refresh once` | never in this session |
+| `@refresh live` | at every request: nothing is kept |
+| `@refresh 30sec` | when older than 30 seconds; the old rows show while new ones are fetched |
+| `@refresh --watch [paths]` | when one of the files (relative to the working directory) changes |
+| `@refresh 5min --watch [paths]` | at whichever comes first |
+
+A provider without `@refresh` is watched by what it reads; see [Caching](#caching).
+
+## What works where
+
+`extern` bodies take everything below. A `def` signature takes nushell's own parameter syntax and
+nothing else. A `type` takes what can be part of a sequence.
+
+| Construct | Example | `extern` | `def` | `type` |
+|---|---|---|---|---|
+| `--long(-s)`, `--long`, `-s` | `--force(-f)` | yes | yes | yes |
+| positional, optional, rest | `name: T`, `name?: T`, `...name: T` | yes | yes | only `name: T` or a bare `T`; `name?:` and `...name:` are errors |
+| list, command or constant source | `@[a b]`, `@git-branches`, `@$names` | yes | yes | yes, and a `def` parameter typed with the alias gets it |
+| single-dash long flag | `-name: string` | yes | `ExternOnlySyntax` | yes |
+| `+x`, `/X` | `+ls`, `/MIR` | yes | `ExternOnlySyntax` | yes |
+| negatable flag | `--[no-]track` | yes | `ExternOnlySyntax` | yes |
+| value only when attached | `--color[=]: T` | yes | `ExternOnlySyntax` | yes |
+| repeatable flag | `-I*: directory` | yes | `ExternOnlySyntax` | yes |
+| glued value | `-I<dir>: directory` | yes | `ExternOnlySyntax` | yes |
+| quoted spelling with a typed part | `"-c:<s: T>": U` | yes | `ExternOnlySyntax` | yes |
+| several words for a flag | `--arg: [a: T, b: U]` | yes | `ExternOnlySyntax` | yes |
+| values up to the next flag | `--ids: ...T` | yes | `ExternOnlySyntax` | yes |
+| sequence, literal | `[user: string "@" host: string]` | yes | `ExternOnlySyntax`; a named sequence `type` is accepted as `string`, without its completion | yes |
+| back-reference | `$d` | in sequences | no | yes |
+| `text`, `ws`, `quoted` | `[text "." ext: string]` | in sequences | unknown type | yes |
+| argument list of an extern | `list<ld>` | yes | unknown type | yes |
+| group | `( a \| b )`, `?`, `*`, `+` | yes | `ExternOnlySyntax` | yes |
+| spread | `...git-diff-flags` | yes | `...name` is a rest parameter, as always | yes |
+| `--` | `[…, --, ...paths: path]` | yes | `ExternOnlySyntax` | error; write `"--"` |
+| subcommand, section, route hole | `extern "git --bare init"`, `extern "cmd <x: T>"` | in the name | no | no |
+| table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
+| built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
+| delegation, labels | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)`, `@(labels …)` | yes | unknown command or not a constant | as for table sources |
+| the nine `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
+| `@refresh` | `@refresh live` | error | yes, on a provider | no |
+| nushell's own attributes | `@example`, `@complete`, … | as before | as before | no |
+
+A `type` is lent to a `def` when the `def` names it: `type color = string@[red green blue]`, then
+`def paint [c: color]`. Sources a `def` cannot use itself (tables, built-in lists, delegation) are
+not lent.
+
+## Reference
+
+### Grammar
 
 ```text
-extern NAME [ ELEMENT … ]                 NAME := "cmd sub… (FLAG VALUE?)… (<hole: T>)… (--)?"
-type NAME = SEQUENCE (| SEQUENCE)*        or   type NAME = TYPE@SOURCE
+extern NAME [ ELEMENT … ]           NAME := "cmd sub… (FLAG VALUE?)… (<hole: T>)… (--)?"
+type NAME = TYPE                    TYPE may be a SEQUENCE, or alternatives SEQUENCE | SEQUENCE …
 
-SEQUENCE := [ ELEMENT … ]                 (elements separated by spaces, commas, or newlines)
-ELEMENT  := "literal" | name: TYPE | TYPE | ...name: TYPE | ...TYPENAME
-          | ( ALT ) | ( ALT )? | ( ALT )* | ( ALT )+ | $name | FLAG | --
+SEQUENCE := [ ELEMENT … ]           (elements separated by spaces, commas, or newlines)
+ELEMENT  := "literal" | name: TYPE | name?: TYPE | ...name: TYPE | TYPE
+          | ( ALT ) | ( ALT )? | ( ALT )* | ( ALT )+ | ...TYPENAME | $name | FLAG | --
 ALT      := ELEMENT … ( | ELEMENT … )*
 TYPE     := int | string | path | directory | glob | bool | any | …
-          | ws | text | quoted | TYPENAME | SEQUENCE
+          | text | ws | quoted | TYPENAME | SEQUENCE
           | list<TYPE> | list<EXTERN> | record<k: TYPE, …> | TYPE@SOURCE
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s) | --long | -s | -long | +x | /X | --[no-]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
-MARKERS  := [=]? *?                       (`=` optional attached value; `*` repeatable)
-VALUE    := TYPE | ...TYPENAME | [name: TYPE, …]
-SOURCE   := [words] | "cmd" | $const(.col)?((k: v, …))? | provider(.col)?((k: v, …))?
+MARKERS  := [=]? *?
+VALUE    := TYPE | ...TYPE | [name: TYPE, …]
+SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd | none
           | command | remote
           | (command --until [..] --placeholder WORD --repeat --lazy)
@@ -81,256 +806,234 @@ SOURCE   := [words] | "cmd" | $const(.col)?((k: v, …))? | provider(.col)?((k: 
           | (labels NAME [--declare | --consume])
 ```
 
-Sequence `type`s are predeclared and may be mutually recursive (e.g. `tmux-format` <-> `tmux-expr`); plain `type` aliases keep
-declare-before-use. A single `type name = T@source` keeps `T`'s shape and lends `@source` to `def`
-parameters of that type.
+`name?:`, `...name:` and `--` belong to the top of an `extern` body (`...name:` also inside its
+groups). Sequence `type`s may refer to each other before they are declared, so they can be
+mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared before use.
 
-### Sequences, spreads (`...type`), and back-references (`$name`)
+### Reading the call
 
-- **Granularity**: A sequence in a word-sized slot reads *characters* of one word (`Chars`). A
-  sequence in a rest slot (`...expr: find-expr`) or one containing flags, `--`, nested rests,
-  word-delegated sources, or type-scoped sections reads *whole words* (`Words`), where a hole typed
-  as a sequence reads the characters of its single word. An inline rest without flags or nested
-  rests (`...env: [name: string@none "=" text]`) reads the characters of each word (`A=1 B=2`).
-- **Builtins**: `ws` matches optional whitespace in `Chars` (empty in `Words`); `text` matches one
-  or more characters up to follow literals (`text "."` before a trailing element matches through
-  the *last* dot so `my.song.mp3` binds `ext = mp3`); `quoted` matches `'…'` or `"…"`. These three
-  win over user types of the same name inside sequences only.
-- **Word sugar**: `list<T>` parses comma-separated values (`a,b,c`), with joins scoped per item;
-  `list<CMD>` parses comma-separated arguments for extern `CMD` (`"-Wl,<args>": list<ld>`);
-  `record<k: T, …>` parses `key=value` words (or repeated words as a rest: `dd if=a of=b`).
-- **Spreads (`...type`)**: Splices another sequence `type`'s elements or alternatives in place
-  using cycle-safe DFS, supporting diamond mixins (`[...a, ...b]` sharing `...base`). Spread flags
-  inherit a menu group title from the `type`'s doc comment or humanized alias name
-  (`git-diff-flags` -> `"git diff flags"`). Direct options on the enclosing `extern` override
-  colliding spread options.
-- **Back-references (`$name`)**: Matches the exact text captured by an earlier named hole in the
-  same reading (e.g. `type sed-subst = ["s" d: string@["/" "|"] text $d text $d]`).
-- **Bidirectional chart**: The Earley chart treats the cursor token as a wildcard that remaining
-  input must still follow, so bindings to the right of the cursor narrow completions at the cursor.
+- **Granularity.** A sequence where one word goes reads the characters of that word. A sequence
+  in a rest positional (`...expr: find-expr`), or one that holds flags, `--`, rest positionals or
+  delegation, reads whole words. A rest written in place without flags,
+  `...env: [name: string@env "=" text]`, reads the characters of each word: `A=1 B=2`.
+- **Both sides of the cursor.** The whole line is read, including what is right of the cursor, so
+  a value written later narrows what is offered now (joins, readings, rules).
+- **Undeclared flags.** Outside `--strict`, a flag the extern does not declare is read as a
+  switch, so later positionals and files still complete.
+- **Readings.** Every `extern` of one name in the same block or module is a reading; a nested
+  block's shadows them. A group that mixes flags and positionals splits into readings too (at most
+  64). A reading the line contradicts (a flag it lacks, a sequence it can't match, a broken rule,
+  a value a closed table doesn't hold) is dropped; the offers of the rest are merged. When none is
+  left, all of them answer.
+- **Sections.** `extern "cmd --flag"`, `extern "cmd --mode fast"` and `extern "cmd --mode=fast"`
+  open when the flag (with that value) is on the line, including inside a cluster of short flags.
+  A literal value in a section's name is offered as a value of its flag. A section can also be
+  scoped to a sequence `type`: `extern "ff-output -f mp4" [-movflags: string]` applies inside the
+  words a `ff-output` hole reads.
+- **Route holes.** `extern "git checkout <branch: string@git-refs.name>" [...]` applies its body
+  once a word in that place has been read.
+- **Ordering.** `@users` and `@signals` keep their own order. Sets of version numbers sort by
+  version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`.
 
-### Flags, readings, sections, and execution
+### `extern --strict`
 
-Flags are written the way the target program spells them (using these forms on a `def` emits
-`ExternOnlySyntax`):
+`extern --strict` checks every call when it is parsed, against the same declaration completion
+reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), extra
+positionals, missing positionals, and broken group or attribute rules. As on `main`, a count like
+`-10`, a flag spelled at run time and the items of a spread list pass unchecked.
 
-| Form | Meaning |
+### Declaration errors
+
+Each of these is a parse error of the declaration:
+
+| Error | Example |
 |---|---|
-| `--long(-s)`, `--long`, `-s`, `-long`, `+x`, `/X` | Standard, single-dash long, plus-led, and slash-led options. |
-| `--[no-]track` | Negatable pair; `--no-track` binds `track = false` and both override each other. |
-| `--color[=]: T` | Optional value, accepted only when `=`-attached (getopt `::`). |
-| `-I*: directory` | Repeatable option (non-repeatable options are offered once unless in `(…)*`/`(…)+`). |
-| `--files: ...path` / `--arg: [k: T, v: U]` | Variadic (up to next flag) or fixed multi-word option value. |
-| `-I<dir>: directory`, `+<tc>: string@…` | Glued value: an untyped `<hole>` *is* the value, typed after `:`. |
-| `"-c:<stream: string@[v a s d]>": string@codecs.codec` | Typed `<hole>` inside a flag name; the type after `:` is the next word. |
-| `--` (alone in body) | Separates pre-`--` positionals from post-`--` positionals (each side may have a rest). |
+| `ExternOnlySyntax` | `def f [--color[=]: string] {}`: "Optionally attached values (`--name[=]: T`) are only available in `extern`." |
+| `UnknownSourceColumn` | `extern g [b: string@refs.title]`: "`refs` has no column `title`", with the columns it has |
+| `JoinTypeMismatch` | `extern k [port: string, p: string@pods.name]` where `pods` has `port: int` |
+| `RouteFlagNotDeclared` | `extern "git --bear init" […]` when `git` declares no `--bear` |
+| `UnboundProviderParameter` | `x: string@logs.line` where `def logs [pod: string]` and nothing binds `pod` |
+| `AdjacentText` | `type t = [a: text b: text]` |
+| `InvalidSequence` | malformed sequences: `[a?: string]`, a bare `--` in a `type`, a `$d` with no hole `d`, … |
 
-```nu
-# Common output flags (becomes the menu group title when spread)
-type diff-flags = [--stat, --color[=]: string@[always never auto]]
+### Editor support
 
-@last-wins [-m]
-extern iptables [-m*: string, ...diff-flags, (-A | -D)?]
-extern "iptables -m state" [--state: list<string@[NEW ESTABLISHED RELATED]>]
-```
+- **Highlighting.** A call to a declared extern is painted from its declaration: flags, values,
+  sequence delimiters (`@`, `:`), subcommand words (with the `shape_external` style, so themes
+  need no new keys), and matching brackets inside sequences. Highlighting never runs a provider or
+  any user code; it reads only the declarations and constant tables. It has a fixed work budget
+  per call, and a call over it keeps nushell's plain highlighting.
+- **Status line.** It names the parameter at the cursor, also inside a sequence
+  (`ssh bob@` → `host: string`), the command a delegation runs, and the other readings.
+- **Declarations.** In `extern` and `type` bodies, completion offers providers, constant tables,
+  their columns and fixed-column values, parent flags in section names, and type names.
+- **LSP.** Hover shows a `type`'s full right-hand side and the joins of a hole; go-to-definition
+  works for providers, constants, types and parent flags; semantic tokens come from the same
+  highlighter; file completion is the prompt's.
 
-- **Verbatim execution & `--strict`**: Known externals execute verbatim like `^cmd` without
-  coercing `--flag=(null)` or splitting flags. `extern --strict` validates calls at parse time via
-  `nu_completion::scan` and `rules`, rejecting unknown flags, missing values, extra positionals,
-  and rule violations. On normal (non-strict) calls, an undeclared option is scanned as a switch
-  (`Kind::Unknown`) so partial declarations still complete later positionals and files.
-- **Readings**: Repeating `extern "cmd sub" [...]` in the same block or module merges symmetric
-  readings (nested blocks shadow). Mixed flag/positional alternation groups also split into
-  readings (up to `BODY_VARIANTS = 64`). Readings contradicted by written flags, invalid sequences,
-  broken rules, or closed `const`/already-cached rows are dropped; surviving readings merge
-  deduplicated offers (or fall back to all readings if none survive).
-- **Sections**: `extern "cmd --flag" [...]` and `extern "cmd --mode fast" [...]` (and type-scoped
-  `extern "ff-output -f mp4" [...]`) open dynamically when that flag/value is present on the line
-  (including inside short clusters like `-Sy`). Literal values in section routes are offered for
-  their trigger flag. Under `@last-wins`, only the rightmost trigger flag keeps its section open.
+## Caching
 
-### Cardinality rules and attributes
+### What `main` does
 
-Group quantifiers inside `[…]` synthesize rules directly: `(a | b)` -> `ExactlyOne`, `(a | b)?` ->
-`AtMostOne`, `(a | b)+` -> `AtLeastOne`, `(a | b)*` -> `Overrides` (last-wins). Blocked flags stay
-visible in the menu as dimmed conflict hints labeled with their rule source.
+`main` keeps whole answers by the text before the cursor: `ls fo` and its list. The next request
+whose text extends a kept one (`ls foo`) narrows that list instead of asking again. It keeps
+`$env.config.completions.cache_size` answers (100 by default) and forgets all of them when `PATH`,
+the working directory (or its modification time), the set of commands or the config changes. A
+custom completer's answer is kept unless it returns `options: {cache: false}`. Setting
+`cache_size` to `0` turns it off.
 
-| Attribute | Target | Effect |
-|---|---|---|
-| `@global`, `@global [--flag -f]` | `extern` | Descendant subcommands inherit all (or listed) parent flags; nearest ancestor wins, and a short-flag collision drops only the inherited short letter. |
-| `@at-most-one [--a --b]` | `extern` | Mutual exclusion across overlapping flag sets. |
-| `@requires [--when] [--need]` | `extern` | Using any trigger flag requires at least one needed flag (`-j` matches `--json(-j)`). |
-| `@last-wins [--mode]` | `extern` | Later flags in the group supersede earlier ones for bindings and section opening. |
-| `@prefix` | `extern` | Unique prefixes of `--long` options and subcommand words bind (`tmux new-w`). |
-| `@bundle` | `extern` | First word after the route head may be a dashless short-option bundle (`tar xbf 20 a.tar`). |
-| `@no-terminator` | `extern` | Treat `--` as an ordinary word instead of ending options. |
-| `@alias [co]` | `extern` | Alternate subcommand names routed and shown alongside the canonical name. |
-| `@expand provider` | `extern` | Expand an unknown first word via `provider` (e.g. git aliases), unless matched by `@alias`. |
-| `@refresh policy` | `def` | Explicit cache policy: `once`, `live`, `<duration>`, or `--watch [paths] [<duration>]`. |
+Because the key is the typed text, the same question asked from another line is asked again, a
+completer that depends on what is typed can be narrowed from an answer it gave for other text,
+and narrowing a kept list can show what has since gone.
 
-Extern-only attributes on `def` and `@refresh` on `extern` are parse errors.
+### What this replaces it with
 
-### Sources, implicit joins, provider parameters, and delegation
+Completion keeps the answers to the questions that are slow to answer, keyed by the question, not
+by the text. Every request ranks what is kept against the text typed now, so typing more of a
+word, or deleting from it, costs a match, not a new scan.
 
-```nu
-@refresh --watch [.git/HEAD .git/refs .git/packed-refs]
-def git-refs []: nothing -> table<name: string, kind: string, description: string> { ... }
+| What is kept | Until |
+|---|---|
+| the programs on `PATH` | a `PATH` directory is modified |
+| the entries of a directory (up to 64 directories) <!-- TODO(memory) --> | it is modified |
+| what a custom completer returned, for the same line before the word (up to `cache_size` answers) | 30 seconds have passed, or `PATH`, the working directory, the set of commands or the config changes |
+| what a delegated line's `paths` and `commands` closures returned | about 30 seconds |
+| the rows of each provider (`@provider.column`) and of the pipelines value completions read (up to 256 sources) <!-- TODO(memory) --> | its `@refresh` says, or as below |
 
-extern "git switch" [branch?: string@git-refs.name(kind: branch)]
+A custom completer is kept only when it declares none of `token`, `place` and `buffer`: one that
+is told what is typed can answer differently for each text. An `@interactive` completer is never
+kept.
 
-# Implicit join: typing `pod/` narrows `name` to pods; a name right of cursor narrows `kind`.
-type kube-ref = [kind: string@k8s-res.kind "/" name: string@k8s-res.name]
-```
+A provider's rows are kept by the provider, the values bound to its parameters, the working
+directory and the environment (all variables but `PWD`, `OLDPWD`, `CMD_DURATION_MS` and
+`LAST_EXIT_CODE`, and the config). Without `@refresh`:
 
-- **Sources & column resolution (`@source.col(k: v)`)**: Accepts `[words]`, `"cmd"`, `$const`, a
-  `def` provider, or builtins (`@hosts`, `@users`, `@groups`, `@signals`, `@processes`, `@env`,
-  `@cwd`, `@none`). Without `.col`, resolves the sole column, else the hole/flag key, else `value`;
-  `description` fills menu descriptions, and extra columns show beside the offer. Fixed `(k: v)`
-  predicates filter before joins.
-- **Candidate ordering**: `@users` and `@signals` keep provider order; version-like sets sort with
-  total-order `natural_version_cmp` (`0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`).
-- **Implicit joins**: Any source column matching another key in scope (`-` and `_` equivalent)
-  filters rows to values written anywhere on the line (left or right of the cursor). Inline
-  sequences join with their enclosing `extern`; named `type`s scope joins to their own reading
-  unless they are pure source unions.
-- **Provider parameters**: Provider positionals and flags bind by name or short letter from the
-  current reading, call options, or ancestor routes. Reserved engine inputs — shared identically by
-  `def` and `extern` completers — are `token: record` (declaring it opts into provider-side
-  narrowing and passes `-`-prefixed tokens through), `place: record` (including `$place.arguments`
-  and `$place.input`), and `buffer: string`.
-- **Ledgers & `@cwd`**: `@(labels NAME --declare)` records labels on the line; `@(labels NAME)`
-  and `@(labels NAME --consume)` offer declared labels not yet consumed. `@cwd` on a `directory`
-  hole (`git -C repo`) rebases downstream path completions and provider working directories.
-- **Delegation**:
-  - `@command` / `@(command --until [...] --placeholder WORD --repeat --lazy)`: routes nested
-    command lines (`sudo`, `find -exec ... ;`, `tmux -L sock neww ; splitw`).
-  - `@(argv-of CMD [--split S])` and `list<CMD>`: splits a word (or tail) and routes as `CMD`'s
-    argv.
-  - `@(script SH)`: parses a POSIX simple command and lifts inner edits/quotes into the outer span.
-  - `@remote` / `@(remote dest)`: the line runs on the destination `dest`. A command-wide
-    `@complete` completes it (e.g. `std/completions`'s `ssh-remote`, which returns
-    `delegate command ...` to ask the host); without one it completes from what is declared, in
-    the remote `World` keyed by `dest`'s `host` capture, and never offers local paths.
+- a provider that reads files with `open`, `ls` or `glob` is kept until one of them changes (up
+  to 64 files are watched; a file missing at the time counts, so creating it ends the rows);
+- one that runs an external program or a system command such as `ps` is kept for 2 seconds;
+- a run that failed is tried again after 2 seconds, whatever `@refresh` says.
 
-### Parse-time declaration diagnostics
+Kept rows are offered at once. Stale rows are offered at once too, while a run fetches them again
+in the background. Rows that aren't there yet are waited for 100 ms; after that the menu opens
+without them and fills in when the run ends. A newer keystroke stops a run nobody waits for any
+more, together with the programs it started. In the completion panel a suggestion that came from
+kept rows is marked with a dim `↻`.
 
-All declaration diagnostics are parse errors: `UnknownSourceColumn`, `JoinTypeMismatch`,
-`RouteFlagNotDeclared`, `UnboundProviderParameter`, `AdjacentText`, `InvalidSequence`, and
-`ExternOnlySyntax`.
+### Turning it off
 
-## Editor support
+- `$env.config.completions.cache_size = 0` keeps nothing, of either kind: every request asks every
+  completer and runs every provider again, as `@refresh live`.
+- `@refresh live` turns it off for one provider.
+- A completer returns `{completions: $items, options: {cache: false}}` to be asked again each time.
 
-- **Spec highlighting**: `nu-parser`'s `flatten.rs` paints `extern` names/bodies, `Expr::TypeAlias`
-  RHSs, and attributes directly from AST spans using existing `FlatShape` variants.
-- **Command-line highlighting**: `nu_parser::flatten_block_with_externs` routes declared calls
-  through `nu_completion::highlight(&dyn Declarations, atoms, highlight::BUDGET)`. It adds
-  `FlatShape::Subcommand` (mapped to the existing `"shape_external"` theme key, so themes need no
-  new keys). Because it takes `&dyn Declarations`, no provider, expansion, cache lookup, or user
-  code can run. The budget is a deterministic chart-item count (`highlight::BUDGET = Work::of(20_000)`),
-  not a wall-clock timer, so highlighting is reproducible under load; calls exceeding it keep
-  default highlighting rather than painting half a call. Matched sequence delimiters (`#{`…`}`,
-  `'('`…`')'`) are returned in `FlattenedBlock::brackets`.
-- **Status-line signature help**: `NuStatusLine` queries `Router::describe_at` over
-  `&dyn Declarations`, showing active slots, nested sequence holes (`ssh bob@` -> `host: string`),
-  delegated commands, and alternative readings anchored under the cursor.
-- **Spec completion & LSP**: `cursor::Wants::Spec` completes providers, `$const` tables, declared
-  columns, fixed-column values, parent route flags, and type names. `nu-lsp` adds hover (expanded
-  type RHS, granularity/order, inferred joins), go-to-definition (providers, constants, types,
-  parent flags), semantic tokens from `flatten_block_with_externs`, and file completion through the
-  same engine as the prompt.
+`debug complete` shows what is kept (its `kept` field) and whether each source was answered from
+it (`cached: hit` or `miss`).
 
-## Refresh, `TableCache`, and provider isolation
+## Memory
 
-Providers and vetted pipeline value completions share one session-wide `TableCache` stored in
-`EngineState::completion`.
+How much memory completion keeps, at most, with the defaults. <!-- TODO(memory): measured
+numbers for a typical session and for the worst case go in the last column. -->
 
-- **Keys (`SourceKey`)**: provider identity (name + body/parameter hash, or pipeline text), bound
-  arguments (plus `token`/`place`/`buffer` when declared), effective working directory (`@cwd` or
-  `PWD`), and an order-independent hash of non-volatile environment values (excluding `PWD`,
-  `OLDPWD`, `CMD_DURATION_MS`, `LAST_EXIT_CODE`) and config epoch.
-- **Authoritative `@refresh` vs. traced defaults**: `tables::Refresh` separates
-  `Refresh::Said(policy)` from `Refresh::Traced { ttl }`. Explicit `@refresh` is authoritative and
-  watches *only* its `--watch` paths. Unannotated providers trace `open`, `ls`, and `glob` reads
-  (up to `TRACED_READS = 64`, including missing `open` paths so creating the file invalidates
-  immediately): pure/traced-file providers stay cached until a stamped path changes, while
-  providers running externals or untraced system commands get `UNTRACED_TTL = 2s`. Failed runs
-  retry after `UNTRACED_TTL` regardless of policy.
-- **Stamps, `kickoff`, and streaming**: `FileReads` stamps `(mtime, len)` — plus
-  `(dev, ino, ctime, ctime_nsec)` on Unix — outside the cache lock (`ls` shallow; `**` globs and
-  `--watch` deep up to `DIRECTORY_ENTRIES = 2048`).
-  - `Kept::Fresh` serves immediately.
-  - TTL-expired `Kept::Stale` serves immediately and revalidates in the background (SWR).
-  - `Kept::Invalidated` and `Kept::Missing` dispatch concurrently at `t = 0` inside `host::kickoff`
-    and share one foreground wait of `FOREGROUND = 100ms` (`PATIENT_BUDGET = 10s` for scripts;
-    direct `tables::fetch` outside `kickoff` caps `Invalidated` at `100ms` and falls back to stale
-    rows), then stream up to `STREAMED = 4` updates into the open menu.
-- **Explicit requests & cancellation**: Callers pass an explicit `RequestId` (`ActiveRequest::ran`
-  ensures a source runs at most once per request, preventing re-run loops on tiny TTLs or failed
-  runs). Newer `Editor` requests supersede older ones and trigger `Stop`, which interrupts the
-  evaluation and terminates child process groups (`killpg`/`SIGKILL` on Unix) rather than leaking
-  pool workers. `Script` requests never cancel editor runs.
-- **Isolation, bounds, and `cache_size`**: Providers run on the shared `EvalPool`
-  (`EVAL_WORKERS = 4`, 32 MiB stack) with `is_interactive = false`, hooks disabled, stdin closed,
-  and stdout/stderr captured. Output streams are read through `data::bounded` (`ROWS = 2_000`,
-  `CELLS = 100_000`), recording truncation in `LeftOut` so the menu and inspection commands can
-  surface a notice. `$env.config.completions.cache_size` (default `100`) sizes `CompletionCache`
-  (custom completer answers); setting it to `0` also disables `TableCache` (forcing `live`), while
-  any non-zero value enables `TableCache` at its fixed `refresh::CAPACITY = 256` LRU cap.
-- **Value completions** (`$files | where name == ⌶`, `$config | get ⌶`): where the text before
-  the cursor only holds values (literals, variables and their cell paths, `let` and `const`
-  bindings), `data.rs` reads them within the same row and cell bounds and completes columns,
-  keys, and operand values from what they hold. Nothing on the line is run: a line that calls a
-  command or a program, assigns, or redirects is not read (`flow::runs_something`), and
-  completes from the output types its commands declare instead.
+| What | Bound | Each entry | Measured |
+|---|---|---|---|
+| Provider and pipeline rows | 256 sources, least recently used dropped <!-- TODO(memory) --> | at most 2 000 rows and 100 000 values, each string cut to 200 characters, records to 200 columns <!-- TODO(memory) --> | <!-- TODO(memory) --> |
+| Custom completer answers | `cache_size` (100) | one answer, as the completer returned it <!-- TODO(memory) --> | <!-- TODO(memory) --> |
+| Directory listings | 64 directories <!-- TODO(memory) --> | every entry's name and whether it is a directory | <!-- TODO(memory) --> |
+| `PATH` listing | 1 | every file name in the `PATH` directories | <!-- TODO(memory) --> |
+| Built-in lists | hosts (30 s), processes (2 s), users and groups (5 min) | the list | <!-- TODO(memory) --> |
+| Examples index | 1, rebuilt when commands change | the `@example`s of every command, and the tldr pages on disk | <!-- TODO(memory) --> |
+| History usage index | 1 | how often and how lately each command, argument and directory was used | <!-- TODO(memory) --> |
+| Background threads | up to 4 that run providers, plus one each for completion, the status line preview and history hints | a 32 MiB stack each, reserved address space of which only the pages used are resident <!-- TODO(memory) --> | <!-- TODO(memory) --> |
 
-## Contracts, limits, and debugging
+The work limits below bound time and transient memory per request; nothing they size is kept:
+
+| Limit | Value |
+|---|---|
+| characters of input read by the parser of one call | 4 096 |
+| parser states per call | 200 000 |
+| readings per parse | 32 |
+| spreads followed per declaration | 4 096 |
+| nested delegations (`sudo env nice …`) | 8 |
+| a provider's run | 10 seconds, then it is stopped |
+
+## Debugging
+
+- `debug complete "line|"` completes a line as Tab does and says why: how the line was read, which
+  sources were asked and what each did, what matching dropped, and the score of each suggestion.
+  Its `declared` field is how the externs read the line (sections, verdicts, notes on blocked and
+  missing flags, and each offer with the line taking it makes); `kept` is what is cached.
+- `commandline complete --input` returns the `token`, `place` and `buffer` a completer receives
+  at the cursor, to try a completer by hand.
+- `help <extern>` shows the signature nushell projects from the declaration, and `scope externs`
+  lists them.
+
+Both inspection commands read the whole line, right of the cursor too, and wait for slow sources
+(up to 10 seconds) rather than answering without them.
+
+## Remaining gaps
+
+- **Reads of external programs are not traced.** A provider that runs `^git` or `^kubectl` is kept
+  for 2 seconds unless `@refresh` says otherwise. `@refresh --watch [...]` ties it to files.
+- **Nothing is fetched ahead.** A provider runs only when a request asks for it.
+- **Highlighting follows one reading.** It paints the first reading that fits, checked against
+  syntax and constant tables only. `@expand` aliases are not painted, and a `script` or `remote`
+  tail is painted as one argument.
+- **Escapes in double quotes** are read raw when highlighting.
+- **Nushell's own syntax still applies.** `(`, `{}`, `;`, `|` and `#` are nushell's and must be
+  quoted on the line for `find`, `tmux` or `sed`: `find . -exec rm '{}' ';'`. Completion inserts
+  them quoted.
+- **Declaration checks are errors only.** There are no warnings for questionable but valid
+  declarations.
+- **LSP semantic tokens** skip a single token that spans a newline.
+
+## For contributors
+
+### Crates
+
+| Crate | Owns |
+|---|---|
+| `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`, `Ledger`), the call-site `Slot<Flag>`, overlay indices (`extern_families`, type sections), `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
+| `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
+| `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight` and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
+| `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
+| `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
+| `nu-lsp` | Hover, go-to-definition and semantic tokens for declarations, and file completion through `nu-cli`. |
+| `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate` and the `ssh` extern. |
+
+### Request flow
+
+1. A call whose head names an extern family in scope is routed through `nu-completion`.
+2. The router builds `CallView`s (splicing `...type` spreads as needed) and scans the whole call,
+   right of the cursor too, across nesting and delegation.
+3. Table sources ask the session's `TableCache`. Missing or invalidated sources are dispatched
+   together inside `host::kickoff`, run on the `EvalPool` (`is_interactive = false`, hooks off,
+   stdin closed, output captured, bounded by `data::bounded`), and share one foreground wait;
+   later results stream into the open menu (`STREAMED = 4` updates, 50 ms apart).
+4. `RequestId`s and `RequestKind` (`Editor` or `Script`) decide what a newer request cancels:
+   `Stop` interrupts the evaluation and kills the programs it started (`killpg` on Unix).
+
+### Constants
 
 | Limit | Value | Constant |
 |---|---|---|
 | Highlighting work per call | 20 000 chart items | `nu_completion::highlight::BUDGET` |
-| Foreground wait (editor / script) | 100 ms / 10 s | `tables::FOREGROUND`, `host::PATIENT_BUDGET` |
-| Max single source run | 10 s | `tables::RUN_LIMIT` |
-| Default TTL for untraced/external/failed sources | 2 s | `tables::UNTRACED_TTL` |
-| Background evaluation workers | 4 (32 MiB stack) | `host::EVAL_WORKERS` |
-| Cached `TableCache` sources | 256 (LRU) | `refresh::CAPACITY` |
+| Foreground wait, editor / script | 100 ms / 10 s | `tables::FOREGROUND`, `host::PATIENT_BUDGET` |
+| Longest provider run | 10 s | `tables::RUN_LIMIT` |
+| TTL of untraced, external and failed sources | 2 s | `tables::UNTRACED_TTL` |
+| Provider workers | 4 (32 MiB stack) | `host::EVAL_WORKERS`, `completions::EVALUATION_STACK_SIZE` |
+| Kept sources <!-- TODO(memory) --> | 256 (LRU) | `refresh::CAPACITY` |
 | Traced file reads per run | 64 | `refresh::TRACED_READS` |
-| Watched directory entries | 2 048 | `refresh::DIRECTORY_ENTRIES` |
-| Streamed re-answers per editor request | 4 (50 ms slice) | `completer::STREAMED`, `STREAM_SLICE` |
-| Bounded source rows / cells | 2 000 / 100 000 | `data::ROWS`, `data::CELLS` |
-| Table rows in `nu-completion` | 4 096 | `table::MAX_ROWS` |
-| Spread AST walk steps / spliced elements | 4 096 / 4 096 | `Spreads::BUDGET`, `call_view::MAX_SPLICED_ELEMENTS` |
-| Readings from mixed groups / per parse | 64 / 32 | `call_view::BODY_VARIANTS`, `earley::MAX_READINGS` |
-| Earley chart items / input length | 200 000 / 4 096 | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
-| Nested command delegation depth | 8 | `router::MAX_DEPTH` |
+| Entries of a watched directory | 2 048 | `refresh::DIRECTORY_ENTRIES` |
+| Streamed updates per editor request | 4, 50 ms slices | `completer::STREAMED`, `STREAM_SLICE` |
+| Rows / values of a kept source <!-- TODO(memory) --> | 2 000 / 100 000 | `data::ROWS`, `data::CELLS` |
+| Rows of a table in `nu-completion` | 4 096 | `table::MAX_ROWS` |
+| Spreads followed / spliced elements | 4 096 / 4 096 | `Spreads::BUDGET`, `call_view::MAX_SPLICED_ELEMENTS` |
+| Readings of mixed groups / per parse | 64 / 32 | `call_view::BODY_VARIANTS`, `earley::MAX_READINGS` |
+| Chart items / input length | 200 000 / 4 096 | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
+| Delegation depth | 8 | `router::MAX_DEPTH` |
+| Custom answers / directory listings <!-- TODO(memory) --> | `cache_size` (100) / 64 | `cache::DEFAULT_CACHE_SIZE`, `cache::LISTINGS` |
 
-### Debugging commands
+### Known engine gaps
 
-All inspection commands read the full line (including text right of the cursor) and run as patient
-script requests:
-
-- `debug complete [line] [--cursor N]`: traces site resolution, candidate sources, and matching
-  across all completion sites, with the score and source of each completion it shows. Its
-  `declared` field is how the declared externs read the line (surviving readings, opened sections,
-  join filters and row counts, verdicts, and each offer with the line it makes), and `kept` is
-  every cached source (freshness, policy, age, watched files).
-- `commandline complete --input` inspects the exact `token`, `place`, and `buffer` inputs a
-  completer receives.
-
-## Remaining gaps
-
-- **External-command reads are not traced**: providers calling `^git` or `^kubectl` default to the
-  2 s TTL unless annotated with `@refresh` (use `@refresh --watch [...]` to tie them to files).
-- **No speculative prefetch**: providers run only when a completion request asks for them.
-- **Single-reading highlighting**: highlighting paints the first surviving reading checked against
-  syntax and `const` tables only; `@expand` aliases are not painted, and script/remote tails paint
-  only their command word.
-- **Double-quoted escapes in highlighting**: escape sequences are read raw when computing
-  highlight spans.
-- **Nushell metacharacters**: `(`, `{}`, `;`, and `#` remain Nushell syntax and must be quoted on
-  the command line when passed to externals like `find` or `tmux`.
-- **Uncharged Earley work**: nested `Lexeme::Seq` sub-charts and `Compiled::for_words` construction
-  sit outside `highlight::BUDGET`.
-- **Declaration diagnostics are errors only**: warnings are not yet emitted for non-fatal spec
-  lints.
-- **LSP multi-line tokens**: single tokens spanning a newline are skipped by LSP semantic-token
-  delta encoding (single-line tokens inside multi-line `extern`/`type` blocks are emitted).
+- Nested `Lexeme::Seq` sub-charts and `Compiled::for_words` construction are not charged to
+  `highlight::BUDGET`.
