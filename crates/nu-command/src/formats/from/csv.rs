@@ -208,6 +208,26 @@ fn from_csv(
         .get_flag(engine_state, stack, "escape")?
         .map(|v: Value| v.as_char())
         .transpose()?;
+
+    // The underlying csv reader works on bytes, so a non-ASCII delimiter would
+    // be truncated to its low byte and split UTF-8 characters in the input.
+    for (value, flag_name) in [
+        (Some(separator), "separator"),
+        (comment, "comment"),
+        (Some(quote), "quote"),
+        (escape, "escape"),
+    ] {
+        if let Some(value) = value
+            && !value.is_ascii()
+        {
+            return Err(ShellError::IncorrectValue {
+                msg: format!("{flag_name} must be an ASCII character"),
+                val_span: call.span(),
+                call_span: call.head,
+            });
+        }
+    }
+
     let infer = infer_from_flags(engine_state, stack, call)?;
     let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
     let flexible = call.has_flag(engine_state, stack, "flexible")?;
@@ -332,6 +352,18 @@ mod test {
         nu_test_support::test()
             .run(r#""a,column2\n1,2,3" | from csv --flexible | to nuon"#)
             .expect_value_eq(r#"[[a, "column2", "column3"]; ["1", "2", "3"]]"#)
+    }
+
+    #[test]
+    fn test_non_ascii_separator_is_rejected() -> nu_test_support::Result {
+        let err = nu_test_support::test()
+            .run(r#""aéb\ncéd" | from csv --separator "00E9""#)
+            .expect_shell_error()?;
+        assert!(
+            matches!(err, ShellError::IncorrectValue { .. }),
+            "expected IncorrectValue, got {err:?}"
+        );
+        Ok(())
     }
 
     #[test]
