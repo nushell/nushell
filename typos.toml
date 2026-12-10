@@ -56,6 +56,3 @@ Nd = "Nd"
 [default.extend-words]
 ratatui = "ratatui"
 abd = "abd"
-# The slips the docs and the tests of completion show being corrected.
-gti = "gti"
-hepl = "hepl"
