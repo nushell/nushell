@@ -122,3 +122,37 @@ fn fail_on_non_iterator() -> Result {
         .run("1 | sort-by")
         .expect_error_code_eq("nu::parser::input_type_mismatch")
 }
+
+#[test]
+fn closure_key_is_stable_and_ordered() -> Result {
+    test()
+        .run("[[a b]; [3 x] [1 y] [2 z] [1 w] [3 v]] | sort-by {|r| $r.a} | get b | str join")
+        .expect_value_eq("ywzxv")
+}
+
+#[test]
+fn closure_key_combined_with_column() -> Result {
+    test()
+        .run("[[a b]; [1 y] [2 z] [1 w]] | sort-by {|r| $r.a} b | get b | str join")
+        .expect_value_eq("wyz")
+}
+
+#[test]
+fn closure_key_runs_once_per_item() -> Result {
+    let code = r#"
+        let f = (mktemp)
+        1..50 | reverse | sort-by {|x| "." | save --append --force $f; $x} | ignore
+        let n = (open --raw $f | str length)
+        rm $f
+        $n
+    "#;
+    test().run(code).expect_value_eq(50)
+}
+
+#[test]
+fn closure_key_error_is_reported() -> Result {
+    test()
+        .run("[1 2 3] | sort-by {|x| error make {msg: boom}}")
+        .expect_shell_error()
+        .map(|_| ())
+}

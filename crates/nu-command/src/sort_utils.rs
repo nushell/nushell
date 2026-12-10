@@ -66,16 +66,38 @@ pub fn sort_by(
         )));
     }
 
+    // Nothing to compare, so key closures must not run at all.
+    if vec.len() < 2 {
+        return Ok(());
+    }
+
+    // Run each key closure exactly once per item, instead of twice per comparison.
+    let mut sort_keys = Vec::with_capacity(comparators.len());
+    for comparator in comparators.iter_mut() {
+        sort_keys.push(match comparator {
+            Comparator::CellPath(cell_path) => SortKey::CellPath(cell_path),
+            Comparator::KeyClosure(closure) => SortKey::Keys(
+                vec.iter()
+                    .map(|item| closure.run_with_value(item.clone())?.into_value(head_span))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Comparator::CustomClosure(closure) => SortKey::Custom(closure),
+        });
+    }
+
+    // Sort item positions (the sort is stable), then move the items into place.
+    let mut order: Vec<usize> = (0..vec.len()).collect();
+
     // allow the comparator function to indicate error
     // by mutating this option captured by the closure,
     // since sort_by closure must be infallible
     let mut compare_err: Option<ShellError> = None;
 
-    vec.sort_by(|a, b| {
+    order.sort_by(|&a, &b| {
         compare_by(
-            a,
-            b,
-            &mut comparators,
+            (a, &vec[a]),
+            (b, &vec[b]),
+            &mut sort_keys,
             head_span,
             insensitive,
             natural,
@@ -84,10 +106,30 @@ pub fn sort_by(
     });
 
     if let Some(err) = compare_err {
-        Err(err)
-    } else {
-        Ok(())
+        return Err(err);
     }
+
+    // Apply the permutation in place: `vec[i]` becomes the old `vec[order[i]]`.
+    for i in 0..order.len() {
+        let mut current = i;
+        while order[current] != i {
+            let next = order[current];
+            vec.swap(current, next);
+            order[current] = current;
+            current = next;
+        }
+        order[current] = current;
+    }
+
+    Ok(())
+}
+
+/// A `Comparator` prepared for sorting: key closures have already been evaluated.
+enum SortKey<'a> {
+    CellPath(&'a CellPath),
+    /// One precomputed key per input item, indexed by the item's original position.
+    Keys(Vec<Value>),
+    Custom(&'a mut ClosureEval),
 }
 
 /// Sort a record's key-value pairs.
@@ -134,10 +176,11 @@ pub fn sort_record(
     Ok(input_pairs.into_iter().collect())
 }
 
-pub fn compare_by(
-    left: &Value,
-    right: &Value,
-    comparators: &mut [Comparator],
+/// Compare two items, given as (original position, value), by each sort key in turn.
+fn compare_by(
+    (left_idx, left): (usize, &Value),
+    (right_idx, right): (usize, &Value),
+    comparators: &mut [SortKey],
     span: Span,
     insensitive: bool,
     natural: bool,
@@ -149,15 +192,13 @@ pub fn compare_by(
     }
     for cmp in comparators.iter_mut() {
         let result = match cmp {
-            Comparator::CellPath(cell_path) => {
+            SortKey::CellPath(cell_path) => {
                 compare_cell_path(left, right, cell_path, insensitive, natural)
             }
-            Comparator::KeyClosure(closure) => {
-                compare_key_closure(left, right, closure, span, insensitive, natural)
+            SortKey::Keys(keys) => {
+                compare_values(&keys[left_idx], &keys[right_idx], insensitive, natural)
             }
-            Comparator::CustomClosure(closure) => {
-                compare_custom_closure(left, right, closure, span)
-            }
+            SortKey::Custom(closure) => compare_custom_closure(left, right, closure, span),
         };
         match result {
             Ok(Ordering::Equal) => {}
@@ -252,23 +293,6 @@ pub fn compare_cell_path(
     let left = left.follow_cell_path(&cell_path.members)?;
     let right = right.follow_cell_path(&cell_path.members)?;
     compare_values(&left, &right, insensitive, natural)
-}
-
-pub fn compare_key_closure(
-    left: &Value,
-    right: &Value,
-    closure_eval: &mut ClosureEval,
-    span: Span,
-    insensitive: bool,
-    natural: bool,
-) -> Result<Ordering, ShellError> {
-    let left_key = closure_eval
-        .run_with_value(left.clone())?
-        .into_value(span)?;
-    let right_key = closure_eval
-        .run_with_value(right.clone())?
-        .into_value(span)?;
-    compare_values(&left_key, &right_key, insensitive, natural)
 }
 
 pub fn compare_custom_closure(
