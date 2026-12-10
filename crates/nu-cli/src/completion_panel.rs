@@ -27,7 +27,7 @@ pub(crate) struct NuPanel {
 
 impl NuPanel {
     pub(crate) fn new(config: &Config, dim: Style) -> Self {
-        let bar = dim.foreground.unwrap_or(Color::Fixed(67));
+        let bar = dim.foreground.unwrap_or(StatusStyles::DEFAULT_COLOR);
         let mut selected_style = Style::new().fg(Color::White).on(bar).bold();
         let configured = config.menus.iter().find(|m| {
             matches!(
