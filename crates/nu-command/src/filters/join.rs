@@ -1,8 +1,9 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{Config, shell_error::generic::GenericError};
+use nu_protocol::shell_error::generic::GenericError;
 use std::{
     cmp::max,
     collections::{HashMap, HashSet},
+    hash::BuildHasher,
 };
 
 #[derive(Clone)]
@@ -39,6 +40,10 @@ struct RightColumnRename {
     prefix: Option<String>,
     suffix: Option<String>,
 }
+
+/// Rows grouped by their borrowed key's `Value` hash. Compare candidates with `strict_eq`,
+/// since some keys (such as opaque custom values) do not compare equal to themselves.
+type JoinLookup<'a> = HashMap<u64, Vec<(&'a Value, &'a Record)>>;
 
 impl Command for Join {
     fn name(&self) -> &str {
@@ -88,7 +93,7 @@ impl Command for Join {
     }
 
     fn extra_description(&self) -> &str {
-        "If the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
+        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -278,8 +283,6 @@ fn join(
     //      If not any matching rows on right:
     //          Emit (l)
 
-    let config = Config::default();
-    let sep = ",";
     let cap = max(left.len(), right.len());
     let shared_join_key = if left_join_key == right_join_key {
         Some(left_join_key)
@@ -300,7 +303,7 @@ fn join(
         JoinType::Left | JoinType::Outer => (
             left,
             left_join_key,
-            lookup_table(right, right_join_key, sep, cap, &config),
+            lookup_table(right, right_join_key, cap),
             column_names(right),
             // For Outer we do a Left pass and a Right pass; this is the Left
             // pass.
@@ -309,7 +312,7 @@ fn join(
         JoinType::Anti => (
             left,
             left_join_key,
-            lookup_table(right, right_join_key, sep, cap, &config),
+            lookup_table(right, right_join_key, cap),
             // An anti join adds no columns from the right table, so the
             // unmatched left rows are emitted as they are.
             Vec::new(),
@@ -318,7 +321,7 @@ fn join(
         JoinType::Inner | JoinType::Right => (
             right,
             right_join_key,
-            lookup_table(left, left_join_key, sep, cap, &config),
+            lookup_table(left, left_join_key, cap),
             column_names(left),
             Side::Right,
         ),
@@ -332,8 +335,6 @@ fn join(
         shared_join_key,
         this_side,
         include_rows,
-        sep,
-        &config,
         rename,
         span,
     );
@@ -341,7 +342,7 @@ fn join(
         let (this, this_join_key, other, other_names) = (
             right,
             right_join_key,
-            lookup_table(left, left_join_key, sep, cap, &config),
+            lookup_table(left, left_join_key, cap),
             column_names(left),
         );
         join_rows(
@@ -353,8 +354,6 @@ fn join(
             shared_join_key,
             Side::Right,
             IncludeRows::Unmatched,
-            sep,
-            &config,
             rename,
             span,
         );
@@ -369,13 +368,11 @@ fn join_rows(
     result: &mut Vec<Value>,
     this: &[Value],
     this_join_key: &str,
-    other: HashMap<String, Vec<&Record>>,
+    other: JoinLookup<'_>,
     other_keys: Vec<&String>,
     shared_join_key: Option<&str>,
     this_side: Side,
     include_rows: IncludeRows,
-    sep: &str,
-    config: &Config,
     rename: &RightColumnRename,
     span: Span,
 ) {
@@ -389,16 +386,27 @@ fn join_rows(
             val: this_record, ..
         } = this_row
         {
-            if let Some(this_valkey) = this_record.get(this_join_key)
-                && let Some(other_rows) = other.get(&this_valkey.to_expanded_string(sep, config))
+            if let Some(this_key) = this_record.get(this_join_key)
+                && let Some(candidates) = other.get(&other.hasher().hash_one(this_key))
             {
-                if matches!(include_rows, IncludeRows::Matched | IncludeRows::All) {
-                    for other_record in other_rows {
-                        // `other` table contains rows matching `this` row on the join column
-                        result.push(Value::record(merge(this_record, other_record), span))
+                let mut matching_rows = candidates
+                    .iter()
+                    .filter_map(|&(other_key, other_record)| {
+                        let (left_key, right_key) = match this_side {
+                            Side::Left => (this_key, other_key),
+                            Side::Right => (other_key, this_key),
+                        };
+                        left_key.strict_eq(right_key).then_some(other_record)
+                    })
+                    .peekable();
+                if matching_rows.peek().is_some() {
+                    if matches!(include_rows, IncludeRows::Matched | IncludeRows::All) {
+                        for other_record in matching_rows {
+                            result.push(Value::record(merge(this_record, other_record), span));
+                        }
                     }
+                    continue;
                 }
-                continue;
             }
             if matches!(include_rows, IncludeRows::Unmatched | IncludeRows::All) {
                 // Either `this` row is missing a value for the join column or
@@ -471,30 +479,23 @@ fn column_names(table: &[Value]) -> Vec<&String> {
         .unwrap_or_default()
 }
 
-// Create a map from value in `on` column to a list of the rows having that
-// value.
-fn lookup_table<'a>(
-    rows: &'a [Value],
-    on: &str,
-    sep: &str,
-    cap: usize,
-    config: &Config,
-) -> HashMap<String, Vec<&'a Record>> {
-    let mut map = HashMap::<String, Vec<&'a Record>>::with_capacity(cap);
+// Index rows with the `on` column by their key's hash.
+fn lookup_table<'a>(rows: &'a [Value], on: &str, cap: usize) -> JoinLookup<'a> {
+    let mut map = JoinLookup::with_capacity(cap);
     for row in rows {
         if let Value::Record { val: record, .. } = row
             && let Some(val) = record.get(on)
         {
-            let valkey = val.to_expanded_string(sep, config);
-            map.entry(valkey).or_default().push(record);
+            let hash = map.hasher().hash_one(val);
+            map.entry(hash).or_default().push((val, record));
         };
     }
     map
 }
 
 // Merge `left` and `right` records, renaming keys in `right` where they clash
-// with keys in `left`. If `shared_key` is supplied then it is the name of a key
-// that should not be renamed (its values are guaranteed to be equal).
+// with keys in `left`. Emit a shared join column once, keeping the left value
+// when both records have it.
 fn merge_records(
     left: &Record,
     right: &Record,

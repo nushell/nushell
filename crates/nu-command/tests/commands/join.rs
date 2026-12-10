@@ -468,6 +468,101 @@ fn test_alternative_table_syntax() -> Result {
     Ok(())
 }
 
+#[test]
+fn join_uses_exact_filesizes() -> Result {
+    assert_join_output(
+        "[{id: 1000b}] | join [{id: 1000b, tag: 1} {id: 1049b, tag: 2}] id | get tag | to nuon",
+        "[1]",
+    )
+}
+
+#[test]
+fn join_uses_subsecond_date_precision() -> Result {
+    test()
+        .run("[{id: 2024-01-01T00:00:00.100Z}] | join [{id: 2024-01-01T00:00:00.900Z}] id | length")
+        .expect_value_eq(0)
+}
+
+#[test]
+fn join_matches_the_same_instant_across_offsets() -> Result {
+    test()
+        .run("[{id: 2024-01-01T00:00:00Z}] | join [{id: 2024-01-01T01:00:00+01:00}] id | length")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn join_matches_null_only_with_null() -> Result {
+    assert_join_output(
+        r#"[{id: null}] | join [{id: null, tag: 1} {id: "", tag: 2}] id | get tag | to nuon"#,
+        "[1]",
+    )
+}
+
+#[test]
+fn join_distinguishes_numbers_and_strings() -> Result {
+    assert_join_output(
+        r#"[{id: 1}] | join [{id: 1, tag: 1} {id: "1", tag: 2} {id: 1.0, tag: 3}] id | get tag | to nuon"#,
+        "[1]",
+    )
+}
+
+#[test]
+fn join_distinguishes_lists_with_the_same_display_text() -> Result {
+    // The ambiguous elements are in the middle, beyond the first and last five items
+    // that Value hashes. The keys collide in both display text and hash.
+    let left = r#"[{id: [0 0 0 0 0 "a,b" "c" 0 0 0 0 0]}]"#;
+    let right = r#"[{id: [0 0 0 0 0 "a" "b,c" 0 0 0 0 0]}]"#;
+    test()
+        .run(format!("{left} | join {right} id | length"))
+        .expect_value_eq(0)
+}
+
+#[test]
+fn join_matches_records_regardless_of_column_order() -> Result {
+    test()
+        .run("[{id: {a: 1, b: 2}}] | join [{id: {b: 2, a: 1}}] id | length")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn left_join_preserves_unmatched_typed_keys() -> Result {
+    assert_typed_join_rows(
+        "--left",
+        "select l r",
+        "[[l, r]; [1, 1], [2, null], [3, null]]",
+    )
+}
+
+#[test]
+fn right_join_preserves_unmatched_typed_keys() -> Result {
+    assert_typed_join_rows(
+        "--right",
+        "select l r",
+        "[[l, r]; [1, 1], [null, 2], [null, 3], [null, 4]]",
+    )
+}
+
+#[test]
+fn outer_join_preserves_unmatched_typed_keys() -> Result {
+    assert_typed_join_rows(
+        "--outer",
+        "select l r",
+        "[[l, r]; [1, 1], [2, null], [3, null], [null, 2], [null, 3], [null, 4]]",
+    )
+}
+
+#[test]
+fn anti_join_preserves_unmatched_typed_keys() -> Result {
+    assert_typed_join_rows("--anti", "get l", "[2, 3]")
+}
+
+fn assert_typed_join_rows(join_type: &str, projection: &str, expected: &str) -> Result {
+    let left = "[{id: null, l: 1} {id: 1, l: 2} {l: 3}]";
+    let right = r#"[{key: null, r: 1} {key: "", r: 2} {key: "1", r: 3} {r: 4}]"#;
+    let expr = format!("{left} | join {join_type} {right} id key | {projection} | to nuon");
+    assert_join_output(&expr, expected)
+}
+
 // A non-empty table where no row has the join column is an error, for every
 // join type and for streamed input. `right_and_keys` is the `join` arguments
 // after the flag: the right table, `left-on` and the optional `right-on`. The
