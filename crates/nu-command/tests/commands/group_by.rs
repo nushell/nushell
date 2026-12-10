@@ -387,12 +387,12 @@ fn custom_value_keys_group_by_their_own_equality() -> Result {
 #[case("group-by --to-table a")]
 fn preserves_metadata(#[case] command: &str) -> Result {
     let code = format!(
-        r#"
+        "
         [{{a: 1}} {{a: 1}}]
         | metadata set --content-type text/plain
         | {command}
         | metadata | get content_type
-        "#
+        "
     );
 
     test().run(&code).expect_value_eq("text/plain")
