@@ -62,4 +62,34 @@ impl Command for CommandlineSetCursor {
             )))
         }
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Move the cursor to a numbered position.",
+                example: r#"commandline edit "ls"; commandline set-cursor 1; commandline get-cursor"#,
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Move the cursor to the end of the buffer.",
+                example: r#"commandline edit "abc"; commandline set-cursor --end; commandline get-cursor"#,
+                result: Some(Value::test_int(3)),
+            },
+            Example {
+                description: "Move the cursor back to the start.",
+                example: r#"commandline edit "abc"; commandline set-cursor 0; commandline get-cursor"#,
+                result: Some(Value::test_int(0)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(CommandlineSetCursor)
+    }
 }
