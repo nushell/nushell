@@ -597,12 +597,16 @@ impl<'a> StateWorkingSet<'a> {
 
     /// Whether `id` is a predeclared type alias whose statement has not yet finished parsing.
     pub fn is_type_predeclared(&self, id: TypeAliasId) -> bool {
-        self.delta.scope.iter().rev().any(|frame| {
-            frame
-                .type_predecls
-                .values()
-                .any(|entries| entries.iter().any(|(predecl, _)| *predecl == id))
-        })
+        (self.delta.scope.iter()).any(|frame| frame.predeclares_type(id))
+    }
+
+    /// The scope frame that predeclared the type alias `id`, whose block checks its uses once its
+    /// statement is parsed, or the innermost frame when none did.
+    fn frame_predeclaring_type(&mut self, id: TypeAliasId) -> &mut ScopeFrame {
+        match (self.delta.scope.iter()).rposition(|frame| frame.predeclares_type(id)) {
+            Some(at) => &mut self.delta.scope[at],
+            None => self.delta.last_scope_frame_mut(),
+        }
     }
 
     /// Record a reference to predeclared alias `id`, to be verified when the scope frame that
@@ -620,37 +624,17 @@ impl<'a> StateWorkingSet<'a> {
             use_span,
             def_span,
         };
-        if let Some(frame) = self.delta.scope.iter_mut().rev().find(|frame| {
-            frame
-                .type_predecls
-                .values()
-                .any(|entries| entries.iter().any(|(predecl, _)| *predecl == id))
-        }) {
-            frame.forward_type_refs.push(entry);
-        } else {
-            self.delta
-                .last_scope_frame_mut()
-                .forward_type_refs
-                .push(entry);
-        }
+        self.frame_predeclaring_type(id)
+            .forward_type_refs
+            .push(entry);
     }
 
     /// Record a route flag on a predeclared type alias (`extern "ff-output -f mp4"` above
     /// `type ff-output`), to be checked once the block's types have their final shapes.
     pub fn record_deferred_type_route(&mut self, id: TypeAliasId, flag: crate::Spanned<String>) {
-        if let Some(frame) = self.delta.scope.iter_mut().rev().find(|frame| {
-            frame
-                .type_predecls
-                .values()
-                .any(|entries| entries.iter().any(|(predecl, _)| *predecl == id))
-        }) {
-            frame.deferred_type_routes.push((id, flag));
-        } else {
-            self.delta
-                .last_scope_frame_mut()
-                .deferred_type_routes
-                .push((id, flag));
-        }
+        self.frame_predeclaring_type(id)
+            .deferred_type_routes
+            .push((id, flag));
     }
 
     /// Fill in a predeclared `type` alias (matching `name` and `statement_span` in the current
