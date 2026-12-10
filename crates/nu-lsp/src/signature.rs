@@ -74,18 +74,21 @@ impl LanguageServer {
         let path_uri = &params.text_document_position_params.text_document.uri;
         let docs = self.docs.lock().ok()?;
         let file = docs.get_document(path_uri)?;
-        let location = file.offset_at(params.text_document_position_params.position) as usize;
         let file_text = file.get_content(None).to_owned();
+        let location = file_text.floor_char_boundary(
+            (file.offset_at(params.text_document_position_params.position) as usize)
+                .min(file_text.len()),
+        );
         drop(docs);
 
         let engine_state = self.new_engine_state(Some(path_uri));
         let mut working_set = StateWorkingSet::new(&engine_state);
 
         // NOTE: in case the cursor is at the end of the call expression
-        let need_placeholder = location == 0
-            || file_text
-                .get(location - 1..location)
-                .is_some_and(|s| s.chars().all(|c| c.is_whitespace()));
+        let need_placeholder = file_text[..location]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
         let file_path = uri_to_path(path_uri);
         let filename = if need_placeholder {
             "lsp_signature_helper_temp_file"
