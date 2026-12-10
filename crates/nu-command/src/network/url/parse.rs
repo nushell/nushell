@@ -1,8 +1,23 @@
+use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::Config;
+use std::sync::Arc;
 use url::Url;
 
 use super::query::query_string_to_table;
+
+#[derive(Clone)]
+struct Arguments {
+    cell_paths: Option<Vec<CellPath>>,
+    config: Arc<Config>,
+    base: Option<String>,
+}
+
+impl CmdArgument for Arguments {
+    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
+        self.cell_paths.take()
+    }
+}
 
 #[derive(Clone)]
 pub struct UrlParse;
@@ -52,13 +67,13 @@ impl Command for UrlParse {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let base: Option<Spanned<String>> = call.get_flag(engine_state, stack, "base")?;
-
-        parse(
-            input.into_value(call.head)?,
-            call.head,
-            &stack.get_config(engine_state),
-            base.map(|b| b.item),
-        )
+        let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
+        let args = Arguments {
+            cell_paths: Some(cell_paths).filter(|v| !v.is_empty()),
+            config: stack.get_config(engine_state),
+            base: base.map(|b| b.item),
+        };
+        operate(action, args, input, call.head, engine_state.signals())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -106,12 +121,19 @@ fn get_url_string(value: &Value, config: &Config) -> String {
     value.to_expanded_string("", config)
 }
 
+fn action(input: &Value, args: &Arguments, head: Span) -> Value {
+    match parse(input.clone(), head, &args.config, args.base.clone()) {
+        Ok(value) => value,
+        Err(err) => Value::error(err, head),
+    }
+}
+
 fn parse(
     value: Value,
     head: Span,
     config: &Config,
     base_url: Option<String>,
-) -> Result<PipelineData, ShellError> {
+) -> Result<Value, ShellError> {
     let url_string = get_url_string(&value, config);
 
     // This is the span of the original string, not the call head.
@@ -168,7 +190,7 @@ fn parse(
         "params" => params,
     };
 
-    Ok(PipelineData::value(Value::record(record, head), None))
+    Ok(Value::record(record, head))
 }
 
 #[cfg(test)]
@@ -178,5 +200,13 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(UrlParse)
+    }
+
+    #[test]
+    fn url_parse_operates_by_cell_path() -> nu_test_support::Result {
+        use nu_test_support::prelude::*;
+        nu_test_support::test()
+            .run(r#"{url: "http://example.com/a"} | url parse url | get url.scheme"#)
+            .expect_value_eq("http")
     }
 }
