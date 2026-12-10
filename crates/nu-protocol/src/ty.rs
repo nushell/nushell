@@ -279,6 +279,82 @@ impl Type {
     pub fn follow_cell_path<'a>(&'a self, path_members: &'a [PathMember]) -> Option<Cow<'a, Self>> {
         follow_cell_path_recursive(Cow::Borrowed(self), &mut path_members.iter())
     }
+    /// Column/field names directly owned by this type (for `Record`, `Table`, `List<Record>`,
+    /// or `OneOf` whose members share/expose fields).
+    pub fn own_columns(&self) -> Vec<(String, Type)> {
+        match self {
+            Type::Record(cols) | Type::Table(cols) => cols.iter().cloned().collect(),
+            Type::List(inner) => match inner.as_ref() {
+                Type::Record(cols) => cols.iter().cloned().collect(),
+                _ => Vec::new(),
+            },
+            Type::OneOf(members) => {
+                let mut seen = Vec::new();
+                for member in members.iter() {
+                    for (name, ty) in member.own_columns() {
+                        if let Some((_, existing)) = seen
+                            .iter_mut()
+                            .find(|(n, _): &&mut (String, Type)| *n == name)
+                        {
+                            *existing = existing.clone().union(ty);
+                        } else {
+                            seen.push((name, ty));
+                        }
+                    }
+                }
+                seen
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// View this type as a table if it is a `Table` or `List<Record>`.
+    pub fn tabled(&self) -> Option<CollectionColumns<Type>> {
+        match self {
+            Type::Table(cols) => Some(cols.clone()),
+            Type::List(inner) => match inner.as_ref() {
+                Type::Record(cols) => Some(cols.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Return a copy of this type with the leaf at `path` inserted/updated to `value`.
+    ///
+    /// Used by static pipeline typing for `insert`, `update`, and `upsert`.
+    pub fn with_cell_path(&self, path: &[PathMember], value: Type) -> Option<Type> {
+        let Some((first, rest)) = path.split_first() else {
+            return Some(value);
+        };
+        let PathMember::String { val, .. } = first else {
+            return None;
+        };
+        let patch = |cols: &CollectionColumns<Type>| -> CollectionColumns<Type> {
+            let mut out: Vec<(String, Type)> = cols.iter().cloned().collect();
+            if let Some((_, existing)) = out.iter_mut().find(|(name, _)| name == val) {
+                *existing = existing
+                    .with_cell_path(rest, value.clone())
+                    .unwrap_or_else(|| value.clone());
+            } else {
+                let leaf = if rest.is_empty() {
+                    value.clone()
+                } else {
+                    Type::record()
+                        .with_cell_path(rest, value.clone())
+                        .unwrap_or_else(|| value.clone())
+                };
+                out.push((val.clone(), leaf));
+            }
+            CollectionColumns::from(out)
+        };
+        match self {
+            Type::Record(cols) => Some(Type::Record(patch(cols))),
+            Type::Table(cols) => Some(Type::Table(patch(cols))),
+            Type::List(inner) => inner.with_cell_path(path, value).map(Type::list),
+            _ => None,
+        }
+    }
 }
 
 impl CompareTypes for Type {
