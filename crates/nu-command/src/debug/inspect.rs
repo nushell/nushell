@@ -16,6 +16,7 @@ impl Command for Inspect {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("inspect")
+            .follows(Follows::Input)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Debug)
