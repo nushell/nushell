@@ -332,33 +332,18 @@ fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value 
         Value::Int { val, .. } => val.to_string(),
         Value::String { val, .. } => {
             let val = val.trim();
-            if val.starts_with("0x") // hex
-                || val.starts_with("0b") // binary
-                || val.starts_with("0o")
-            // octal
-            {
-                match int_from_string(val, input.span()) {
-                    Ok(x) => return Value::int(x, head),
-                    Err(e) => return Value::error(e, head),
-                }
-            } else if val.starts_with("00") {
-                // It's a padded string
-                match i64::from_str_radix(val, radix) {
-                    Ok(n) => return Value::int(n, head),
-                    Err(e) => {
-                        return Value::error(
-                            ShellError::CantConvert {
-                                to_type: "int".to_string(),
-                                from_type: from_type.to_string(),
-                                span: input.span(),
-                                help: Some(e.to_string()),
-                            },
-                            head,
-                        );
-                    }
-                }
-            }
-            val.to_string()
+            // Strip only a prefix that matches the requested radix.
+            let digits = match radix {
+                2 => val.strip_prefix("0b"),
+                8 => val.strip_prefix("0o"),
+                16 => val.strip_prefix("0x"),
+                _ => None,
+            };
+            digits
+                .map(|digits| digits.replace(get_system_locale().separator(), ""))
+                // A sign is valid only at the start of the input.
+                .filter(|digits| !digits.starts_with(['+', '-']))
+                .unwrap_or_else(|| val.to_owned())
         }
         // Propagate errors by explicitly matching them before the final case.
         Value::Error { .. } => return input.clone(),
@@ -374,7 +359,7 @@ fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value 
             );
         }
     };
-    match i64::from_str_radix(i.trim(), radix) {
+    match i64::from_str_radix(i.trim_end(), radix) {
         Ok(n) => Value::int(n, head),
         Err(reason) => Value::error(
             ShellError::CantConvert {
@@ -522,6 +507,50 @@ mod test {
             Span::test_data(),
         );
         assert_eq!(actual, Value::test_int(255));
+    }
+
+    #[rstest]
+    #[case::hex_with_b("0b10", 16, 2832)]
+    #[case::hex_with_uppercase_b("0B10", 16, 2832)]
+    #[case::hex_with_plus("+0b10", 16, 2832)]
+    #[case::hex_with_minus("-0b10", 16, -2832)]
+    #[case::base_twelve("0b", 12, 11)]
+    #[case::base_thirty_six("0x", 36, 33)]
+    #[case::padded("0010", 8, 8)]
+    #[case::padded_zero("00", 16, 0)]
+    #[case::zero("0", 2, 0)]
+    fn converts_digits_in_requested_radix(
+        #[case] input: &str,
+        #[case] radix: u32,
+        #[case] expected: i64,
+    ) {
+        let actual = convert_int(
+            &Value::test_string(input),
+            Span::test_data(),
+            radix,
+            "string",
+        );
+        assert_eq!(actual, Value::test_int(expected));
+    }
+
+    #[rstest]
+    #[case::mismatched_prefix("0x10", 2)]
+    #[case::uppercase_binary_prefix("0B10", 2)]
+    #[case::bare_prefix("0x", 16)]
+    #[case::repeated_prefix("0x0x10", 16)]
+    #[case::sign_after_prefix("0x-10", 16)]
+    #[case::whitespace_after_prefix("0x 10", 16)]
+    fn rejects_invalid_digits_in_requested_radix(#[case] input: &str, #[case] radix: u32) {
+        let actual = convert_int(
+            &Value::test_string(input),
+            Span::test_data(),
+            radix,
+            "string",
+        );
+        assert!(
+            matches!(actual, Value::Error { ref error, .. } if matches!(**error, ShellError::CantConvert { .. })),
+            "{input:?} in radix {radix}: {actual:?}"
+        );
     }
 
     #[test]
