@@ -439,7 +439,6 @@ impl Drop for ForegroundGuard {
     }
 }
 
-// It's a simpler version of fish shell's external process handling.
 /// What a fork waits for on macOS, where a command that is prepared by [`child_pgroup`] is
 /// forked, and not spawned by the system.
 ///
@@ -481,6 +480,7 @@ mod before_fork {
     }
 }
 
+// It's a simpler version of fish shell's external process handling.
 #[cfg(unix)]
 mod child_pgroup {
     use nix::{
