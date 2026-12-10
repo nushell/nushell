@@ -239,7 +239,7 @@ impl fmt::Display for Assignment {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, derive_more::From)]
 pub enum Operator {
     Comparison(Comparison),
     Math(Math),
@@ -247,18 +247,6 @@ pub enum Operator {
     Bits(Bits),
     Assignment(Assignment),
 }
-
-/// Each family of operators is an [`Operator`].
-macro_rules! operator_from {
-    ($($family:ident),*) => {$(
-        impl From<$family> for Operator {
-            fn from(op: $family) -> Self {
-                Self::$family(op)
-            }
-        }
-    )*};
-}
-operator_from!(Comparison, Math, Boolean, Bits, Assignment);
 
 /// Precedence of the prefix `not`: it binds looser than comparisons and bitwise operators and
 /// tighter than `and`, `xor` and `or`, so `not a == b` is `not (a == b)` and `not a and b` is
