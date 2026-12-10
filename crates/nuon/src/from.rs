@@ -1,6 +1,6 @@
 use nu_protocol::{
-    DEFAULT_ERROR_CONTEXT, Filesize, IntoValue, ParseError, Range, Record, ShellError, Span, Type,
-    Unit, Value,
+    DEFAULT_ERROR_CONTEXT, ErrorLabel, ErrorSource, Filesize, IntoValue, LabeledError, ParseError,
+    Range, Record, ShellError, Span, Unit, Value,
     ast::{Expr, Expression, ListItem, RecordItem},
     engine::{EngineState, StateWorkingSet},
     shell_error::generic::GenericError,
@@ -15,6 +15,26 @@ fn truncated_nuon_error(src: &str, err_span: Span, msg: impl Into<String>) -> Sh
         error: "Error when loading".into(),
         msg: msg.into(),
         span,
+    }
+}
+
+/// `err`, an error at `err_span` in the nuon text `src`, with that text as its source, keeping
+/// its message, label and help.
+fn with_nuon_source(src: &str, err_span: Span, err: &ShellError) -> ShellError {
+    let (src, span) = truncated_source_window(src, err_span, DEFAULT_ERROR_CONTEXT);
+    let LabeledError {
+        msg, labels, help, ..
+    } = LabeledError::from_diagnostic(err);
+    let text = labels
+        .first()
+        .map(|label| label.text.clone())
+        .unwrap_or_default();
+    ShellError::OutsideSourceNoUrl {
+        src: ErrorSource::new(Some("nuon".into()), src).into(),
+        msg,
+        help,
+        labels: vec![ErrorLabel { text, span }.into()],
+        inner: vec![],
     }
 }
 
@@ -43,8 +63,21 @@ fn too_large_error(src: &str, err_span: Span, ty: &str) -> ShellError {
 /// > using this function in a command implementation such as
 /// > [`from nuon`](https://www.nushell.sh/commands/docs/from_nuon.html).
 ///
+/// An empty document (nothing but whitespace, comments or a bom) is an error, not `null`, and
+/// so is a raw NUL anywhere in `input`.
+///
 /// also see [`super::to_nuon`] for the inverse operation
 pub fn from_nuon(input: &str, span: Option<Span>) -> Result<Value, ShellError> {
+    // A raw NUL is never content; a document writes one as `\0` inside quotes. Scanning before
+    // parsing rejects it everywhere, comments included.
+    if let Some(pos) = input.find('\0') {
+        return Err(truncated_nuon_error(
+            input,
+            Span::new(pos, pos + 1),
+            r"raw NUL in nuon text; write it as \0 inside quotes",
+        ));
+    }
+
     let mut engine_state = EngineState::default();
     // NOTE: the parser needs `$env.PWD` to be set, that's a know _API issue_ with the
     // [`EngineState`]
@@ -91,14 +124,9 @@ pub fn from_nuon(input: &str, span: Option<Span>) -> Result<Value, ShellError> {
     }
 
     let expr = if block.pipelines.is_empty() {
-        Expression::new(
-            &mut working_set,
-            Expr::Nothing,
-            span.unwrap_or(Span::unknown()),
-            Type::Nothing,
-        )
+        None
     } else {
-        let mut pipeline = Arc::make_mut(&mut block).pipelines.remove(0);
+        let pipeline = Arc::make_mut(&mut block).pipelines.remove(0);
 
         if let Some(expr) = pipeline.elements.get(1) {
             let (src, label_span) =
@@ -118,16 +146,11 @@ pub fn from_nuon(input: &str, span: Option<Span>) -> Result<Value, ShellError> {
             ));
         }
 
-        if pipeline.elements.is_empty() {
-            Expression::new(
-                &mut working_set,
-                Expr::Nothing,
-                span.unwrap_or(Span::unknown()),
-                Type::Nothing,
-            )
-        } else {
-            pipeline.elements.remove(0).expr
-        }
+        pipeline
+            .elements
+            .into_iter()
+            .next()
+            .map(|element| element.expr)
     };
 
     // The parser rejects a repeated key and a filesize or duration too large for 64 bits; report
@@ -163,6 +186,15 @@ pub fn from_nuon(input: &str, span: Option<Span>) -> Result<Value, ShellError> {
             }]),
         ));
     }
+
+    // A document with no value is an error rather than `null`, so an empty file differs from a
+    // file holding `null`. Checked after the parse errors, so text that fails to parse says why.
+    let Some(expr) = expr else {
+        return Err(ShellError::Generic(
+            make_generic_error(span, "nuon text is empty", "no value to load")
+                .with_help("an empty document is not a value; write `null` for nothing"),
+        ));
+    };
 
     let value = convert_to_value(expr, span.unwrap_or(Span::unknown()), input)?;
 
@@ -315,10 +347,9 @@ fn convert_to_value(
                 Value::nothing(expr.span)
             };
 
-            Ok(Value::range(
-                Range::new(from, next, to, range.operator.inclusion, expr.span)?,
-                expr.span,
-            ))
+            let range = Range::new(from, next, to, range.operator.inclusion, expr.span)
+                .map_err(|err| with_nuon_source(original_text, expr.span, &err))?;
+            Ok(Value::range(range, expr.span))
         }
         Expr::Record(key_vals) => {
             let mut record = Record::with_capacity(key_vals.len());
@@ -474,7 +505,7 @@ fn convert_to_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{Spanned, ast::ValueWithUnit};
+    use nu_protocol::{Spanned, Type, ast::ValueWithUnit};
 
     #[test]
     fn nuon_parse_success() {
@@ -482,8 +513,7 @@ mod tests {
         assert!(result.is_ok(), "valid NUON should parse");
     }
 
-    // Bug 8 in crates/nuon/spec/bugs_to_fix.md. The spec
-    // (crates/nuon/spec/nuon_formal_specification.md, "durations and filesizes")
+    // The spec (crates/nuon/spec/nuon_formal_specification.md, "durations and filesizes")
     // says: "overflow is an **error**; it must not wrap or saturate. a positive
     // literal must never read back as a negative duration."
     //
@@ -493,7 +523,7 @@ mod tests {
     // as valid) and has to keep decoding when it fits.
     #[test]
     fn duration_overflow_is_rejected() {
-        for unit in ["ms", "sec", "min", "hr", "day", "wk"] {
+        for unit in ["ns", "us", "ms", "sec", "min", "hr", "day", "wk"] {
             for sign in ["", "-"] {
                 let input = format!("[{sign}1e30{unit}]");
                 let err = from_nuon(&input, Some(Span::test_data()))
@@ -537,6 +567,44 @@ mod tests {
             "1e30sec",
             "the label should cover the literal that overflowed"
         );
+    }
+
+    #[test]
+    fn range_error_points_at_the_range() {
+        // A range whose step counts down can't be made, like `1..0..-1`, which older versions
+        // wrote for `1..-1`. Its error needs the nuon text as its source, since its span is in
+        // that text.
+        let input = "[1..5, 1..0..-1]";
+        let err = from_nuon(input, Some(Span::new(0, 4096)))
+            .expect_err("a range whose step counts down must not decode");
+        let ShellError::OutsideSourceNoUrl {
+            src,
+            msg,
+            help,
+            labels,
+            ..
+        } = &err
+        else {
+            panic!("expected an error with the nuon text as its source, got {err:?}");
+        };
+        assert_eq!(msg, "Ranges count up");
+        assert_eq!(help.as_deref(), Some(Range::COUNT_DOWN_HELP));
+        let [label] = labels.as_slice() else {
+            panic!("expected one label, got {labels:?}");
+        };
+        assert_eq!(label.label(), Some("this range's step counts down"));
+        let text = src.inner();
+        assert_eq!(
+            &text[label.offset()..label.offset() + label.len()],
+            "1..0..-1"
+        );
+    }
+
+    #[test]
+    fn range_ending_below_its_start_decodes() {
+        // It counts nothing, and is still a range.
+        let value = from_nuon("5..1", Some(Span::test_data())).expect("`5..1` decodes");
+        assert!(matches!(value, Value::Range { .. }), "{value:?}");
     }
 
     #[test]
@@ -627,8 +695,8 @@ mod tests {
     #[test]
     fn nuon_parse_keeps_a_lone_bom_and_inner_boms() {
         // Exactly one *leading* bom is stripped, and U+FEFF anywhere else is ordinary
-        // content. A document that is only a bom is an empty document, which is bug 2
-        // in the spec's list and deliberately not addressed here.
+        // content. A document that is only a bom is an empty document, covered by
+        // `empty_document_is_an_error`.
 
         // A bom inside a string body is content, not a prefix.
         let inner = from_nuon("[\"\u{feff}\"]", Some(Span::test_data())).expect("should parse");
@@ -644,6 +712,55 @@ mod tests {
             from_nuon("\u{feff}\u{feff}1", Some(Span::test_data())).is_err(),
             "only one leading bom is stripped"
         );
+    }
+
+    #[test]
+    fn empty_document_is_an_error() {
+        // The spec's grammar has no empty document: `document := ws* doc_value ws*`.
+        // Whitespace, comments and a leading bom are all `ws`, so a document made only of
+        // them has no value either.
+        for input in ["", "  \n\t\r\n", "# only a comment\n", "\u{feff}"] {
+            let err = from_nuon(input, Some(Span::test_data()))
+                .expect_err("a document with no value must not decode");
+            let ShellError::Generic(GenericError { error, .. }) = &err else {
+                panic!("{input:?} should report an empty document, got {err:?}");
+            };
+            assert_eq!(
+                error, "nuon text is empty",
+                "unexpected title for {input:?}"
+            );
+        }
+
+        // Text that fails to parse reports the parse error, even when it leaves no value.
+        let err = from_nuon("|", Some(Span::test_data())).expect_err("`|` is not nuon");
+        let ShellError::Generic(GenericError { error, .. }) = &err else {
+            panic!("`|` should report a parse error, got {err:?}");
+        };
+        assert_eq!(error, "error when parsing nuon text");
+
+        // `null` is how a document says "nothing".
+        assert_eq!(
+            from_nuon(" null # nothing\n", Some(Span::test_data())).expect("null is a value"),
+            Value::nothing(Span::test_data())
+        );
+    }
+
+    #[test]
+    fn raw_nul_is_rejected() {
+        // A raw NUL is rejected in a string body and in a comment, and the label covers it.
+        for input in ["[\"a\0b\"]", "[1 # a\0b\n]", "\0"] {
+            let err =
+                from_nuon(input, Some(Span::test_data())).expect_err("a raw NUL must not decode");
+            let ShellError::OutsideSpannedLabeledError { src, msg, span, .. } = &err else {
+                panic!("{input:?} should report a labeled NUL, got {err:?}");
+            };
+            assert!(msg.contains("raw NUL"), "unexpected message for {input:?}");
+            assert_eq!(
+                &src[span.start..span.end],
+                "\0",
+                "the label should cover the NUL in {input:?}"
+            );
+        }
     }
 
     #[test]

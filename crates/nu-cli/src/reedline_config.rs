@@ -1,5 +1,6 @@
 use crate::{
     NuHelpCompleter,
+    completions::TerminalTaken,
     menus::{MenuLine, NuMenuCompleter, SourceMode, SourcedMenu},
 };
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -33,6 +34,7 @@ pub(crate) fn add_menus(
     engine_state_ref: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     line_editor = line_editor.clear_menus();
 
@@ -43,6 +45,7 @@ pub(crate) fn add_menus(
             engine_state_ref.clone(),
             stack,
             config.clone(),
+            terminal_taken,
         )?
     }
 
@@ -55,15 +58,42 @@ fn add_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     // `nu-protocol` reads the layout, and checks it when the list is assigned.
     match menu.layout(&config)? {
-        MenuLayout::Columnar => add_columnar_menu(line_editor, menu, engine_state, stack, &config),
-        MenuLayout::List => add_list_menu(line_editor, menu, engine_state, stack, config),
-        MenuLayout::Ide => add_ide_menu(line_editor, menu, engine_state, stack, config),
-        MenuLayout::Description => {
-            add_description_menu(line_editor, menu, engine_state, stack, config)
-        }
+        MenuLayout::Columnar => add_columnar_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            &config,
+            terminal_taken,
+        ),
+        MenuLayout::List => add_list_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            terminal_taken,
+        ),
+        MenuLayout::Ide => add_ide_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            terminal_taken,
+        ),
+        MenuLayout::Description => add_description_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            terminal_taken,
+        ),
     }
 }
 
@@ -127,6 +157,7 @@ fn menu_with_source<M: Menu + 'static>(
     stack: &Stack,
     engine_state: Arc<EngineState>,
     mode: SourceMode,
+    terminal_taken: &TerminalTaken,
 ) -> ReedlineMenu {
     let line = MenuLine::default();
     let completer = NuMenuCompleter::new(
@@ -136,7 +167,8 @@ fn menu_with_source<M: Menu + 'static>(
         engine_state,
         mode,
         line.clone(),
-    );
+    )
+    .with_terminal_taken(terminal_taken.clone());
 
     ReedlineMenu::WithCompleter {
         menu: Box::new(SourcedMenu::new(menu, line, mode)),
@@ -175,6 +207,7 @@ pub(crate) fn add_columnar_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: &Config,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let span = menu.r#type.span();
     let name = menu.name.to_expanded_string("", config);
@@ -240,6 +273,7 @@ pub(crate) fn add_columnar_menu(
             stack,
             engine_state,
             SourceMode::of(&input_mode),
+            terminal_taken,
         )
     } else {
         ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(columnar_menu)))
@@ -255,6 +289,7 @@ pub(crate) fn add_list_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let name = menu.name.to_expanded_string("", &config);
     let mut list_menu = ListMenu::default().with_name(&name);
@@ -292,7 +327,15 @@ pub(crate) fn add_list_menu(
             input_mode,
             suggested_span: matches!(output_mode, None | Some(MenuOutputMode::SuggestedSpan)),
         };
-        menu_with_source(list_menu, closure, span, stack, engine_state, mode)
+        menu_with_source(
+            list_menu,
+            closure,
+            span,
+            stack,
+            engine_state,
+            mode,
+            terminal_taken,
+        )
     } else {
         ReedlineMenu::HistoryMenu(Box::new(list_menu))
     };
@@ -307,6 +350,7 @@ pub(crate) fn add_ide_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let span = menu.r#type.span();
     let name = menu.name.to_expanded_string("", &config);
@@ -464,6 +508,7 @@ pub(crate) fn add_ide_menu(
             stack,
             engine_state,
             SourceMode::of(&input_mode),
+            terminal_taken,
         )
     } else {
         ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(ide_menu)))
@@ -479,6 +524,7 @@ pub(crate) fn add_description_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let name = menu.name.to_expanded_string("", &config);
     let mut description_menu = DescriptionMenu::default().with_name(&name);
@@ -543,6 +589,7 @@ pub(crate) fn add_description_menu(
             stack,
             engine_state,
             SourceMode::of(&input_mode),
+            terminal_taken,
         )
     } else {
         let menu_completer = NuHelpCompleter::new(engine_state, config);

@@ -179,12 +179,34 @@ fn action(
                 let range_span = spanned_range.span;
                 let range = &spanned_range.item;
 
-                let (start, end) = range.absolute_bounds(s.len());
-                let s = match end {
-                    Bound::Excluded(end) => s.get(start..end),
-                    Bound::Included(end) => s.get(start..=end),
-                    Bound::Unbounded => s.get(start..),
+                let window = range.slice_window(s.len());
+                if !window.is_contiguous() {
+                    return Value::error(
+                        ShellError::IncorrectValue {
+                            msg: "A stepped range picks separate bytes, and --range needs one \
+                                  stretch of the string"
+                                .into(),
+                            val_span: range_span,
+                            call_span: head,
+                        },
+                        head,
+                    );
+                }
+                // A window that selects nothing has no position, so search the empty stretch
+                // where the range starts, kept within the string: `''` is found there.
+                let window = if window.span.is_empty() {
+                    let start = usize::try_from(range.start().unsigned_abs()).unwrap_or(usize::MAX);
+                    let start = if range.start() < 0 {
+                        s.len().saturating_sub(start)
+                    } else {
+                        s.len().min(start)
+                    };
+                    start..start
+                } else {
+                    window.span
                 };
+                let start = window.start;
+                let s = s.get(window);
 
                 let s = match s {
                     Some(s) => s,

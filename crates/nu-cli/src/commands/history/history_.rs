@@ -150,7 +150,11 @@ impl Command for History {
                             record! {
                                 fields::COMMAND_LINE => Value::string(entry.command_line, head),
                                 // TODO: This name is inconsistent with create_history_record.
-                                "index" => Value::int(idx as i64, head),
+                                // The entry's id, its line from 1, which `!n` recalls it by.
+                                "index" => Value::int(
+                                    entry.id.map_or(idx as i64 + 1, |id| id.0),
+                                    head,
+                                ),
                             },
                             head,
                         )

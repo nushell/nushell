@@ -2,7 +2,7 @@
 
 use nu_plugin_protocol::{ByteStreamInfo, ListStreamInfo, PipelineDataHeader, StreamMessage};
 use nu_protocol::{
-    ByteStream, ListStream, PipelineData, Reader, ShellError, Signals,
+    ByteStream, ListStream, PipelineData, Reader, ShellError, Signals, Value,
     engine::Sequence,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
@@ -192,16 +192,26 @@ pub trait InterfaceManager {
         signals: &Signals,
     ) -> Result<(PipelineData, Option<StreamReaderSignal>), ShellError> {
         let mut cancellation = None;
+        // Values lose their signals on the way over. Give them these, so counting through or
+        // comparing the ranges in them stops on Ctrl-C.
         let data = match header {
             PipelineDataHeader::Empty => PipelineData::empty(),
-            PipelineDataHeader::Value(value, metadata) => PipelineData::value(value, metadata),
+            PipelineDataHeader::Value(mut value, metadata) => {
+                value.inject_signals_recursive(signals);
+                PipelineData::value(value, metadata)
+            }
             PipelineDataHeader::ListStream(info) => {
                 let handle = self.stream_manager().get_handle();
                 let reader = handle
                     .read_stream(info.id, self.get_interface())?
                     .with_span(info.span);
                 cancellation = Some(reader.cancellation());
-                let ls = ListStream::new(reader, info.span, signals.clone());
+                let item_signals = signals.clone();
+                let items = reader.map(move |mut value: Value| {
+                    value.inject_signals_recursive(&item_signals);
+                    value
+                });
+                let ls = ListStream::new(items, info.span, signals.clone());
                 PipelineData::list_stream(ls, info.metadata)
             }
             PipelineDataHeader::ByteStream(info) => {

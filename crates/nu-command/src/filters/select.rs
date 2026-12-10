@@ -271,7 +271,9 @@ fn select(
         if let Some(select_columns) = select_columns.filter(|selected| !selected.is_empty())
             && let Some(new_plan) = plan.project_output_columns(&select_columns)
         {
-            return Ok(new_plan.into_value(call_span).into_pipeline_data());
+            return Ok(new_plan
+                .into_value(call_span)
+                .into_pipeline_data_with_metadata(input.metadata_ref().cloned()));
         }
     }
 

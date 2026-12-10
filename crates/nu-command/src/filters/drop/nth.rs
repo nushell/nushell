@@ -1,7 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{PipelineIterator, Range};
-use std::collections::VecDeque;
-use std::ops::Bound;
+use nu_protocol::{IntRange, PipelineIterator, Range, SliceWindow};
 
 #[derive(Clone)]
 pub struct DropNth;
@@ -18,9 +16,10 @@ impl Command for DropNth {
                 (Type::list(Type::Any), Type::list(Type::Any)),
             ])
             .allow_variants_without_examples(true)
+            // Typed, so a range with a negative start like `-2..` is an argument and not a flag.
             .rest(
                 "rest",
-                SyntaxShape::Any,
+                SyntaxShape::OneOf(vec![SyntaxShape::Int, SyntaxShape::Range]),
                 "The row numbers or ranges to drop.",
             )
             .category(Category::Filters)
@@ -89,6 +88,14 @@ impl Command for DropNth {
                     Span::test_data(),
                 )),
             },
+            Example {
+                example: "[0,1,2,3,4,5] | drop nth 1..-2",
+                description: "Drop every row but the first and the last. A negative end counts back from the end, as in `slice`.",
+                result: Some(Value::list(
+                    vec![Value::test_int(0), Value::test_int(5)],
+                    Span::test_data(),
+                )),
+            },
         ]
     }
 
@@ -107,9 +114,23 @@ impl Command for DropNth {
             return Ok(input);
         }
 
-        let (rows_to_drop, min_unbounded_start) = get_rows_to_drop(&args, head)?;
+        let (rows, ranges, cutoff) = get_rows_to_drop(&args, head)?;
 
-        let input = if let Some(cutoff) = min_unbounded_start {
+        // A negative end counts back from the end of the input, as it does in `slice`, so it
+        // takes the input's length. Without one, a range selects the same rows from any input.
+        let (input, len) = if ranges.iter().any(IntRange::is_relative) {
+            let rows: Vec<Value> = input.into_iter().collect();
+            let len = rows.len();
+            (
+                rows.into_pipeline_data(head, engine_state.signals().clone()),
+                len,
+            )
+        } else {
+            (input, usize::MAX)
+        };
+        let windows = ranges.iter().map(|range| range.slice_window(len)).collect();
+
+        let input = if let Some(cutoff) = cutoff {
             input
                 .into_iter()
                 .take(cutoff)
@@ -120,19 +141,22 @@ impl Command for DropNth {
 
         Ok(DropNthIterator {
             input: input.into_iter(),
-            rows: rows_to_drop,
+            rows,
+            windows,
             current: 0,
         }
         .into_pipeline_data_with_metadata(head, engine_state.signals().clone(), metadata))
     }
 }
 
-fn get_rows_to_drop(
-    args: &[Value],
-    head: Span,
-) -> Result<(VecDeque<usize>, Option<usize>), ShellError> {
-    let mut rows_to_drop = Vec::new();
-    let mut min_unbounded_start: Option<usize> = None;
+/// The rows to drop: the listed ones, sorted, the ranges that select more, as `slice` reads a
+/// range, and a cutoff: a range like `3..` drops every row from 3 on, so the input can stop there.
+type RowsToDrop = (Vec<usize>, Vec<IntRange>, Option<usize>);
+
+fn get_rows_to_drop(args: &[Value], head: Span) -> Result<RowsToDrop, ShellError> {
+    let mut rows = Vec::new();
+    let mut ranges = Vec::new();
+    let mut cutoff: Option<usize> = None;
 
     for value in args {
         if let Ok(i) = value.as_int() {
@@ -144,50 +168,17 @@ fn get_rows_to_drop(
                     input_span: value.span(),
                 });
             }
-            rows_to_drop.push(i as usize);
+            rows.push(i as usize);
         } else if let Ok(range) = value.as_range() {
             match range {
                 Range::IntRange(range) => {
-                    let start = range.start();
-                    if start < 0 {
-                        return Err(ShellError::UnsupportedInput {
-                            msg: "drop nth accepts only positive ints".into(),
-                            input: "value originates from here".into(),
-                            msg_span: head,
-                            input_span: value.span(),
-                        });
-                    }
-
-                    match range.end() {
-                        Bound::Included(end) => {
-                            if end < start {
-                                return Err(ShellError::UnsupportedInput {
-                                    msg: "The upper bound must be greater than or equal to the lower bound".into(),
-                                    input: "value originates from here".into(),
-                                    msg_span: head,
-                                    input_span: value.span(),
-                                });
-                            }
-                            rows_to_drop.extend((start as usize)..=(end as usize));
-                        }
-                        Bound::Excluded(end) => {
-                            if end <= start {
-                                return Err(ShellError::UnsupportedInput {
-                                    msg: "The upper bound must be greater than the lower bound"
-                                        .into(),
-                                    input: "value originates from here".into(),
-                                    msg_span: head,
-                                    input_span: value.span(),
-                                });
-                            }
-                            rows_to_drop.extend((start as usize)..(end as usize));
-                        }
-                        Bound::Unbounded => {
-                            let start_usize = start as usize;
-                            min_unbounded_start = Some(
-                                min_unbounded_start.map_or(start_usize, |s| s.min(start_usize)),
-                            );
-                        }
+                    if range.is_unbounded() && range.step() == 1 && !range.is_relative() {
+                        let start = range.start() as usize;
+                        cutoff = Some(cutoff.map_or(start, |cutoff| cutoff.min(start)));
+                    } else {
+                        // A row goes when a slice with the range would take it, so `0..2..6`
+                        // drops rows 0, 2, 4 and 6, and `1..-2` all but the first and last.
+                        ranges.push(range);
                     }
                 }
                 Range::FloatRange(_) => {
@@ -207,15 +198,16 @@ fn get_rows_to_drop(
         }
     }
 
-    rows_to_drop.sort_unstable();
-    rows_to_drop.dedup();
+    rows.sort_unstable();
+    rows.dedup();
 
-    Ok((VecDeque::from(rows_to_drop), min_unbounded_start))
+    Ok((rows, ranges, cutoff))
 }
 
 struct DropNthIterator {
     input: PipelineIterator,
-    rows: VecDeque<usize>,
+    rows: Vec<usize>,
+    windows: Vec<SliceWindow>,
     current: usize,
 }
 
@@ -224,20 +216,14 @@ impl Iterator for DropNthIterator {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(row) = self.rows.front() {
-                if self.current == *row {
-                    self.rows.pop_front();
-                    self.current += 1;
-                    if let Some(dropped @ Value::Error { .. }) = self.input.next() {
-                        return Some(dropped);
-                    }
-                    continue;
-                } else {
-                    self.current += 1;
-                    return self.input.next();
-                }
-            } else {
-                return self.input.next();
+            let value = self.input.next()?;
+            let index = self.current;
+            self.current += 1;
+            let dropped = self.rows.binary_search(&index).is_ok()
+                || self.windows.iter().any(|window| window.contains(index));
+            // A dropped row that holds an error is kept, so that the error isn't lost.
+            if !dropped || value.is_error() {
+                return Some(value);
             }
         }
     }
