@@ -22,10 +22,13 @@ static TARGET_LIST: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 fn extract_build_profile_and_target() {
+    // `<profile>/build/<crate>-<hash>/out`, or `<profile>/build/<crate>/<hash>/out` in cargo's
+    // newer layout: the profile is the directory that holds `build`.
     let mut components = OUT_DIR.components().rev();
     let _out = components.next().expect("has `out` dir");
-    let _crate = components.next().expect("has dir for crate");
-    let _build = components.next().expect("has `build` dir");
+    components
+        .find(|component| component.as_os_str() == "build")
+        .expect("has `build` dir");
     let profile = components.next().expect("has profile dir");
     let profile = profile.as_os_str().to_string_lossy();
     println!("cargo::rustc-env=BUILD_PROFILE={profile}");
