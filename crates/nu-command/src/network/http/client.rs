@@ -147,7 +147,8 @@ pub fn http_client_pool(
         .http_status_as_error(false)
         .max_redirects_will_error(false);
     if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Ok(proxy) = ureq::Proxy::new(&http_proxy)
+        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)
+            .and_then(|builder| builder.build().ok())
     {
         config_builder = config_builder.proxy(Some(proxy));
     };
@@ -1646,6 +1647,21 @@ fn retrieve_credential_from_authority(
 mod test {
     use super::*;
     use nu_protocol::DeclId;
+
+    #[test]
+    fn pool_client_respects_no_proxy() {
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "http_proxy".into(),
+            Value::test_string("http://proxy.example:8080"),
+        );
+        stack.add_env_var("no_proxy".into(), Value::test_string("localhost"));
+        let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+        let uri: http::Uri = "http://localhost/".parse().unwrap();
+        assert!(agent.config().proxy().is_some_and(|p| p.is_no_proxy(&uri)));
+    }
 
     #[test]
     fn test_retrieving_credentials_from_authority() {
