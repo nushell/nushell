@@ -196,6 +196,7 @@ pub fn parse_type_alias(
 
     let type_alias_id = working_set.add_type_alias(TypeAlias {
         name: String::from_utf8_lossy(&name).into_owned(),
+        description: String::new(),
         shape,
         span: call_span,
     });

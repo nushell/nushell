@@ -695,9 +695,10 @@ rest.name
 
             let declaration = working_set.get_decl_mut(decl_id);
 
-            *declaration = signature
-                .clone()
-                .into_block_command(block_id, attribute_vals, examples);
+            *declaration =
+                signature
+                    .clone()
+                    .into_block_command(block_id, attribute_vals, examples, None);
 
             let block = working_set.get_block_mut(block_id);
             block.signature = signature;
@@ -893,6 +894,7 @@ fn parse_extern_inner(
                             block_id,
                             attribute_vals,
                             examples,
+                            None,
                         );
 
                         working_set.get_block_mut(block_id).signature = signature;
