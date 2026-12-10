@@ -248,6 +248,18 @@ pub enum Operator {
     Assignment(Assignment),
 }
 
+/// Each family of operators is an [`Operator`].
+macro_rules! operator_from {
+    ($($family:ident),*) => {$(
+        impl From<$family> for Operator {
+            fn from(op: $family) -> Self {
+                Self::$family(op)
+            }
+        }
+    )*};
+}
+operator_from!(Comparison, Math, Boolean, Bits, Assignment);
+
 /// Precedence of the prefix `not`: it binds looser than comparisons and bitwise operators and
 /// tighter than `and`, `xor` and `or`, so `not a == b` is `not (a == b)` and `not a and b` is
 /// `(not a) and b`. `not` is not an [`Operator`], since it takes one operand.
