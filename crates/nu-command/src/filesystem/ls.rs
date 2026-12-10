@@ -305,8 +305,12 @@ impl Command for Ls {
 
         let pattern_arg = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
         let input_pattern_arg = if !call.has_positional_args(stack, 0) {
+            engine_state.record_file_read(&cwd);
             None
         } else {
+            for pattern in &pattern_arg {
+                super::util::record_glob_read(engine_state, &cwd, pattern.item.as_ref());
+            }
             Some(pattern_arg)
         };
 

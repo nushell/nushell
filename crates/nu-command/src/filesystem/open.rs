@@ -121,6 +121,11 @@ impl Command for Open {
                     )
                     .map_err(|err| match err {
                         ShellError::Io(mut err) => {
+                            // A file that is not there was looked for: what watches the
+                            // files a run reads is to see it when it is there.
+                            let wanted = path.item.as_ref();
+                            engine_state
+                                .record_file_read(&nu_path::expand_path_with(wanted, &cwd, true));
                             err.kind = err.kind.not_found_as(NotFound::File);
                             err.span = arg_span;
                             err.into()
@@ -132,6 +137,7 @@ impl Command for Open {
             for path in matches {
                 let path = path?;
                 let path = Path::new(&path);
+                engine_state.record_file_read(path);
 
                 if permission_denied(path) {
                     let err = IoError::new(
