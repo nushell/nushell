@@ -48,11 +48,23 @@ impl Command for MathSinH {
 
     fn examples(&self) -> Vec<Example<'_>> {
         let e = std::f64::consts::E;
-        vec![Example {
-            description: "Apply the hyperbolic sine to 1",
-            example: "1 | math sinh",
-            result: Some(Value::test_float((e * e - 1.0) / (2.0 * e))),
-        }]
+        vec![
+            Example::with_result(
+                "Apply the hyperbolic sine to 1",
+                "1 | math sinh",
+                Value::test_float((e * e - 1.0) / (2.0 * e)),
+            ),
+            Example::with_result(
+                "Apply the hyperbolic sine to a list of values",
+                "[0 1] | math sinh | math round --precision 4",
+                [0.0, 1.1752],
+            ),
+            Example::with_result(
+                "The hyperbolic sine is odd, so sinh(-x) is -sinh(x)",
+                "[-2 2] | math sinh | math round --precision 4",
+                [-3.6269, 3.6269],
+            ),
+        ]
     }
 }
 

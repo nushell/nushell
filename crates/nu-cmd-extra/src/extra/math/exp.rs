@@ -68,6 +68,11 @@ impl Command for MathExp {
                 example: "1 | math exp",
                 result: Some(Value::test_float(1.0f64.exp())),
             },
+            Example::with_result(
+                "Raise e to a list of powers",
+                "[0 1 2] | math exp | math round --precision 4",
+                [1.0, 2.7183, 7.3891],
+            ),
         ]
     }
 }
