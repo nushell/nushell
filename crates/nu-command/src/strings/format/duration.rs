@@ -76,7 +76,7 @@ impl Command for FormatDuration {
         };
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = engine_state.config.float_precision as usize;
+        let float_precision = stack.get_config(engine_state).float_precision.max(0) as usize;
         let arg = Arguments {
             format_value,
             float_precision,
@@ -106,7 +106,7 @@ impl Command for FormatDuration {
         };
         let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = working_set.permanent().config.float_precision as usize;
+        let float_precision = working_set.permanent().get_config().float_precision.max(0) as usize;
         let arg = Arguments {
             format_value,
             float_precision,
@@ -206,9 +206,17 @@ fn convert_inner_to_unit(val: i64, to_unit: &str, span: Span) -> Result<f64, She
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_test_support::prelude::*;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(FormatDuration)
+    }
+
+    #[test]
+    fn format_duration_respects_float_precision() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("$env.config = ($env.config | upsert float_precision 5); 1234567ns | format duration ms")
+            .expect_value_eq("1.23457 ms")
     }
 }
