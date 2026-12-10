@@ -54,7 +54,10 @@ use nu_protocol::{
     Config, Record, Signals, Span, TableIndent, TableIndexMode, TableMode, TrimStrategy, Value,
     engine::{EngineState, Stack},
 };
-use nu_table::{ExpandedTable, TableOpts, TableTheme, string_width};
+use nu_table::{
+    ExpandedTable, TableOpts, TableTheme, count_lam_alef_pairs,
+    string_display_width as display_width, string_width,
+};
 use tabled::grid::{records::vec_records::Text, util::string::get_char_width};
 
 /// Content width a column keeps before columns get hidden.
@@ -256,7 +259,7 @@ impl Spec {
             .enumerate()
             .map(|(col, &natural)| {
                 let header = self.headers.get(col).filter(|_| on_border);
-                self.setup.floor(natural, header.map(|h| string_width(h)))
+                self.setup.floor(natural, header.map(|h| display_width(h)))
             })
             .collect()
     }
@@ -383,7 +386,7 @@ impl<'a> Drawn<'a> {
         }
         let widths = split_cells(top, '┬')
             .into_iter()
-            .map(string_width)
+            .map(display_width)
             .collect();
         let first_row = lines.get(1)?;
         let last_cell = first_row.strip_suffix('│')?.rsplit('│').next()?.trim();
@@ -425,10 +428,10 @@ impl<'a> Drawn<'a> {
         nested
     }
 
-    /// A line whose column borders do not line up with the top border. Only
+    /// The lines whose column borders do not line up with the top border. Only
     /// a table without nested tables is checked: their borders split cells too.
-    fn misaligned_line(&self) -> Option<&'a str> {
-        self.lines[1..].iter().copied().find(|line| {
+    fn misaligned_lines(&self) -> impl Iterator<Item = &str> + '_ {
+        self.lines[1..].iter().copied().filter(|line| {
             let separator = match line.chars().next() {
                 Some('├') => '┼',
                 Some('╰') => '┴',
@@ -436,11 +439,44 @@ impl<'a> Drawn<'a> {
             };
             let cells: Vec<usize> = split_cells(line, separator)
                 .into_iter()
-                .map(string_width)
+                .map(display_width)
                 .collect();
             cells != self.widths
         })
     }
+}
+
+/// Whether every misaligned cell of `line` is a Lam-Alef ligature that a trim
+/// rewrote, drifting by exactly the width of its ligatures: a wrapped or cut
+/// cell is rebuilt from its plain text and so loses the column the renderer
+/// reserves per ligature (see `make_cell`). Columns at their natural width
+/// must still line up, and so must any other drift.
+fn only_trimmed_ligatures_misalign(line: &str, drawn: &Drawn<'_>, natural: &[usize]) -> bool {
+    let separator = match line.chars().next() {
+        Some('├') => '┼',
+        Some('╰') => '┴',
+        _ => '│',
+    };
+
+    let mut trimmed = false;
+    for (col, cell) in split_cells(line, separator).into_iter().enumerate() {
+        let Some(&width) = drawn.widths.get(col) else {
+            return false;
+        };
+        let cell_width = display_width(cell);
+        if cell_width == width {
+            continue;
+        }
+
+        let ligatures = count_lam_alef_pairs(cell);
+        let shrunk = natural.get(col).is_some_and(|&natural| width < natural);
+        if !shrunk || ligatures == 0 || cell_width != width + ligatures {
+            return false;
+        }
+        trimmed = true;
+    }
+
+    trimmed
 }
 
 /// Checks one drawn table against the rules. Returns the column widths of a
@@ -454,9 +490,20 @@ fn check_layout(
     report.draws += 1;
     let width = case.width;
     let out = out?;
+    let drawn = Drawn::parse(out);
 
-    if let Some(line) = out.lines().find(|line| string_width(line) > width) {
-        let line_width = string_width(line);
+    // Without borders there is nothing to compare the columns of a
+    // rewritten ligature cell against; a cell that fits cannot overflow,
+    // and a rewritten one drifts by no more than its ligatures.
+    let excused = |line: &str| match (drawn.as_ref(), spec) {
+        (Some(drawn), Some(spec)) => only_trimmed_ligatures_misalign(line, drawn, &spec.natural),
+        _ => display_width(line).saturating_sub(width) <= count_lam_alef_pairs(line),
+    };
+    if let Some(line) = out
+        .lines()
+        .find(|line| display_width(line) > width && !excused(line))
+    {
+        let line_width = display_width(line);
         report.push("fits", case, format!("line is {line_width} wide: {line}"));
     }
 
@@ -469,18 +516,17 @@ fn check_layout(
     }
 
     let spec = spec?;
-    let Some(drawn) = Drawn::parse(out) else {
+    let Some(drawn) = drawn else {
         report.push("parse", case, format!("unreadable table:\n{out}"));
         return None;
     };
 
-    let top_width = string_width(drawn.lines[0]);
-    if let Some(line) = drawn
-        .lines
-        .iter()
-        .find(|line| string_width(line) != top_width)
-    {
-        let line_width = string_width(line);
+    let top_width = display_width(drawn.lines[0]);
+    if let Some(line) = drawn.lines.iter().find(|line| {
+        display_width(line) != top_width
+            && !only_trimmed_ligatures_misalign(line, &drawn, &spec.natural)
+    }) {
+        let line_width = display_width(line);
         let text = format!("line is {line_width} wide, top border {top_width}: {line}");
         report.push("aligned", case, text);
     }
@@ -492,7 +538,9 @@ fn check_layout(
         vec![false; drawn.widths.len()]
     };
     if !nested.contains(&true)
-        && let Some(line) = drawn.misaligned_line()
+        && let Some(line) = drawn
+            .misaligned_lines()
+            .find(|line| !only_trimmed_ligatures_misalign(line, &drawn, &spec.natural))
     {
         let text = format!("column borders do not line up with the top border: {line}");
         report.push("junctions", case, text);
@@ -836,7 +884,7 @@ impl Shape {
         let natural: Vec<usize> = (0..data[0].len())
             .map(|col| {
                 data.iter()
-                    .map(|row| string_width(&row[col]))
+                    .map(|row| display_width(&row[col]))
                     .max()
                     .unwrap_or(0)
                     + pad

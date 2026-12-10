@@ -1,5 +1,7 @@
 use nu_color_config::StyleComputer;
 
+use ansitok::{ElementKind, parse_ansi};
+
 use tabled::{
     grid::{
         ansi::{ANSIBuf, ANSIStr},
@@ -100,6 +102,66 @@ pub fn clean_charset(text: &str) -> String {
     buf
 }
 
+/// Arabic Lam, the first character of every Lam-Alef ligature.
+const LAM: char = 'ل';
+
+/// The Alef variants a terminal fuses a Lam into.
+const ALEF: [char; 4] = ['آ', 'أ', 'إ', 'ا'];
+
+/// The width a terminal draws `text` with: the widest of its lines, with a
+/// Lam-Alef ligature counting the two columns a terminal draws it over
+/// (see [`make_cell`]).
+pub fn string_display_width(text: &str) -> usize {
+    text.lines()
+        .map(|line| string_width(line) + count_lam_alef_pairs(line))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Creates a table cell out of `text`, reserving the width a terminal draws
+/// it with.
+///
+/// `unicode-width` measures an Arabic Lam-Alef ligature as a single column,
+/// but a terminal draws it over two columns, one per character. A cell that
+/// keeps the measured width is one column short per ligature, and every
+/// border of its row drifts right (issue #18054). We therefore reserve an
+/// extra column per Lam-Alef pair.
+///
+/// Multiline text keeps the plain measure, as `Text::exact` stores one width
+/// for the whole cell, which would be wrong line by line.
+pub fn make_cell(text: String) -> Text<String> {
+    if !text.contains(LAM) || text.contains('\n') {
+        return Text::new(text);
+    }
+
+    let width = string_display_width(&text);
+    Text::exact(text, width, Vec::new())
+}
+
+/// Counts the Lam-Alef ligatures in `text`: every Lam directly followed by
+/// one of the Alef variants, in the text a terminal draws. Invisible escape
+/// payloads hold no ligature a terminal shows, and an escape also ends the
+/// run of text a terminal shapes, so pairs are counted per visible run.
+pub fn count_lam_alef_pairs(text: &str) -> usize {
+    parse_ansi(text)
+        .filter(|element| element.kind() == ElementKind::Text)
+        .map(|element| count_lam_alef_pairs_in_run(&text[element.range()]))
+        .sum()
+}
+
+fn count_lam_alef_pairs_in_run(text: &str) -> usize {
+    let mut count = 0;
+    let mut is_prev_lam = false;
+    for c in text.chars() {
+        if is_prev_lam && ALEF.contains(&c) {
+            count += 1;
+        }
+        is_prev_lam = c == LAM;
+    }
+
+    count
+}
+
 pub fn colorize_space(data: &mut [Vec<Text<String>>], style_computer: &StyleComputer<'_>) {
     let style = match get_leading_trailing_space_style(style_computer).color_style {
         Some(color) => color,
@@ -134,7 +196,7 @@ fn colorize_list(data: &mut [Vec<Text<String>>], lead: ANSIStr<'_>, trail: ANSIS
     for row in data.iter_mut() {
         for cell in row {
             let buf = colorize_space_one(cell.as_ref(), lead, trail);
-            *cell = Text::new(buf);
+            *cell = make_cell(buf);
         }
     }
 }
@@ -180,4 +242,59 @@ pub fn convert_style(style: nu_ansi_term::Style) -> Color {
 
 pub fn is_color_empty(c: &Color) -> bool {
     c.get_prefix().is_empty() && c.get_suffix().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tabled::grid::records::vec_records::Cell;
+
+    #[test]
+    fn lam_alef_pairs_are_counted_per_direct_pair() {
+        assert_eq!(count_lam_alef_pairs("لا"), 1);
+        assert_eq!(count_lam_alef_pairs("لالا"), 2);
+        assert_eq!(count_lam_alef_pairs("لأ"), 1);
+        assert_eq!(count_lam_alef_pairs("لإ"), 1);
+        assert_eq!(count_lam_alef_pairs("لآ"), 1);
+        assert_eq!(count_lam_alef_pairs("للا"), 1);
+        assert_eq!(count_lam_alef_pairs("ab"), 0);
+        assert_eq!(count_lam_alef_pairs("ال"), 0);
+        assert_eq!(count_lam_alef_pairs("ل ا"), 0);
+        assert_eq!(count_lam_alef_pairs(""), 0);
+    }
+
+    #[test]
+    fn make_cell_reserves_a_column_per_ligature() {
+        assert_eq!(make_cell(String::from("ab")).width(), 2);
+        assert_eq!(make_cell(String::from("لا")).width(), 2);
+        assert_eq!(make_cell(String::from("لالا")).width(), 4);
+        assert_eq!(make_cell(String::from("ل ا")).width(), 3);
+        // Multiline cells keep the plain measure.
+        assert_eq!(make_cell(String::from("لا\nab")).width(), 2);
+    }
+
+    #[test]
+    fn display_width_takes_the_widest_line() {
+        assert_eq!(string_display_width("لا"), 2);
+        assert_eq!(string_display_width("لا\nab"), 2);
+        assert_eq!(string_display_width("ab\nلا"), 2);
+        assert_eq!(string_display_width(""), 0);
+    }
+
+    #[test]
+    fn invisible_ansi_payloads_hold_no_ligature() {
+        let linked = "\u{1b}]8;;https://example.com/لا\u{1b}\\label\u{1b}]8;;\u{1b}\\";
+        assert_eq!(count_lam_alef_pairs(linked), 0);
+        assert_eq!(make_cell(String::from(linked)).width(), 5);
+
+        // An escape ends the run a terminal shapes, so no pair reaches across
+        // one: here a reset sits between the Lam and the Alef.
+        let split = "\u{644}\u{1b}[0m\u{627}";
+        assert_eq!(count_lam_alef_pairs(split), 0);
+        assert_eq!(make_cell(String::from(split)).width(), 2);
+
+        // A ligature inside one colored run is still drawn.
+        let colored = "\u{1b}[31m\u{644}\u{627}\u{1b}[0m";
+        assert_eq!(count_lam_alef_pairs(colored), 1);
+    }
 }

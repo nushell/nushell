@@ -5372,6 +5372,7 @@ dependencies = [
 name = "nu-table"
 version = "0.117.1"
 dependencies = [
+ "ansitok",
  "fancy-regex",
  "nu-ansi-term",
  "nu-color-config",

@@ -47,6 +47,30 @@ fn data_and_header_has_different_size_doesnt_work() {
 }
 
 #[test]
+fn lam_alef_ligature_keeps_row_borders_aligned() {
+    // A terminal draws the Arabic Lam-Alef ligature `لا` over two columns,
+    // one per character, while `unicode-width` gives the shaped ligature one.
+    // A cell padded by that measure is a column short, so every border of its
+    // row drifts right (issue #18054).
+    let mut table = NuTable::new(2, 1);
+    table.insert((0, 0), String::from("لا"));
+    table.insert((1, 0), String::from("ab"));
+
+    let table = table.draw(usize::MAX);
+
+    assert_eq!(
+        table.as_deref(),
+        Some(
+            "+----+\n\
+             | لا |\n\
+             +----+\n\
+             | ab |\n\
+             +----+"
+        )
+    );
+}
+
+#[test]
 fn termwidth_too_small() {
     let tests = [
         TrimStrategy::truncate(None),

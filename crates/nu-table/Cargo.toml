@@ -20,5 +20,6 @@ nu-utils.workspace = true
 nu-engine.workspace = true
 nu-color-config.workspace = true
 nu-ansi-term = { workspace = true }
+ansitok = { workspace = true }
 fancy-regex = { workspace = true }
 tabled = { workspace = true, features = ["ansi"], default-features = false }

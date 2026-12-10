@@ -139,6 +139,7 @@ nuon = { path = "crates/nuon", version = "0.117.1", default-features = false }
 alphanumeric-sort = "1.5.8"
 ansi-str = "0.9"
 ansiopt = { version = "0.4.0", default-features = false }
+ansitok = "0.3"
 anyhow = "1.0.104"
 base64 = "0.23.1"
 better_default = "1.0.5"
