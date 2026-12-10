@@ -158,6 +158,10 @@ impl Command for Cd {
                 example: "cd -",
                 result: None,
             },
+            Example::plain(
+                "Change to the parent directory, resolving symbolic links to their physical location first.",
+                "cd --physical ..",
+            ),
             Example {
                 description: "Changing directory with a custom command requires 'def --env'.",
                 example: "def --env gohome [] { cd ~ }",

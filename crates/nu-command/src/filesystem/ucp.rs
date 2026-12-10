@@ -134,6 +134,35 @@ impl Command for UCp {
                 example: "cp myfile ....",
                 result: None,
             },
+            Example::with_result(
+                "Copy a file to a new name and read the copy.",
+                "let d = (mktemp -d); let src = ($d | path join a.txt); 'hello' | save $src; cp $src ($d | path join b.txt); let copied = (open ($d | path join b.txt)); rm -r $d; $copied",
+                "hello",
+            ),
+            Example::plain(
+                "Copy a file, overwriting an existing destination without asking.",
+                "cp --force myfile dir_b",
+            ),
+            Example::plain(
+                "Copy a file, asking before overwriting an existing destination.",
+                "cp --interactive myfile dir_b",
+            ),
+            Example::plain(
+                "Copy a file, showing a progress bar.",
+                "cp --progress myfile dir_b",
+            ),
+            Example::plain(
+                "Copy a file only when the destination does not exist yet.",
+                "cp --no-clobber myfile dir_b",
+            ),
+            Example::plain(
+                "Explain how each file is copied (implies --verbose).",
+                "cp --debug myfile dir_b",
+            ),
+            Example::plain(
+                "Copy every file matched by a glob, including hidden names.",
+                "cp --all * dir_b",
+            ),
         ]
     }
 

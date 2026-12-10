@@ -32,4 +32,20 @@ impl Command for IdxDrop {
     ) -> Result<PipelineData, ShellError> {
         Ok(PipelineData::value(drop_runtime(call.head)?, None))
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::plain(
+                "Drop the in-memory index after initializing it.",
+                "idx init .; idx drop",
+            ),
+            Example::plain(
+                "Rebuild the index from scratch by dropping it first.",
+                "idx drop; idx init . --wait",
+            ),
+            Example::plain(
+                "Drop the runtime and confirm it reports as uninitialized.",
+                "idx init .; idx drop; idx status | get initialized",
+            ),
+        ]
+    }
 }

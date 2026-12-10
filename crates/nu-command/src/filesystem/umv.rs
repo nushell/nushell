@@ -49,16 +49,31 @@ impl Command for UMv {
                 result: None,
             },
             Example {
-                description: "Move a file and show what is being done.",
-                example: "mv -v before.txt after.txt",
-                result: Some(Value::test_list(vec![
-                    record! {
-                        "source" => Value::string("before.txt", Span::test_data()),
-                        "destination" => Value::string("after.txt", Span::test_data()),
-                        "message" => Value::string("renamed ", Span::test_data()),
-                    }
-                    .into_value(Span::test_data()),
-                ])),
+                description: "Move a file and read the destination from the verbose report.",
+                example: "let d = (mktemp -d); let src = ($d | path join a.txt); let dst = ($d | path join b.txt); 'x' | save $src; let moved_to = (mv -v $src $dst | get 0.destination); let ok = ($moved_to == $dst); rm -r $d; $ok",
+                result: Some(Value::test_bool(true)),
+            },
+            Example::plain(
+                "Move a file, showing a progress bar.",
+                "mv --progress test.txt my/subdirectory",
+            ),
+            Example::plain(
+                "Ask before overwriting an existing destination.",
+                "mv --interactive test.txt my/subdirectory",
+            ),
+            Example::plain(
+                "Overwrite an existing destination without prompting.",
+                "mv --force test.txt my/subdirectory",
+            ),
+            Example::with_result(
+                "Do not overwrite an existing destination.",
+                "let d = (mktemp -d); let src = ($d | path join a); let dst = ($d | path join b); 'old' | save $dst; 'new' | save $src; mv --no-clobber $src $dst; let kept = (open $dst); rm -r $d; $kept",
+                "old",
+            ),
+            Example {
+                description: "Move every file matched by a glob, including hidden names.",
+                example: "mv --all * my/subdirectory",
+                result: None,
             },
             Example {
                 description: "Replace an existing empty directory instead of moving into it.",

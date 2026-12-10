@@ -237,6 +237,18 @@ impl Command for Save {
 "#,
                 result: None,
             },
+            Example::plain(
+                "Save a value as raw bytes instead of serializing it for the file extension.",
+                "[1 2 3] | save --raw numbers.txt",
+            ),
+            Example::plain(
+                "Overwrite an existing file, creating any missing parent directories.",
+                "'new content' | save --force subdir/foo.txt",
+            ),
+            Example::plain(
+                "Show a progress bar while saving a large stream.",
+                "open big.log | save --progress big-copy.log",
+            ),
         ]
     }
 

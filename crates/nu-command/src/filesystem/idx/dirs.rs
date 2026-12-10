@@ -35,6 +35,10 @@ impl Command for IdxDirs {
                 example: "idx dirs src",
                 result: None,
             },
+            Example::plain(
+                "Check whether any indexed directory lives under src",
+                "idx init . --wait; idx dirs | get relative_path | any {|path| $path | str starts-with 'src' }",
+            ),
         ]
     }
 

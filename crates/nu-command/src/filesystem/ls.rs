@@ -421,6 +421,22 @@ impl Command for Ls {
                 example: "['/path/to/directory' '/path/to/file'] | each {|| ls -D $in } | flatten",
                 result: None,
             },
+            Example::plain(
+                "Inspect the largest five entries in a directory, using the long form for sizes.",
+                "ls --long | sort-by size --reverse | first 5",
+            ),
+            Example::plain(
+                "Collect just the names of the entries, for scripting.",
+                "ls --short-names | get name",
+            ),
+            Example::plain(
+                "Show the disk usage and MIME type of each entry.",
+                "ls --du --mime-type | select name size type",
+            ),
+            Example::plain(
+                "List using multiple threads (the output order is non-deterministic).",
+                "ls --threads",
+            ),
         ]
     }
 }

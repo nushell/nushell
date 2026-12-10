@@ -299,7 +299,7 @@ impl Command for Watch {
             },
             Example {
                 description: "Note: if you are looking to run a command every N units of time, this can be accomplished with a loop and sleep.",
-                example: "loop { command; sleep duration }",
+                example: "loop { ls; sleep 1sec }",
                 result: None,
             },
             Example {
@@ -307,6 +307,18 @@ impl Command for Watch {
                 example: "watch . --glob=**/*.rs {|| cargo test }",
                 result: None,
             },
+            Example::plain(
+                "Watch a directory without recursing into its subdirectories.",
+                "watch . --recursive false | each { print }",
+            ),
+            Example::plain(
+                "Hide the initial status message.",
+                "watch . --quiet | each { print }",
+            ),
+            Example::plain(
+                "Print extra detail about each event.",
+                "watch . --verbose | each { print }",
+            ),
         ]
     }
 }
