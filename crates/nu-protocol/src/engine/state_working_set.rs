@@ -251,37 +251,35 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn add_decl(&mut self, decl: Box<dyn Command>) -> DeclId {
         let name = decl.name().as_bytes().to_vec();
-        let index_key = ExternIndexKey::of(&name, decl.as_ref());
 
         self.delta.decls.push(decl);
-        let decl_id = DeclId::new(self.num_decls() - 1);
+        let decl_id = self.num_decls() - 1;
+        let decl_id = DeclId::new(decl_id);
 
-        let overlay_frame = self.last_overlay_mut();
-        overlay_frame.insert_decl(name.clone(), decl_id);
-        if let Some(key) = index_key {
-            overlay_frame.index_extern(key, name, decl_id);
-        }
+        self.insert_decl(name, decl_id);
 
         decl_id
     }
 
     pub fn use_decls(&mut self, decls: Vec<(Vec<u8>, DeclId)>) {
-        let indexed: Vec<(Vec<u8>, DeclId, Option<ExternIndexKey>)> = decls
-            .into_iter()
-            .map(|(name, decl_id)| {
-                let key = ExternIndexKey::of(&name, self.get_decl(decl_id));
-                (name, decl_id, key)
-            })
-            .collect();
-
-        let overlay_frame = self.last_overlay_mut();
-        for (name, decl_id, index_key) in indexed {
-            overlay_frame.insert_decl(name.clone(), decl_id);
-            overlay_frame.visibility.use_decl_id(&decl_id);
-            if let Some(key) = index_key {
-                overlay_frame.index_extern(key, name, decl_id);
-            }
+        for (name, decl_id) in decls {
+            self.insert_decl(name, decl_id)
+                .visibility
+                .use_decl_id(&decl_id);
         }
+    }
+
+    /// Bind `name` to `decl_id` in the active overlay, indexing it there when it is an extern
+    /// (see [`OverlayFrame::index_extern`]), and return that overlay. Only an extern's name is
+    /// copied for its index.
+    fn insert_decl(&mut self, name: Vec<u8>, decl_id: DeclId) -> &mut OverlayFrame {
+        let index_key = ExternIndexKey::of(&name, self.get_decl(decl_id));
+        let overlay_frame = self.last_overlay_mut();
+        if let Some(key) = index_key {
+            overlay_frame.index_extern(key, name.clone(), decl_id);
+        }
+        overlay_frame.insert_decl(name, decl_id);
+        overlay_frame
     }
 
     pub fn use_modules(&mut self, modules: Vec<(Vec<u8>, ModuleId)>) {
@@ -357,12 +355,7 @@ impl<'a> StateWorkingSet<'a> {
         self.move_one_predecl_to_overlay(name);
 
         let decl_id = self.last_overlay_mut().predecls.remove(name)?;
-        let index_key = ExternIndexKey::of(name, self.get_decl(decl_id));
-        let overlay_frame = self.last_overlay_mut();
-        overlay_frame.insert_decl(name.into(), decl_id);
-        if let Some(key) = index_key {
-            overlay_frame.index_extern(key, name.to_vec(), decl_id);
-        }
+        self.insert_decl(name.into(), decl_id);
 
         Some(decl_id)
     }
