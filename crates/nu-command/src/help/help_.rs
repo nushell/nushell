@@ -140,17 +140,17 @@ You can also learn more at https://www.nushell.sh/book/"#;
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "show help for single command, alias, or module.",
+                description: "Show the help page for a command.",
                 example: "help match",
                 result: None,
             },
             Example {
-                description: "show help for single sub-command, alias, or module.",
+                description: "Show the help page for a subcommand.",
                 example: "help str join",
                 result: None,
             },
             Example {
-                description: "search for string in command names, descriptions, and search terms.",
+                description: "Find commands whose names, descriptions, or search terms mention chars.",
                 example: "help --find char",
                 result: None,
             },

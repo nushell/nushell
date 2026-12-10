@@ -61,6 +61,33 @@ impl Command for HelpCommands {
             .allow_variants_without_examples(true)
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Look up the description of a single command.",
+                "help commands | where name == 'ls' | get description.0",
+                Value::test_string(
+                    "List the filenames, sizes, and modification times of items in a directory.",
+                ),
+            ),
+            Example::with_result(
+                "Look up the category a command belongs to.",
+                "help commands | where name == 'math sum' | get category.0",
+                "math",
+            ),
+            Example::with_result(
+                "Count how many commands are currently available.",
+                "(help commands | length) > 0",
+                true,
+            ),
+            Example::with_result(
+                "Find commands whose name, description or search terms match.",
+                "help commands --find 'no such command' | length",
+                0,
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
