@@ -303,25 +303,16 @@ pub fn glob_with<I: Interruptible>(
 
     let scope = root.map_or_else(|| PathBuf::from("."), to_scope);
 
-    let mut dir_patterns = Vec::new();
-    let components =
-        pattern[cmp::min(root_len, pattern.len())..].split_terminator(path::is_separator);
+    // Repeated separators leave empty components, which no file name can match.
+    let mut dir_patterns = pattern[cmp::min(root_len, pattern.len())..]
+        .split(path::is_separator)
+        .filter(|component| !component.is_empty())
+        .map(Pattern::new)
+        .collect::<Result<Vec<_>, _>>()?;
 
-    for component in components {
-        // Repeated separators produce empty components that no file name can match.
-        // Keep the first one, which is used for root-only patterns.
-        if component.is_empty() && !dir_patterns.is_empty() {
-            continue;
-        }
-        dir_patterns.push(Pattern::new(component)?);
-    }
-
-    if root_len == pattern.len() {
-        dir_patterns.push(Pattern {
-            original: "".to_string(),
-            tokens: Vec::new(),
-            is_recursive: false,
-        });
+    // The pattern is empty or names only the root.
+    if dir_patterns.is_empty() {
+        dir_patterns.push(Pattern::default());
     }
 
     let last_is_separator = pattern.chars().next_back().map(path::is_separator);
