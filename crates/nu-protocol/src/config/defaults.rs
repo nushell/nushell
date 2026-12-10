@@ -69,7 +69,8 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("semver-range", str("cyan_bold")),
         ("block", str("default")),
         ("hints", str("dark_gray")),
-        // `status_line` has no default: unset, the status line takes the `hints` style.
+        // `status_line` and `status_line_type` have no default: unset, the status line is blue,
+        // apart from `hints`, and the types it names take `shape_type`'s color.
         ("status_line_error", str("red")),
         (
             "search_result",
@@ -119,12 +120,11 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("shape_variable", str("purple")),
         ("shape_vardecl", str("purple")),
         ("shape_raw_string", str("light_purple")),
-        // Values and syntax that the parser flattens as another shape. Truecolor, so that none is
-        // a colour of the prompt or of another shape.
-        ("shape_filesize", str("#d7875f")),
-        ("shape_duration", str("#5fafaf")),
-        ("shape_cell_path", str("#87afd7")),
-        ("shape_type", str("#87af87")),
+        // Values and syntax that the parser flattens as another shape.
+        ("shape_filesize", str("light_red")),
+        ("shape_duration", str("light_cyan")),
+        ("shape_cell_path", str("light_blue")),
+        ("shape_type", str("light_green")),
         (
             "shape_garbage",
             rec(record! {
