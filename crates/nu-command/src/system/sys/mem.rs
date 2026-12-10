@@ -46,11 +46,17 @@ impl Command for SysMem {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system memory",
-            example: "sys mem",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system memory", "sys mem"),
+            Example::plain(
+                "Show total, free and used memory",
+                "sys mem | select total free used",
+            ),
+            Example::plain(
+                "Read the amount of memory available to new processes",
+                "sys mem | get available",
+            ),
+        ]
     }
 }
 

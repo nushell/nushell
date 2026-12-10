@@ -107,8 +107,13 @@ A column is null when the operating system doesn't make that value available for
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "List the system processes",
-                example: "ps",
+                description: "Check that the process list is not empty.",
+                example: "(ps | length) > 0",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "List the system processes with all available columns",
+                example: "ps --long",
                 result: None,
             },
             Example {
@@ -132,9 +137,9 @@ A column is null when the operating system doesn't make that value available for
                 result: None,
             },
             Example {
-                description: "Get the parent process id of the current nu process",
-                example: "ps | where pid == $nu.pid | get ppid",
-                result: None,
+                description: "Get the parent process id of the current nu process.",
+                example: "ps | where pid == $nu.pid | get ppid | length",
+                result: Some(Value::test_int(1)),
             },
         ]
     }

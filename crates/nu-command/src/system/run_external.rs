@@ -413,19 +413,29 @@ If you create a custom command with this name, that will be used instead."
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Run an external command",
-                example: r#"run-external "echo" "-n" "hello""#,
+                // `$nu.current-exe` avoids depending on which external commands exist.
+                description: "Run an external command and capture its standard output.",
+                example: "run-external -- $nu.current-exe -c 'print hi' | str trim",
+                #[cfg(test)]
                 result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_string("hi")),
             },
             Example {
-                description: "Redirect stdout from an external command into the pipeline",
-                example: r#"run-external "echo" "-n" "hello" | split chars"#,
+                description: "Pipe the command's standard output into the next stage.",
+                example: "run-external -- $nu.current-exe -c 'print hello' | split chars | length",
+                #[cfg(test)]
                 result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_int(5)),
             },
             Example {
-                description: "Redirect stderr from an external command into the pipeline",
-                example: r#"run-external "nu" "-c" "print -e hello" e>| split chars"#,
+                description: "Redirect standard error into the pipeline.",
+                example: "run-external -- $nu.current-exe -c 'print -e oops' e>| str trim",
+                #[cfg(test)]
                 result: None,
+                #[cfg(not(test))]
+                result: Some(Value::test_string("oops")),
             },
         ]
     }
@@ -1081,5 +1091,14 @@ mod background_isolation_tests {
             token, "no_console",
             "child must have no console window under CREATE_NO_WINDOW; stdout={stdout:?} stderr={stderr}"
         );
+    }
+}
+#[cfg(test)]
+mod example_tests {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(External)
     }
 }

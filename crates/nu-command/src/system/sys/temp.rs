@@ -47,11 +47,17 @@ impl Command for SysTemp {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the system temperatures",
-            example: "sys temp",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show the system temperatures", "sys temp"),
+            Example::plain(
+                "Show the unit and value of each sensor",
+                "sys temp | select unit temp",
+            ),
+            Example::plain(
+                "Show sensors that also report a high threshold",
+                "sys temp | where high != null",
+            ),
+        ]
     }
 }
 

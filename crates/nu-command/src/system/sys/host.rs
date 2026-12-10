@@ -62,11 +62,14 @@ impl Command for SysHost {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system host",
-            example: "sys host",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system host", "sys host"),
+            Example::plain("Show only the hostname", "sys host | get hostname"),
+            Example::plain(
+                "List the fields reported about the host",
+                "sys host | columns",
+            ),
+        ]
     }
 }
 

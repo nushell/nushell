@@ -38,10 +38,10 @@ impl Command for Sys {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system",
-            example: "sys",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system", "sys"),
+            Example::plain("Show only the host information", "sys host"),
+            Example::plain("Show total and free memory", "sys mem | select total free"),
+        ]
     }
 }

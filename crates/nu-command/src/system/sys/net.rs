@@ -44,11 +44,14 @@ impl Command for SysNet {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system network",
-            example: "sys net",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system network", "sys net"),
+            Example::plain(
+                "Show the bytes sent and received per interface",
+                "sys net | select name sent recv",
+            ),
+            Example::plain("List the network interface names", "sys net | get name"),
+        ]
     }
 }
 
