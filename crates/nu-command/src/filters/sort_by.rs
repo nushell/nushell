@@ -12,6 +12,8 @@ impl Command for SortBy {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort-by")
+            .handed(Handed::Row)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),

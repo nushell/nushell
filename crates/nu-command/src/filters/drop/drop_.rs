@@ -10,6 +10,7 @@ impl Command for Drop {
 
     fn signature(&self) -> Signature {
         Signature::build("drop")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (

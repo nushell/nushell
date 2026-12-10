@@ -13,15 +13,17 @@ impl Command for Rename {
 
     fn signature(&self) -> Signature {
         Signature::build("rename")
+            .follows(Follows::Rename)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
             ])
-            .named(
-                "column",
-                SyntaxShape::record(),
-                "Column name to be changed.",
-                Some('c'),
+            .param(
+                Flag::new("column")
+                    .short('c')
+                    .arg(SyntaxShape::record())
+                    .desc("Column name to be changed.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column)),
             )
             .named(
                 "block",

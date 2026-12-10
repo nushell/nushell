@@ -18,6 +18,7 @@ impl Command for Enumerate {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("enumerate")
+            .follows(Follows::Enumerate)
             .input_output_types(vec![(Type::Any, Type::table())])
             .category(Category::Filters)
     }
