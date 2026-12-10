@@ -1,6 +1,7 @@
 use crate::{grapheme_flags, grapheme_flags_const};
 use fancy_regex::Regex;
 use nu_engine::command_prelude::*;
+use std::sync::LazyLock;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -180,13 +181,17 @@ fn split_words(
     )
 }
 
+/// Matches every character that is not a Unicode letter, number or apostrophe.
+/// Compiled once because compiling a Unicode class costs about 200 µs.
+static NON_WORD_CHARS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}\']").expect("regular expression error"));
+
 fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphemes: bool) -> Value {
     // There are some options here with this regex.
     // [^A-Za-z\'] = do not match uppercase or lowercase letters or apostrophes
     // [^[:alpha:]\'] = do not match any uppercase or lowercase letters or apostrophes
     // [^\p{L}\'] = do not match any unicode uppercase or lowercase letters or apostrophes
     // Let's go with the unicode one in hopes that it works on more than just ascii characters
-    let regex_replace = Regex::new(r"[^\p{L}\p{N}\']").expect("regular expression error");
     let v_span = v.span();
 
     match v {
@@ -198,7 +203,7 @@ fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphem
                 // let words = trim_to_words(s);
                 // let words: Vec<&str> = s.split_whitespace().collect();
 
-                let replaced_string = regex_replace.replace_all(s, " ").to_string();
+                let replaced_string = NON_WORD_CHARS.replace_all(s, " ").to_string();
                 let words = replaced_string
                     .split(' ')
                     .filter_map(|s| {
@@ -422,6 +427,13 @@ mod test {
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(SplitWords)
     }
+    #[test]
+    fn list_of_strings() -> Result {
+        test()
+            .run("['a-b c1' \"it's ok\"] | split words")
+            .expect_value_eq([vec!["a", "b", "c1"], vec!["it's", "ok"]])
+    }
+
     #[test]
     fn mixed_letter_number() -> Result {
         test()
