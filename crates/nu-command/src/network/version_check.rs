@@ -35,11 +35,20 @@ If `GITHUB_TOKEN` (or `GH_TOKEN`) is set in the environment, it will be used to 
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Check if you have the latest version of nushell",
-            example: "version check",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Check whether the running nushell is up to date.",
+                "version check",
+            ),
+            Example::plain(
+                "Read the channel and the newest version that was reported.",
+                "version check | select channel latest",
+            ),
+            Example::plain(
+                "Stop a script when nushell is out of date.",
+                "if not (version check | get current) { error make {msg: 'nushell is out of date'} }",
+            ),
+        ]
     }
 
     fn run(
