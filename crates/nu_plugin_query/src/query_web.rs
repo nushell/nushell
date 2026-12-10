@@ -1,7 +1,7 @@
 use crate::{Query, web_tables::WebTable};
 use nu_plugin::{EngineInterface, EvaluatedCall, SimplePluginCommand};
 use nu_protocol::{
-    Category, Example, LabeledError, Record, Signature, Span, Spanned, SyntaxShape, Value,
+    Category, Example, LabeledError, Record, Signature, Span, Spanned, SyntaxShape, Value, record,
 };
 use scraper::{Html, Selector as ScraperSelector};
 
@@ -75,34 +75,51 @@ impl SimplePluginCommand for QueryWeb {
 pub fn web_examples() -> Vec<Example<'static>> {
     vec![
         Example {
-            example: "http get https://phoronix.com | query web --query 'header' | flatten",
-            description: "Retrieve all `<header>` elements from phoronix.com website",
-            result: None,
-        },
-        Example {
             example: "http get https://en.wikipedia.org/wiki/List_of_terminal_emulators | query web --as-table ['Name', 'Type', 'Connectivity', 'User Interface', 'Operating System']",
             description: "Retrieve a html table from Wikipedia and parse it into a nushell table using table headers as guides",
             result: None,
         },
         Example {
             example: "http get https://www.nushell.sh | query web --query 'h2, h2 + p' | each {str join} | chunks 2 | each {rotate --ccw tagline description} | flatten",
-            description: "Pass multiple css selectors to extract several elements within single query, group the query results together and rotate them to create a table",
+            description: "Group several CSS selectors into a table of taglines and descriptions",
             result: None,
         },
         Example {
-            example: "http get http://example.com | query web --document --query body",
-            description: "Parse the response as a full document so that the `<body>` element is preserved",
-            result: None,
+            example: "'<html><body><h1>Hi</h1><h1>There</h1></body></html>' | query web -q h1",
+            description: "Match every heading in an inline HTML fragment",
+            result: Some(Value::test_list(vec![
+                Value::test_list(vec![Value::test_string("Hi")]),
+                Value::test_list(vec![Value::test_string("There")]),
+            ])),
         },
         Example {
-            example: "http get https://example.org | query web --query a --attribute href",
-            description: "Retrieve a specific html attribute instead of the default text",
-            result: None,
+            example: "'<h2>Install</h2><p>Run cargo install nu</p>' | query web -q 'h2, p'",
+            description: "Extract several kinds of element with one comma-separated selector",
+            result: Some(Value::test_list(vec![
+                Value::test_list(vec![Value::test_string("Install")]),
+                Value::test_list(vec![Value::test_string("Run cargo install nu")]),
+            ])),
         },
         Example {
-            example: r#"http get https://www.rust-lang.org | query web --query 'meta[property^="og:"]' --attribute [ property content ]"#,
-            description: r#"Retrieve the OpenGraph properties (`<meta property="og:...">`) from a web page"#,
-            result: None,
+            example: "'<html><body><a href=\"/one\">1</a><a href=\"/two\">2</a></body></html>' | query web -q a -a href",
+            description: "Read an attribute from each matching element",
+            result: Some(Value::test_list(vec![
+                Value::test_string("/one"),
+                Value::test_string("/two"),
+            ])),
+        },
+        Example {
+            example: "'<html><body><h1>Hi</h1></body></html>' | query web -q h1 --as-html",
+            description: "Return the matched elements as HTML instead of text",
+            result: Some(Value::test_list(vec![Value::test_string("<h1>Hi</h1>")])),
+        },
+        Example {
+            example: "'<table><tr><th>Name</th><th>Type</th></tr><tr><td>nu</td><td>shell</td></tr></table>' | query web --as-table [Name Type]",
+            description: "Turn an HTML table into records using the given column names",
+            result: Some(Value::test_list(vec![Value::test_record(record! {
+                "Name" => Value::test_string("nu"),
+                "Type" => Value::test_string("shell"),
+            })])),
         },
     ]
 }
@@ -815,5 +832,18 @@ mod tests {
                 ]
             ]
         )
+    }
+}
+
+#[cfg(test)]
+// `Result<_, ShellError>` is what plugin example tests return; the workspace allows it too.
+#[allow(clippy::result_large_err)]
+mod test_examples {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> Result<(), nu_protocol::ShellError> {
+        use nu_plugin_test_support::PluginTest;
+        PluginTest::new("query", Query.into())?.test_command_examples(&QueryWeb)
     }
 }
