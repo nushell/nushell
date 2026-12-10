@@ -55,11 +55,19 @@ impl Command for ScopeCommands {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the commands in the current scope.",
-            example: "scope commands",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show the commands in the current scope.", "scope commands"),
+            Example::with_result(
+                "Look up the category of a specific command.",
+                r#"scope commands | where name == "scope commands" | get category | first"#,
+                "core",
+            ),
+            Example::with_result(
+                "Check that a command exists exactly once.",
+                r#"scope commands | where name == "scope commands" | length"#,
+                1,
+            ),
+        ]
     }
 }
 

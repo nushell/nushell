@@ -84,10 +84,22 @@ impl Command for HideEnv {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Hide an environment variable.",
-            example: "$env.HZ_ENV_ABC = 1; hide-env HZ_ENV_ABC; 'HZ_ENV_ABC' in $env",
-            result: Some(Value::test_bool(false)),
-        }]
+        vec![
+            Example::with_result(
+                "Hide an environment variable.",
+                "$env.HZ_ENV_ABC = 1; hide-env HZ_ENV_ABC; 'HZ_ENV_ABC' in $env",
+                false,
+            ),
+            Example::with_result(
+                "Hide more than one environment variable with separate calls.",
+                "$env.HZ_ONE = 1; $env.HZ_TWO = 2; hide-env HZ_ONE; hide-env HZ_TWO; 'HZ_TWO' in $env",
+                false,
+            ),
+            Example::with_result(
+                "Ignore a variable that is not set.",
+                r#"hide-env --ignore-errors HZ_NEVER_SET; "done""#,
+                "done",
+            ),
+        ]
     }
 }

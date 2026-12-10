@@ -154,15 +154,27 @@ impl Command for ExportUse {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Re-export a command from another module.",
-            example: r#"module spam { export def foo [] { "foo" } }
+        vec![
+            Example {
+                description: "Re-export a command from another module.",
+                example: r#"module spam { export def foo [] { "foo" } }
     module eggs { export use spam foo }
     use eggs foo
     foo
             "#,
-            result: Some(Value::test_string("foo")),
-        }]
+                result: Some(Value::test_string("foo")),
+            },
+            Example::with_result(
+                "Re-export a constant from another module.",
+                "module spam { export const n = 10 }; module eggs { export use spam n }; use eggs n; $n",
+                10,
+            ),
+            Example::with_result(
+                "Re-export every definition with a glob, then import them all at once.",
+                r#"module spam { export def foo [] { "foo" } }; module eggs { export use spam * }; use eggs *; foo"#,
+                "foo",
+            ),
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {

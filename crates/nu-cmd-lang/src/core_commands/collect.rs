@@ -62,11 +62,26 @@ is particularly large, this can cause high memory usage."
                 example: "[1 2 3] | collect { |x| $x.1 }",
                 result: Some(Value::test_int(2)),
             },
+            Example::with_result(
+                "Sum a stream by collecting it into one value.",
+                "[1 2 3 4] | collect { |x| $x | math sum }",
+                10,
+            ),
+            Example::with_result(
+                "Join a stream's items with a separator.",
+                r#"[a b c] | collect { |x| $x | str join "-" }"#,
+                "a-b-c",
+            ),
             Example {
                 description: "Read and write to the same file.",
                 example: "open file.txt | collect | save -f file.txt",
                 result: None,
             },
+            Example::with_result(
+                "Collect a stream into a list, then sort the whole list.",
+                "[3 1 2] | collect { |x| $x | sort }",
+                [1, 2, 3],
+            ),
         ]
     }
 }
