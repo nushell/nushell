@@ -35,4 +35,23 @@ impl Command for View {
         )
         .into_pipeline_data())
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::with_result(
+                "View the compiled IR of a closure.",
+                "view ir {|| 1 + 1 } | lines | first",
+                Value::test_string("# 2 registers, 5 instructions, 0 bytes of data"),
+            ),
+            Example::with_result(
+                "View the files parsed into the current engine state.",
+                "view files | columns | to nuon",
+                "[filename, start, end, size]",
+            ),
+            Example::with_result(
+                "View the source of a span from the last parsed file.",
+                "let files = (view files | last); view span $files.start $files.end | str contains 'view span'",
+                true,
+            ),
+        ]
+    }
 }
