@@ -1432,21 +1432,21 @@ $env.config.color_config.shape_string_interpolation = "cyan_bold"
 $env.config.color_config.shape_raw_string = "light_purple"
 
 # color_config.shape_filesize: Style for filesize literals (e.g., 10kb), number and unit alike.
-# Default: "#d7875f"
-$env.config.color_config.shape_filesize = "#d7875f"
+# Default: light_red
+$env.config.color_config.shape_filesize = "light_red"
 
 # color_config.shape_duration: Style for duration literals (e.g., 5sec), number and unit alike.
-# Default: "#5fafaf"
-$env.config.color_config.shape_duration = "#5fafaf"
+# Default: light_cyan
+$env.config.color_config.shape_duration = "light_cyan"
 
 # color_config.shape_cell_path: Style for the members of a cell path (e.g., "name" and "0" in `$x.name.0`).
-# Default: "#87afd7"
-$env.config.color_config.shape_cell_path = "#87afd7"
+# Default: light_blue
+$env.config.color_config.shape_cell_path = "light_blue"
 
 # color_config.shape_type: Style for types in signatures (e.g., "int" and "string" in `oneof<int, string>`).
 # The commas and angle brackets between them use shape_operator.
-# Default: "#87af87"
-$env.config.color_config.shape_type = "#87af87"
+# Default: light_green
+$env.config.color_config.shape_type = "light_green"
 
 # color_config.shape_record: Style for record literal braces {}.
 # Keys and values use their individual shapes.
@@ -1708,13 +1708,19 @@ $env.config.color_config.hints = "dark_gray"
 
 # color_config.status_line: Style for the REPL's status line (see
 # `status_line`). The parameter being typed is drawn in it, bold and underlined.
-# Default: a muted steel blue (256-color 67), apart from the dark gray of
-# `hints` so that the two are not taken for each other; used when not set.
-$env.config.color_config.status_line = { fg: "#5f87af" }
+# Default: blue, apart from the dark gray of `hints` so that the two are not
+# taken for each other; used when not set.
+$env.config.color_config.status_line = "blue"
 
 # color_config.status_line_error: Style for an error on the REPL's status line.
 # Default: red
 $env.config.color_config.status_line_error = "red"
+
+# color_config.status_line_type: The color of the types the status line names,
+# drawn as the parameter being typed is.
+# Default: the color of `shape_type`, so that a type looks the same in the line
+# and under it; used when not set.
+$env.config.color_config.status_line_type = $env.config.color_config.shape_type
 
 # color_config.search_result: Style for `find` command search result highlights.
 # Default: { bg: red, fg: default }
