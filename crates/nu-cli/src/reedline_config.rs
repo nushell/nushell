@@ -1,7 +1,8 @@
 use crate::{
     NuHelpCompleter,
+    completion_panel::NuPanel,
     completions::TerminalTaken,
-    menus::{MenuLine, NuMenuCompleter, SourceMode, SourcedMenu},
+    menus::{MenuLine, NuExampleCompleter, NuMenuCompleter, SourceMode, SourcedMenu},
 };
 use crossterm::event::{KeyCode, KeyModifiers};
 use nu_ansi_term::Style;
@@ -16,11 +17,12 @@ use nu_protocol::{
 use reedline::{
     ColumnarMenu, DescriptionMenu, DescriptionMode, DescriptionPosition, Direction, EditCommand,
     EditCommandDiscriminants, FindStop, Granularity, IdeMenu, InputMode, Keybindings, ListMenu,
-    Menu, MenuBuilder, MotionTarget, OutputMode, PromptEditMode, PromptEditModeDiscriminants,
-    PromptHelixMode, PromptViMode, Reedline, ReedlineEvent, ReedlineEventDiscriminants,
-    ReedlineMenu, TextObject, TextObjectBracket, TextObjectQuote, TextObjectScope, TextObjectType,
-    TraversalDirection, WordEdge, WordKind, default_emacs_keybindings,
-    default_vi_insert_keybindings, default_vi_normal_keybindings, default_vi_visual_keybindings,
+    Menu, MenuBuilder, MotionTarget, OutputMode, PanelMenu, PromptEditMode,
+    PromptEditModeDiscriminants, PromptHelixMode, PromptViMode, Reedline, ReedlineEvent,
+    ReedlineEventDiscriminants, ReedlineMenu, TextObject, TextObjectBracket, TextObjectQuote,
+    TextObjectScope, TextObjectType, TraversalDirection, WordEdge, WordKind,
+    default_emacs_keybindings, default_vi_insert_keybindings, default_vi_normal_keybindings,
+    default_vi_visual_keybindings,
 };
 use reedline::{
     default_helix_insert_keybindings, default_helix_normal_keybindings,
@@ -52,6 +54,43 @@ pub(crate) fn add_menus(
     Ok(line_editor)
 }
 
+/// True when `menu_type` is `Config::default()`'s untouched `completion_menu` layout record, so
+/// the default `completion_menu` upgrades seamlessly to [`PanelMenu`] while honoring any custom
+/// `columnar` configuration the user explicitly wrote.
+fn is_stock_completion_menu_type(menu_type: &Value) -> bool {
+    let Value::Record { val, .. } = menu_type else {
+        return false;
+    };
+    val.len() == 5
+        && val.get("layout").and_then(|v| v.as_str().ok()) == Some("columnar")
+        && val.get("columns").and_then(|v| v.as_int().ok()) == Some(4)
+        && val.get("col_width").and_then(|v| v.as_int().ok()) == Some(20)
+        && val.get("col_padding").and_then(|v| v.as_int().ok()) == Some(2)
+        && val.get("tab_traversal").and_then(|v| v.as_str().ok()) == Some("horizontal")
+}
+
+/// True when `menu_type` explicitly requests `layout: "panel"`.
+fn is_panel_layout(menu_type: &Value, config: &Config) -> bool {
+    let Value::Record { val, .. } = menu_type else {
+        return false;
+    };
+    val.get("layout")
+        .is_some_and(|v| v.to_expanded_string("", config) == "panel")
+}
+
+/// True when `config`'s `completion_menu` resolves to [`PanelMenu`] (so dimmed `blocked_by`
+/// suggestions can be displayed without being selectable).
+pub(crate) fn uses_completion_panel(config: &Config) -> bool {
+    config.menus.iter().any(|menu| {
+        menu.name.to_expanded_string("", config) == "completion_menu"
+            && menu.source.is_none()
+            && (is_panel_layout(&menu.r#type, config)
+                || matches!(menu.layout(config), Ok(MenuLayout::List))
+                || (matches!(menu.layout(config), Ok(MenuLayout::Columnar))
+                    && is_stock_completion_menu_type(&menu.r#type)))
+    })
+}
+
 fn add_menu(
     line_editor: Reedline,
     menu: &ParsedMenu,
@@ -60,8 +99,45 @@ fn add_menu(
     config: Arc<Config>,
     terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
+    if is_panel_layout(&menu.r#type, &config) {
+        return add_panel_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            false,
+            terminal_taken,
+        );
+    }
+
+    let name = menu.name.to_expanded_string("", &config);
+    let is_default_completion = name == "completion_menu" && menu.source.is_none();
+
     // `nu-protocol` reads the layout, and checks it when the list is assigned.
     match menu.layout(&config)? {
+        MenuLayout::Columnar
+            if is_default_completion && is_stock_completion_menu_type(&menu.r#type) =>
+        {
+            add_panel_menu(
+                line_editor,
+                menu,
+                engine_state,
+                stack,
+                config,
+                false,
+                terminal_taken,
+            )
+        }
+        MenuLayout::List if is_default_completion => add_panel_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            true,
+            terminal_taken,
+        ),
         MenuLayout::Columnar => add_columnar_menu(
             line_editor,
             menu,
@@ -95,6 +171,70 @@ fn add_menu(
             terminal_taken,
         ),
     }
+}
+
+pub(crate) fn add_panel_menu(
+    line_editor: Reedline,
+    menu: &ParsedMenu,
+    engine_state: Arc<EngineState>,
+    stack: &Stack,
+    config: Arc<Config>,
+    numbered_by_layout: bool,
+    terminal_taken: &TerminalTaken,
+) -> Result<Reedline, ShellError> {
+    let span = menu.r#type.span();
+    let name = menu.name.to_expanded_string("", &config);
+    let dim = NuPanel::default_dim(&engine_state, stack, &config);
+    let delegate = NuPanel::new(&config, dim).with_engine(Arc::clone(&engine_state), stack);
+    let mut panel_menu = delegate
+        .configure_menu(PanelMenu::default().with_name(&name))
+        .with_delegate(Box::new(delegate));
+    if numbered_by_layout {
+        panel_menu = panel_menu.with_numbers(true);
+    }
+
+    if let Value::Record { val, .. } = &menu.r#type {
+        if let Ok(max_rows) = extract_value("max_rows", val, span) {
+            let rows = max_rows.as_int()?;
+            panel_menu = panel_menu.with_max_rows(u16::try_from(rows.max(1)).unwrap_or(u16::MAX));
+        }
+        if let Ok(numbered) = extract_value("numbered", val, span) {
+            panel_menu = panel_menu.with_numbers(numbered.as_bool()?);
+        }
+        if let Ok(inline_desc) = extract_value("inline_descriptions", val, span) {
+            panel_menu = panel_menu.with_inline_descriptions(inline_desc.as_bool()?);
+        }
+    }
+
+    panel_menu = set_menu_style(panel_menu, &menu.style);
+
+    let marker = menu.marker.to_expanded_string("", &config);
+    panel_menu = panel_menu.with_marker(&marker);
+
+    let input_mode = resolve_input_mode(menu, &config)?;
+    panel_menu = panel_menu.with_input_mode(input_mode);
+    panel_menu = apply_output_mode(panel_menu, menu.output_mode(&config)?);
+
+    let completer = if let Some(closure) = &menu.source {
+        menu_with_source(
+            panel_menu,
+            closure,
+            span,
+            stack,
+            engine_state,
+            SourceMode::of(&input_mode),
+            terminal_taken,
+        )
+    } else if name == "help_menu" {
+        ReedlineMenu::WithCompleter {
+            menu: Box::new(panel_menu),
+            completer: Box::new(NuExampleCompleter::new(engine_state)),
+        }
+    } else {
+        ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(panel_menu)))
+    };
+
+    Ok(line_editor.with_menu(completer))
 }
 
 fn get_style(record: &Record, name: &'static str, span: Span) -> Option<Style> {

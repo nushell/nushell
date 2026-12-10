@@ -305,6 +305,14 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     fn set_selection(&mut self, index: usize) {
         self.menu.set_selection(index);
     }
+
+    fn can_accept_selection(&self) -> bool {
+        self.menu.can_accept_selection()
+    }
+
+    fn selected_description(&self) -> Option<&str> {
+        self.menu.selected_description()
+    }
 }
 
 #[cfg(test)]

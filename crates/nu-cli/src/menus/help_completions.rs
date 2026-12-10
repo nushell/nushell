@@ -1,8 +1,12 @@
+use crate::completions::ExampleIndex;
 use nu_engine::documentation::{FormatterValue, HelpStyle, get_flags_section};
 use nu_protocol::{Config, Span, engine::EngineState, levenshtein_distance};
 use nu_utils::IgnoreCaseExt;
 use reedline::{Completer, CompletionResult, Suggestion};
-use std::{fmt::Write, sync::Arc};
+use std::{
+    fmt::Write,
+    sync::{Arc, OnceLock},
+};
 
 pub struct NuHelpCompleter {
     engine_state: Arc<EngineState>,
@@ -125,7 +129,7 @@ impl NuHelpCompleter {
                     description: Some(long_desc),
                     extra: Some(extra),
                     span: reedline::Span {
-                        start: pos - line.len(),
+                        start: pos.saturating_sub(line.len()),
                         end: pos,
                     },
                     ..Suggestion::default()
@@ -139,6 +143,30 @@ impl Completer for NuHelpCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
         // Help completions are computed synchronously, so results are always final.
         CompletionResult::fresh(self.completion_helper(line, pos))
+    }
+}
+
+/// Fuzzy example + `tldr` completer backing `help_menu` when configured with `layout: "panel"`.
+pub struct NuExampleCompleter {
+    engine_state: Arc<EngineState>,
+    index: OnceLock<Arc<ExampleIndex>>,
+}
+
+impl NuExampleCompleter {
+    pub fn new(engine_state: Arc<EngineState>) -> Self {
+        Self {
+            engine_state,
+            index: OnceLock::new(),
+        }
+    }
+}
+
+impl Completer for NuExampleCompleter {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        let index = self
+            .index
+            .get_or_init(|| ExampleIndex::of(&self.engine_state));
+        CompletionResult::fresh(index.search(line, pos))
     }
 }
 
@@ -211,6 +239,25 @@ mod test {
             for ex in s.extra.iter().flatten() {
                 assert!(!ex.contains('\r'), "{}: {ex:?}", s.value);
             }
+        }
+    }
+
+    #[test]
+    fn help_example_index_has_no_carriage_returns() {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let mut completer = NuExampleCompleter::new(engine_state.into());
+        let result = completer.complete("", 0);
+        let items = result.suggestions();
+        assert!(!items.is_empty());
+        for item in items {
+            let description = item.description.as_deref().unwrap_or_default();
+            assert!(!item.value.contains('\r'), "{:?}", item.value);
+            assert!(
+                !description.contains('\r'),
+                "{}: {description:?}",
+                item.value
+            );
         }
     }
 

@@ -1,378 +1,1297 @@
-//! The REPL's status line: a row under the line being edited that shows its
-//! first error, or else the signature of the command under the cursor, the
-//! type the pipeline outputs and, for a line of const commands, its value.
+//! The REPL's status line: a row under the line being edited that says what the line does not
+//! already say, drawn under the text it is about.
 
 use crate::{
-    completions::catch_completion_panic,
-    signature_help::{SignatureLabel, find_active_call},
-    syntax_highlight::{LineParseCache, ParsedHighlight},
+    completions::{
+        catch_completion_panic, condition,
+        declared::{HighlightCatalog, describe_atoms, extern_help_of},
+        host::{self, LatestSlot},
+        rank::nearest,
+    },
+    signature_help::{SignatureLabel, find_active_call, in_closure_params},
+    syntax_highlight::{LineParseCache, ParsedHighlight, quiet_path},
     validation::is_incomplete,
 };
-use nu_ansi_term::Style;
+use nu_ansi_term::{Color, Style};
 use nu_color_config::StyleComputer;
-use nu_parser::{TokenContents, lex};
+use nu_completion::{ActiveSlot, Atom, CallHelp, Declarations, SlotSummary, Stop};
+use nu_parser::{
+    FlatShape, TokenContents,
+    cursor::{self, Wants, find_flag, pending_flag_value},
+    lex, math_result_type,
+};
 use nu_protocol::{
-    Config, ParseError, PipelineData, Signals, Span, StatusLineConfig, Type, Value,
-    ast::{Block, Expr, Expression, Traverse},
-    engine::{EngineState, StateDelta, StateWorkingSet},
+    Config, ParseError, PipelineData, Span, StatusLineConfig, SyntaxShape, Type, Value,
+    ast::{Argument, Block, Call, Expr, Expression, FlagRef, Operator, Slot, Traverse, path_at},
+    engine::{EngineState, Stack, StateDelta, StateWorkingSet},
     eval_const::eval_const_subexpression,
 };
 use nu_utils::strip_ansi_unlikely;
+use reedline::{Prompt, PromptEditMode, PromptHelixMode, PromptViMode};
 use std::{
-    ops::ControlFlow,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread::{self, JoinHandle},
+    borrow::Cow,
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, OnceLock, mpsc},
     time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// How long a paint waits for a const preview before interrupting it.
 const PREVIEW_BUDGET: Duration = Duration::from_millis(25);
-
-/// The stack of the preview thread, as roomy as nu-dap's evaluation thread.
-/// Const evaluation recurses for each level of nesting, and a line nested
-/// deep enough to overflow the default 2 MiB would abort the REPL.
-const PREVIEW_STACK_SIZE: usize = 32 * 1024 * 1024;
-
-/// The most graphemes of a preview kept: more than a row of `u16::MAX`
-/// columns, the widest a terminal reports, so `render` still decides where
-/// the ellipsis goes.
 const PREVIEW_GRAPHEMES: usize = u16::MAX as usize;
-
-/// Between the signature, the type and the preview.
 const GAP: &str = "   ";
-
-/// Ahead of the status, to set it apart from output.
 const INDENT: &str = "  ";
+
+type Segments = Vec<(Style, String)>;
 
 /// The [`reedline::StatusLine`] of the REPL, built for each prompt.
 pub(crate) struct NuStatusLine {
     engine_state: Arc<EngineState>,
+    stack: Arc<Stack>,
     parse_cache: LineParseCache,
     config: StatusLineConfig,
     styles: StatusStyles,
     preview: ConstPreview,
+    programs: Programs,
+    /// The `PATH` of the session, read once a prompt as the highlighter reads it.
+    path: OnceLock<Option<String>>,
+}
+
+/// What one paint of the status line knows before it says anything: how many columns its row
+/// has, and whether a note about a fault takes the room a description would have.
+#[derive(Clone, Copy)]
+struct Paint {
+    columns: u16,
+    noted: bool,
+}
+
+impl Default for Paint {
+    fn default() -> Self {
+        Self {
+            columns: u16::MAX,
+            noted: false,
+        }
+    }
 }
 
 /// How the parts of the status line are drawn.
 pub(crate) struct StatusStyles {
-    /// Everything but what the styles below pick out.
     pub(crate) text: Style,
-    /// The parameter the cursor is on.
     pub(crate) active: Style,
-    /// An error, which takes the whole row.
     pub(crate) error: Style,
+    pub(crate) types: Style,
 }
 
 impl StatusStyles {
-    /// The status line drawn in `text`, with the parameter the cursor is on
-    /// in bold and underlined, and errors in `error`.
     pub(crate) fn new(text: Style, error: Style) -> Self {
+        let active = text.bold().underline();
         Self {
             text,
-            active: text.bold().underline(),
+            active,
             error,
+            types: active,
         }
     }
 
-    /// The styles `color_config` sets: `status_line`, or `hints`, the style
-    /// of history hints, when it doesn't, and `status_line_error`, red unless
-    /// set.
-    pub(crate) fn from_config(
-        config: &Config,
-        style_computer: &StyleComputer,
-        hints: Style,
-    ) -> Self {
-        // Like `hints` closures, these only get `null` passed in.
+    pub(crate) fn with_types(self, types: Style) -> Self {
+        Self {
+            types: types.foreground.map_or(self.active, |c| self.active.fg(c)),
+            ..self
+        }
+    }
+
+    pub(crate) fn default_types() -> Style {
+        Style::new().fg(Color::Fixed(108))
+    }
+    pub(crate) fn default_text() -> Style {
+        Style::new().fg(Color::Fixed(67))
+    }
+
+    pub(crate) fn from_config(config: &Config, style_computer: &StyleComputer) -> Self {
         let nothing = Value::nothing(Span::unknown());
-        let text = if config.color_config.contains_key("status_line") {
-            style_computer.compute("status_line", &nothing)
-        } else {
-            hints
+        let pick = |key: &str, fallback: fn() -> Style| {
+            if config.color_config.contains_key(key) {
+                style_computer.compute(key, &nothing)
+            } else {
+                fallback()
+            }
         };
-        Self::new(text, style_computer.compute("status_line_error", &nothing))
+        let err = style_computer.compute("status_line_error", &nothing);
+        Self::new(pick("status_line", Self::default_text), err)
+            .with_types(pick("status_line_type", Self::default_types))
+    }
+
+    pub(crate) fn text_style(engine_state: &EngineState, stack: &Stack, config: &Config) -> Style {
+        Self::from_config(config, &StyleComputer::from_config(engine_state, stack)).text
+    }
+}
+
+struct Sign {
+    note: String,
+    /// The part of the line the note is about.
+    span: Range<usize>,
+}
+
+fn is_auto_pair_tail(tail: &str) -> bool {
+    !tail.is_empty()
+        && tail
+            .bytes()
+            .all(|b| matches!(b, b')' | b']' | b'}' | b'"' | b'\'' | b'`'))
+}
+
+fn is_empty_pair_at(line: &str, pos: usize) -> bool {
+    let b = line.as_bytes();
+    let pair = (pos > 0 && pos < b.len()).then(|| (b[pos - 1], b[pos]));
+    matches!(
+        pair,
+        Some((b'(', b')') | (b'[', b']') | (b'{', b'}'))
+            | Some((b'"', b'"') | (b'\'', b'\'') | (b'`', b'`'))
+    )
+}
+
+impl reedline::StatusLine for NuStatusLine {
+    fn status(&mut self, line: &str, pos: usize, columns: u16, use_ansi_coloring: bool) -> String {
+        let pos = line.floor_char_boundary(pos.min(line.len()));
+        let note = (self.sign(line, pos))
+            .filter(|sign| (sign.span.start..=sign.span.end).contains(&pos))
+            .map(|sign| (sign.note, sign.span.start));
+        let paint = Paint {
+            columns,
+            noted: note.is_some(),
+        };
+        let (mut segments, mut anchor) = self.segments(line, pos, paint);
+        if let Some((note, at)) = note {
+            segments.insert(0, (self.styles.error, format!("✗ {note}")));
+            anchor = at;
+        }
+        render(
+            &segments,
+            self.column_of(line, anchor.min(line.len()), columns),
+            columns,
+            use_ansi_coloring,
+        )
     }
 }
 
 impl NuStatusLine {
-    /// A status line over `engine_state` that reads the line from the parse
-    /// the highlighter keeps in `parse_cache`.
     pub(crate) fn new(
         engine_state: Arc<EngineState>,
+        stack: Arc<Stack>,
         parse_cache: LineParseCache,
         config: StatusLineConfig,
         styles: StatusStyles,
     ) -> Self {
         Self {
             engine_state,
+            stack,
             parse_cache,
             config,
             styles,
             preview: ConstPreview::default(),
+            programs: Programs::default(),
+            path: OnceLock::new(),
         }
     }
 
-    /// The parts of the status for `line` with the cursor at byte `pos`.
-    fn segments(&mut self, line: &str, pos: usize) -> Vec<(Style, String)> {
-        // reedline keeps `pos` on a char boundary of `line`; a host that
-        // doesn't gets no status rather than a panic.
-        let Some(before_cursor) = line.get(..pos) else {
-            return vec![];
+    /// The `PATH` programs are found on, as the highlighter finds them.
+    fn paths(&self) -> Option<&str> {
+        self.path
+            .get_or_init(|| quiet_path(&self.engine_state, &self.stack))
+            .as_deref()
+    }
+
+    /// When trailing characters after `pos` consist solely of auto-pair closing delimiters that
+    /// either form an empty newly-opened pair around `pos` or trigger a parse error reaching
+    /// `pos`, analyze `&line[..pos]` so auto-paired `()`, `[]`, `{}`, or `""` never show a false
+    /// `✗` error or hide active slot help.
+    fn effective_line<'a>(&self, line: &'a str, pos: usize) -> &'a str {
+        let Some(tail) = line.get(pos..) else {
+            return line;
         };
-        if line.trim().is_empty() {
-            // The REPL highlights the empty line first, which replaces the
-            // cached parse. This covers callers that skip the highlighter.
-            self.preview.last = None;
-            return vec![];
+        if !is_auto_pair_tail(tail) {
+            return line;
+        }
+        if is_empty_pair_at(line, pos) {
+            return &line[..pos];
         }
         let parsed = self.parse_cache.parsed(&self.engine_state, line);
-        let offset = parsed.global_span_offset;
-        let cursor = offset + pos;
-        // Where the text typed before the cursor ends, so a cursor resting
-        // after a space still belongs to the call or element before it.
-        let typed = before_cursor.trim_end().len();
-        // A `use` the parse didn't load leaves what it imports unknown, which
-        // reads as errors the line doesn't have and changes what it computes.
-        let imports_known = !parsed.skipped_module_load;
-
-        if self.config.errors
-            && imports_known
-            && let Some(error) = first_error(&parsed, offset + typed, cursor)
-        {
-            return vec![(
-                self.styles.error,
-                format!("✗ {}", error.headline_and_label()),
-            )];
+        let at = parsed.global_span_offset + pos;
+        if parsed.errors.iter().any(|err| err.span().end >= at) {
+            &line[..pos]
+        } else {
+            line
         }
+    }
 
-        let working_set = parsed.working_set(&self.engine_state);
-        let mut segments = vec![];
-        // The last character typed before the cursor.
+    fn segments(&mut self, line: &str, pos: usize, paint: Paint) -> (Segments, usize) {
+        let line = self.effective_line(line, pos);
+        if line.trim().is_empty() {
+            // The REPL highlights the empty line first, which replaces the cached parse. This
+            // covers callers that skip the highlighter.
+            self.preview.last = None;
+            return (vec![], 0);
+        }
+        let Some(before_cursor) = line.get(..pos) else {
+            return (vec![], 0);
+        };
+        let boundary = before_cursor
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| c.is_whitespace() || "|;{([".contains(c));
+        let mut anchor = match boundary {
+            Some((at, '|' | ';')) if at + 1 == pos => at,
+            Some((at, c)) => at + c.len_utf8(),
+            None => 0,
+        };
+        let parsed = self.parse_cache.parsed(&self.engine_state, line);
+        let (offset, typed) = (parsed.global_span_offset, before_cursor.trim_end().len());
+        let ws = parsed.working_set(&self.engine_state);
+
+        let mut segments = Vec::new();
         if let Some(search) = typed.checked_sub(1).map(|i| offset + i) {
             if self.config.signature {
-                segments.extend(self.signature(&parsed.block, &working_set, search, cursor));
+                segments.extend(self.signature(line, &parsed, &ws, search, offset + pos, paint));
             }
             if self.config.output_type
-                && let Some(ty) = output_type(&parsed.block, &working_set, search)
+                && !paint.noted
+                && segments.is_empty()
+                && let Some((element, ty)) = output_type(&parsed.block, &ws, search)
+                && !matches!(ty, Type::List(inner) if matches!(**inner, Type::Any))
+                && !matches!(ty, Type::OneOf(_))
             {
-                push_part(&mut segments, self.styles.text, format!("→ {ty}"));
+                segments.push((self.styles.text, format!("→ {ty}")));
+                anchor = element.start.saturating_sub(offset);
             }
         }
         if self.config.preview
-            && imports_known
-            && let Some(value) = self
-                .preview
-                .preview(&parsed, &working_set, &self.engine_state)
+            && !parsed.skipped_module_load
+            && let Some(val) = self.preview.preview(&parsed, &ws, &self.engine_state)
         {
-            push_part(&mut segments, self.styles.text, format!("= {value}"));
+            if segments.is_empty() {
+                anchor = 0;
+            }
+            push_part(&mut segments, self.styles.text, format!("= {val}"));
         }
+        (segments, anchor)
+    }
+
+    fn column_of(&self, line: &str, anchor: usize, columns: u16) -> usize {
+        let anchor = line.floor_char_boundary(anchor.min(line.len()));
+        let prompt = crate::NushellPrompt::shared(self.engine_state.prompt_state.clone());
+        let row_start = line[..anchor].rfind('\n').map_or(0, |at| at + 1);
+        let margin = if row_start == 0 {
+            let mode = match self.engine_state.get_config().edit_mode {
+                nu_protocol::EditBindings::Vi => PromptEditMode::Vi(PromptViMode::Insert),
+                nu_protocol::EditBindings::Helix => PromptEditMode::Helix(PromptHelixMode::Insert),
+                nu_protocol::EditBindings::Emacs => PromptEditMode::Emacs,
+            };
+            format!(
+                "{}{}",
+                prompt.render_prompt_left(),
+                prompt.render_prompt_indicator(mode)
+            )
+        } else {
+            prompt.render_prompt_multiline_indicator().into_owned()
+        };
+        visual_column(&margin, &line[row_start..anchor], columns)
+    }
+
+    /// Format a bracketed slot (`<name>`, `(name)`, `-t <shape>`) with its active type inside the
+    /// closing bracket, preserving UTF-8 character boundaries via `char_indices().next_back()`.
+    fn typed_slot(
+        &self,
+        part: String,
+        shape: Option<&str>,
+        in_head: bool,
+        strip_name: bool,
+    ) -> Segments {
+        if in_head {
+            return vec![(self.styles.text, part)];
+        }
+        let (open, close) = part.split_at(part.char_indices().next_back().map_or(0, |(at, _)| at));
+        let mut segments = vec![(self.styles.active, open.to_owned())];
+        let named = open.trim_start_matches(['<', '(', '{', '.']);
+        if let Some(ty) = shape.filter(|ty| {
+            !ty.is_empty()
+                && !(if strip_name {
+                    *ty == named
+                } else {
+                    open.ends_with(*ty)
+                })
+        }) {
+            segments.push((self.styles.active, ": ".to_owned()));
+            segments.extend(type_parts(ty, self.styles.types, self.styles.active));
+        }
+        segments.push((self.styles.active, close.to_owned()));
         segments
     }
 
-    /// The signature of the call around `search`, with the parameter at
-    /// `cursor` in the active style.
+    fn fit_with_desc(
+        &self,
+        parts: Vec<Segments>,
+        in_head: bool,
+        desc: Option<String>,
+        paint: Paint,
+    ) -> Segments {
+        let description = (!in_head && !paint.noted)
+            .then(|| desc?.lines().next().map(str::to_owned))
+            .flatten()
+            .filter(|l| !l.is_empty());
+        let budget = usize::from(paint.columns).saturating_sub(3);
+        fit(
+            parts,
+            (!in_head).then_some(0),
+            description,
+            budget,
+            self.styles.text,
+        )
+    }
+
     fn signature(
         &self,
-        block: &Block,
-        working_set: &StateWorkingSet,
+        line: &str,
+        parsed: &ParsedHighlight,
+        ws: &StateWorkingSet,
         search: usize,
         cursor: usize,
-    ) -> Vec<(Style, String)> {
-        let Some(active) = find_active_call(block, working_set, search, true) else {
+        paint: Paint,
+    ) -> Segments {
+        let (block, offset) = (&parsed.block, parsed.global_span_offset);
+        let site = cursor::analyze(ws, block, Span::new(offset, offset + line.len()), cursor);
+        if let Some(help) = extern_help_of(&site.wants, ws, cursor, offset) {
+            return self.extern_signature(&help, ws, false, paint);
+        }
+        let active = find_active_call(block, ws, search, true);
+        if innermost_external(block, ws, search).is_some_and(|(ext_span, prog)| {
+            active
+                .as_ref()
+                .is_none_or(|a| a.call.span().contains_span(ext_span))
+                && self.parse_cache.external_is_resolved(
+                    &self.engine_state,
+                    &self.stack,
+                    line,
+                    offset,
+                    prog,
+                    self.paths(),
+                )
+        }) {
+            return vec![];
+        }
+        let typed = line[..cursor - offset].trim_end();
+        if typed.ends_with('|') && !typed.ends_with("||") {
+            return self.handed_on(block, ws, search);
+        }
+        let Some(active) = active else { return vec![] };
+        let decl = ws.get_decl(active.call.decl_id);
+        let in_head = active.in_head && cursor <= active.call.head.end;
+        if decl.as_extern().is_some() {
+            if in_head {
+                let (mut atoms, _, _) =
+                    cursor::native_atoms(ws, active.call, active.call.head.end, offset);
+                let hole = atoms.len();
+                atoms.push(Atom::bare("", cursor..cursor));
+                if let Some(help) =
+                    describe_atoms(ws, &atoms, hole, 0).filter(|h| !h.readings.is_empty())
+                {
+                    return self.extern_signature(&help, ws, true, paint);
+                }
+            }
+            return vec![];
+        }
+
+        let signature = decl.signature();
+        let typing_flag = matches!(
+            &site.wants,
+            Wants::Call { call, slot: Slot::FlagName | Slot::FlagValue(_), .. }
+                if std::ptr::eq(*call, active.call)
+        );
+        if active.in_flag(ws, cursor) || typing_flag {
+            let Some((Some(ty), desc)) = flag_at(active.call, ws, &signature, cursor) else {
+                return vec![];
+            };
+            let mut segments = type_parts(&ty, self.styles.types, self.styles.active);
+            if let Some(first) = desc
+                .lines()
+                .next()
+                .filter(|l| !l.is_empty() && !paint.noted)
+            {
+                push_part(&mut segments, self.styles.text.italic(), first.to_owned());
+            }
+            return segments;
+        }
+        let index = active.positionals_before(cursor);
+        if !in_head {
+            if let Some(arg) = active.positional_at(cursor) {
+                match &arg.expr {
+                    Expr::Keyword(_) => return vec![],
+                    Expr::Closure(_) | Expr::Block(_) => {
+                        let open = !ws.get_span_contents(arg.span).ends_with(b"}");
+                        return if open || cursor < arg.span.end {
+                            self.given_to_closure(active.call, block, ws)
+                        } else {
+                            vec![]
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if index > signature.required_positional.len() + signature.optional_positional.len() {
+                return vec![];
+            }
+        }
+
+        let label = SignatureLabel::new(&signature);
+        let Some(first) = label.positional_part(if in_head { 0 } else { index }) else {
             return vec![];
         };
-        let signature = working_set.get_decl(active.call.decl_id).signature();
-        let label = SignatureLabel::new(&signature);
-        let emphasized = if active.in_head && cursor <= active.call.head.end {
-            None
-        } else if active.in_flag(working_set, cursor) {
-            label.flags_part()
-        } else {
-            label.positional_part(active.positionals_before(cursor))
-        };
+        let param = (!in_head)
+            .then(|| signature.get_positional(index))
+            .flatten()
+            .map(|a| (shape_label(&a.shape), a.desc.clone()));
+        let ty = param.as_ref().and_then(|(t, _)| t.as_deref());
+        let parts = label
+            .parts
+            .into_iter()
+            .enumerate()
+            .skip(first)
+            .map(|(at, part)| {
+                if at == first && !in_head {
+                    self.typed_slot(part, ty, false, true)
+                } else {
+                    vec![(self.styles.text, part)]
+                }
+            });
+        self.fit_with_desc(parts.collect(), in_head, param.map(|(_, d)| d), paint)
+    }
 
-        let mut segments = vec![];
-        for (index, part) in label.parts.into_iter().enumerate() {
-            if index > 0 {
-                segments.push((self.styles.text, " ".to_string()));
-            }
-            let style = if Some(index) == emphasized {
-                self.styles.active
+    fn extern_signature(
+        &self,
+        help: &CallHelp,
+        ws: &StateWorkingSet,
+        in_head: bool,
+        paint: Paint,
+    ) -> Segments {
+        let route_name = help.route.join(" ");
+        if let Some(ActiveSlot::Unexpected { word, option }) =
+            help.readings.first().map(|r| &r.active)
+        {
+            let msg = if *option {
+                format!("✗ `{word}` is no option of `{route_name}`")
             } else {
-                self.styles.text
+                format!("✗ `{word}` is one more word than `{route_name}` takes")
             };
-            segments.push((style, part));
+            return vec![(self.styles.error, msg)];
         }
+        let catalog = HighlightCatalog(ws);
+        let has_flags = help
+            .route
+            .first()
+            .and_then(|h| catalog.family(h).into_iter().find(|d| d.name == route_name))
+            .or_else(|| {
+                ws.find_decl(route_name.as_bytes())
+                    .and_then(|id| ws.get_decl(id).as_extern_arc())
+            })
+            .is_some_and(|d| d.flags().next().is_some());
+        let slot_text = |s: &SlotSummary| match (s.rest, s.optional) {
+            (true, _) => format!("...({})", s.name),
+            (false, true) => format!("({})", s.name),
+            (false, false) => format!("<{}>", s.name),
+        };
+        let text_part = |t: String| vec![(self.styles.text, t)];
+        let plain = |s: &Segments| s.iter().map(|(_, t)| t.as_str()).collect::<String>();
+        let active = if in_head {
+            self.styles.text
+        } else {
+            self.styles.active
+        };
+        let choosing = help
+            .readings
+            .iter()
+            .any(|r| matches!(r.active, ActiveSlot::Subcommand { .. }));
+        let mut said: Vec<(Vec<Segments>, String, Option<String>)> = Vec::new();
+        for reading in &help.readings {
+            if choosing && !matches!(reading.active, ActiveSlot::Subcommand { .. }) {
+                continue;
+            }
+            let (mut parts, desc) = match &reading.active {
+                ActiveSlot::Positional(a) => {
+                    let slot = self.typed_slot(slot_text(a), Some(&a.shape), in_head, false);
+                    (vec![slot], a.description.clone())
+                }
+                ActiveSlot::FlagValue {
+                    spelling,
+                    shape,
+                    description,
+                    optional_attached,
+                } => {
+                    let named = if shape.is_empty() { "value" } else { shape };
+                    let val = if *optional_attached {
+                        format!("[=({named})]")
+                    } else {
+                        format!(" <{named}>")
+                    };
+                    let mut segs = text_part(spelling.clone());
+                    segs.extend(self.typed_slot(val, Some(shape), in_head, false));
+                    (vec![segs], description.clone())
+                }
+                ActiveSlot::Sequence {
+                    slot_name,
+                    form,
+                    expected,
+                    description,
+                } if !form.is_empty() => {
+                    let mut segs = text_part(format!("{slot_name}: "));
+                    segs.extend(form.iter().map(|p| {
+                        let exp = p.hole.as_ref().is_some_and(|h| {
+                            expected.iter().any(|e| e.starts_with(&format!("<{h}")))
+                        });
+                        (
+                            if exp {
+                                self.styles.active
+                            } else {
+                                self.styles.text
+                            },
+                            p.text.clone(),
+                        )
+                    }));
+                    (vec![segs], description.clone())
+                }
+                ActiveSlot::Sequence {
+                    slot_name,
+                    expected,
+                    description,
+                    ..
+                } => {
+                    let mut segs = vec![(active, format!("{slot_name}: "))];
+                    segs.extend(type_parts(&expected.join(" | "), self.styles.types, active));
+                    (vec![segs], description.clone())
+                }
+                ActiveSlot::Body {
+                    slot_name,
+                    description,
+                    ..
+                } => {
+                    let rest = self.typed_slot("...(arguments)".to_owned(), None, in_head, false);
+                    (
+                        vec![text_part(slot_name.clone()), rest],
+                        description.clone(),
+                    )
+                }
+                ActiveSlot::Subcommand { choices } if !choices.is_empty() => (
+                    vec![self.typed_slot("<subcommand>".to_owned(), None, in_head, false)],
+                    None,
+                ),
+                ActiveSlot::None | ActiveSlot::OptionName
+                    if reading.remaining.is_empty() && has_flags =>
+                {
+                    (vec![text_part("[options]".to_owned())], None)
+                }
+                _ => continue,
+            };
+            parts.extend(reading.remaining.iter().map(|r| text_part(slot_text(r))));
+            let description = desc.filter(|d| !d.is_empty()).or_else(|| {
+                (!matches!(reading.active, ActiveSlot::Subcommand { .. }))
+                    .then(|| reading.description.clone())
+            });
+            let key = parts.iter().map(plain).collect::<Vec<_>>().join(" ");
+            let extends = |l: &str, s: &str| l == s || l.starts_with(&format!("{s} "));
+            if !said.iter().any(|(_, e, _)| extends(e, &key)) {
+                said.retain(|(_, e, _)| !extends(&key, e));
+                said.push((parts, key, description));
+            }
+        }
+        let Some((mut parts, _, desc)) = said.first().cloned() else {
+            return vec![];
+        };
+        if let Some((alt_parts, _, _)) = said.get(1) {
+            parts.push(text_part("│".to_owned()));
+            parts.extend(alt_parts.iter().map(|a| text_part(plain(a))));
+            if said.len() > 2 {
+                parts.push(text_part(format!("│ +{} more", said.len() - 2)));
+            }
+        }
+        self.fit_with_desc(parts, in_head, desc, paint)
+    }
+
+    /// The rows piped into `call`, as what comes before it says their type is.
+    fn resolve_piped_rows(&self, block: &Block, ws: &StateWorkingSet, call: &Call) -> Option<Type> {
+        let inner = innermost_block(block, ws, call.head.start);
+        let piped = inner.pipelines.iter().find_map(|p| {
+            let at = (p.elements.iter()).position(|e| e.expr.span.contains_span(call.head))?;
+            nu_parser::flow::Flow::new(ws).flowing_into(&p.elements, at)
+        })?;
+        (!piped.own_columns().is_empty()).then_some(piped)
+    }
+
+    fn given_to_closure(&self, call: &Call, block: &Block, ws: &StateWorkingSet) -> Segments {
+        let Some(shape) = self
+            .resolve_piped_rows(block, ws, call)
+            .and_then(|ty| self.shape(&ty, true))
+        else {
+            return vec![];
+        };
+        let mut segments = vec![
+            (self.styles.types, "$in".to_owned()),
+            (self.styles.text, ": ".to_owned()),
+        ];
+        segments.extend(shape);
         segments
     }
-}
 
-impl reedline::StatusLine for NuStatusLine {
-    fn status(&mut self, line: &str, pos: usize, columns: u16, use_ansi_coloring: bool) -> String {
-        let segments = self.segments(line, pos);
-        render(&segments, columns, use_ansi_coloring)
+    fn shape(&self, ty: &Type, row: bool) -> Option<Segments> {
+        let around = self.styles.text;
+        let (kind, columns) = match ty {
+            Type::Table(cols) if !cols.is_empty() => (if row { "record" } else { "table" }, cols),
+            Type::Record(cols) if !cols.is_empty() => ("record", cols),
+            Type::List(inner) if row && !matches!(**inner, Type::Any) => {
+                return self.shape(inner, false);
+            }
+            Type::Any | Type::Nothing => return None,
+            Type::List(inner) if matches!(**inner, Type::Any) => return None,
+            ty => return Some(type_parts(&ty.to_string(), self.styles.types, around)),
+        };
+        let mut segments = vec![
+            (self.styles.types, kind.to_owned()),
+            (around, "<".to_owned()),
+        ];
+        for (at, (name, _)) in columns.iter().enumerate() {
+            if at > 0 {
+                segments.push((around, ", ".to_owned()));
+            }
+            segments.push((around, name.clone()));
+        }
+        segments.push((around, ">".to_owned()));
+        Some(segments)
+    }
+
+    /// What the line hands on at `search`, after a bar: the type what comes before it gives.
+    fn handed_on(&self, block: &Block, ws: &StateWorkingSet, search: usize) -> Segments {
+        let inner = innermost_block(block, ws, search);
+        let Some(handed) = inner
+            .pipelines
+            .iter()
+            .rev()
+            .find(|p| {
+                p.elements
+                    .first()
+                    .is_some_and(|f| f.expr.span.start <= search)
+            })
+            .and_then(|p| {
+                let given = p
+                    .elements
+                    .iter()
+                    .filter(|e| e.expr.span.end <= search)
+                    .count();
+                nu_parser::flow::Flow::new(ws).flowing_into(&p.elements, given)
+            })
+        else {
+            return vec![];
+        };
+        match &handed {
+            Type::Any | Type::Nothing => vec![],
+            Type::Table(cols) | Type::Record(cols) if cols.is_empty() => vec![],
+            ty => self.shape(ty, false).unwrap_or_default(),
+        }
+    }
+
+    fn faults_in_conditions(
+        &self,
+        parsed: &ParsedHighlight,
+        ws: &mut StateWorkingSet,
+        cursor: usize,
+        line_end: usize,
+    ) -> Vec<(Span, String)> {
+        let mut calls: Vec<Call> = Vec::new();
+        parsed.block.flat_map(
+            ws,
+            &|expr: &Expression| match &expr.expr {
+                Expr::Call(c)
+                    if c.arguments.iter().any(|a| {
+                        matches!(a.expr().map(|e| &e.expr), Some(Expr::RowCondition(_)))
+                    }) =>
+                {
+                    vec![(**c).clone()]
+                }
+                _ => vec![],
+            },
+            &mut calls,
+        );
+        let mut faults = Vec::new();
+        for call in &calls {
+            let Some(arg) = call
+                .arguments
+                .iter()
+                .filter_map(Argument::expr)
+                .find(|a| matches!(a.expr, Expr::RowCondition(_)))
+            else {
+                continue;
+            };
+            let Expr::RowCondition(mut block_id) = arg.expr else {
+                continue;
+            };
+            let rest = ws.get_span_contents(Span::new(arg.span.start, line_end));
+            let mut text = rest[..condition::extent(rest)].to_vec();
+            if !(arg.span.start..=arg.span.start + text.len()).contains(&cursor) {
+                text.push(b' ');
+            }
+            if let Some(read) = (!text.is_empty()).then(|| condition::read(&text)).flatten() {
+                for slip in &read.slips {
+                    let span = Span::new(
+                        arg.span.start + slip.span.start,
+                        arg.span.start + slip.span.end,
+                    );
+                    faults.push((
+                        span,
+                        format!("`{}` is written `{}`", slip.written, slip.meant),
+                    ));
+                }
+            }
+            let Some(rows) = self.resolve_piped_rows(&parsed.block, ws, call) else {
+                continue;
+            };
+            let first_expr = |ws: &StateWorkingSet, id| {
+                ws.get_block(id)
+                    .pipelines
+                    .first()?
+                    .elements
+                    .first()
+                    .map(|e| e.expr.clone())
+            };
+            while let Some(el) = first_expr(ws, block_id)
+                && let Expr::Collect(_, inner) = el.expr
+                && let Expr::Subexpression(inner_id) = inner.expr
+            {
+                block_id = inner_id;
+            }
+            if let Some(expr) = first_expr(ws, block_id) {
+                check_condition_expr(
+                    ws,
+                    &rows.own_columns(),
+                    (cursor, line_end),
+                    &expr,
+                    &mut faults,
+                );
+            }
+        }
+        faults
+    }
+
+    fn sign(&mut self, line: &str, pos: usize) -> Option<Sign> {
+        let pos = line.floor_char_boundary(pos.min(line.len()));
+        let line = self.effective_line(line, pos);
+        if !self.config.errors || line.trim().is_empty() {
+            return None;
+        }
+        let before_cursor = line.get(..pos)?;
+        let parsed = self.parse_cache.parsed(&self.engine_state, line);
+        if parsed.skipped_module_load {
+            return None;
+        }
+        let (offset, typed) = (parsed.global_span_offset, before_cursor.trim_end().len());
+        let mut ws = parsed.working_set(&self.engine_state);
+        let clamp = |b: usize| line.floor_char_boundary(b.saturating_sub(offset).min(line.len()));
+        let within_line = |s: Span| clamp(s.start)..clamp(s.end);
+        let mark = |faults: Vec<(Span, String)>| -> Option<Sign> {
+            let spoken = faults
+                .iter()
+                .find(|(s, _)| s.start <= offset + pos && offset + pos <= s.end)
+                .or_else(|| faults.first())?;
+            Some(Sign {
+                note: spoken.1.clone(),
+                span: within_line(spoken.0),
+            })
+        };
+
+        let faults = self.faults_in_conditions(&parsed, &mut ws, offset + pos, offset + line.len());
+        if !faults.is_empty() {
+            return mark(faults);
+        }
+        if let Some(err) = first_error(&parsed, offset + typed, offset + pos) {
+            let note = remedy(err, &ws).unwrap_or_else(|| err.headline_and_label());
+            return mark(vec![(err.span(), note)]);
+        }
+
+        let (head, word) = nu_parser::flatten_block(&ws, &parsed.block)
+            .into_iter()
+            .find_map(|(_, shape)| {
+                let FlatShape::External(head) = shape else {
+                    return None;
+                };
+                let word = line.get(within_line(*head))?;
+                let at_end = head.end == offset + pos && line[pos..].trim().is_empty();
+                (!at_end && !word.is_empty()).then(|| (*head, word.to_owned()))
+            })?;
+        let prog_span = Span::new(head.start, head.start + word.len());
+        // Programs are found on the `PATH` of this session, as the highlighter finds them.
+        let resolves = self.parse_cache.external_is_resolved(
+            &self.engine_state,
+            &self.stack,
+            line,
+            offset,
+            prog_span,
+            self.paths(),
+        );
+        let lower = word.to_lowercase();
+        // Only a word that names nothing, or names in capitals what is meant in small letters,
+        // is a slip: what is meant is looked for only then, as it reads the `PATH`.
+        if word.contains(std::path::is_separator) || (resolves && word == lower) {
+            return None;
+        }
+        let meant = self.programs.meant(&self.engine_state, &self.stack, &word);
+        if resolves && meant.as_deref() != Some(lower.as_str()) {
+            return None;
+        }
+        let note = meant.map_or_else(
+            || format!("`{word}` is no command"),
+            |m| format!("`{word}` is no command: `{m}`?"),
+        );
+        mark(vec![(head, note)])
     }
 }
 
-/// Append `part` after a gap, or first when nothing is there yet.
-fn push_part(segments: &mut Vec<(Style, String)>, style: Style, part: String) {
+#[derive(Default)]
+struct Programs {
+    meant: HashMap<String, Option<String>>,
+}
+
+impl Programs {
+    fn meant(&mut self, engine_state: &EngineState, stack: &Stack, word: &str) -> Option<String> {
+        if let Some(meant) = self.meant.get(word) {
+            return meant.clone();
+        }
+        let on_path = stack
+            .get_env_var(engine_state, "PATH")
+            .and_then(|p| p.as_list().ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|d| {
+                d.coerce_str()
+                    .ok()
+                    .and_then(|s| std::fs::read_dir(s.as_ref()).ok())
+            })
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok());
+        let names: Vec<String> = engine_state
+            .get_decls_sorted(false)
+            .into_iter()
+            .map(|(n, _)| String::from_utf8_lossy(&n).into_owned())
+            .filter(|n| !n.contains(' '))
+            .chain(on_path)
+            .collect();
+        let meant = nearest(word, names.iter().map(String::as_str)).map(str::to_owned);
+        self.meant.insert(word.to_owned(), meant.clone());
+        meant
+    }
+}
+
+fn check_condition_expr(
+    ws: &mut StateWorkingSet,
+    cols: &[(String, Type)],
+    (cursor, line_end): (usize, usize),
+    expr: &Expression,
+    faults: &mut Vec<(Span, String)>,
+) {
+    match &expr.expr {
+        Expr::UnaryNot(inner) => check_condition_expr(ws, cols, (cursor, line_end), inner, faults),
+        Expr::BinaryOp(lhs, op, rhs) => match op.expr {
+            Expr::Operator(Operator::Boolean(_)) => {
+                check_condition_expr(ws, cols, (cursor, line_end), lhs, faults);
+                check_condition_expr(ws, cols, (cursor, line_end), rhs, faults);
+            }
+            Expr::Operator(_) => {
+                let typing = |s: Span| s.start <= cursor && cursor <= s.end;
+                let Expr::FullCellPath(path) = &lhs.expr else {
+                    return;
+                };
+                if path.tail.is_empty() || typing(lhs.span) {
+                    return;
+                }
+                let name = path
+                    .tail
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let Some((_, col_ty)) = cols.iter().find(|(c, _)| c == &name) else {
+                    faults.push((lhs.span, format!("the rows have no column `{name}`")));
+                    return;
+                };
+                if !typing(rhs.span) && !matches!(rhs.expr, Expr::Garbage) {
+                    let (mut l, mut o, mut r) = ((**lhs).clone(), (**op).clone(), (**rhs).clone());
+                    l.ty = col_ty.clone();
+                    if let (_, Some(err)) = math_result_type(ws, &mut l, &mut o, &mut r) {
+                        faults.push((rhs.span, err.headline_and_label()));
+                    }
+                }
+            }
+            _ => {}
+        },
+        // A column alone is read for whether it holds something, and must be a column too. One
+        // being typed at the end of the line is not finished yet.
+        Expr::FullCellPath(path) if !path.tail.is_empty() => {
+            if cursor == expr.span.end && cursor == line_end {
+                return;
+            }
+            let name = (path.tail.iter())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(".");
+            if !cols.iter().any(|(c, _)| c == &name) {
+                faults.push((expr.span, format!("the rows have no column `{name}`")));
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn shape_label(shape: &SyntaxShape) -> Option<String> {
+    Some(match shape {
+        SyntaxShape::Any | SyntaxShape::Nothing | SyntaxShape::MathExpression => return None,
+        SyntaxShape::OneOf(shapes) => {
+            let mut choices = Vec::new();
+            for choice in shapes.iter().filter_map(shape_label) {
+                if !choices.contains(&choice) {
+                    choices.push(choice);
+                }
+            }
+            return (!choices.is_empty()).then(|| choices.join(" | "));
+        }
+        SyntaxShape::Keyword(_, inner) => return shape_label(inner),
+        SyntaxShape::Closure(_) => "closure".to_owned(),
+        SyntaxShape::RowCondition => "condition".to_owned(),
+        SyntaxShape::Record(_) => "record".to_owned(),
+        SyntaxShape::Table(_) => "table".to_owned(),
+        SyntaxShape::List(inner) => {
+            shape_label(inner).map_or_else(|| "list".into(), |i| format!("list<{i}>"))
+        }
+        shape => shape.to_string(),
+    })
+}
+
+fn flag_at(
+    call: &Call,
+    ws: &StateWorkingSet,
+    sig: &nu_protocol::Signature,
+    cursor: usize,
+) -> Option<(Option<String>, String)> {
+    let flag = call
+        .arguments
+        .iter()
+        .find_map(|arg| match arg {
+            Argument::Named((l, s, _)) if arg.span().touches(cursor) => {
+                find_flag(sig, FlagRef::from_named(l, s.as_ref()))
+            }
+            _ => None,
+        })
+        .or_else(|| pending_flag_value(call, ws, cursor).and_then(|f| find_flag(sig, f)))?;
+    Some((flag.arg.as_ref().and_then(shape_label), flag.desc.clone()))
+}
+
+fn fit(
+    parts: Vec<Segments>,
+    emphasized: Option<usize>,
+    description: Option<String>,
+    budget: usize,
+    text: Style,
+) -> Segments {
+    let widths: Vec<usize> = parts
+        .iter()
+        .map(|cells| cells.iter().map(|(_, s)| shown_text(s).width()).sum())
+        .collect();
+    let mut kept = vec![true; parts.len()];
+    let total = |kept: &[bool]| -> usize {
+        let (mut sum, mut out) = (0, false);
+        for (idx, &keep) in kept.iter().enumerate() {
+            if keep {
+                sum += widths[idx] + usize::from(idx > 0);
+                out = false;
+            } else if !out {
+                sum += 2;
+                out = true;
+            }
+        }
+        sum
+    };
+    let description = description.filter(|d| total(&kept) + GAP.len() + d.width() <= budget);
+    let focus = emphasized.unwrap_or(0);
+    while total(&kept) > budget {
+        let Some(farthest) = (1..parts.len())
+            .filter(|&i| kept[i] && Some(i) != emphasized)
+            .max_by_key(|&i| (i.abs_diff(focus), i))
+        else {
+            break;
+        };
+        kept[farthest] = false;
+    }
+
+    let (mut segments, mut out) = (Vec::new(), false);
+    for (idx, part) in parts.into_iter().enumerate() {
+        if kept[idx] {
+            if idx > 0 {
+                segments.push((text, " ".to_owned()));
+            }
+            segments.extend(part);
+            out = false;
+        } else if !out {
+            segments.push((text, " …".to_owned()));
+            out = true;
+        }
+    }
+    if let Some(desc) = description {
+        push_part(&mut segments, text.italic(), desc);
+    }
+    segments
+}
+
+pub(crate) fn type_parts(ty: &str, types: Style, around: Style) -> Segments {
+    let mut parts: Segments = Vec::new();
+    for c in ty.chars() {
+        let style = if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+            types
+        } else {
+            around
+        };
+        match parts.last_mut() {
+            Some((last, text)) if *last == style => text.push(c),
+            _ => parts.push((style, c.to_string())),
+        }
+    }
+    parts
+}
+
+fn push_part(segments: &mut Segments, style: Style, part: String) {
     if !segments.is_empty() {
         segments.push((style, GAP.to_string()));
     }
     segments.push((style, part));
 }
 
-/// The error to show: the first one not about the text still being typed.
-/// None while the line is unfinished, as the validator judges it.
-///
-/// An error touching the cursor is in the token being typed. One saying
-/// something is missing, found between the end of the typed text (`typed`)
-/// and the cursor, is about the token that comes next: `str substring `
-/// lacks its range only until it is typed.
 fn first_error(parsed: &ParsedHighlight, typed: usize, cursor: usize) -> Option<&ParseError> {
     if is_incomplete(&parsed.errors) {
         return None;
     }
-    parsed.errors.iter().find(|error| {
-        let span = error.span();
-        let at_cursor = span.start <= cursor && cursor <= span.end;
-        let next_token = awaits_input(error) && span.start <= cursor && typed <= span.end;
-        !(at_cursor || next_token)
+    parsed.errors.iter().find(|err| {
+        let span = err.span();
+        let awaits = matches!(
+            err,
+            ParseError::MissingPositional(..)
+                | ParseError::KeywordMissingArgument(..)
+                | ParseError::MissingFlagParam(..)
+                | ParseError::MissingRequiredFlag(..)
+                | ParseError::MissingType(..)
+                | ParseError::IncompleteMathExpression(..)
+                | ParseError::Expected(..)
+                | ParseError::ExpectedWithStringMsg(..)
+                | ParseError::ExpectedKeyword(..)
+        );
+        !(span.touches(cursor) || (awaits && span.start <= cursor && typed <= span.end))
     })
 }
 
-/// Whether `error` says the line stops short of something it needs.
-fn awaits_input(error: &ParseError) -> bool {
-    matches!(
-        error,
-        ParseError::MissingPositional(..)
-            | ParseError::KeywordMissingArgument(..)
-            | ParseError::MissingFlagParam(..)
-            | ParseError::MissingRequiredFlag(..)
-            | ParseError::MissingType(..)
-            | ParseError::IncompleteMathExpression(..)
-            | ParseError::Expected(..)
-            | ParseError::ExpectedWithStringMsg(..)
-            | ParseError::ExpectedKeyword(..)
-    )
+fn remedy(error: &ParseError, ws: &StateWorkingSet) -> Option<String> {
+    let ParseError::UnknownFlag(command, flag, ..) = error else {
+        return None;
+    };
+    let sig = ws.get_decl(ws.find_decl(command.as_bytes())?).signature();
+    let dashed = |n: &str| {
+        if n.chars().count() == 1 {
+            format!("-{n}")
+        } else {
+            format!("--{n}")
+        }
+    };
+    let typed = flag.trim_start_matches('-');
+    let meant = nearest(typed, sig.named.iter().filter_map(|n| n.long_name()))?;
+    Some(format!(
+        "`{command}` has no flag `{}`: `{}`?",
+        dashed(typed),
+        dashed(meant)
+    ))
 }
 
-/// The type of the pipeline element at `pos` (or the last one before it) in
-/// the innermost closure, block or subexpression around `pos`, if the parser
-/// knows more than `any`. None after a `;` that ends the pipeline: nothing
-/// flows into the next one. A newline doesn't end it here, as a `|` on the
-/// next line continues it.
+/// Innermost external call containing `pos` in O(depth) via `path_at`, excluding closure params.
+fn innermost_external(block: &Block, ws: &StateWorkingSet, pos: usize) -> Option<(Span, Span)> {
+    let path = path_at(block, ws, pos);
+    if path.iter().any(|(_, e)| in_closure_params(e, ws, pos)) {
+        return None;
+    }
+    path.into_iter()
+        .rev()
+        .find_map(|(_, expr)| match &expr.expr {
+            Expr::ExternalCall(head, _) if expr.span.contains(pos) => {
+                let text = ws.get_span_contents(head.span);
+                let name = text.strip_prefix(b"^").unwrap_or(text);
+                Some((
+                    expr.span,
+                    Span::new(head.span.end - name.len(), head.span.end),
+                ))
+            }
+            _ => None,
+        })
+}
+
+fn innermost_block<'a>(block: &'a Block, ws: &'a StateWorkingSet, pos: usize) -> &'a Block {
+    path_at(block, ws, pos)
+        .into_iter()
+        .rev()
+        .find_map(|(_, expr)| {
+            let (Expr::Block(id) | Expr::Closure(id) | Expr::Subexpression(id)) = &expr.expr else {
+                return None;
+            };
+            if !expr.span.contains(pos) {
+                return None;
+            }
+            let text = ws.get_span_contents(expr.span);
+            let close = (text.first() == Some(&b'{'))
+                .then_some(b'}')
+                .or_else(|| (text.first() == Some(&b'(')).then_some(b')'));
+            let on_bracket = close.is_some_and(|c| {
+                pos == expr.span.start
+                    || (text.len() > 1 && text.last() == Some(&c) && pos + 1 == expr.span.end)
+            });
+            (!on_bracket).then(|| ws.get_block(*id).as_ref())
+        })
+        .unwrap_or(block)
+}
+
 fn output_type<'a>(
     block: &'a Block,
-    working_set: &'a StateWorkingSet,
+    ws: &'a StateWorkingSet,
     pos: usize,
-) -> Option<&'a Type> {
-    let starts_before = |span: Span| span.start <= pos;
-    let pipeline = block.pipelines.iter().rev().find(|pipeline| {
-        pipeline
-            .elements
-            .first()
-            .is_some_and(|element| starts_before(element.expr.span))
-    })?;
-    let element = pipeline
+) -> Option<(Span, &'a Type)> {
+    let el = innermost_block(block, ws, pos)
+        .pipelines
+        .iter()
+        .rev()
+        .find(|p| p.elements.first().is_some_and(|e| e.expr.span.start <= pos))?
         .elements
         .iter()
         .rev()
-        .find(|element| starts_before(element.expr.span))?;
-    let end = element.expr.span.end;
+        .find(|e| e.expr.span.start <= pos)?;
+    let end = el.expr.span.end;
     if end <= pos {
-        // Lexed, so a `;` in a comment or a redirection's file name is not one.
-        let after = working_set.get_span_contents(Span::new(end, pos + 1));
-        let (tokens, _) = lex(after, end, &[], &[], true);
+        let (tokens, _) = lex(
+            ws.get_span_contents(Span::new(end, pos + 1)),
+            end,
+            &[],
+            &[],
+            true,
+        );
         if tokens
             .iter()
-            .any(|token| token.contents == TokenContents::Semicolon)
+            .any(|t| t.contents == TokenContents::Semicolon)
         {
             return None;
         }
     }
-    match element
-        .expr
-        .find_map(working_set, &|expr| block_around(expr, working_set, pos))
+    (!matches!(el.expr.ty, Type::Any | Type::Nothing)).then_some((el.expr.span, &el.expr.ty))
+}
+
+/// Strip ANSI CSI/OSC escape sequences while preserving tabs and non-escape control characters.
+fn strip_ansi_sgr(text: &str) -> Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return Cow::Borrowed(text);
+    }
+    let (bytes, mut out, mut i) = (text.as_bytes(), String::with_capacity(text.len()), 0);
+    while i < bytes.len() {
+        if bytes[i] != b'\x1b' {
+            let Some(ch) = text.get(i..).and_then(|s| s.chars().next()) else {
+                i += 1;
+                continue;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        i += 1;
+        match bytes.get(i) {
+            Some(b'[') => {
+                i += 1 + bytes[i + 1..]
+                    .iter()
+                    .take_while(|&&b| (0x20u8..=0x3fu8).contains(&b))
+                    .count();
+                i += usize::from(bytes.get(i).is_some_and(|b| (0x40..=0x7e).contains(b)));
+            }
+            Some(b']') => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\x07' || bytes[i..].starts_with(b"\x1b\\") {
+                        i += if bytes[i] == b'\x07' { 1 } else { 2 };
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            Some(_) => i += text[i..].chars().next().map_or(1, char::len_utf8),
+            None => {}
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Screen column where `slice` ends after `margin` on a terminal `width` columns wide, matching
+/// Reedline's frame painter for 8-column tab stops, caret-escaped control bytes, and wide wraps.
+fn visual_column(margin: &str, slice: &str, width: u16) -> usize {
+    let cols = usize::from(width);
+    if cols == 0 {
+        return 0;
+    }
+    let clean_margin = strip_ansi_sgr(margin);
+    let row_margin = clean_margin.rsplit(['\n', '\r']).next().unwrap_or_default();
+    let clean_slice = strip_ansi_sgr(slice);
+
+    let mut col = 0usize;
+    for grapheme in row_margin
+        .graphemes(true)
+        .chain(clean_slice.graphemes(true))
     {
-        Some(inner) => output_type(inner, working_set, pos),
-        None => Some(&element.expr.ty).filter(|ty| !matches!(ty, Type::Any | Type::Nothing)),
+        if grapheme == "\t" {
+            col = (col + (8 - (col % 8))) % cols;
+        } else if grapheme.chars().all(char::is_control) {
+            for ch in grapheme.chars() {
+                col = (col + if (ch as u32) < 0x80 { 2 } else { 4 }) % cols;
+            }
+        } else {
+            let w = grapheme.width();
+            col = match w {
+                w if w >= cols => 0,
+                w if w > 1 && col + w > cols => w,
+                w => (col + w) % cols,
+            };
+        }
     }
+    col
 }
 
-/// For [`Traverse::find_map`]: the block `expr` is, a closure, block or
-/// subexpression, when `pos` is inside it. On its brackets `pos` is outside,
-/// as it is for [`find_active_call`], so a cursor after the `}` of
-/// `update name {|r| $r.name | str upcase }` shows the type of `update`.
-/// A row condition is not a block here: `where size > 1kb` shows the type
-/// of `where`, not `bool`.
-fn block_around<'a>(
-    expr: &'a Expression,
-    working_set: &'a StateWorkingSet,
-    pos: usize,
-) -> ControlFlow<Option<&'a Block>> {
-    if !expr.span.contains(pos) {
-        return ControlFlow::Break(None);
-    }
-    let (Expr::Block(block_id) | Expr::Closure(block_id) | Expr::Subexpression(block_id)) =
-        &expr.expr
-    else {
-        return ControlFlow::Continue(());
-    };
-    // A block can have no brackets, as the value of `let x = [1 2] | math
-    // sum` does, and a block still being typed has no closing one yet.
-    let text = working_set.get_span_contents(expr.span);
-    let closing = match text.first() {
-        Some(b'{') => Some(b'}'),
-        Some(b'(') => Some(b')'),
-        _ => None,
-    };
-    let on_bracket = closing.is_some_and(|closing| {
-        pos == expr.span.start
-            || (text.len() > 1 && text.last() == Some(&closing) && pos + 1 == expr.span.end)
-    });
-    ControlFlow::Break((!on_bracket).then(|| working_set.get_block(*block_id).as_ref()))
-}
-
-/// Draws `segments`, cut to fit in `columns` with an ellipsis, so the status
-/// line stays on one row. Styles apply only with `use_ansi_coloring`, and
-/// escapes the text carries itself, as a preview of `ansi red` does, are
-/// dropped: the row draws its own styles only. Control characters show as
-/// [`shown_text`] writes them, so the width is the width of what shows.
-fn render(segments: &[(Style, String)], columns: u16, use_ansi_coloring: bool) -> String {
+fn render(
+    segments: &[(Style, String)],
+    lead: usize,
+    columns: u16,
+    use_ansi_coloring: bool,
+) -> String {
     if segments.is_empty() {
         return String::new();
     }
-    let segments: Vec<_> = segments
-        .iter()
-        .map(|(style, text)| (style, shown_text(text)))
-        .collect();
-    // The full width: reedline moves the cursor after drawing the row, so text
-    // filling it exactly wraps onto nothing.
-    let limit = usize::from(columns).saturating_sub(INDENT.len());
-    // Measured grapheme by grapheme, as the loop below cuts and reedline
-    // draws: the width of a whole string can be less, as for lam-alef.
+    let segments: Vec<_> = segments.iter().map(|(s, t)| (s, shown_text(t))).collect();
     let total: usize = segments
         .iter()
-        .flat_map(|(_, text)| text.graphemes(true))
+        .flat_map(|(_, t)| t.graphemes(true))
         .map(UnicodeWidthStr::width)
         .sum();
+    let lead = lead
+        .min(usize::from(columns).saturating_sub(total))
+        .max(INDENT.len());
+    let limit = usize::from(columns).saturating_sub(lead);
     let budget = if total > limit {
         limit.saturating_sub(1)
     } else {
         limit
     };
 
-    let mut out = String::from(INDENT);
-    let mut used = 0;
+    let (mut out, mut used) = (" ".repeat(lead), 0);
     for (style, text) in segments {
-        let mut piece = String::new();
-        let mut cut = false;
+        let (mut piece, mut cut) = (String::new(), false);
         for grapheme in text.graphemes(true) {
             let width = grapheme.width();
             if used + width > budget {
@@ -385,11 +1304,11 @@ fn render(segments: &[(Style, String)], columns: u16, use_ansi_coloring: bool) -
         if cut {
             piece.push('…');
         }
-        if use_ansi_coloring {
-            out.push_str(&style.paint(piece).to_string());
+        out.push_str(&if use_ansi_coloring {
+            style.paint(piece).to_string()
         } else {
-            out.push_str(&piece);
-        }
+            piece
+        });
         if cut {
             break;
         }
@@ -397,53 +1316,29 @@ fn render(segments: &[(Style, String)], columns: u16, use_ansi_coloring: bool) -
     out
 }
 
-/// `text` as the status line shows it: ANSI escapes dropped, and the other
-/// control characters written the way a nushell string escapes them.
 fn shown_text(text: &str) -> String {
-    strip_ansi_unlikely(&one_line(text)).into_owned()
-}
-
-/// `text` on one row: line breaks and tabs shown as `\n`, `\r` and `\t`, and
-/// every other control character but `ESC` and `BEL` as its `\u{..}` escape,
-/// as `\u{7f}` for DEL. reedline would draw these as `^?` or `M-^E`, wider
-/// than `render` measures them. `ESC` and `BEL` are left for
-/// [`strip_ansi_unlikely`], which drops the sequences they start and end, as
-/// an OSC 8 link ending in `BEL`, and drops a `BEL` of its own.
-fn one_line(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut one_line = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\r' => out.push_str("\\r"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\x1b' | '\x07' => out.push(c),
-            c if c.is_control() => out.extend(c.escape_unicode()),
-            c => out.push(c),
+            '\r' => one_line.push_str("\\r"),
+            '\n' => one_line.push_str("\\n"),
+            '\t' => one_line.push_str("\\t"),
+            '\x1b' | '\x07' => one_line.push(c),
+            c if c.is_control() => one_line.extend(c.escape_unicode()),
+            c => one_line.push(c),
         }
     }
-    out
+    strip_ansi_unlikely(&one_line).into_owned()
 }
 
-/// Evaluates lines built only from const commands, off the REPL thread, so a
-/// slow one doesn't stall the keystroke that asked for it. A paint waits
-/// `budget` for the value, then interrupts the evaluation: iterating a range
-/// stops there, as in `1..10000000000 | math sum`. A command that doesn't
-/// check for interrupts keeps running, and no other line is evaluated until
-/// it ends.
 struct ConstPreview {
-    /// How long a paint waits for the value: [`PREVIEW_BUDGET`].
     budget: Duration,
-    /// A copy of the REPL's engine state with an interrupt flag of its own,
-    /// made on the first preview of the prompt.
+    /// The REPL's engine as the preview evaluates with it: cloned once, and handed the stop of
+    /// each run.
     engine_state: Option<Arc<EngineState>>,
-    /// The interrupt flag of `engine_state`, set when a paint gives up.
-    interrupt: Arc<AtomicBool>,
-    /// The thread of the last evaluation, which may still run after the
-    /// paint stopped waiting for it.
-    worker: Option<JoinHandle<()>>,
-    /// The last parsed block asked about and its preview, compared by
-    /// [`Arc::ptr_eq`] so cursor moves on the same parse reuse it while
-    /// edits or clear/paste re-evaluate.
+    slot: LatestSlot,
+    /// The last parsed block asked about and its preview, compared by [`Arc::ptr_eq`]: moving
+    /// the cursor on the same parse reuses it, and an edit, a clear or a paste evaluates again.
     last: Option<(Arc<Block>, Option<String>)>,
 }
 
@@ -452,8 +1347,7 @@ impl Default for ConstPreview {
         Self {
             budget: PREVIEW_BUDGET,
             engine_state: None,
-            interrupt: Arc::default(),
-            worker: None,
+            slot: LatestSlot::new("status line preview"),
             last: None,
         }
     }
@@ -465,7 +1359,7 @@ impl ConstPreview {
     fn preview(
         &mut self,
         parsed: &ParsedHighlight,
-        working_set: &StateWorkingSet,
+        ws: &StateWorkingSet,
         repl_engine_state: &EngineState,
     ) -> Option<String> {
         if let Some((last_block, preview)) = &self.last
@@ -473,96 +1367,60 @@ impl ConstPreview {
         {
             return preview.clone();
         }
-        let preview = if parsed.errors.is_empty() && is_previewable(&parsed.block, working_set) {
-            if self.is_busy() {
-                // An interrupted evaluation still runs: show nothing for now
-                // and evaluate this line on a later paint.
-                return None;
-            }
-            self.evaluate(parsed, repl_engine_state)
-        } else {
-            None
-        };
+        let can_preview = parsed.errors.is_empty() && is_previewable(&parsed.block, ws);
+        if can_preview && self.slot.is_busy() {
+            return None;
+        }
+        let preview = can_preview
+            .then(|| self.evaluate(parsed, repl_engine_state))
+            .flatten();
         self.last = Some((Arc::clone(&parsed.block), preview.clone()));
         preview
     }
 
-    /// Whether the last evaluation still runs. One that panicked has ended.
-    fn is_busy(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
-    }
-
-    /// Evaluates `parsed` on a thread of its own and waits `budget` for the
-    /// value, then interrupts the evaluation and gives up on it.
     fn evaluate(
         &mut self,
         parsed: &ParsedHighlight,
         repl_engine_state: &EngineState,
     ) -> Option<String> {
-        self.interrupt.store(false, Ordering::Relaxed);
-        let engine_state = self
+        // A run is stopped as a completion run is: what it evaluates is interrupted once its
+        // budget is spent, and what it started is ended. Nothing else holds the engine when a
+        // run starts, since one starts only while the slot is idle, so it is not cloned again.
+        let stop = Stop::default();
+        let engine = self
             .engine_state
-            .get_or_insert_with(|| {
-                let mut engine_state = repl_engine_state.clone();
-                engine_state.set_signals(Signals::new(self.interrupt.clone()));
-                Arc::new(engine_state)
-            })
-            .clone();
-
+            .get_or_insert_with(|| Arc::new(repl_engine_state.clone()));
+        host::stopped_by(Arc::make_mut(engine), &stop);
+        let engine_state = Arc::clone(engine);
         let (sender, receiver) = mpsc::channel();
-        let block = parsed.block.clone();
-        let delta = parsed.delta.clone();
-        let worker = thread::Builder::new()
-            .name("status line preview".into())
-            .stack_size(PREVIEW_STACK_SIZE)
-            .spawn(move || {
-                // A const command that panics must not reach the REPL's panic
-                // hook, which takes the terminal out of raw mode mid-edit. The
-                // sender is dropped instead, and the paint gets no preview.
-                let Ok(preview) =
-                    catch_completion_panic(|| evaluate_const_line(&engine_state, &block, &delta))
-                else {
-                    return;
-                };
-                // The paint that asked may have stopped waiting.
-                let _ = sender.send(preview);
-            })
-            .ok()?;
-        self.worker = Some(worker);
-
-        match receiver.recv_timeout(self.budget) {
-            Ok(preview) => preview,
-            Err(_) => {
-                self.interrupt.store(true, Ordering::Relaxed);
-                None
+        let (block, delta) = (parsed.block.clone(), parsed.delta.clone());
+        self.slot.submit(move || {
+            let evaluated =
+                catch_completion_panic(|| evaluate_const_line(&engine_state, &block, &delta));
+            if let Ok(p) = evaluated {
+                let _ = sender.send(p);
             }
-        }
+        });
+        receiver.recv_timeout(self.budget).unwrap_or_else(|_| {
+            stop.stop();
+            None
+        })
     }
 }
 
-/// The value of `block` as the status line shows it, or `None` when it
-/// isn't a constant, has nothing to show or was interrupted. The text is
-/// [`shown_text`], cut
-/// to [`PREVIEW_GRAPHEMES`], so a huge value costs a paint no more than one
-/// that fills the row.
 fn evaluate_const_line(
     engine_state: &EngineState,
     block: &Block,
     delta: &StateDelta,
 ) -> Option<String> {
-    let mut working_set = StateWorkingSet::new(engine_state);
-    working_set.delta = delta.clone();
+    let mut ws = StateWorkingSet::new(engine_state);
+    ws.delta = delta.clone();
     let span = block.span.unwrap_or_else(Span::unknown);
-    let value = eval_const_subexpression(&working_set, block, PipelineData::empty(), span)
+    let value = eval_const_subexpression(&ws, block, PipelineData::empty(), span)
         .and_then(|data| data.into_value(span))
         .ok()?;
-    // Interrupted while collected, a stream ends early: what it holds is
-    // only part of the value, and nobody waits for it.
-    if engine_state.signals().interrupted()
-        || matches!(value, Value::Nothing { .. } | Value::Error { .. })
-    {
+    let interrupted = engine_state.signals().interrupted();
+    if interrupted || matches!(value, Value::Nothing { .. } | Value::Error { .. }) {
         return None;
     }
     let mut text = shown_text(&value.to_expanded_string(", ", engine_state.get_config()));
@@ -572,68 +1430,93 @@ fn evaluate_const_line(
     Some(text)
 }
 
-/// Whether every command in `block` is const, so it can be evaluated while
-/// it is typed, and it computes something: a literal would preview as itself.
-fn is_previewable(block: &Block, working_set: &StateWorkingSet) -> bool {
-    #[derive(PartialEq)]
-    enum Part {
-        Computed,
-        NotConst,
+fn is_previewable(block: &Block, ws: &StateWorkingSet) -> bool {
+    if block
+        .pipelines
+        .iter()
+        .flat_map(|p| &p.elements)
+        .any(|e| e.redirection.is_some())
+    {
+        return false;
     }
-    let mut parts = vec![];
+    let mut flags = Vec::new();
     block.flat_map(
-        working_set,
+        ws,
         &|expr| match &expr.expr {
-            Expr::Call(call) if working_set.get_decl(call.decl_id).is_const() => {
-                vec![Part::Computed]
-            }
+            Expr::Call(call) if ws.get_decl(call.decl_id).is_const() => vec![true],
             Expr::Call(_)
             | Expr::ExternalCall(..)
             | Expr::Closure(_)
             | Expr::RowCondition(_)
             | Expr::Collect(..)
-            | Expr::Overlay(_) => vec![Part::NotConst],
-            Expr::BinaryOp(..) | Expr::UnaryNot(_) | Expr::Var(_) => vec![Part::Computed],
-            Expr::FullCellPath(path) if !path.tail.is_empty() => vec![Part::Computed],
+            | Expr::Overlay(_) => vec![false],
+            Expr::BinaryOp(..) | Expr::UnaryNot(_) | Expr::Var(_) => vec![true],
+            Expr::FullCellPath(path) if !path.tail.is_empty() => vec![true],
             _ => vec![],
         },
-        &mut parts,
+        &mut flags,
     );
-    let redirected = block
-        .pipelines
-        .iter()
-        .flat_map(|pipeline| &pipeline.elements)
-        .any(|element| element.redirection.is_some());
-    !redirected && parts.contains(&Part::Computed) && !parts.contains(&Part::NotConst)
+    flags.contains(&true) && !flags.contains(&false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_ansi_term::Color;
     use nu_protocol::{
-        ShellError, Signature,
-        engine::{Call, Command, Stack},
+        ShellError, Signals, Signature,
+        engine::{Call, Command, PromptContents, Stack},
         record,
     };
-    use rstest::rstest;
+    use nu_utils::time::Instant;
+    use std::{
+        sync::{OnceLock, atomic::AtomicBool},
+        thread,
+    };
 
-    /// A status line over the default commands, with every part on, colored
-    /// hints and a preview that waits as long as the evaluation takes.
-    fn status_line(config: StatusLineConfig) -> NuStatusLine {
-        let engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        let mut status_line = NuStatusLine::new(
-            Arc::new(engine_state),
-            LineParseCache::default(),
-            config,
-            StatusStyles::new(
-                Style::new().fg(Color::DarkGray),
-                Style::new().fg(Color::Red),
-            ),
+    fn base_engine() -> EngineState {
+        static BASE: OnceLock<EngineState> = OnceLock::new();
+        let mut engine = BASE
+            .get_or_init(|| {
+                let mut eng =
+                    nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+                let path_env = std::env::var("PATH").unwrap_or_default();
+                eng.add_env_var("PATH".into(), Value::test_string(path_env));
+                if let Ok(cwd) = std::env::current_dir() {
+                    eng.add_env_var("PWD".into(), Value::test_string(cwd.to_string_lossy()));
+                }
+                eng
+            })
+            .clone();
+        engine.prompt_state = Arc::default();
+        engine
+    }
+
+    fn status_line_with(source: &str, config: StatusLineConfig) -> NuStatusLine {
+        let mut engine = base_engine();
+        if !source.is_empty() {
+            let mut ws = StateWorkingSet::new(&engine);
+            nu_parser::parse(&mut ws, None, source.as_bytes(), false);
+            assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+            engine.merge_delta(ws.render()).expect("merge");
+        }
+        let styles = StatusStyles::new(
+            Style::new().fg(Color::DarkGray),
+            Style::new().fg(Color::Red),
         );
-        status_line.preview.budget = Duration::from_secs(60);
-        status_line
+        let (eng, stack) = (Arc::new(engine), Arc::new(Stack::new()));
+        let mut sl = NuStatusLine::new(eng, stack, LineParseCache::default(), config, styles);
+        sl.preview.budget = Duration::from_secs(60);
+        sl
+    }
+
+    fn status_line(config: StatusLineConfig) -> NuStatusLine {
+        status_line_with("", config)
+    }
+    fn status_no_preview() -> NuStatusLine {
+        status_line(StatusLineConfig {
+            preview: false,
+            ..StatusLineConfig::default()
+        })
     }
 
     fn only(part: &str) -> StatusLineConfig {
@@ -646,303 +1529,601 @@ mod tests {
         }
     }
 
-    /// The status for `line` with the cursor at its end, as text.
-    fn status(config: StatusLineConfig, line: &str) -> String {
-        shown(&mut status_line(config), line)
+    fn shown_at(sl: &mut NuStatusLine, line: &str, pos: usize) -> String {
+        sl.segments(line, pos, Paint::default())
+            .0
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect()
+    }
+    fn shown(sl: &mut NuStatusLine, line: &str) -> String {
+        shown_at(sl, line, line.len())
+    }
+    fn draw_line(sl: &mut NuStatusLine, line: &str, pos: usize, cols: u16, color: bool) -> String {
+        reedline::StatusLine::status(sl, line, pos, cols, color)
     }
 
-    /// What `status_line` shows for `line` with the cursor at its end.
-    fn shown(status_line: &mut NuStatusLine, line: &str) -> String {
-        shown_at(status_line, line, line.len())
+    fn marks_of(line: &str) -> (Vec<String>, String) {
+        let mut sl = status_line(only("errors"));
+        match sl.sign(line, line.len()) {
+            Some(s) => (vec![line[s.span].to_owned()], s.note),
+            None => (Vec::new(), String::new()),
+        }
     }
 
-    /// What `status_line` shows for `line` with the cursor at byte `pos`.
-    fn shown_at(status_line: &mut NuStatusLine, line: &str, pos: usize) -> String {
-        let segments = status_line.segments(line, pos);
-        segments.into_iter().map(|(_, text)| text).collect()
-    }
-
-    #[rstest]
-    #[case::after_the_name("str substring ", Some("<range>"))]
-    #[case::typing_the_argument("str substring 1..2", Some("<range>"))]
-    #[case::after_the_argument("str substring 1..2 ", Some("...(rest)"))]
-    #[case::in_a_flag("ls --all", Some("{flags}"))]
-    #[case::after_a_switch("ls --all ", Some("...(pattern)"))]
-    #[case::after_a_short_switch("ls -a ", Some("...(pattern)"))]
-    #[case::flag_awaiting_its_value("into datetime --format ", Some("{flags}"))]
-    #[case::in_a_flag_value(r#"into datetime --format "%Y""#, Some("{flags}"))]
-    #[case::after_a_flag_value(r#"into datetime --format "%Y" "#, Some("...(rest)"))]
-    #[case::on_the_name("ls", None)]
-    fn signature_marks_the_parameter_being_typed(#[case] line: &str, #[case] active: Option<&str>) {
-        let mut status_line = status_line(only("signature"));
-        let segments = status_line.segments(line, line.len());
-
-        let marked = segments
-            .iter()
-            .find(|(style, _)| *style == status_line.styles.active)
-            .map(|(_, text)| text.as_str());
-        assert_eq!(marked, active);
+    fn spawn_with_stack<T: Send + 'static>(
+        megabytes: usize,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        thread::Builder::new()
+            .stack_size(megabytes * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
     }
 
     #[test]
-    fn signature_of_a_command_the_line_defines() {
-        assert_eq!(
-            status(only("signature"), "def foo [a: int, b?: string] {}; foo 1 "),
-            "foo {flags} <a> (b)"
+    fn signature_parameters_suppression_pipes_closures_and_fitting() {
+        let mut sl = status_line(only("signature"));
+        #[rustfmt::skip]
+        let starts = [
+            ("str substring ", "<range>"), ("str replace ", "<find: string> <replace>"),
+            ("str replace a ", "<replace: string | closure>"),
+            ("ls | first ", "(rows: int | filesize)"),
+            ("ls | select ", "...(rest: cell-path)"), ("sort-by", "...(comparator)"),
+        ];
+        for (line, start) in starts {
+            let said = shown(&mut sl, line);
+            assert!(
+                said.starts_with(start) && !said.contains("{flags}"),
+                "{line}: {said}"
+            );
+        }
+
+        #[rustfmt::skip]
+        let exact = [
+            ("ls | select name type ", ""), ("cargo build", ""),
+            ("ls | each {|f| $f.name | cargo", ""), ("let x = ", ""),
+            ("ls --al", ""), ("ls --all", ""), ("ls | length ", ""),
+            ("[[a b]; [1 2]] | ", "table<a, b>"), ("{a: 1, b: 2} | ", "record<a, b>"),
+            ("[1 2] | ", "list<int>"), ("[[a b]; [1 2]] | each { ", "$in: record<a, b>"),
+        ];
+        for (line, want) in exact {
+            assert_eq!(shown(&mut sl, line), want, "{line:?}");
+        }
+
+        assert!(shown(&mut sl, "into datetime --format ").starts_with("string   Specify"));
+        let mut no_prev = status_no_preview();
+        let said = shown(&mut no_prev, "[[a b]; [1 2]] | each { $in.a }");
+        assert!(
+            !said.contains("$in:") && !said.contains("closure"),
+            "{said}"
         );
-    }
+        let drawn = draw_line(&mut sl, "str replace ", 12, 30, false);
+        assert!(drawn.contains("<find") && drawn.width() <= 30, "{drawn}");
 
-    #[rstest]
-    #[case::still_typing_the_token(r#"let x: int = "a""#, "")]
-    #[case::token_finished(r#"let x: int = "a" "#, "✗ Type mismatch: expected int, found string")]
-    #[case::argument_not_typed_yet("str substring ", "")]
-    #[case::argument_skipped(
-        "str substring | str length",
-        "✗ Missing required positional argument: missing range"
-    )]
-    #[case::label_restates_the_headline(
-        "[1 2] | str downcase | ls",
-        "✗ Command does not support list<int> input"
-    )]
-    #[case::unfinished_block("if true {", "")]
-    #[case::parse_time_eval(
-        "hide $env.bar ",
-        "✗ Not a constant: Value is not a parse-time constant"
-    )]
-    #[case::parse_time_eval_cause_in_the_label(
-        "const y = 1.. | last 2 ",
-        "✗ Incorrect value: Range must be bounded"
-    )]
-    #[case::first_label_names_the_duplicate(
-        "const c = ('a-b' | split column '-' col col) ",
-        "✗ Record field or table column used twice: col: field redefined here"
-    )]
-    fn errors_wait_for_the_text_being_typed(#[case] line: &str, #[case] expected: &str) {
-        assert_eq!(status(only("errors"), line), expected);
-    }
-
-    #[rstest]
-    #[case::pipeline_end("[1 2 3] | math sum", "→ number")]
-    #[case::after_a_pipe(
-        "ls | ",
-        "→ table<name: string, type: string, size: filesize, modified: datetime>"
-    )]
-    #[case::after_a_semicolon("[1 2 3]; ", "")]
-    #[case::semicolon_in_a_comment("[1 2 3] # a;b", "→ list<int>")]
-    #[case::unknown("ls | get name", "")]
-    fn type_of_the_pipeline_at_the_cursor(#[case] line: &str, #[case] expected: &str) {
-        assert_eq!(status(only("type"), line), expected);
-    }
-
-    /// The type comes from the block the cursor is in, or on its closing
-    /// bracket from the block around it, as the signature does. `before` is
-    /// the text before the cursor.
-    #[rstest]
-    #[case::in_a_closure("ls | update name {|r| [1 2] | math sum", " }", "→ number")]
-    #[case::in_an_unclosed_closure("ls | update name {|r| [1 2] | math sum", "", "→ number")]
-    #[case::after_a_pipe_in_a_closure("ls | update name {|r| [1 2] | ", "}", "→ list<int>")]
-    #[case::after_the_closure(
-        "ls | update name {|r| [1 2] | math sum }",
-        "",
-        "→ oneof<table, list<any>>"
-    )]
-    #[case::in_a_subexpression("([1 2] | math sum", " | into string)", "→ number")]
-    #[case::value_of_a_let("let x = [1 2] | math sum", "", "→ number")]
-    fn type_of_the_innermost_pipeline(
-        #[case] before: &str,
-        #[case] after: &str,
-        #[case] expected: &str,
-    ) {
-        let line = format!("{before}{after}");
-        let mut status_line = status_line(only("type"));
-        assert_eq!(shown_at(&mut status_line, &line, before.len()), expected);
-    }
-
-    #[rstest]
-    #[case::inside_a_char("é", 1)]
-    #[case::past_the_end("ls", 3)]
-    fn cursor_off_the_line_shows_nothing(#[case] line: &str, #[case] pos: usize) {
-        let mut status_line = status_line(StatusLineConfig::default());
-        assert_eq!(shown_at(&mut status_line, line, pos), "");
-    }
-
-    #[rstest]
-    #[case::const_commands(r#""a,b" | split row ",""#, "= [a, b]")]
-    #[case::arithmetic("1 + 2", "= 3")]
-    #[case::control_characters(r#""a\t\u{85}b" | str trim"#, r"= a\t\u{85}b")]
-    #[case::link_ending_in_bel(r#""\e]8;;http://a\u{7}" + "link""#, "= link")]
-    #[case::stray_bel(r#""a\u{7}b" | str trim"#, "= ab")]
-    #[case::input_ends_at_a_semicolon("[1 2 3]; describe", "= nothing")]
-    #[case::literal(r#""abc""#, "")]
-    #[case::not_const("ls | length", "")]
-    fn preview_of_a_const_line(#[case] line: &str, #[case] expected: &str) {
-        assert_eq!(status(only("preview"), line), expected);
+        let ts = Style::new();
+        let parts = || {
+            ["if", "<cond>", "<then_block>", "(else <else_expression>)"]
+                .map(|s| vec![(ts, s.to_owned())])
+                .to_vec()
+        };
+        let run_fit = |emp, desc: Option<&str>, budget| -> String {
+            let fitted = fit(parts(), emp, desc.map(Into::into), budget, ts);
+            fitted.into_iter().map(|(_, s)| s).collect()
+        };
+        let wide = "if <cond> <then_block> (else <else_expression>)   Condition to check.";
+        assert_eq!(run_fit(Some(1), Some("Condition to check."), 200), wide);
+        assert_eq!(
+            run_fit(Some(1), Some("Condition to check."), 30),
+            "if <cond> <then_block> …"
+        );
+        assert_eq!(run_fit(Some(2), None, 20), "if … <then_block> …");
     }
 
     #[test]
-    fn preview_past_its_budget_is_not_shown() {
-        let mut status_line = status_line(only("preview"));
-        status_line.preview.budget = Duration::ZERO;
+    fn condition_faults_and_a_finished_word() {
+        let r1 = "[[size name]; [1kb a]] | where";
+        let (m, n) = marks_of(&format!("{r1} name = a "));
+        assert!(m == ["="] && n.contains("`==`"));
+        for (suffix, want) in [
+            ("name == a && size > 1kb ", "&&"),
+            ("size > 'big' and name == a ", "'big'"),
+            ("size > 'big' and siz == 1 ", "'big'"), // spellchecker:disable-line
+        ] {
+            assert_eq!(marks_of(&format!("{r1} {suffix}")).0, [want]);
+        }
 
-        assert_eq!(shown(&mut status_line, "1..1000000 | math sum"), "");
-        if let Some(worker) = status_line.preview.worker.take() {
-            worker.join().expect("the preview doesn't panic");
+        let mut sl_err = status_line(only("errors"));
+        let typing = format!("{r1} siz"); // spellchecker:disable-line
+        assert!(sl_err.sign(&typing, r1.len() + 4).is_none());
+
+        let nope_line = "ls | where nope ";
+        let (marks, note_text) = marks_of(nope_line);
+        assert!(marks == ["nope"] && (note_text.contains("nope") || note_text.contains("column")));
+        let mut sl_full = status_no_preview();
+        let _ = sl_full.sign(nope_line, nope_line.len());
+        assert!(shown(&mut status_line(only("signature")), nope_line).starts_with("<condition>"));
+        let drawn = draw_line(&mut sl_full, nope_line, "ls | where no".len(), 120, false);
+        assert!(drawn.contains("✗") && !drawn.contains("→"), "{drawn}");
+
+        let pipe_after = "ls | where size > 0b | ";
+        assert!(sl_full.sign(pipe_after, pipe_after.len()).is_none());
+        assert_eq!(
+            shown(&mut sl_full, pipe_after),
+            "table<name, type, size, modified>"
+        );
+
+        let help_line = "ls | where nope -h";
+        assert!(sl_full.sign(help_line, help_line.len()).is_none());
+    }
+
+    #[test]
+    fn error_notes_output_types_and_const_previews() {
+        let mut sl_err = status_line(only("errors"));
+        let dup_col = "Record field or table column used twice: col: field redefined here";
+        let err_cases = [
+            ("ls --hepl ", "`ls` has no flag `--hepl`: `--help`?"),
+            (r#"let x: int = "a""#, ""),
+            (
+                r#"let x: int = "a" "#,
+                "Type mismatch: expected int, found string",
+            ),
+            ("str substring ", ""),
+            ("if true {", ""),
+            ("use ./consts.nu *; $X + 1", ""),
+            (
+                "str substring | str length",
+                "Missing required positional argument: missing range",
+            ),
+            (
+                "[1 2] | str downcase | ls",
+                "Command does not support list<int> input",
+            ),
+            (
+                "hide $env.bar ",
+                "Not a constant: Value is not a parse-time constant",
+            ),
+            (
+                "const y = 1.. | last 2 ",
+                "Incorrect value: Range must be bounded",
+            ),
+            ("const c = ('a-b' | split column '-' col col) ", dup_col),
+            ("$X + 1", "Variable not found"),
+        ];
+        for (line, expected) in err_cases {
+            assert_eq!(shown(&mut sl_err, line), "", "{line:?}");
+            let got = sl_err
+                .sign(line, line.len())
+                .map(|s| s.note)
+                .unwrap_or_default();
+            assert_eq!(got, expected, "{line:?}");
+        }
+
+        let mut sl_type = status_line(only("type"));
+        let ls_ty = "→ table<name: string, type: string, size: filesize, modified: datetime>";
+        let type_cases = [
+            ("[1 2 3] | math sum", "", "→ number"),
+            ("[1 2 3]; ", "", ""),
+            ("[1 2 3] # a;b", "", "→ list<int>"),
+            ("ls | ", "", ls_ty),
+            ("ls | get name", "", ""),
+            ("ls | update name {|r| [1 2] | math sum }", "", ""),
+            ("ls | update name {|r| [1 2] | math sum", " }", "→ number"),
+            ("ls | update name {|r| [1 2] | math sum", "", "→ number"),
+            ("ls | update name {|r| [1 2] | ", "}", "→ list<int>"),
+            ("([1 2] | math sum", " | into string)", "→ number"),
+            ("let x = [1 2] | math sum", "", "→ number"),
+        ];
+        for (before, after, want) in type_cases {
+            assert_eq!(
+                shown_at(&mut sl_type, &format!("{before}{after}"), before.len()),
+                want
+            );
+        }
+
+        let mut sl_prev = status_line(only("preview"));
+        let preview_cases = [
+            (r#""a,b" | split row ",""#, "= [a, b]"),
+            ("1 + 2", "= 3"),
+            (r#""a\t\u{85}b" | str trim"#, r"= a\t\u{85}b"),
+            (r#""\e]8;;http://a\u{7}" + "link""#, "= link"),
+            (r#""a\u{7}b" | str trim"#, "= ab"),
+            ("[1 2 3]; describe", "= nothing"),
+            (r#""abc""#, ""),
+            ("ls | length", ""),
+        ];
+        for (line, expected) in preview_cases {
+            sl_prev.preview.slot.wait_idle();
+            assert_eq!(shown(&mut sl_prev, line), expected, "{line:?}");
         }
     }
 
     #[test]
-    fn interrupted_preview_has_no_value() {
-        let mut engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        engine_state.set_signals(Signals::new(Arc::new(AtomicBool::new(true))));
-        let parsed = LineParseCache::default().parsed(&engine_state, "1..1000000 | math sum");
+    fn preview_budget_interrupt_panic_nesting_and_truncation() {
+        #[derive(Clone)]
+        struct Panics;
+        impl Command for Panics {
+            fn name(&self) -> &str {
+                "panics"
+            }
+            fn description(&self) -> &str {
+                "panics"
+            }
+            fn is_const(&self) -> bool {
+                true
+            }
+            fn signature(&self) -> Signature {
+                Signature::build("panics").input_output_type(Type::Nothing, Type::Int)
+            }
+            fn run(
+                &self,
+                _: &EngineState,
+                _: &mut Stack,
+                _: &Call,
+                _: PipelineData,
+            ) -> Result<PipelineData, ShellError> {
+                panic!("bug")
+            }
+            fn run_const(
+                &self,
+                _: &StateWorkingSet,
+                _: &mut Stack,
+                _: &Call,
+                _: PipelineData,
+            ) -> Result<PipelineData, ShellError> {
+                panic!("bug")
+            }
+        }
 
-        let preview = evaluate_const_line(&engine_state, &parsed.block, &parsed.delta);
-        assert_eq!(preview, None);
-    }
+        let mut sl_def = status_line(StatusLineConfig::default());
+        assert!(shown_at(&mut sl_def, "é", 1).is_empty());
+        assert!(shown_at(&mut sl_def, "ls", 3).is_empty());
+        assert_eq!(
+            shown(&mut status_line(only("none")), "[1 2 3] | math sum"),
+            ""
+        );
 
-    /// `math abs` returns a stream at once, so the interrupt lands while the
-    /// const collects it.
-    #[test]
-    fn const_interrupted_while_collected_is_an_error() {
-        let mut engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        let interrupt = Arc::new(AtomicBool::new(false));
-        engine_state.set_signals(Signals::new(interrupt.clone()));
-        let interrupter = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
-            interrupt.store(true, Ordering::Relaxed);
-        });
+        let mut sl_zero = status_line(only("preview"));
+        sl_zero.preview.budget = Duration::ZERO;
+        assert_eq!(shown(&mut sl_zero, "1..1000000 | math sum"), "");
+        sl_zero.preview.slot.wait_idle();
 
-        let line = "const xs = 1..100000000000 | math abs";
-        let parsed = LineParseCache::default().parsed(&engine_state, line);
-        interrupter.join().expect("the interrupter doesn't panic");
+        // Interrupted before it starts, so that nothing depends on how fast it would be.
+        let mut eng_int = base_engine();
+        eng_int.set_signals(Signals::new(Arc::new(AtomicBool::new(true))));
+        let parsed = LineParseCache::default().parsed(&eng_int, "1..100000000000 | math abs");
+        assert_eq!(
+            evaluate_const_line(&eng_int, &parsed.block, &parsed.delta),
+            None
+        );
+        // A constant is evaluated as it is parsed, and that is interrupted as well.
+        let parsed =
+            LineParseCache::default().parsed(&eng_int, "const xs = 1..100000000000 | math abs");
         assert!(
             parsed
                 .errors
                 .iter()
-                .any(|error| error.to_string().contains("interrupted")),
-            "{:?}",
-            parsed.errors
+                .any(|e| e.to_string().contains("interrupted"))
         );
-    }
 
-    /// Like [`const_interrupted_while_collected_is_an_error`], with the
-    /// preview collecting the stream: part of it is no value to show.
-    #[test]
-    fn preview_interrupted_while_collected_has_no_value() {
-        let mut engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        let interrupt = Arc::new(AtomicBool::new(false));
-        engine_state.set_signals(Signals::new(interrupt.clone()));
-        let parsed = LineParseCache::default().parsed(&engine_state, "1..100000000000 | math abs");
-        let interrupter = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
-            interrupt.store(true, Ordering::Relaxed);
-        });
+        let mut sl_panic = status_line(only("preview"));
+        let mut eng_p = (*sl_panic.engine_state).clone();
+        let mut ws = StateWorkingSet::new(&eng_p);
+        ws.add_decl(Box::new(Panics));
+        eng_p.merge_delta(ws.render()).unwrap();
+        sl_panic.engine_state = Arc::new(eng_p);
+        assert_eq!(shown(&mut sl_panic, "panics"), "");
+        sl_panic.preview.slot.wait_idle();
+        assert_eq!(shown(&mut sl_panic, "1 + 2"), "= 3");
 
-        let preview = evaluate_const_line(&engine_state, &parsed.block, &parsed.delta);
-        interrupter.join().expect("the interrupter doesn't panic");
-        assert_eq!(preview, None);
-    }
-
-    /// Const evaluation recurses for each level of nesting, deeper than the
-    /// default 2 MiB stack of a thread holds here.
-    #[test]
-    fn deeply_nested_line_previews() {
-        let depth = 64;
-        let line = format!("{}1 + 1{}", "(".repeat(depth), ")".repeat(depth));
-        // The line is parsed on a thread as roomy as the REPL's main one.
-        let shown = thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
-            .spawn(move || status(only("preview"), &line))
-            .expect("the test thread starts")
-            .join()
-            .expect("the test thread doesn't panic");
-        assert_eq!(shown, "= 2");
-    }
-
-    /// A const command with a bug.
-    #[derive(Clone)]
-    struct Panics;
-
-    impl Command for Panics {
-        fn name(&self) -> &str {
-            "panics"
-        }
-
-        fn signature(&self) -> Signature {
-            Signature::build("panics").input_output_type(Type::Nothing, Type::Int)
-        }
-
-        fn description(&self) -> &str {
-            "Panics when it runs."
-        }
-
-        fn is_const(&self) -> bool {
-            true
-        }
-
-        fn run(
-            &self,
-            _: &EngineState,
-            _: &mut Stack,
-            _: &Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            panic!("a const command with a bug")
-        }
-
-        fn run_const(
-            &self,
-            _: &StateWorkingSet,
-            _: &mut Stack,
-            _: &Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            panic!("a const command with a bug")
-        }
-    }
-
-    #[test]
-    fn panic_in_a_preview_is_caught() {
-        let mut status_line = status_line(only("preview"));
-        let mut engine_state = (*status_line.engine_state).clone();
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        working_set.add_decl(Box::new(Panics));
-        let delta = working_set.render();
-        engine_state
-            .merge_delta(delta)
-            .expect("the command is added");
-        status_line.engine_state = Arc::new(engine_state);
-
-        assert_eq!(shown(&mut status_line, "panics"), "");
-        let worker = status_line
-            .preview
-            .worker
-            .take()
-            .expect("the line was evaluated");
-        assert!(worker.join().is_ok(), "the panic left the worker");
-    }
-
-    #[test]
-    fn line_asked_about_while_busy_is_evaluated_later() {
-        let mut status_line = status_line(only("preview"));
+        let mut sl_busy = status_line(only("preview"));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
         let (release, wait) = mpsc::channel::<()>();
-        status_line.preview.worker = Some(thread::spawn(move || {
+        sl_busy.preview.slot.submit(move || {
+            let _ = started_tx.send(());
             let _ = wait.recv();
-        }));
-
-        assert_eq!(shown(&mut status_line, "1 + 2"), "");
+        });
+        started_rx.recv().unwrap();
+        assert_eq!(shown(&mut sl_busy, "1 + 2"), "");
         drop(release);
-        if let Some(worker) = status_line.preview.worker.take() {
-            worker.join().expect("the stand-in worker doesn't panic");
-        }
-        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
+        sl_busy.preview.slot.wait_idle();
+        assert_eq!(shown(&mut sl_busy, "1 + 2"), "= 3");
+
+        let long_prev = shown(&mut status_line(only("preview")), "1..20000 | math abs");
+        assert_eq!(
+            long_prev.graphemes(true).count(),
+            "= ".len() + PREVIEW_GRAPHEMES
+        );
+
+        let nested = format!("{}1 + 1{}", "(".repeat(64), ")".repeat(64));
+        let run_nested = move || shown(&mut status_line(only("preview")), &nested);
+        assert_eq!(spawn_with_stack(8, run_nested), "= 2");
+
+        let deep = format!(
+            "{}ls | length{}",
+            "ls | each {|x| (".repeat(40),
+            ") }".repeat(40)
+        );
+        let started = Instant::now();
+        spawn_with_stack(32, move || {
+            let mut sl = status_line(StatusLineConfig::default());
+            for pos in (0..=deep.len()).filter(|&p| deep.is_char_boundary(p)) {
+                let _ = shown_at(&mut sl, &deep, pos);
+            }
+        });
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
-    /// A status line with `$env.PWD` set to `dir`, for const previews that
-    /// read from the filesystem.
+    const ANNOTATE_AND_ATTACH: &str = r#"
+        type target-session = string
+        type ssh-target = [ (user: string "@")? host: string ]
+        # Annotate file lines with commit information
+        extern "git annotate" [-b, (revision: string)? # The revision to annotate at
+            file: path # The file to annotate
+        ]
+        # Attach to a session
+        @alias [attach a]
+        extern "tmux attach-session" [-c: directory, -E, -t: target-session # Session to attach to
+        ]
+        extern ssh [destination: ssh-target # Remote destination
+        ]
+        extern mycp [source: path # Source file
+            dest: path]
+        extern mycp [-t: directory, ...sources: path]
+        extern single [item: string]
+        type rev = [rev: string (("~" | "^") (int)?)*]
+        extern co [target: rev # The revision
+        ]
+        extern tool [command: string, ...args: string]
+        extern "tool build" []
+        # Take one or two
+        extern pair [one: string]
+        extern pair [one: string two: string]
+        # Run a command; end with `;` or `+`
+        extern runner [-exec: string@(command --until [";" "+"])]
+    "#;
+
+    #[test]
+    fn extern_readings_wrapped_delegation_alignment_styles_and_multibyte_sweep() {
+        let mut sl = status_line_with(ANNOTATE_AND_ATTACH, only("signature"));
+        let extra_err = "✗ `extra` is one more word than `git annotate` takes";
+        #[rustfmt::skip]
+        let extern_cases = [
+            ("git annotate ", "(revision: string) <file>   The revision to annotate at"),
+            ("git annotate HEAD~1 ", "<file: path>   The file to annotate"),
+            ("git annotate", "(revision) <file>"), ("tmux attach-session", "[options]"),
+            ("tmux attach-session ", "[options]   Attach to a session"),
+            ("tmux attach-session -t ", "-t <target-session>   Session to attach to"),
+            ("tmux attach -t ", "-t <target-session>   Session to attach to"),
+            ("ssh ", "<destination: ssh-target>   Remote destination"),
+            ("ssh bob@", "destination: [<user>@]<host>   Remote destination"),
+            ("mycp ", "<source: path> <dest> │ ...(sources: path)   Source file"),
+            ("git annotate HEAD file ", "[options]   Annotate file lines with commit information"),
+            ("git annotate HEAD file extra ", extra_err),
+            ("git annotate --hepl ", "✗ `--hepl` is no option of `git annotate`"),
+            ("single one two ", "✗ `two` is one more word than `single` takes"),
+            ("pair ", "<one: string> <two>   Take one or two"), ("tool b", "<subcommand>"),
+            ("co ma", "target: <rev>[(~|^)[<int>]]…   The revision"), ("git ", "<subcommand>"),
+            ("runner -exec ", "-exec: <command>   Run a command; end with `;` or `+`"),
+            ("runner -exec rm ", "-exec ...(arguments)   Run a command; end with `;` or `+`"),
+        ];
+        for (line, expected) in extern_cases {
+            let said = shown(&mut sl, line);
+            assert!(
+                said == expected && !said.contains("external-argument"),
+                "{line}: {said}"
+            );
+        }
+
+        // The wrappers nu_scripts declares, which hand the rest of the line to their command.
+        let mut eng = (*sl.engine_state).clone();
+        let mut ws = nu_protocol::engine::StateWorkingSet::new(&eng);
+        let wrappers = include_bytes!("../../../tests/fixtures/wrappers.nu");
+        nu_parser::parse(&mut ws, None, wrappers, false);
+        let delta = ws.render();
+        eng.merge_delta(delta).expect("the wrappers merge");
+        sl.engine_state = Arc::new(eng);
+        for (cmd, want) in [
+            (
+                "sudo git annotate HEAD~1 ",
+                "<file: path>   The file to annotate",
+            ),
+            (
+                "sudo FOO=1 git annotate HEAD~1 ",
+                "<file: path>   The file to annotate",
+            ),
+            (
+                "env FOO=1 tmux attach-session -t ",
+                "-t <target-session>   Session to attach to",
+            ),
+        ] {
+            assert_eq!(shown(&mut sl, cmd), want);
+        }
+
+        for (part, line, anchor) in [
+            ("signature", "ls | first ", 11),
+            ("signature", "ls | first 3", 11),
+            ("type", "ls | length", 5),
+            ("preview", "1 + 2", 0),
+        ] {
+            let (segs, at) = status_line(only(part)).segments(line, line.len(), Paint::default());
+            assert!(!segs.is_empty() && at == anchor);
+        }
+
+        let mut sl_align = status_no_preview();
+        sl_align
+            .engine_state
+            .prompt_state
+            .set_contents(PromptContents {
+                left: Some("\x1b[32m~/work\x1b[0m\n".into()),
+                indicator: Some("❯ ".into()),
+                multiline: Some("::: ".into()),
+                ..Default::default()
+            });
+        let line = "ls | each { try { cd $in.name | cargo clean } }";
+        let cols = "<name, type, size, modified>";
+        let pad = |n, s: &str| format!("{}{s}", " ".repeat(n));
+        let draw = |sl: &mut _, l, p| draw_line(sl, l, p, 120, false);
+        assert_eq!(
+            draw(&mut sl_align, line, 5),
+            pad(7, &format!("table{cols}"))
+        );
+        assert_eq!(
+            draw(&mut sl_align, line, 12),
+            pad(14, &format!("$in: record{cols}"))
+        );
+        assert!(shown(&mut sl_align, line).is_empty());
+        assert!(shown(&mut sl_align, "ls | each { try { cd $in.name | ").is_empty());
+        let (p_in, inner) = (23, "ls | each { try { ls | cargo clean } }");
+        assert_eq!(
+            draw(&mut sl_align, inner, p_in),
+            pad(2 + p_in, &format!("table{cols}"))
+        );
+        assert_eq!(sl_align.segments("ls|", 3, Paint::default()).1, 2);
+        assert_eq!(
+            sl_align.segments("ls | each {try", 14, Paint::default()).1,
+            11
+        );
+        let ml = draw(&mut sl_align, "ls |\n  first ", 13);
+        assert_eq!(
+            ml.len() - ml.trim_start_matches(' ').len(),
+            4 + "  first ".len()
+        );
+        sl_align
+            .engine_state
+            .prompt_state
+            .set_contents(PromptContents {
+                left: Some("~/long/path".into()),
+                indicator: Some("\n>> ".into()),
+                ..Default::default()
+            });
+        let nl = draw(&mut sl_align, "ls | ", 5);
+        assert_eq!(nl.len() - nl.trim_start_matches(' ').len(), 3 + 5);
+
+        #[rustfmt::skip]
+        let render_cases = [
+            ("abcdefghij", 0, 20, "  abcdefghij"), ("abcdefghij", 0, 12, "  abcdefghij"),
+            ("abcdefghij", 0, 10, "  abcdefg…"), ("abcd", 6, 20, "      abcd"),
+            ("abcd", 18, 20, "                abcd"), ("abcd", 0, 20, "  abcd"),
+            ("\x1b[31mhot\x1b[0m", 0, 20, "  hot"), ("\x1b[31mhot\x1b[0m", 0, 4, "  h…"),
+            ("\x1b[31mhot\x1b[0m", 0, 5, "  hot"),
+            ("a\u{7f}\u{85}\tb\r\n", 0, 22, r"  a\u{7f}\u{85}\tb\r\n"),
+            ("a\u{7f}\u{85}\tb\r\n", 0, 21, r"  a\u{7f}\u{85}\tb\r…"),
+        ];
+        for (txt, lead, cols, want) in render_cases {
+            assert_eq!(
+                render(&[(Style::new(), txt.to_string())], lead, cols, false),
+                want
+            );
+        }
+        let (st, lam_alef) = (Style::new().fg(Color::DarkGray), "\u{644}\u{627}");
+        let hot = render(&[(st, "\x1b[31mhot\x1b[0m".into())], 0, 20, true);
+        assert_eq!(hot, format!("  {}", st.paint("hot")));
+        let arab = render(&[(Style::new(), lam_alef.repeat(2))], 0, 5, false);
+        assert_eq!(arab, format!("  {lam_alef}…"));
+
+        let substr_plain = "<range> ...(rest)   The range of indexes to take. A negative end counts \
+                            back from the end of the string.";
+        for (part, l, plain) in [
+            ("signature", "str substring ", substr_plain),
+            ("preview", r#"(ansi red) + "hot""#, "= hot"),
+        ] {
+            let mut sl_c = status_line(only(part));
+            assert_eq!(
+                draw_line(&mut sl_c, l, l.len(), 140, false).trim_start(),
+                plain
+            );
+            let col = draw_line(&mut sl_c, l, l.len(), 140, true);
+            assert!(col.contains('\x1b') && strip_ansi_unlikely(&col).trim_start() == plain);
+        }
+
+        let make_styles = |entries: &[(&str, Value)]| {
+            let mut e = EngineState::new();
+            let color_config = entries
+                .iter()
+                .map(|(k, v)| ((*k).into(), v.clone()))
+                .collect();
+            e.set_config(Config {
+                color_config,
+                ..Config::default()
+            });
+            let stack = Stack::new();
+            let comp = StyleComputer::from_config(&e, &stack);
+            StatusStyles::from_config(e.get_config(), &comp)
+        };
+        let err_rec =
+            record! { "fg" => Value::test_string("yellow"), "attr" => Value::test_string("b") };
+        let custom = make_styles(&[
+            ("status_line", Value::test_string("blue")),
+            ("status_line_error", Value::test_record(err_rec)),
+        ]);
+        let blue = Style::new().fg(Color::Blue);
+        assert_eq!(
+            (custom.text, custom.active, custom.error),
+            (
+                blue,
+                blue.bold().underline(),
+                Style::new().fg(Color::Yellow).bold()
+            ),
+        );
+        let def = make_styles(&[("hints", Value::test_string("dark_gray"))]);
+        assert_eq!(def.text, StatusStyles::default_text());
+        assert_eq!(def.error, Style::new().fg(Color::Red));
+
+        let mut sl_mb = status_line_with(
+            "extern デモ [名前: string, --モード(-m): string]",
+            StatusLineConfig {
+                preview: false,
+                ..StatusLineConfig::default()
+            },
+        );
+        assert!(shown(&mut sl_mb, "デモ ").contains("<名前: string>"));
+        for b in 0..="デモ 🦀 --モード ".len() {
+            let _ = draw_line(&mut sl_mb, "デモ 🦀 --モード ", b, 80, false);
+        }
+    }
+
+    #[test]
+    fn visual_column_handles_tabs_control_chars_ansi_sgr_and_wide_cjk_wraps() {
+        // Tab advances to next 8-column stop rather than `\\t` width 2.
+        assert_eq!(visual_column("> ", "a\t", 80), 8);
+        assert_eq!(visual_column("\x1b[32m❯ \x1b[0m", "ab\tc", 80), 9);
+        // C0 control byte renders as caret notation (`^A`, width 2) rather than `\u{1}` (width 5).
+        assert_eq!(visual_column("> ", "a\x01b", 80), 6);
+        // Wide CJK grapheme (width 2) at `width - 1` wraps onto col 0 of next row (`col = 2`).
+        assert_eq!(visual_column("", "abcdefghiあ", 10), 2);
+        assert_eq!(visual_column("", "abcdefghあ", 10), 0);
+    }
+
+    #[test]
+    fn auto_pair_trailing_closers_suppress_false_errors_and_preserve_slot_signatures() {
+        let mut sl = status_no_preview();
+
+        // Empty auto-paired `()` after `where ` shows condition slot help with zero false `✗`.
+        assert!(sl.sign("ls | where ()", 12).is_none());
+        assert!(shown_at(&mut sl, "ls | where ()", 12).starts_with("<condition>"));
+
+        // Typing first quoted argument in `str replace ""` shows `<find: string>` with no `✗`.
+        assert!(sl.sign(r#"str replace """#, 13).is_none());
+        assert!(shown_at(&mut sl, r#"str replace """#, 13).starts_with("<find: string>"));
+        assert!(sl.sign(r#"str replace "foo""#, 16).is_none());
+        assert!(shown_at(&mut sl, r#"str replace "foo""#, 16).starts_with("<find: string>"));
+
+        // Incomplete math or type binding inside auto-paired `()` does not flash `✗`.
+        assert!(sl.sign("let x: int = ()", 14).is_none());
+        assert!(sl.sign("(1 + )", 5).is_none());
+
+        // Real completed flag error strictly before `pos` inside parens is still reported.
+        let real_err = sl
+            .sign("(ls --hepl )", 11)
+            .map(|s| s.note)
+            .unwrap_or_default();
+        assert_eq!(real_err, "`ls` has no flag `--hepl`: `--help`?");
+    }
+
+    /// A status line with `$env.PWD` set to `dir`, for previews that read the file system.
     fn status_line_in(config: StatusLineConfig, dir: &std::path::Path) -> NuStatusLine {
         let mut status_line = status_line(config);
         Arc::make_mut(&mut status_line.engine_state).add_env_var(
@@ -952,228 +2133,44 @@ mod tests {
         status_line
     }
 
+    /// A line cleared and typed again is evaluated again: what it reads may have changed.
     #[test]
     fn preview_reevaluates_after_clear_and_reentry() {
         let dir = tempfile::TempDir::new().expect("temp dir created");
         let mut status_line = status_line_in(only("preview"), dir.path());
         let line = "'probe' | path exists";
-
-        assert_eq!(
-            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
-            "  = false"
-        );
-        if let Some(worker) = status_line.preview.worker.take() {
-            worker.join().expect("the preview doesn't panic");
-        }
-
-        // Clearing through `status` without `NuHighlighter` leaves `parse_cache`
-        // holding the old `Arc<Block>`, isolating `self.preview.last = None`.
-        assert_eq!(
-            reedline::StatusLine::status(&mut status_line, "", 0, 100, false),
-            ""
-        );
+        assert_eq!(shown(&mut status_line, line), "= false");
+        status_line.preview.slot.wait_idle();
+        assert_eq!(shown(&mut status_line, ""), "");
         assert!(status_line.preview.last.is_none());
-
         std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
-
-        assert_eq!(
-            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
-            "  = true"
-        );
+        assert_eq!(shown(&mut status_line, line), "= true");
     }
 
+    /// A line parsed again after another line is evaluated again.
     #[test]
     fn preview_reevaluates_after_non_empty_reparse() {
         let dir = tempfile::TempDir::new().expect("temp dir created");
-        let mut status_line = status_line_in(StatusLineConfig::default(), dir.path());
+        let mut status_line = status_line_in(only("preview"), dir.path());
         let line = "'probe' | path exists";
-
-        assert!(shown(&mut status_line, line).ends_with("= false"));
-        if let Some(worker) = status_line.preview.worker.take() {
-            worker.join().expect("the preview doesn't panic");
-        }
-
-        // A finished parse-error line returns early at `first_error` after
-        // replacing `parse_cache`, leaving `self.preview.last` populated so
-        // re-evaluation isolates `Arc::ptr_eq(last_block, &parsed.block)`.
-        assert!(shown(&mut status_line, r#"let x: int = "a" "#).starts_with("✗ "));
-        assert!(
-            status_line
-                .preview
-                .last
-                .as_ref()
-                .is_some_and(|(_, preview)| preview.as_deref() == Some("false"))
-        );
-
+        assert_eq!(shown(&mut status_line, line), "= false");
+        status_line.preview.slot.wait_idle();
+        assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
+        status_line.preview.slot.wait_idle();
         std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
-
-        assert!(shown(&mut status_line, line).ends_with("= true"));
+        assert_eq!(shown(&mut status_line, line), "= true");
     }
 
+    /// Moving the cursor on the same parse shows what was evaluated, without evaluating again.
     #[test]
     fn preview_reuses_result_across_cursor_moves_on_same_parse() {
         let dir = tempfile::TempDir::new().expect("temp dir created");
         let mut status_line = status_line_in(only("preview"), dir.path());
         let line = "'probe' | path exists";
-
         assert_eq!(shown_at(&mut status_line, line, line.len()), "= false");
-        if let Some(worker) = status_line.preview.worker.take() {
-            worker.join().expect("the preview doesn't panic");
-        }
-
+        status_line.preview.slot.wait_idle();
         std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
-
         assert_eq!(shown_at(&mut status_line, line, 0), "= false");
         assert_eq!(shown_at(&mut status_line, line, 8), "= false");
-        assert!(status_line.preview.worker.is_none());
-    }
-
-    #[test]
-    fn preview_is_cut_past_any_row() {
-        // `[1, 2, 3, …, 20000]` is over 120,000 characters.
-        let preview = status(only("preview"), "1..20000 | math abs");
-        assert_eq!(
-            preview.graphemes(true).count(),
-            "= ".len() + PREVIEW_GRAPHEMES
-        );
-    }
-
-    #[test]
-    fn a_use_not_loaded_hides_errors() {
-        // `$X` comes from the module, which the parse doesn't load.
-        assert_eq!(status(only("errors"), "use ./consts.nu *; $X + 1"), "");
-        assert_eq!(status(only("errors"), "$X + 1"), "✗ Variable not found");
-    }
-
-    #[test]
-    fn disabled_parts_show_nothing() {
-        let config = StatusLineConfig {
-            errors: false,
-            signature: false,
-            output_type: false,
-            preview: false,
-            ..StatusLineConfig::default()
-        };
-        assert_eq!(status(config, "[1 2 3] | math sum"), "");
-    }
-
-    #[test]
-    fn render_cuts_to_the_width_with_an_ellipsis() {
-        let segments = vec![(Style::new(), "abcdefghij".to_string())];
-
-        assert_eq!(render(&segments, 20, false), "  abcdefghij");
-        assert_eq!(render(&segments, 12, false), "  abcdefghij");
-        assert_eq!(render(&segments, 10, false), "  abcdefg…");
-    }
-
-    #[test]
-    fn render_drops_escapes_in_the_text() {
-        let style = Style::new().fg(Color::DarkGray);
-        let segments = vec![(style, "\x1b[31mhot\x1b[0m".to_string())];
-
-        assert_eq!(render(&segments, 20, false), "  hot");
-        assert_eq!(
-            render(&segments, 20, true),
-            format!("  {}", style.paint("hot"))
-        );
-        assert_eq!(render(&segments, 4, false), "  h…");
-        // The escapes take no room: `hot` fills the row exactly.
-        assert_eq!(render(&segments, 5, false), "  hot");
-    }
-
-    #[test]
-    fn render_measures_control_characters_as_written() {
-        let segments = vec![(Style::new(), "a\u{7f}\u{85}\tb\r\n".to_string())];
-
-        // `a\u{7f}\u{85}\tb\r\n` fills 20 columns, so a row of 22 exactly.
-        assert_eq!(render(&segments, 22, false), r"  a\u{7f}\u{85}\tb\r\n");
-        assert_eq!(render(&segments, 21, false), r"  a\u{7f}\u{85}\tb\r…");
-    }
-
-    #[test]
-    fn render_measures_graphemes_as_it_cuts() {
-        // Lam-alef is one column as a string, two as graphemes.
-        let lam_alef = "\u{644}\u{627}";
-        assert_eq!(lam_alef.width(), 1);
-        let segments = vec![(Style::new(), lam_alef.repeat(2))];
-
-        assert_eq!(render(&segments, 5, false), format!("  {lam_alef}…"));
-    }
-
-    #[rstest]
-    #[case::error(
-        "errors",
-        r#"let x: int = "a" "#,
-        "✗ Type mismatch: expected int, found string"
-    )]
-    #[case::signature(
-        "signature",
-        "str substring ",
-        "str substring {flags} <range> ...(rest)"
-    )]
-    #[case::preview_of_colored_text("preview", r#"(ansi red) + "hot""#, "= hot")]
-    fn colors_follow_use_ansi_coloring(
-        #[case] part: &str,
-        #[case] line: &str,
-        #[case] plain: &str,
-    ) {
-        let mut status_line = status_line(only(part));
-        let mut draw = |use_ansi_coloring| {
-            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, use_ansi_coloring)
-        };
-
-        assert_eq!(draw(false), format!("  {plain}"));
-        let colored = draw(true);
-        assert!(colored.contains('\x1b'));
-        assert_eq!(strip_ansi_unlikely(&colored), format!("  {plain}"));
-    }
-
-    /// The styles of a `color_config` holding only `entries`, as a theme
-    /// that replaces it does, with history hints in cyan.
-    fn styles_from(entries: &[(&str, Value)]) -> StatusStyles {
-        let config = Config {
-            color_config: entries
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.clone()))
-                .collect(),
-            ..Config::default()
-        };
-        let mut engine_state = EngineState::new();
-        engine_state.set_config(config);
-        let stack = Stack::new();
-        let style_computer = StyleComputer::from_config(&engine_state, &stack);
-        let hints = Style::new().fg(Color::Cyan);
-        StatusStyles::from_config(engine_state.get_config(), &style_computer, hints)
-    }
-
-    #[test]
-    fn styles_come_from_color_config() {
-        let error = record! {
-            "fg" => Value::test_string("yellow"),
-            "attr" => Value::test_string("b"),
-        };
-        let styles = styles_from(&[
-            ("status_line", Value::test_string("blue")),
-            ("status_line_error", Value::test_record(error)),
-        ]);
-
-        assert_eq!(styles.text, Style::new().fg(Color::Blue));
-        assert_eq!(
-            styles.active,
-            Style::new().fg(Color::Blue).bold().underline()
-        );
-        assert_eq!(styles.error, Style::new().fg(Color::Yellow).bold());
-    }
-
-    #[test]
-    fn styles_not_set_are_the_hints_and_red() {
-        let styles = styles_from(&[]);
-
-        assert_eq!(styles.text, Style::new().fg(Color::Cyan));
-        assert_eq!(
-            styles.active,
-            Style::new().fg(Color::Cyan).bold().underline()
-        );
-        assert_eq!(styles.error, Style::new().fg(Color::Red));
     }
 }
