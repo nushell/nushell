@@ -273,9 +273,9 @@ impl<'a> StateWorkingSet<'a> {
     /// (see [`OverlayFrame::index_extern`]), and return that overlay. Only an extern's name is
     /// copied for its index.
     fn insert_decl(&mut self, name: Vec<u8>, decl_id: DeclId) -> &mut OverlayFrame {
-        let index_key = ExternIndexKey::of(&name, self.get_decl(decl_id));
+        let index_keys = ExternIndexKey::of(&name, self.get_decl(decl_id));
         let overlay_frame = self.last_overlay_mut();
-        if let Some(key) = index_key {
+        for key in index_keys {
             overlay_frame.index_extern(key, name.clone(), decl_id);
         }
         overlay_frame.insert_decl(name, decl_id);
@@ -1496,6 +1496,8 @@ impl<'a> StateWorkingSet<'a> {
     ) -> Vec<(Vec<u8>, DeclId)> {
         let mut removed_overlays = Vec::new();
         let mut seen: HashSet<&'s [u8]> = HashSet::new();
+        // An extern bound under two names (`git`, and `git-completions git`) is found once.
+        let mut found: HashSet<DeclId> = HashSet::new();
         let mut out = Vec::new();
 
         let mut visit = |overlay: &'s OverlayFrame| {
@@ -1509,6 +1511,7 @@ impl<'a> StateWorkingSet<'a> {
                 if let Some(decl_id) = self.find_decl(name.as_slice())
                     && let Some(ext) = self.get_decl(decl_id).as_extern()
                     && ext.route.first().is_some_and(&starts)
+                    && found.insert(decl_id)
                 {
                     out.push((name.clone(), decl_id));
                 }
@@ -2373,5 +2376,41 @@ mod tests {
         assert_eq!(working_set.extern_family(b"out"), []);
         assert_eq!(working_set.type_sections(first), []);
         assert_eq!(working_set.type_sections(second), [last]);
+    }
+
+    /// An extern bound under its module's name, as `use find-completions.nu` without `*` binds
+    /// `extern find`, is in the family of the program it declares as well, and is found once
+    /// however many names it is bound under. A module's `main` declares no program of its own.
+    #[test]
+    fn an_extern_is_in_the_family_of_the_program_it_declares() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let word = |item: &str| {
+            RoutePart::Word(crate::Spanned {
+                item: item.into(),
+                span: Span::unknown(),
+            })
+        };
+        let bound = b"find-completions find".to_vec();
+        let find = working_set.add_decl(Box::new(Extern(crate::ExternDecl::new(
+            "find-completions find".into(),
+            vec![word("find")],
+            vec![],
+        ))));
+        working_set.add_decl(Box::new(Extern(crate::ExternDecl::new(
+            "ps".into(),
+            vec![word("main")],
+            vec![],
+        ))));
+
+        assert_eq!(working_set.extern_family(b"find"), [(bound.clone(), find)]);
+        assert_eq!(
+            working_set.extern_family(b"find-completions"),
+            [(bound.clone(), find)]
+        );
+        working_set.use_decls(vec![(b"find".to_vec(), find)]);
+        assert_eq!(working_set.extern_family(b"find").len(), 1);
+        assert_eq!(working_set.extern_family(b"main"), []);
+        assert_eq!(working_set.extern_family(b"ps").len(), 1);
     }
 }
