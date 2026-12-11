@@ -1847,6 +1847,27 @@ fn a_provider_named_without_a_column_keeps_its_rows() {
 }
 
 #[test]
+fn a_positional_after_a_rest_takes_the_last_words() {
+    let declarations =
+        "extern --strict ouch [(...inputs: path)+, output: string@[out.zip out.tar.gz], -v]";
+    let checked = strict_errors(
+        declarations,
+        &[
+            "ouch a.txt b.txt out.zip",
+            "ouch a.txt -v out.zip",
+            "ouch out.zip",
+            "ouch a.txt b.txt c.txt",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered("ouch a.txt b.txt o⌶"),
+        ["out.tar.gz", "out.zip"]
+    );
+}
+
+#[test]
 fn a_flag_may_be_negated_by_any_prefix() {
     let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
     let checked = strict_errors(

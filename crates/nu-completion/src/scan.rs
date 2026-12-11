@@ -65,7 +65,8 @@ impl Scan {
         let after_term: Vec<usize> = (0..view.positionals.len())
             .filter(|&p| view.positionals[p].post_terminator)
             .collect();
-        let mut rest_slot = positionals.last().copied().filter(|&p| is_rest(p));
+        let rest_of = |positionals: &[usize]| positionals.iter().copied().find(|&p| is_rest(p));
+        let mut rest_slot = rest_of(&positionals);
         // An option owed words, and how many of them it was given.
         let owe = |opt: usize| (opt, 0usize);
 
@@ -164,7 +165,7 @@ impl Scan {
                 options = false;
                 if !after_term.is_empty() {
                     positionals.clone_from(&after_term);
-                    rest_slot = positionals.last().copied().filter(|&p| is_rest(p));
+                    rest_slot = rest_of(&positionals);
                     pos = 0;
                 }
                 push(Kind::Terminator, whole);
@@ -263,6 +264,7 @@ impl Scan {
             // `@options-first`: the words after the first positional are its arguments.
             options &= !view.options_first;
         }
+        give_tails(view, &positionals, words, &mut events);
         Self {
             from,
             events,
@@ -289,6 +291,34 @@ impl Scan {
     }
 }
 
+/// Give the positionals declared after a rest (`...sources: path, destination: path`) the last of
+/// the words it read, in order: the rest reads the words before them. An empty word, as past the
+/// end of a call or where nothing is typed yet, is no last word.
+fn give_tails(
+    view: &CallView,
+    positionals: &[usize],
+    words: &[Option<&str>],
+    events: &mut [Event],
+) {
+    let is_rest = |p: usize| view.positionals[p].kind == PosKind::Rest;
+    let Some(at) = positionals.iter().position(|&p| is_rest(p)) else {
+        return;
+    };
+    let (rest, tails) = (positionals[at], &positionals[at + 1..]);
+    let read: Vec<usize> = (events.iter().enumerate())
+        .filter(|(_, e)| e.kind == Kind::Positional { slot: Some(rest) })
+        .filter(|(_, e)| words.get(e.atom).copied().flatten() != Some(""))
+        .map(|(i, _)| i)
+        .collect();
+    let given = read.len().min(tails.len());
+    for (&event, &tail) in read[read.len() - given..]
+        .iter()
+        .zip(&tails[tails.len() - given..])
+    {
+        events[event].kind = Kind::Positional { slot: Some(tail) };
+    }
+}
+
 fn rest_shape(view: &CallView, slot: usize) -> Option<&PosShape> {
     view.positionals
         .get(slot)
@@ -302,10 +332,7 @@ pub(crate) fn positionals_for(view: &CallView, after_term: bool) -> Vec<usize> {
     if after_term {
         return if after.is_empty() { before } else { after };
     }
-    if !before
-        .last()
-        .is_some_and(|&p| view.positionals[p].kind == PosKind::Rest)
-    {
+    if !(before.iter()).any(|&p| view.positionals[p].kind == PosKind::Rest) {
         before.extend(&after);
     }
     before
@@ -426,9 +453,7 @@ fn typed_positional<'p>(
     word: Option<&str>,
     typing: bool,
 ) -> Option<&'p usize> {
-    let rest = positionals
-        .last()
-        .filter(|&&p| view.positionals[p].kind == PosKind::Rest);
+    let rest = (positionals.iter()).find(|&&p| view.positionals[p].kind == PosKind::Rest);
     let mut at = pos;
     while let (Some(&slot), Some(word)) = (positionals.get(at), word)
         && view.positionals[slot].kind == PosKind::Optional
