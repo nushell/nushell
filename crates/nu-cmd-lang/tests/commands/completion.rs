@@ -1225,3 +1225,25 @@ fn strict_calls_report_extra_positionals_unless_an_alias_may_expand_them() {
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1, 0, 0], "{checked:#?}");
 }
+
+#[test]
+fn a_structured_value_is_offered_from_where_it_is_typed() {
+    let shelf = Shelf::of(
+        r#"type pick = string@[a b] | ["x=" text]
+           type chan = string@[stable nightly] | ["nightly-" year: int]
+           extern t [
+             --o: pick
+             --d: [kind: string@[decimal_len string] ":" p: string]
+             --c: chan
+             --m: ["lim=" n: int ("k" | "m")?]
+             --s: [("-")? key: string@[committerdate refname]]
+             n: oneof<int, string>@[foo bar]
+           ]"#,
+    );
+    assert_eq!(shelf.offered("t --o ⌶"), ["a", "b", "x="]);
+    assert!(shelf.offered("t --d decimal_len:⌶").is_empty());
+    assert!(shelf.offered("t --c nightly-⌶").is_empty());
+    assert_eq!(shelf.offered("t --m lim=1⌶"), ["k", "m"]);
+    assert_eq!(shelf.offered("t --s -comm⌶"), ["committerdate"]);
+    assert_eq!(shelf.offered("t ⌶"), ["bar", "foo"]);
+}

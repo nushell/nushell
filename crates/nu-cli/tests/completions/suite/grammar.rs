@@ -498,3 +498,16 @@ fn the_shell_says_what_it_read(#[case] spec: &str, #[case] line: &str, #[case] s
     ));
     assert!(why.contains(said), "{why}");
 }
+
+/// Inside a structured value, what is typed is read from its start: `nightly-` goes on with the
+/// word, and is no `nightly` with a space forgotten after it.
+#[test]
+fn a_structured_value_goes_on_with_what_is_typed_of_it() {
+    let shell = shell(
+        r#"type chan = string@[stable nightly] | ["nightly-" year: int]
+           extern t [--c: chan]"#,
+    );
+    shell
+        .at("t --c nightly-⌶")
+        .excludes(&["nightly -", "nightly"]);
+}
