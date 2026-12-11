@@ -638,7 +638,7 @@ also declare `token`, `place` or `buffer`, which it then receives as any complet
 | `@signals` | `TERM`, `KILL`, `HUP`, … with what each does |
 | `@processes` | process ids, described by their names |
 | `@env` | environment variable names |
-| `@cwd` | on a `directory` hole: the directory later paths and providers are relative to, as in `git -C repo add `; the last one the call names, glued too (`-C<dir>`) |
+| `@cwd` | on a `directory` hole: the directory later paths and providers are relative to, as in `git -C repo add `; the last one the call names, glued too (`-C<dir>`), and also that of a command line it hands on (`env -C repo make `) |
 
 ```nu
 extern kill [-s: string@signals, ...pids: int@processes]

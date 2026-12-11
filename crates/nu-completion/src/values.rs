@@ -649,6 +649,16 @@ impl Call<'_, '_> {
     pub(crate) fn word(&self) -> &str {
         self.words[self.hole].unwrap_or("")
     }
+    /// The directory the call's words before the hole name, or the one it inherits.
+    pub(crate) fn cwd(&self) -> Option<&str> {
+        call_cwd(
+            self.view,
+            self.words,
+            self.scan,
+            self.hole,
+            self.inherited.cwd,
+        )
+    }
     pub(crate) fn operand_run(&self, slot: usize, atom: usize) -> Range<usize> {
         operand_run_of(self.scan, slot, atom)
     }
@@ -922,7 +932,16 @@ impl Router<'_> {
             Some(at),
             true,
         ) {
-            self.route_call(&atoms, 0, hole, typed, cx.fits, cx.depth + 1, sections);
+            self.route_call(
+                &atoms,
+                0,
+                hole,
+                typed,
+                cx.fits,
+                cx.cwd(),
+                cx.depth + 1,
+                sections,
+            );
         }
         true
     }
@@ -954,6 +973,7 @@ impl Router<'_> {
                     placeholder: cmd.placeholder.as_deref(),
                     subword_head: true,
                     fits: cx.fits,
+                    cwd: cx.cwd(),
                     depth: cx.depth,
                 },
                 sections,
@@ -985,7 +1005,7 @@ impl Router<'_> {
         let files = |dirs: bool| Files {
             dirs,
             replace: replace.clone(),
-            cwd: call_cwd(cx.view, cx.words, cx.scan, cx.hole, cx.inherited.cwd).map(str::to_owned),
+            cwd: cx.cwd().map(str::to_owned),
         };
         let path_verdict = |dirs: bool| match self.world {
             World::Local => Verdict::Deferred(Deferred::Paths(files(dirs))),
@@ -1315,7 +1335,7 @@ impl Router<'_> {
 
         let name = provider_name(self.catalog, decl_id);
         let mut asked = Asked::at(cx.atoms, cx.hole, q.range.clone(), q.typed);
-        asked.cwd = call_cwd(cx.view, cx.words, cx.scan, cx.hole, cx.inherited.cwd);
+        asked.cwd = cx.cwd();
         // A provider is asked for a value, which is the last that the scan reads of a word.
         asked.site = cx.site(cx.scan.of_atom(cx.hole).last());
         let Some(provided) = self.catalog.provide_table(decl_id, &params, &asked) else {

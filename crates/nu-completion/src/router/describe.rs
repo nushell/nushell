@@ -134,6 +134,7 @@ pub(super) fn describe_call(
         atoms,
         base,
         hole,
+        None,
         depth,
         false,
         &mut |atoms, words, route, hole, depth| {
