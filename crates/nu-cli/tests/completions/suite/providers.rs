@@ -133,14 +133,17 @@ fn a_command_is_read_in_the_directory_the_line_names() {
     let shell = shell(
         "def here [] { [($env.PWD | path basename)] }
          extern tool [-C: directory@cwd]
-         extern 'tool add' [...files: string@here.value]",
+         extern 'tool add' [...files: string@here.value]
+         extern ls2 [-C: directory@cwd, ...files: path]",
     )
-    .with_files(&["sub/"]);
+    .with_files(&["sub/", "sub/inner.txt"]);
     let sub = shell.here().join("sub");
     shell
         .at(&format!("tool -C {} add ⌶", sub.display()))
         .lists(&["sub"]);
     shell.at("tool add ⌶").lists(&["here"]);
+    // As Tab leaves a directory's name, with a separator after it.
+    shell.at("ls2 -C sub/ ⌶").lists(&["inner.txt"]);
 }
 
 /// What a command answers with is offered as it is: a list for a flag that takes several is
