@@ -350,9 +350,6 @@ fn primary_preview(
                 command_help::command(engine_state, stack, *id, width, typed)?
             }
         }
-        Some(SuggestionKind::Command(_, None)) => {
-            command_help::external(engine_state, stack, name, width)?
-        }
         Some(SuggestionKind::Directory | SuggestionKind::File) => {
             plain(path_rows(engine_state, stack, name, width)?)
         }
@@ -1090,17 +1087,13 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_scoped_slots_tldr_and_filesystem_previews() {
-        let (eng, mut st, _) = test_engine(
+    fn placeholders_scoped_slots_and_filesystem_previews() {
+        let (eng, st, _) = test_engine(
             r#"@example "Create a branch" "git checkout -b <branch>"
                @example "Create a branch from a ref" "git checkout --branch <branch> <ref>"
                @example "Go back" "git checkout -"
                @example "Restore a file" "git checkout -- <file>"
                extern "git checkout" [--branch(-b): string, target?: string, file?: string]"#,
-        );
-        st.add_env_var(
-            "HOME".into(),
-            Value::string("/nonexistent", Span::unknown()),
         );
         let raw = cmd_preview(&eng, &st, "git checkout", None, 60)
             .rows
@@ -1136,31 +1129,6 @@ mod tests {
         );
         let stxt = plain_all(&slot_preview(&s_eng, &s_st, "tool", "-b", Slot::FlagName));
         assert!(stxt.contains("Make a branch") && !stxt.contains("Listing rest"));
-
-        let (bare, mut tst, _) = test_engine("extern \"git checkout\" []");
-        let home = tempfile::tempdir().unwrap();
-        let pdir = home.path().join(".cache/tldr/pages/common");
-        fs::create_dir_all(&pdir).unwrap();
-        fs::write(
-            pdir.join("git-checkout.md"),
-            "> Checkout.\n\n- Go back:\n\n`git checkout -`\n",
-        )
-        .unwrap();
-        tst.add_env_var(
-            "HOME".into(),
-            Value::string(home.path().to_string_lossy(), Span::unknown()),
-        );
-        tst.add_env_var(
-            "XDG_CACHE_HOME".into(),
-            Value::string(
-                home.path().join(".cache").to_string_lossy(),
-                Span::unknown(),
-            ),
-        );
-        let tldr_rows = cmd_preview(&bare, &tst, "git checkout", None, 60)
-            .rows
-            .join("\n");
-        assert!(tldr_rows.contains("Go back") && tldr_rows.contains("git checkout"));
 
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("sub")).unwrap();

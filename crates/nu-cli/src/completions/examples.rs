@@ -1,16 +1,12 @@
 //! A search through the examples of every command there is, for the help menu: the examples
-//! the commands of the shell declare (built in, custom and `extern`, the last by `@example`)
-//! and those of the tldr pages on disk. Taking one puts its code on the line, ready to have its
-//! first `<placeholder>` completed.
+//! the commands of the shell declare (built in, custom and `extern`, the last by `@example`).
+//! Taking one puts its code on the line, ready to have its first `<placeholder>` completed.
 
-use super::{
-    preview::{Preview, ROWS, draw, inner_width},
-    tldr,
-};
+use super::preview::{Preview, ROWS, draw, inner_width};
 use nu_parser::cursor;
 use nu_protocol::{
     Value,
-    engine::{CommandType, EngineState, Stack},
+    engine::{EngineState, Stack},
 };
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -20,7 +16,7 @@ use reedline::Suggestion;
 use std::{
     collections::HashSet,
     ops::Range,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 const SHOWN: usize = 150;
@@ -33,14 +29,14 @@ pub(crate) struct Entry {
     result: Option<Value>,
 }
 
-/// Cached index of command and `tldr` examples, searched on every help-menu keystroke.
+/// Cached index of the examples of commands, searched on every help-menu keystroke.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Index {
     entries: Vec<Entry>,
 }
 
 impl Index {
-    pub(super) fn build(engine_state: &EngineState, pages: &[tldr::Page]) -> Self {
+    pub(super) fn build(engine_state: &EngineState) -> Self {
         let (mut entries, mut seen) = (Vec::new(), HashSet::new());
         let mut push =
             |command: String, description: String, code: String, result: Option<Value>| {
@@ -64,28 +60,11 @@ impl Index {
                 );
             }
         }
-        for p in pages {
-            if engine_state
-                .find_decl(p.command.as_bytes(), &[])
-                .is_some_and(|id| engine_state.get_decl(id).command_type() != CommandType::External)
-            {
-                continue;
-            }
-            for ex in &p.examples {
-                push(
-                    p.command.clone(),
-                    ex.description.clone(),
-                    ex.example.clone(),
-                    None,
-                );
-            }
-        }
         Self { entries }
     }
 
     pub(crate) fn of(engine_state: &EngineState) -> Arc<Self> {
         static BUILT: Mutex<Option<(usize, Arc<Index>)>> = Mutex::new(None);
-        static PAGES: OnceLock<Vec<tldr::Page>> = OnceLock::new();
 
         let decls = engine_state.num_decls();
         let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
@@ -94,8 +73,7 @@ impl Index {
         {
             return Arc::clone(idx);
         }
-        let pages = PAGES.get_or_init(|| tldr::pages(&|name| std::env::var(name).ok()));
-        let idx = Arc::new(Self::build(engine_state, pages));
+        let idx = Arc::new(Self::build(engine_state));
         *built = Some((decls, Arc::clone(&idx)));
         idx
     }
@@ -241,27 +219,9 @@ pub(crate) fn command_at(line: &str, cursor: usize) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::CustomExample;
-
-    fn page(command: &str, exs: &[(&str, &str)]) -> tldr::Page {
-        let examples = exs
-            .iter()
-            .map(|(d, c)| CustomExample {
-                example: (*c).into(),
-                description: (*d).into(),
-                result: None,
-                about: None,
-            })
-            .collect();
-        tldr::Page {
-            command: command.into(),
-            summary: String::new(),
-            examples,
-        }
-    }
 
     #[test]
-    fn search_ranking_taking_placeholders_and_tldr_filtering() {
+    fn search_ranking_and_taking_placeholders() {
         let code = "[{a: 1} {a: 2}] | where a > 1";
         let taken = take_into(code, Some("where"), "ls | whe", 8); // spellchecker:disable-line
         assert_eq!(
@@ -276,15 +236,11 @@ mod tests {
                @example "Go back to the last branch" "git checkout -"
                export extern "git checkout" [--branch(-b): string]
                @example "Delete a local branch" "git branch -d <name>"
-               export extern "git branch" [--delete(-d): string]"#,
+               export extern "git branch" [--delete(-d): string]
+               @example "Extract an archive" "tar -x -f <archive>"
+               export extern tar [-x, -f: string]"#,
         );
-        let idx = Index::build(
-            &engine,
-            &[page(
-                "tar",
-                &[("Extract an archive", "tar -x -f <archive>")],
-            )],
-        );
+        let idx = Index::build(&engine);
         assert_eq!(
             idx.search("delete branch", 13)[0].value,
             "git branch -d <name>"
@@ -326,17 +282,6 @@ mod tests {
             "ls | git checkout -b <branch>"
         );
         assert_eq!(idx.search("", 0)[0].span, reedline::Span::new(0, 0));
-
-        let (bare, _, _) = super::super::preview::test_engine("");
-        let idx2 = Index::build(
-            &bare,
-            &[
-                page("ls", &[("Bash ls", "ls -la")]),
-                page("rsync", &[("Copy", "rsync -a <s> <t>")]),
-            ],
-        );
-        let all_c: Vec<&str> = idx2.entries.iter().map(|e| e.code.as_str()).collect();
-        assert!(!all_c.contains(&"ls -la") && all_c.contains(&"rsync -a <s> <t>"));
 
         #[rustfmt::skip]
         let ranges = [
