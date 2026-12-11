@@ -22,7 +22,8 @@ use nu_parser::{
     lex, math_result_type,
 };
 use nu_protocol::{
-    Config, ParseError, PipelineData, Span, StatusLineConfig, SyntaxShape, Type, Value,
+    Config, OptionalValue, ParseError, PipelineData, Span, StatusLineConfig, SyntaxShape, Type,
+    Value,
     ast::{Argument, Block, Call, Expr, Expression, FlagRef, Operator, Slot, Traverse, path_at},
     engine::{EngineState, Stack, StateDelta, StateWorkingSet},
     eval_const::eval_const_subexpression,
@@ -545,13 +546,13 @@ impl NuStatusLine {
                     spelling,
                     shape,
                     description,
-                    optional_attached,
+                    optional,
                 } => {
                     let named = if shape.is_empty() { "value" } else { shape };
-                    let val = if *optional_attached {
-                        format!("[=({named})]")
-                    } else {
-                        format!(" <{named}>")
+                    let val = match optional {
+                        Some(OptionalValue::Attached) => format!("[=({named})]"),
+                        Some(OptionalValue::Next) => format!(" [<{named}>]"),
+                        None => format!(" <{named}>"),
                     };
                     let mut segs = text_part(spelling.clone());
                     segs.extend(self.typed_slot(val, Some(shape), in_head, false));

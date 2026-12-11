@@ -9,8 +9,8 @@ use nu_completion::{
 use nu_parser::{FlatShape, WorkingSetCatalog, flatten_block, flatten_block_with_externs, parse};
 use nu_protocol::{
     BuiltinTable, Completion, DeclId, Delegation, Element, ElementKind, ExternDecl, FlagSpec,
-    FlagValue, GlobalFlags, Hole, ParseError, RefreshPolicy, Repeat, RoutePart, RuleKind, Sequence,
-    SequenceBuiltin, Signature, Span, SpellingPart, SyntaxShape, TypeAliasId,
+    FlagValue, GlobalFlags, Hole, OptionalValue, ParseError, RefreshPolicy, Repeat, RoutePart,
+    RuleKind, Sequence, SequenceBuiltin, Signature, Span, SpellingPart, SyntaxShape, TypeAliasId,
     ast::Expr,
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
@@ -476,7 +476,12 @@ fn parse_and_validation_invariants() {
 
     let tb = body(&es, "tool");
     assert_eq!(flag(&tb[0]).spellings(), ["--track", "--no-track", "-t"]);
-    assert!(flag(&tb[1]).optional_attached.is_some() && flag(&tb[2]).repeatable.is_some());
+    assert!(
+        flag(&tb[1])
+            .optional
+            .is_some_and(|o| o.item == OptionalValue::Attached)
+            && flag(&tb[2]).repeatable.is_some()
+    );
     assert!(matches!(flag(&tb[3]).value, FlagValue::Variadic(_)));
     assert!(matches!(&flag(&tb[4]).value, FlagValue::Words(w) if w.len() == 2));
     assert_eq!(
@@ -508,7 +513,7 @@ fn parse_and_validation_invariants() {
                 SpellingPart::Hole(h) => h.name.as_ref().unwrap().span,
             })
             .chain(f.negatable)
-            .chain(f.optional_attached)
+            .chain(f.optional.map(|o| o.span))
             .chain(f.repeatable)
             .chain(f.short.as_ref().map(|s| s.span))
             .collect();
@@ -1129,4 +1134,28 @@ fn strict_calls_are_routed_and_read_as_completion_reads_them() {
         &["tool sub", "tool --account a sub", "tool --version"],
     );
     assert!(readings.iter().all(Vec::is_empty), "{readings:#?}");
+}
+
+#[test]
+fn an_optional_value_is_the_next_word_unless_it_is_an_option() {
+    let declarations = "extern --strict \"cargo build\" [--bin?: string@[demo tool], --release]";
+    let checked = strict_errors(
+        declarations,
+        &[
+            "cargo build --bin",
+            "cargo build --bin --release",
+            "cargo build --bin demo --release",
+            "cargo build --bin=tool",
+            "cargo build --bin nope",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 0, 1], "{checked:#?}");
+
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("cargo build --bin ⌶"), ["demo", "tool"]);
+    assert_eq!(shelf.offered("cargo build --bin -⌶"), ["--release"]);
+    assert_eq!(shelf.offered("cargo build --bin demo -⌶"), ["--release"]);
+    let (_, errs) = parse_source("def f [--bin?: string] {}");
+    assert!(has_error(&errs, "extern_only_syntax"), "{errs:#?}");
 }

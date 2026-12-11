@@ -7,8 +7,8 @@
 use crate::router::{Declarations, TypeDef};
 use nu_protocol::{
     BuiltinTable, Completion, Delegation, Element, ElementKind, ExternDecl, ExternReading,
-    ExternRule, FlagSpec, FlagValue, Hole, Repeat, RoutePart, RuleKind, Sequence, SpellingPart,
-    SyntaxShape, TableRef, TypeAliasId,
+    ExternRule, FlagSpec, FlagValue, Hole, OptionalValue, Repeat, RoutePart, RuleKind, Sequence,
+    SpellingPart, SyntaxShape, TableRef, TypeAliasId,
 };
 use nu_utils::NuCow;
 use std::{collections::BTreeSet, sync::Arc};
@@ -89,7 +89,10 @@ pub enum OptionArity {
     Switch,
     Glued,
     One,
+    /// A value only when attached: `--color[=]: T`.
     OptionalAttached,
+    /// A value attached, or in the next word unless it is an option: `--bin?: T`.
+    OptionalNext,
     Words(usize),
     UntilOption,
 }
@@ -98,8 +101,12 @@ impl OptionArity {
     pub fn takes_value(self) -> bool {
         !matches!(self, Self::Switch | Self::Glued)
     }
+    /// Whether the option reads the next word as its value, when it isn't attached.
     pub fn expects_operand(self) -> bool {
-        matches!(self, Self::One | Self::Words(_) | Self::UntilOption)
+        matches!(
+            self,
+            Self::One | Self::OptionalNext | Self::Words(_) | Self::UntilOption
+        )
     }
     /// Whether the option must be given a value.
     pub fn needs_value(self) -> bool {
@@ -141,10 +148,10 @@ impl OptionView {
             FlagValue::Switch => (OptionArity::Switch, false),
             FlagValue::Glued { .. } => (OptionArity::Glued, false),
             FlagValue::Value(ty) => (
-                if flag.optional_attached.is_some() {
-                    OptionArity::OptionalAttached
-                } else {
-                    OptionArity::One
+                match flag.optional.map(|o| o.item) {
+                    Some(OptionalValue::Attached) => OptionArity::OptionalAttached,
+                    Some(OptionalValue::Next) => OptionArity::OptionalNext,
+                    None => OptionArity::One,
                 },
                 names_cwd(catalog, &ty.item),
             ),
@@ -182,7 +189,7 @@ impl OptionView {
             quoted: false,
             short: None,
             negatable: None,
-            optional_attached: None,
+            optional: None,
             repeatable: flag.repeatable,
             value: FlagValue::Switch,
         };

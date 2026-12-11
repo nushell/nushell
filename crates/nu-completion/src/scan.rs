@@ -134,9 +134,11 @@ impl Scan {
                 }
                 body = None;
             }
+            let optional = |slot: usize| view.options[slot].arity == OptionArity::OptionalNext;
             match owed {
-                Some((_, None))
-                    if said.is_some_and(|w| starts_option(view, w) || is_leader(view, w)) =>
+                Some((slot, left))
+                    if (left.is_none() || optional(slot))
+                        && said.is_some_and(|w| starts_option(view, w) || is_leader(view, w)) =>
                 {
                     owed = None
                 }

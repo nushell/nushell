@@ -3,8 +3,8 @@
 
 use nu_parser::table_columns;
 use nu_protocol::{
-    Completion, DeclId, Element, ElementKind, ExternDecl, FlagSpec, FlagValue, Hole, Repeat,
-    RoutePart, Sequence, Span, SpellingPart, SyntaxShape, TableRef, TableSource, TypeAlias,
+    Completion, DeclId, Element, ElementKind, ExternDecl, FlagSpec, FlagValue, Hole, OptionalValue,
+    Repeat, RoutePart, Sequence, Span, SpellingPart, SyntaxShape, TableRef, TableSource, TypeAlias,
     TypeAliasId,
     ast::{Block, Call, Expr, path_at},
     engine::StateWorkingSet,
@@ -534,8 +534,13 @@ fn hover_flag(flag: &FlagSpec, description: &str) -> String {
             "negatable: the last of the pair wins",
         ),
         (
-            flag.optional_attached.is_some(),
+            flag.optional
+                .is_some_and(|o| o.item == OptionalValue::Attached),
             "its value is optional and only `=`-attached",
+        ),
+        (
+            flag.optional.is_some_and(|o| o.item == OptionalValue::Next),
+            "its value is optional: attached, or the next word unless that is a flag",
         ),
         (flag.repeatable.is_some(), "may be given more than once"),
         (flag.is_glued(), "its value is glued to its spelling"),

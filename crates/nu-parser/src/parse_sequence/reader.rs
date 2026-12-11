@@ -3,8 +3,8 @@
 use super::{Level, ends_word, find_route_type, is_commented_out_parameter, is_name_byte};
 use crate::parse_shape_specs::Reader;
 use nu_protocol::{
-    Branch, Element, ElementKind, FlagSpec, FlagValue, Group, Hole, ParseError, Repeat, Sequence,
-    Span, Spanned, SpellingPart, SyntaxShape, engine::TypeUse,
+    Branch, Element, ElementKind, FlagSpec, FlagValue, Group, Hole, OptionalValue, ParseError,
+    Repeat, Sequence, Span, Spanned, SpellingPart, SyntaxShape, engine::TypeUse,
 };
 
 /// Extract a single non-whitespace, non-control character after a leading `-` (`-s`, `-α`).
@@ -462,6 +462,13 @@ impl Reader<'_, '_> {
             quoted.map_or(spelling_end, |(_, e)| e + 1),
         );
         flag.quoted = quoted.is_some();
+        if quoted.is_some() && self.peek() == Some(b'?') {
+            flag.optional = Some(Spanned {
+                item: OptionalValue::Next,
+                span: self.span(self.pos, self.pos + 1),
+            });
+            self.pos += 1;
+        }
         if quoted.is_some() && self.peek() == Some(b'*') {
             flag.repeatable = Some(self.span(self.pos, self.pos + 1));
             self.pos += 1;
@@ -539,7 +546,7 @@ impl Reader<'_, '_> {
             quoted: false,
             short: None,
             negatable: None,
-            optional_attached: None,
+            optional: None,
             repeatable: None,
             value: FlagValue::Switch,
         };
@@ -577,7 +584,10 @@ impl Reader<'_, '_> {
                     if marker == b"no-" && after_leader {
                         flag.negatable = Some(span);
                     } else if marker == b"=" {
-                        flag.optional_attached = Some(span);
+                        flag.optional = Some(Spanned {
+                            item: OptionalValue::Attached,
+                            span,
+                        });
                     } else {
                         self.invalid(
                             "Unknown marker in a flag spelling",
@@ -630,6 +640,19 @@ impl Reader<'_, '_> {
                 b'*' => {
                     flush(self, &mut flag, &mut text, text_start, at);
                     flag.repeatable = Some(self.span(at, at + 1));
+                    at += 1;
+                }
+                // `--bin?: T`: a `?` after a name, last but for `*`, makes the value optional
+                // (`-?` alone is a flag named `?`).
+                b'?' if (at + 1 == end || self.src()[at + 1] == b'*')
+                    && (!flag.spelling.is_empty()
+                        || text.iter().any(|b| !matches!(b, b'-' | b'+' | b'/'))) =>
+                {
+                    flush(self, &mut flag, &mut text, text_start, at);
+                    flag.optional = Some(Spanned {
+                        item: OptionalValue::Next,
+                        span: self.span(at, at + 1),
+                    });
                     at += 1;
                 }
                 byte => {

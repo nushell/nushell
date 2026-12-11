@@ -1547,6 +1547,12 @@ fn extern_only_syntax(token: &[u8]) -> Option<&'static str> {
         _ if is_flag && token.windows(3).any(|w| w == b"[=]") => {
             "Optionally attached values (`--name[=]: T`)"
         }
+        _ if token.starts_with(b"--")
+            && token.len() > 3
+            && token.trim_ascii_end().ends_with(b"?") =>
+        {
+            "Optional values (`--name?: T`)"
+        }
         _ if is_flag && token.contains(&b'*') => "Repeatable flags (`-name*`)",
         _ if is_flag && token.contains(&b'<') => "Glued values (`-I<dir>: T`)",
         _ if is_flag

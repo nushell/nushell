@@ -438,7 +438,7 @@ fn project_flag(
     description: &str,
     signature: &mut Signature,
 ) {
-    if flag.is_glued() || flag.optional_attached.is_some() {
+    if flag.is_glued() || flag.optional.is_some() {
         return;
     }
     let (arg, completion) = match &flag.value {

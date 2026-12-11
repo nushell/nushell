@@ -1192,9 +1192,13 @@ impl CompletionParts {
                 SpellingPart::Hole(hole) => self.hole(hole),
             }
         }
-        for marker in [flag.negatable, flag.optional_attached, flag.repeatable]
-            .into_iter()
-            .flatten()
+        for marker in [
+            flag.negatable,
+            flag.optional.map(|o| o.span),
+            flag.repeatable,
+        ]
+        .into_iter()
+        .flatten()
         {
             self.push(marker, FlatShape::Operator);
         }
