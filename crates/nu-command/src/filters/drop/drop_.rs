@@ -154,21 +154,35 @@ impl Command for Drop {
                 // item pushes the oldest one out downstream, so the input is never collected.
                 let mut held: VecDeque<Option<Value>> =
                     VecDeque::with_capacity(rows.min(1024).saturating_add(1));
-                let dropped = input.into_iter_strict(head)?.flat_map(move |value| {
-                    // An error goes out at once, so nothing after it runs first. It still takes a
-                    // place in the buffer (as `None`), so later rows are counted correctly.
-                    let (slot, error) = if value.is_error() {
-                        (None, Some(value))
-                    } else {
-                        (Some(value), None)
-                    };
-                    held.push_back(slot);
-                    let row = if held.len() > rows {
-                        held.pop_front().flatten()
-                    } else {
-                        None
-                    };
-                    row.into_iter().chain(error)
+                let mut iter = input.into_iter_strict(head)?;
+                // An error that a row pushed out has to wait for, so the row goes first.
+                let mut pending_error = None;
+                let dropped = std::iter::from_fn(move || {
+                    if let Some(error) = pending_error.take() {
+                        return Some(error);
+                    }
+                    loop {
+                        let value = iter.next()?;
+                        if value.is_error() {
+                            // An error goes out at once, so nothing after it runs first. It still
+                            // takes a place in the buffer (as `None`), so later rows are counted
+                            // correctly.
+                            held.push_back(None);
+                            if held.len() > rows
+                                && let Some(row) = held.pop_front().flatten()
+                            {
+                                pending_error = Some(value);
+                                return Some(row);
+                            }
+                            return Some(value);
+                        }
+                        held.push_back(Some(value));
+                        if held.len() > rows
+                            && let Some(row) = held.pop_front().flatten()
+                        {
+                            return Some(row);
+                        }
+                    }
                 });
                 Ok(PipelineData::list_stream(
                     ListStream::new(dropped, head, engine_state.signals().clone()),
