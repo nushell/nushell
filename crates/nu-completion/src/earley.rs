@@ -572,16 +572,24 @@ impl Compiled {
         cur: Option<Cursor<'_>>,
     ) -> Result<Parse, Overflow> {
         let table = &self.tables[sub.index()];
-        let parse = self
-            .run_chart(table, input, cur, MAX_ITEMS, false)?
-            .finish()?;
+        let read = |lenient, claims| {
+            self.run_chart(table, input, cur, MAX_ITEMS, lenient, claims)?
+                .finish()
+        };
+        let parse = read(false, true)?;
+        // Where a literal claims the start of a word and its alternative doesn't read it
+        // (`["//" p: string ":" t: string] | string` of `//x`), it is read again unclaimed.
+        if cur.is_none() && !parse.complete {
+            let unclaimed = read(false, false)?;
+            if unclaimed.complete {
+                return Ok(unclaimed);
+            }
+        }
         // A word that fits nowhere ends the reading, and nothing is offered after it. Where
         // nothing reaches the cursor, the words are read again with each word before it that no
         // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`).
         if cur.is_some() && parse.candidates.is_empty() {
-            let lenient = self
-                .run_chart(table, input, cur, MAX_ITEMS, true)?
-                .finish()?;
+            let lenient = read(true, true)?;
             if !lenient.candidates.is_empty() {
                 return Ok(lenient);
             }
@@ -602,13 +610,27 @@ impl Compiled {
         work: &mut Work,
     ) -> Result<Derivation, Overflow> {
         let table = &self.tables[sub.index()];
-        let mut done = 0;
-        let chart = self
-            .run_chart(table, input, None, work.0, false)
-            .inspect(|chart| done = chart.items);
-        // A parse that overflows has done all it was let to, and one more.
-        work.spend(if chart.is_ok() { done } else { work.0 });
-        Ok(chart?.derivation())
+        let mut read = |claims| {
+            let mut done = 0;
+            let chart = self
+                .run_chart(table, input, None, work.0, false, claims)
+                .inspect(|chart| done = chart.items);
+            // A parse that overflows has done all it was let to, and one more.
+            work.spend(if chart.is_ok() { done } else { work.0 });
+            chart.map(|chart| chart.derivation())
+        };
+        let derivation = read(true)?;
+        // As in a parse: an alternative that claims the start of a word and doesn't read it
+        // leaves the word to the others.
+        if derivation.complete {
+            return Ok(derivation);
+        }
+        let unclaimed = read(false)?;
+        Ok(if unclaimed.complete {
+            unclaimed
+        } else {
+            derivation
+        })
     }
 
     /// The chart of `input`, of no more items than `room` and [`MAX_ITEMS`].
@@ -619,6 +641,7 @@ impl Compiled {
         cursor: Option<Cursor<'i>>,
         room: usize,
         lenient: bool,
+        claims: bool,
     ) -> Result<Chart<'g, 'i>, Overflow> {
         if input.len() > MAX_INPUT {
             return Err(Overflow);
@@ -650,6 +673,7 @@ impl Compiled {
             wild_ids: HashMap::new(),
             room: room.min(MAX_ITEMS),
             lenient,
+            claims,
         };
         chart.run()?;
         Ok(chart)
@@ -1312,20 +1336,34 @@ pub(crate) fn leaf_lexeme(
     shape: &SyntaxShape,
     name: Option<&str>,
 ) -> Lexeme {
-    let (base, completion) = shape_and_completion(catalog, shape);
-    match (completion, base) {
-        (Some(Completion::List(words)), _) => Lexeme::OneOf(list_words(words)),
-        (Some(Completion::Table(src)), _) if let TableRef::Const(val) = &src.table => {
-            const_table_lexeme(
-                val,
-                src.column.as_ref().map(|c| c.item.as_str()),
-                name,
-                &src.fixed,
-            )
-        }
-        (_, SyntaxShape::Int) => Lexeme::Int,
-        (_, SyntaxShape::Boolean) => Lexeme::OneOf(vec!["true".into(), "false".into()]),
+    match (
+        closed_values(catalog, shape, name),
+        shape_and_completion(catalog, shape).0,
+    ) {
+        // Values matched without regard to case are read as text and checked as given.
+        (Some((_, true)), _) => Lexeme::Free,
+        (Some((values, false)), _) => Lexeme::OneOf(values),
+        (None, SyntaxShape::Int) => Lexeme::Int,
+        (None, SyntaxShape::Boolean) => Lexeme::OneOf(vec!["true".into(), "false".into()]),
         _ => Lexeme::Free,
+    }
+}
+
+/// The values that are all a value of `shape` may be, from a list or a constant table, and
+/// whether they are matched without regard to case (`options: {case_sensitive: false}`).
+fn closed_values(
+    catalog: &dyn Declarations,
+    shape: &SyntaxShape,
+    name: Option<&str>,
+) -> Option<(Vec<String>, bool)> {
+    match shape_and_completion(catalog, shape).1? {
+        Completion::List(words) => Some((list_words(words), false)),
+        Completion::Table(src) if let TableRef::Const(val) = &src.table => {
+            let column = src.column.as_ref().map(|c| c.item.as_str());
+            let values = const_table_values(val, column, name, &src.fixed)?;
+            Some((values, crate::table::folds_case(val)))
+        }
+        _ => None,
     }
 }
 
@@ -1347,20 +1385,16 @@ pub(crate) fn unfit_leaf(
     name: Option<&str>,
     value: &str,
 ) -> Option<Unfit> {
-    let (base, completion) = shape_and_completion(catalog, shape);
+    let base = shape_and_completion(catalog, shape).0;
     if matches!(base, SyntaxShape::OneOf(_)) {
         return None;
     }
-    let folds = matches!(
-        completion,
-        Some(Completion::Table(src)) if matches!(&src.table, TableRef::Const(table) if crate::table::folds_case(table))
-    );
+    if let Some((values, folds)) = closed_values(catalog, shape, name) {
+        let given = |w: &String| w == value || (folds && w.eq_ignore_ascii_case(value));
+        return (!values.iter().any(given)).then_some(Unfit::Value(values));
+    }
     match leaf_lexeme(catalog, shape, name) {
-        Lexeme::OneOf(words)
-            if !(words.iter()).any(|w| w == value || (folds && w.eq_ignore_ascii_case(value))) =>
-        {
-            Some(Unfit::Value(words))
-        }
+        Lexeme::OneOf(words) if !words.iter().any(|w| w == value) => Some(Unfit::Value(words)),
         Lexeme::Int if value.parse::<i64>().is_err() => Some(Unfit::Int),
         Lexeme::Free
             if matches!(base, SyntaxShape::Float | SyntaxShape::Number)
@@ -1372,18 +1406,16 @@ pub(crate) fn unfit_leaf(
     }
 }
 
-fn const_table_lexeme(
+/// The values of a constant table's column that a hole reads, those of its rows the fixed
+/// columns keep, or `None` where the table gives none.
+fn const_table_values(
     val: &nu_protocol::Value,
     column: Option<&str>,
     hole_name: Option<&str>,
     fixed: &[nu_protocol::FixedColumn],
-) -> Lexeme {
-    let Some(table) = Table::from_value(val) else {
-        return Lexeme::Free;
-    };
-    let Some(col) = table.resolve_column(column, hole_name) else {
-        return Lexeme::Free;
-    };
+) -> Option<Vec<String>> {
+    let table = Table::from_value(val)?;
+    let col = table.resolve_column(column, hole_name)?;
     let mut values = Vec::new();
     for row in table.rows() {
         if fixed
@@ -1395,11 +1427,7 @@ fn const_table_lexeme(
             values.push(cell.to_owned());
         }
     }
-    if values.is_empty() {
-        Lexeme::Free
-    } else {
-        Lexeme::OneOf(values)
-    }
+    (!values.is_empty()).then_some(values)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1515,6 +1543,9 @@ struct Chart<'g, 'i> {
     room: usize,
     /// Whether a word before the cursor that no value fits is taken as its hole's anyway.
     lenient: bool,
+    /// Whether a literal that matches where a hole would start claims the place, so that the
+    /// hole doesn't start there (`text` yields to `#{` in a tmux format).
+    claims: bool,
 }
 
 impl<'g, 'i> Chart<'g, 'i> {
@@ -1710,8 +1741,10 @@ impl<'g, 'i> Chart<'g, 'i> {
     }
 
     fn structure_at(&self, at: usize) -> bool {
-        self.structure(at)
-            .any(|lit| self.input.match_lit(at, lit, true).is_some())
+        self.claims
+            && self
+                .structure(at)
+                .any(|lit| self.input.match_lit(at, lit, true).is_some())
     }
 
     fn free_ends(&self, at: usize, item: &Item) -> Vec<usize> {
