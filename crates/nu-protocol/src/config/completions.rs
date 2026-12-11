@@ -1,7 +1,6 @@
 use super::{config_update_string_enum, prelude::*};
 use crate as nu_protocol;
 use crate::engine::Closure;
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, IntoValue, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompletionAlgorithm {
@@ -50,37 +49,6 @@ impl FromStr for CompletionSort {
 }
 
 impl UpdateFromValue for CompletionSort {
-    fn update(&mut self, value: &Value, path: &mut ConfigPath, errors: &mut ConfigErrors) {
-        config_update_string_enum(self, value, path, errors)
-    }
-}
-
-/// How the examples of a command's help show in a preview.
-#[derive(Clone, Copy, Debug, Default, IntoValue, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExamplesMode {
-    /// Behind the preview, unfolded with the key that cycles previews.
-    #[default]
-    Folded,
-    /// Under the preview, unfolded from the start.
-    Shown,
-    /// Never: a preview holds no examples, and nothing in it can be taken.
-    Off,
-}
-
-impl FromStr for ExamplesMode {
-    type Err = &'static str;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "folded" => Ok(Self::Folded),
-            "shown" => Ok(Self::Shown),
-            "off" => Ok(Self::Off),
-            _ => Err("'folded', 'shown' or 'off'"),
-        }
-    }
-}
-
-impl UpdateFromValue for ExamplesMode {
     fn update(&mut self, value: &Value, path: &mut ConfigPath, errors: &mut ConfigErrors) {
         config_update_string_enum(self, value, path, errors)
     }
@@ -146,14 +114,6 @@ pub struct CompletionConfig {
     pub use_ls_colors: bool,
     /// Completion results the cache keeps before evicting the least recently used entry; `0` disables it.
     pub cache_size: i64,
-    /// What previews each kind of suggestion in place of the shell's own preview, by the name of
-    /// the kind (`file`, `directory`, `command`, ...): a closure given the suggestion.
-    pub previewers: HashMap<String, Closure>,
-    /// Put in what the line can only go on with once a space is typed, with the cursor where the
-    /// writing goes on: the closure of `each `, the `= ` of `let x `.
-    pub opening: bool,
-    /// How the examples of a command's help show in its preview.
-    pub examples: ExamplesMode,
 }
 
 impl Default for CompletionConfig {
@@ -168,9 +128,6 @@ impl Default for CompletionConfig {
             external: ExternalCompleterConfig::default(),
             use_ls_colors: true,
             cache_size: 100,
-            previewers: HashMap::new(),
-            opening: true,
-            examples: ExamplesMode::default(),
         }
     }
 }
@@ -193,31 +150,12 @@ impl UpdateFromValue for CompletionConfig {
                 "sort" => self.sort.update(val, path, errors),
                 "quick" => self.quick.update(val, path, errors),
                 "partial" => self.partial.update(val, path, errors),
-                "opening" => self.opening.update(val, path, errors),
-                "examples" => self.examples.update(val, path, errors),
                 "persistent_menus" => self.persistent_menus.update(val, path, errors),
                 "algorithm" => self.algorithm.update(val, path, errors),
                 "case_sensitive" => self.case_sensitive.update(val, path, errors),
                 "external" => self.external.update(val, path, errors),
                 "use_ls_colors" => self.use_ls_colors.update(val, path, errors),
                 "cache_size" => self.cache_size.update(val, path, errors),
-                "previewers" => {
-                    let Value::Record { val: kinds, .. } = val else {
-                        errors.type_mismatch(path, Type::record(), val);
-                        continue;
-                    };
-                    self.previewers.clear();
-                    for (kind, previewer) in kinds.iter() {
-                        let path = &mut path.push(kind);
-                        match previewer {
-                            Value::Closure { val, .. } => {
-                                self.previewers.insert(kind.clone(), val.as_ref().clone());
-                            }
-                            Value::Nothing { .. } => {}
-                            _ => errors.type_mismatch(path, Type::custom("closure"), previewer),
-                        }
-                    }
-                }
                 _ => errors.unknown_option(path, val),
             }
         }
