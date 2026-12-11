@@ -7,16 +7,16 @@
 use crate::router::{Declarations, TypeDef};
 use nu_protocol::{
     BuiltinTable, Completion, Delegation, Element, ElementKind, ExternDecl, ExternReading,
-    ExternRule, ExternRuleKind, FlagSpec, FlagValue, Hole, Repeat, RoutePart, Sequence,
-    SpellingPart, SyntaxShape, TableRef, TypeAliasId,
+    ExternRule, FlagSpec, FlagValue, Hole, Repeat, RoutePart, RuleKind, Sequence, SpellingPart,
+    SyntaxShape, TableRef, TypeAliasId,
 };
 use nu_utils::NuCow;
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc};
 
 const BODY_VARIANTS: usize = 64;
 const MAX_SPLICED_ELEMENTS: usize = 4096;
 
-fn push_uniq<T: PartialEq>(out: &mut Vec<T>, item: T) {
+pub(crate) fn push_uniq<T: PartialEq>(out: &mut Vec<T>, item: T) {
     if !out.contains(&item) {
         out.push(item);
     }
@@ -53,36 +53,6 @@ pub(crate) enum SplicedKind {
     Terminator,
 }
 
-/// A presence rule kind evaluated by [`crate::rules`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum RuleKind {
-    AtLeastOne,
-    AtMostOne,
-    ExactlyOne,
-    Excludes,
-    Overrides,
-    Requires,
-}
-
-impl RuleKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::AtLeastOne => "at-least-one",
-            Self::AtMostOne => "at-most-one",
-            Self::ExactlyOne => "exactly-one",
-            Self::Excludes => "excludes",
-            Self::Overrides => "overrides",
-            Self::Requires => "requires",
-        }
-    }
-}
-
-impl fmt::Display for RuleKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
 /// A presence rule resolved onto option indices of a [`CallView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleView {
@@ -93,7 +63,7 @@ pub struct RuleView {
 }
 
 impl RuleView {
-    fn validated(
+    pub(crate) fn validated(
         kind: RuleKind,
         group: Vec<usize>,
         needs: Vec<usize>,
@@ -616,8 +586,6 @@ impl CallView {
         reading: &ExternReading,
         body: &[SplicedElement],
     ) -> Self {
-        let mut join_keys = reading.join_keys.clone();
-        collect_spliced_keys(catalog, body, &mut join_keys);
         let description = if reading.description.is_empty() {
             decl.description().to_owned()
         } else {
@@ -628,7 +596,7 @@ impl CallView {
             options: Vec::new(),
             positionals: Vec::new(),
             rules: Vec::new(),
-            join_keys,
+            join_keys: join_keys_of(catalog, &decl.route, body),
             no_terminator: decl.no_terminator,
             prefix: decl.prefix,
             bundle: decl.bundle,
@@ -641,8 +609,7 @@ impl CallView {
         for part in &decl.route {
             match part {
                 RoutePart::Hole { hole, .. } => {
-                    add_hole_keys(catalog, hole, &mut view.join_keys);
-                    view.push_positional(catalog, hole, "", false, false);
+                    view.push_positional(catalog, hole, "", false, false)
                 }
                 RoutePart::Terminator(_) => {
                     (after_terminator, view.route_after_terminator) = (true, true)
@@ -666,11 +633,9 @@ impl CallView {
             .iter()
             .filter_map(|r| view.map_extern_rule(r))
             .collect();
-        let mut body_rules = Vec::new();
-        view.collect_spliced_rules(body, &mut body_rules);
-        body_rules
+        view.body_rules(body)
             .into_iter()
-            .for_each(|cand| view.push_unique_rule(cand));
+            .for_each(|rule| view.push_unique_rule(rule));
         view
     }
 
@@ -717,7 +682,7 @@ impl CallView {
         }
     }
 
-    fn negated_idx(&self, base: usize) -> Option<usize> {
+    pub(crate) fn negated_idx(&self, base: usize) -> Option<usize> {
         self.options.iter().position(|o| o.negated_of == Some(base))
     }
 
@@ -730,8 +695,8 @@ impl CallView {
         rests_before: &mut Vec<(Hole, String)>,
         rests_after: &mut Vec<(Hole, String)>,
     ) {
-        let optional = matches!(group, Some(Repeat::Optional | Repeat::ZeroOrMore));
-        let repeated = matches!(group, Some(Repeat::ZeroOrMore | Repeat::OneOrMore));
+        let optional = group.is_some_and(Repeat::is_optional);
+        let repeated = group.is_some_and(Repeat::repeats);
         for el in elements {
             let desc = el.description.as_str();
             match &el.kind {
@@ -768,7 +733,12 @@ impl CallView {
                     shape: PosShape::Literal(word.clone()),
                 }),
                 SplicedKind::Group { repeat, body } => {
-                    let eff = combine_repeat(group, *repeat);
+                    let eff = group.map_or(*repeat, |outer| {
+                        Repeat::of(
+                            outer.is_optional() || repeat.is_optional(),
+                            outer.repeats() || repeat.repeats(),
+                        )
+                    });
                     for branch in &body.branches {
                         self.collect_elements(
                             catalog,
@@ -784,59 +754,6 @@ impl CallView {
                 SplicedKind::BackRef(_) => {}
             }
         }
-    }
-
-    fn collect_spliced_rules(
-        &self,
-        elements: &[SplicedElement],
-        out: &mut Vec<RuleView>,
-    ) -> Vec<usize> {
-        let mut flags = Vec::new();
-        for element in elements {
-            match &element.kind {
-                SplicedKind::Flag(flag) => {
-                    let key = if flag.is_glued() {
-                        flag.text()
-                    } else {
-                        flag.leading_text()
-                    };
-                    let Some(idx) = self.option_any(&key) else {
-                        continue;
-                    };
-                    if flag.negatable.is_some()
-                        && let Some(neg) = self.negated_idx(idx)
-                    {
-                        out.push(RuleView {
-                            kind: RuleKind::Overrides,
-                            group: vec![idx, neg],
-                            needs: Vec::new(),
-                            label: Some(format!("--[no-]{}", flag.name())),
-                        });
-                    }
-                    push_uniq(&mut flags, idx);
-                }
-                SplicedKind::Group { repeat, body } => {
-                    let is_mixed = matches!(repeat, Repeat::Once | Repeat::Optional)
-                        && body.branches.len() > 1
-                        && spliced_group_flags_and_positionals(body) == (true, true);
-                    let branches: Vec<Vec<usize>> = body
-                        .branches
-                        .iter()
-                        .map(|branch| self.collect_spliced_rules(branch, out))
-                        .filter(|branch| !branch.is_empty())
-                        .collect();
-                    branches
-                        .iter()
-                        .flatten()
-                        .for_each(|&idx| push_uniq(&mut flags, idx));
-                    if !is_mixed {
-                        push_spliced_cardinality_rules(*repeat, &branches, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        flags
     }
 
     fn claim_short(
@@ -1007,16 +924,12 @@ impl CallView {
             out
         };
         let label = (!rule.label.is_empty()).then(|| rule.label.clone());
-        let (kind, group, needs) = match &rule.kind {
-            ExternRuleKind::AtMostOne(n) => (RuleKind::AtMostOne, map_names(n), Vec::new()),
-            ExternRuleKind::AtLeastOne(n) => (RuleKind::AtLeastOne, map_names(n), Vec::new()),
-            ExternRuleKind::ExactlyOne(n) => (RuleKind::ExactlyOne, map_names(n), Vec::new()),
-            ExternRuleKind::Overrides(n) => (RuleKind::Overrides, map_names(n), Vec::new()),
-            ExternRuleKind::Requires { when, needs } => {
-                (RuleKind::Requires, map_names(when), map_names(needs))
-            }
-        };
-        RuleView::validated(kind, group, needs, label)
+        RuleView::validated(
+            rule.kind,
+            map_names(&rule.group),
+            map_names(&rule.needs),
+            label,
+        )
     }
 
     /// Inherit global options from ancestor routes without shadowing child spellings; when only a
@@ -1151,21 +1064,6 @@ impl CallView {
     }
 }
 
-fn combine_repeat(outer: Option<Repeat>, inner: Repeat) -> Repeat {
-    let Some(outer) = outer else { return inner };
-    let is_opt = |r| matches!(r, Repeat::Optional | Repeat::ZeroOrMore);
-    let is_rep = |r| matches!(r, Repeat::ZeroOrMore | Repeat::OneOrMore);
-    match (
-        is_opt(outer) || is_opt(inner),
-        is_rep(outer) || is_rep(inner),
-    ) {
-        (true, true) => Repeat::ZeroOrMore,
-        (true, false) => Repeat::Optional,
-        (false, true) => Repeat::OneOrMore,
-        (false, false) => Repeat::Once,
-    }
-}
-
 pub(crate) fn visit_spliced(elements: &[SplicedElement], f: &mut impl FnMut(&SplicedElement)) {
     for el in elements {
         f(el);
@@ -1185,71 +1083,6 @@ fn spliced_group_flags_and_positionals(body: &SplicedSeq) -> (bool, bool) {
         });
     }
     (has_flag, has_positional)
-}
-
-fn push_spliced_cardinality_rules(
-    repeat: Repeat,
-    branches: &[Vec<usize>],
-    out: &mut Vec<RuleView>,
-) {
-    let make = |kind, group: Vec<usize>| RuleView {
-        kind,
-        group,
-        needs: Vec::new(),
-        label: None,
-    };
-    let mut all = Vec::new();
-    branches
-        .iter()
-        .flatten()
-        .for_each(|&idx| push_uniq(&mut all, idx));
-    if branches.len() < 2 && repeat != Repeat::OneOrMore {
-        return;
-    }
-    if branches.iter().all(|b| b.len() == 1) {
-        let kind = match (repeat, all.len()) {
-            (Repeat::Once, 2..) => Some(RuleKind::ExactlyOne),
-            (Repeat::Optional, 2..) => Some(RuleKind::AtMostOne),
-            (Repeat::OneOrMore, 1..) => Some(RuleKind::AtLeastOne),
-            (Repeat::ZeroOrMore, 2..) => Some(RuleKind::Overrides),
-            _ => None,
-        };
-        if let Some(k) = kind {
-            out.push(make(k, all));
-        }
-        return;
-    }
-    if matches!(repeat, Repeat::Once | Repeat::Optional) {
-        let mut seen = BTreeSet::new();
-        for (i, branch) in branches.iter().enumerate() {
-            for (&a, &b) in branch
-                .iter()
-                .flat_map(|a| branches[i + 1..].iter().flatten().map(move |b| (a, b)))
-                .filter(|(a, b)| a != b)
-            {
-                let compatible = branches.iter().any(|br| br.contains(&a) && br.contains(&b));
-                if !compatible && seen.insert((a.min(b), a.max(b))) {
-                    out.push(make(RuleKind::AtMostOne, vec![a, b]));
-                }
-            }
-        }
-    }
-    match repeat {
-        Repeat::Once | Repeat::OneOrMore if !all.is_empty() => {
-            out.push(make(RuleKind::AtLeastOne, all))
-        }
-        Repeat::ZeroOrMore => {
-            let mut firsts = Vec::new();
-            branches
-                .iter()
-                .filter_map(|b| b.first())
-                .for_each(|&f| push_uniq(&mut firsts, f));
-            if firsts.len() > 1 {
-                out.push(make(RuleKind::Overrides, firsts));
-            }
-        }
-        _ => {}
-    }
 }
 
 fn split_spliced(
@@ -1489,7 +1322,24 @@ fn add_hole_keys(catalog: &dyn Declarations, hole: &Hole, keys: &mut Vec<String>
     add_shape_keys(catalog, &hole.shape, keys);
 }
 
-fn collect_spliced_keys(
+/// The join keys of a declaration at `route` whose body splices to `body`: the names of its holes
+/// and flags, and the columns their sources and shapes name.
+pub(crate) fn join_keys_of(
+    catalog: &dyn Declarations,
+    route: &[RoutePart],
+    body: &[SplicedElement],
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    for part in route {
+        if let RoutePart::Hole { hole, .. } = part {
+            add_hole_keys(catalog, hole, &mut keys);
+        }
+    }
+    add_spliced_keys(catalog, body, &mut keys);
+    keys
+}
+
+fn add_spliced_keys(
     catalog: &dyn Declarations,
     elements: &[SplicedElement],
     keys: &mut Vec<String>,
@@ -1498,12 +1348,10 @@ fn collect_spliced_keys(
         SplicedKind::Hole(hole) => add_hole_keys(catalog, hole, keys),
         SplicedKind::Flag(flag) => {
             push_key(keys, Some(&flag.name()));
-            let (mut holes, mut shapes) = (Vec::new(), Vec::new());
-            flag.visit_shapes(|h| holes.push(h), |s| shapes.push(s));
-            holes
-                .into_iter()
-                .for_each(|h| add_hole_keys(catalog, h, keys));
-            for shape in shapes {
+            for hole in flag.holes() {
+                add_hole_keys(catalog, hole, keys);
+            }
+            if let Some(shape) = flag.direct_shape() {
                 push_key(keys, shape.table_column());
                 add_shape_keys(catalog, shape, keys);
             }
@@ -1530,7 +1378,7 @@ fn add_shape_keys(catalog: &dyn Declarations, shape: &SyntaxShape, keys: &mut Ve
             splice_sequence(catalog, seq)
                 .branches
                 .iter()
-                .for_each(|b| collect_spliced_keys(catalog, b, keys));
+                .for_each(|b| add_spliced_keys(catalog, b, keys));
         }
         _ => {}
     }
