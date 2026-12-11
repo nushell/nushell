@@ -1427,6 +1427,31 @@ fn a_parameter_of_an_extern_may_be_of_either_of_two_types() {
 }
 
 #[test]
+fn a_type_may_be_either_of_two_wherever_a_type_is_written() {
+    let declarations = r#"const LEVELS = {warn: "Warnings", info: "Information"}
+        type shared = [--first, --format: string@$LEVELS | string, --second]
+        extern --strict log [(--quiet | --level: string@$LEVELS | string)?, ...shared]
+        extern --strict mpv [--vo=<driver>: string@[gpu x11] | string, --tags: list<string@[a b] | string>]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "log --first --second",
+            "log --level custom --format other",
+            "log --quiet --level warn",
+            "mpv --vo=gpu --tags a,zzz",
+            "mpv --vo=custom",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1, 0, 0], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("log --level ⌶"), ["info", "warn"]);
+    assert_eq!(shelf.offered("log --format ⌶"), ["info", "warn"]);
+    assert_eq!(shelf.offered("mpv --vo=⌶"), ["gpu", "x11"]);
+    assert_eq!(shelf.offered("mpv --tags a,⌶"), ["b"]);
+}
+
+#[test]
 fn a_reading_whose_list_a_word_is_no_value_of_is_dropped() {
     let shelf = Shelf::of(
         "extern t [option: string@[a b], value?: string@[x]]
