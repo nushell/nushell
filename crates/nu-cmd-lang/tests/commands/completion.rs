@@ -1344,3 +1344,25 @@ fn a_word_written_in_named_parts_joins_as_one_written_whole() {
     assert_eq!(shelf.offered("tm -t work:⌶"), ["build"]);
     assert_eq!(shelf.offered("tm -t ⌶"), ["main", "work"]);
 }
+
+#[test]
+fn a_list_offers_the_values_its_items_have_not_given() {
+    let shelf = Shelf::of("extern ip [--state: list<string@[new established related]>]");
+    assert_eq!(
+        shelf.offered("ip --state new,⌶"),
+        ["established", "related"]
+    );
+    assert_eq!(shelf.offered("ip --state new,related,⌶"), ["established"]);
+}
+
+#[test]
+fn a_provider_s_value_inside_a_word_is_matched_from_its_start() {
+    let shelf = Shelf::of(
+        r#"def nets []: nothing -> table<name: string> { [] }
+           type net = string@nets.name | [net: string@nets.name ":" o: string]
+           extern dk [--n: net]"#,
+    )
+    .table("nets", &["name"], &[&["backend"], &["frontend"]]);
+    assert_eq!(shelf.offered("dk --n back⌶"), ["backend"]);
+    assert!(shelf.offered("dk --n backend:⌶").is_empty());
+}
