@@ -1477,26 +1477,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                     );
                     return None;
                 };
-                let target = cmd.text.as_bytes();
-                let is_member = |n: &[u8]| {
-                    n == target || n.strip_prefix(target).is_some_and(|r| r.starts_with(b" "))
-                };
-                let head_word = target.split(|&b| b == b' ').next().unwrap_or(target);
-                let has_family = self
-                    .working_set
-                    .extern_family(head_word)
-                    .iter()
-                    .any(|(n, _)| is_member(n));
-                let has_predecl = self.working_set.delta.scope.iter().any(|frame| {
-                    frame.predecls.keys().any(|k| is_member(k))
-                        || frame
-                            .overlays
-                            .iter()
-                            .any(|(_, ov)| ov.predecls.keys().any(|k| is_member(k)))
-                });
-                if self.working_set.find_decl(target).is_none() && !has_family && !has_predecl {
-                    self.working_set.error(ParseError::UnknownCommand(cmd.span));
-                }
+                // The extern is looked for where the words are completed: it may be another
+                // module's, loaded once a line needs it (`delta` hands words to `git log`).
                 let mut split = None;
                 let mut rest = args[1..].iter();
                 // Only `--split` takes the word after it: another word is unexpected alone.

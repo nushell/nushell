@@ -13,7 +13,7 @@
 use super::host::lock;
 use nu_parser::parse;
 use nu_protocol::{
-    Config,
+    Config, DeclId, ExternDecl,
     engine::{EngineState, StateDelta, StateWorkingSet},
     report_parse_error, report_shell_error,
 };
@@ -32,6 +32,8 @@ use std::{
 const MAX_MODULE: u64 = 4 * 1024 * 1024;
 /// How long a request waits for the modules being parsed for it.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How many modules deep the commands one hands words to are loaded (`delta` → `git log`).
+const HANDED_DEPTH: usize = 3;
 
 /// Whether a caller waits for the modules its line names, or goes on with what has landed and
 /// is painted again when the rest does.
@@ -246,23 +248,31 @@ impl OnDemand {
         let failed = lock(&self.failed).clone();
         let mut prompt = lock(&self.prompt);
         prompt.start_over(base);
-        let mut wanted = prompt.wanted(&index, &failed, base, line);
-        if wait == Wait::Yes {
-            while prompt.loading {
-                let (waited, timeout) = self
-                    .landed
-                    .wait_timeout(prompt, PATIENCE)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                prompt = waited;
-                if timeout.timed_out() {
-                    return prompt.merged_into(base);
+        // What the modules loaded for the line hand words to is wanted as the line is, a few
+        // modules deep: `delta` hands its words to `git log`, which the git module declares.
+        for _ in 0..HANDED_DEPTH {
+            let named = prompt.named(base, line);
+            let mut wanted = prompt.wanted(&index, &failed, base, &named);
+            if wait == Wait::Yes {
+                while prompt.loading {
+                    let (waited, timeout) = self
+                        .landed
+                        .wait_timeout(prompt, PATIENCE)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    prompt = waited;
+                    if timeout.timed_out() {
+                        return prompt.merged_into(base);
+                    }
                 }
+                let named = prompt.named(base, line);
+                wanted = prompt.wanted(&index, &failed, base, &named);
             }
-            wanted = prompt.wanted(&index, &failed, base, line);
-        }
-        if !wanted.is_empty() && !prompt.loading {
+            if wanted.is_empty() || prompt.loading {
+                break;
+            }
             prompt.loading = true;
             drop(prompt);
+            let waits = wait == Wait::Yes;
             match wait {
                 Wait::Yes => self.load(base, wanted),
                 Wait::No => {
@@ -280,6 +290,9 @@ impl OnDemand {
                 }
             }
             prompt = lock(&self.prompt);
+            if !waits {
+                break;
+            }
         }
         prompt.merged_into(base)
     }
@@ -441,6 +454,19 @@ impl Prompt {
             }
         }
         wanted
+    }
+
+    /// `line`, after the commands that the externs loaded over `base` hand words to
+    /// (`@(argv-of "git log")`), as though it named them.
+    fn named(&mut self, base: &Arc<EngineState>, line: &str) -> String {
+        let merged = self.merged_into(base);
+        let handed = (base.num_decls()..merged.num_decls())
+            .filter_map(|id| merged.get_decl(DeclId::new(id)).as_extern())
+            .flat_map(ExternDecl::handed_to);
+        handed
+            .map(|command| command + ";")
+            .chain([line.to_owned()])
+            .collect()
     }
 
     /// `base` with what was loaded merged in, made once for each module that lands.

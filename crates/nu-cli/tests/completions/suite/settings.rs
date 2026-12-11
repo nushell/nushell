@@ -87,6 +87,27 @@ fn the_modules_set_in_a_script_complete_its_lines() {
     assert_eq!(offered("^find --na"), ["--name"]);
 }
 
+/// A module may hand words to another's extern, which is loaded with it: `pager` completes
+/// `tool extra`'s flags though no line names `tool`.
+#[test]
+fn a_module_loads_the_module_it_hands_words_to() {
+    let shell = Shell::new();
+    shell.write(
+        "modules/tool-completions.nu",
+        "export extern tool [--fast]\nexport extern \"tool extra\" [--more]\n",
+    );
+    shell.write(
+        "modules/pager-completions.nu",
+        "export extern pager [--wide, ...args: string@(argv-of \"tool extra\")]\n",
+    );
+    let shown = shell.eval(&format!(
+        "$env.config.completions.modules = [r#'{}'#]
+         debug complete 'pager --mo' | get shown.value | str join ' '",
+        shell.here().join("modules").display()
+    ));
+    assert_eq!(shown, "--more");
+}
+
 /// `debug complete` answers as a script does: it waits for a slow source rather than answering
 /// without it, as a prompt that keeps being typed at would.
 #[test]
