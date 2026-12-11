@@ -214,12 +214,42 @@ pub(crate) fn route<'w>(
     let (mut leading, mut route_words) = (Vec::new(), Vec::new());
 
     loop {
+        // A route hole's body (`extern "docker run <image: T>"`) applies once a word is read in
+        // its place, after whatever the extern without the hole takes there: its readings take
+        // that extern's options too, beside the inherited globals.
+        let has_hole =
+            |d: &ExternDecl| (d.route.iter()).any(|p| matches!(p, RoutePart::Hole { .. }));
+        let (mut hole_opts, mut hole_rules) = (Vec::new(), Vec::new());
+        if node.decls.iter().any(|d| has_hole(d)) {
+            for (d, r) in (node.decls.iter())
+                .filter(|d| !has_hole(d))
+                .flat_map(|d| d.readings.iter().map(move |r| (d, r)))
+            {
+                if let Some(view) = CallView::variants_of(catalog, &route_key, d, r, &[], &[])
+                    .into_iter()
+                    .next()
+                {
+                    append_globals(&mut hole_opts, &mut hole_rules, view.options, view.rules);
+                }
+            }
+            append_globals(
+                &mut hole_opts,
+                &mut hole_rules,
+                globals.clone(),
+                global_rules.clone(),
+            );
+        }
         let mut node_views: Vec<CallView> = node
             .decls
             .iter()
             .flat_map(|d| d.readings.iter().map(move |r| (d, r)))
             .flat_map(|(d, r)| {
-                CallView::variants_of(catalog, &route_key, d, r, &globals, &global_rules)
+                let (opts, rules) = if has_hole(d) {
+                    (&hole_opts, &hole_rules)
+                } else {
+                    (&globals, &global_rules)
+                };
+                CallView::variants_of(catalog, &route_key, d, r, opts, rules)
             })
             .collect();
         if node_views.is_empty() && (!node.sections.is_empty() || !node.children.is_empty()) {
