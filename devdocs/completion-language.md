@@ -376,6 +376,7 @@ with `--create`), and so is `tar -f a.tar` ("needs one of --create | --extract |
 | `( a \| b )?` | at most one | `git log (--oneline \| --format: string)?` |
 | `( a \| b )+` | at least one, and they may repeat | `git clean (--force(-f) \| --dry-run(-n) \| --interactive(-i))+` |
 | `( a \| b )*` | any number, the last one wins | `rm (--force(-f) \| --interactive(-i))*` |
+| `( a )` | `a` is required | `chown (--reference: path) ...files: path`, one reading of `chown` |
 
 A choice can hold several flags, `((--a --b) | --c)?`: `--a` and `--b` go together and neither
 goes with `--c`. `--[no-]x` is a choice of either spelling: `(--[no-]color | --plain)` takes
@@ -935,8 +936,9 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 
 `extern --strict` checks every call when it is parsed, against the same declaration completion
 reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), extra
-positionals, missing positionals, and broken group or attribute rules. As on `main`, a count like
-`-10`, a flag spelled at run time and the items of a spread list pass unchecked.
+positionals, missing positionals, and broken group or attribute rules. As on `main`, `--help`, a
+flag spelled at run time and the items of a spread list pass unchecked, and a negative number
+(`-10`, `-1e5`) is a value, unless the command declares a flag spelled so (`ssh -4`).
 
 The call is routed as completion routes it. Options written before a subcommand are checked as the
 options of the command they follow, so `jj -R repo log -r @` is the `jj log` it runs, and an
