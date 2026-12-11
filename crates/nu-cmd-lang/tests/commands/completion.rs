@@ -1247,3 +1247,16 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
     assert_eq!(shelf.offered("t --s -comm⌶"), ["committerdate"]);
     assert_eq!(shelf.offered("t ⌶"), ["bar", "foo"]);
 }
+
+#[test]
+fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
+    let declarations = "extern --strict t [-c: string@command, -v, file?: string]";
+    let checked = strict_errors(
+        declarations,
+        &["t -c git status", "t -v -c rm -rf x", "t --help -v", "t -c"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.command_starts("t -v -c git ch⌶"), Some(3));
+}

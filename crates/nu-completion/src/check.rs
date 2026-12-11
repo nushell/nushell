@@ -333,12 +333,15 @@ impl Checker<'_, '_> {
     }
 }
 
-/// Whether the option the call ends on, which reads values up to the next option, has one.
+/// Whether the option the call ends on has its value already: a command line it was given, or one
+/// of the values it reads up to the next option.
 fn given_values(view: &CallView, events: &[&Event], slot: usize) -> bool {
-    view.options[slot].arity == OptionArity::UntilOption
-        && (events.iter().rev())
-            .take_while(|e| e.kind != Kind::Option { slot })
-            .any(|e| e.kind == Kind::Operand { slot })
+    let until_option = view.options[slot].arity == OptionArity::UntilOption;
+    (events.iter().rev())
+        .take_while(|e| e.kind != Kind::Option { slot })
+        .any(|e| {
+            e.kind == Kind::Body { slot } || (until_option && e.kind == Kind::Operand { slot })
+        })
 }
 
 /// The errors of a value whose `shape` is no sequence: one of the words it offers, when they are
