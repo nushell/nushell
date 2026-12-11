@@ -2,8 +2,8 @@ use crate::{cursor, parse_sequence::WorkingSetCatalog};
 use nu_completion::{Highlights, Role, highlight::Value as HighlightValue};
 use nu_protocol::{
     AttachedCompletion, Completion, DeclId, Element, ElementKind, ExternDecl, FlagSpec, GetSpan,
-    GlobalFlags, Hole, RoutePart, RuleSource, Sequence, SourceToken, Span, SpellingPart,
-    SyntaxShape, TableRef, VarId,
+    GlobalFlags, Hole, RoutePart, Sequence, SourceToken, Span, SpellingPart, SyntaxShape, TableRef,
+    VarId,
     ast::{
         Argument, Block, Call, Expr, Expression, ExternalArgument, ImportPatternMember, ListItem,
         MatchPattern, PathMember, Pattern, Pipeline, PipelineElement, PipelineRedirection,
@@ -1075,9 +1075,11 @@ fn recolor_extern_attributes(decl: &ExternDecl, flattened: &mut [(Span, FlatShap
     let reading = decl.readings.first();
     let names_flag = |span: Span| {
         reading.is_some_and(|reading| {
-            reading.rules.iter().any(
-                |rule| matches!(rule.source, RuleSource::Attribute(at) if at.contains_span(span)),
-            ) || reading.last_wins.iter().any(|flag| flag.span == span)
+            reading
+                .rules
+                .iter()
+                .any(|rule| rule.span.contains_span(span))
+                || reading.last_wins.iter().any(|flag| flag.span == span)
         }) || matches!(
             &decl.global,
             GlobalFlags::Flags(flags) if flags.iter().any(|flag| flag.span == span)

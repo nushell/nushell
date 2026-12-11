@@ -19,8 +19,8 @@ use crate::{
 use nu_protocol::{
     AttachedCompletion, Branch, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation,
     Element, ElementKind, FixedColumn, Group, Hole, IntoSpanned, Ledger, LedgerOp, ParseError,
-    Repeat, RuleSource, Sequence, SequenceBuiltin, ShellError, SourceToken, Span, Spanned,
-    SyntaxShape, TableRef, TableSource, Type, TypeAliasId, Value,
+    Repeat, Sequence, SequenceBuiltin, ShellError, SourceToken, Span, Spanned, SyntaxShape,
+    TableRef, TableSource, Type, TypeAliasId, Value,
     engine::{Command, StateWorkingSet, TypeUse},
     eval_const::eval_constant,
 };
@@ -1774,30 +1774,15 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
                         )
                     })
             };
-            let Some((mut decl_arc, terms, cat)) = snapshot else {
+            let Some((decl, terms, cat)) = snapshot else {
                 continue;
             };
-            {
-                let decl_mut = Arc::make_mut(&mut decl_arc);
-                let route = decl_mut.route.clone();
-                for reading in &mut decl_mut.readings {
-                    reading.rules.retain(|rule| rule.source != RuleSource::Body);
-                    reading.precompute_with(
-                        &route,
-                        |sp| {
-                            String::from_utf8_lossy(working_set.get_span_contents(sp)).into_owned()
-                        },
-                        |spread_id| sequence_of_type_alias(working_set, spread_id),
-                    );
-                }
+            for reading in &decl.readings {
+                check_declaration(working_set, &reading.elements, Some(&decl.route));
             }
-            for reading in &decl_arc.readings {
-                check_declaration(working_set, &reading.elements, Some(&decl_arc.route));
-            }
-            let projected = project_extern_signature(working_set, &decl_arc, &terms, cat);
+            let projected = project_extern_signature(working_set, &decl, &terms, cat);
             let cmd_mut: &mut dyn Command = &mut **working_set.get_decl_mut(decl_id);
             if let Some(ke) = (cmd_mut as &mut dyn Any).downcast_mut::<KnownExternal>() {
-                ke.decl = decl_arc;
                 ke.projected_signature = projected;
             }
         }

@@ -8,8 +8,8 @@ use nu_completion::{
 };
 use nu_parser::{FlatShape, WorkingSetCatalog, flatten_block, flatten_block_with_externs, parse};
 use nu_protocol::{
-    BuiltinTable, Completion, DeclId, Delegation, Element, ElementKind, ExternDecl, ExternRuleKind,
-    FlagSpec, FlagValue, GlobalFlags, Hole, ParseError, RefreshPolicy, Repeat, RoutePart, Sequence,
+    BuiltinTable, Completion, DeclId, Delegation, Element, ElementKind, ExternDecl, FlagSpec,
+    FlagValue, GlobalFlags, Hole, ParseError, RefreshPolicy, Repeat, RoutePart, RuleKind, Sequence,
     SequenceBuiltin, Signature, Span, SpellingPart, SyntaxShape, TypeAliasId,
     ast::Expr,
     engine::{Command, EngineState, Stack, StateWorkingSet},
@@ -543,14 +543,8 @@ fn parse_and_validation_invariants() {
     let kube = extern_decl(&es, "kube");
     assert!(kube.prefix && kube.no_terminator && kube.bundle);
     assert!(matches!(&kube.global, GlobalFlags::Flags(f) if f.len() == 2));
-    assert!(matches!(
-        &kube.readings[0].rules[0].kind,
-        ExternRuleKind::Requires { .. }
-    ));
-    assert!(matches!(
-        &kube.readings[0].rules[1].kind,
-        ExternRuleKind::AtMostOne(_)
-    ));
+    let kinds: Vec<_> = kube.readings[0].rules.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [RuleKind::Requires, RuleKind::AtMostOne]);
     let ws = StateWorkingSet::new(&es);
     let fam: Vec<_> = ws
         .extern_family(b"mytool")
