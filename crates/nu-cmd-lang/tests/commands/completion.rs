@@ -1931,8 +1931,8 @@ fn text_reads_on_to_where_the_rest_of_the_word_reads() {
         ],
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
-    // Without the `limit` part, all of `size limit x` is the text.
-    assert_eq!(counts, [0, 0, 0, 0, 1], "{checked:#?}");
+    // Text stops before ` limit`, which the `limit` part then doesn't read.
+    assert_eq!(counts, [0, 0, 1, 0, 1], "{checked:#?}");
     assert_eq!(
         Shelf::of(declarations).offered_parsed("q 'size > 1 li⌶"),
         ["limit"]

@@ -388,7 +388,7 @@ struct First {
 
 /// A word that may come next: a literal, or one of the words a hole reads, in any case when it
 /// `folds`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Tok {
     text: String,
     folds: bool,
@@ -427,6 +427,10 @@ struct TableProds {
     type_nts: HashMap<(Option<u32>, TypeAliasId), u32>,
     start: u32,
     stops: HashMap<(u32, u16), First>,
+    /// What may come right after a literal where it may come first, or right after free text:
+    /// text reads on past a literal that what follows it doesn't follow (`size > 1` of
+    /// `[text (" " k: string@[limit] " " n: int)?]`).
+    then: HashMap<Tok, First>,
     /// The literals after which no name can follow, as jj's postfix `-` in `x-`: where one
     /// joins two parts of a name (`sub-main`), it may be inside the hole before it instead.
     joining: BTreeSet<String>,
@@ -661,14 +665,11 @@ impl Compiled {
         }
         // A word that fits nowhere ends the reading, and nothing is offered after it. Where
         // nothing reaches the cursor, the words are read again with each word before it that no
-        // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`), and
-        // then with no literal claiming what a hole before the cursor reads.
+        // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`).
         if cur.is_some() && parse.candidates.is_empty() {
-            for (lenient, claims) in [(true, true), (false, false)] {
-                let again = read(lenient, claims)?;
-                if !again.candidates.is_empty() {
-                    return Ok(again);
-                }
+            let lenient = read(true, true)?;
+            if !lenient.candidates.is_empty() {
+                return Ok(lenient);
             }
         }
         Ok(parse)
@@ -852,12 +853,22 @@ impl Compiled {
         }) {}
         let (mut literals, mut named) = (BTreeSet::new(), BTreeSet::new());
         for (p, prod) in t.prods.iter().enumerate() {
+            // Whether the symbol may come first in the production, or right after free text.
+            let mut reach = true;
             for (i, sym) in prod.rhs.iter().enumerate() {
-                if matches!(sym, Sym::T(term) if self.free_kind(t.mode, term) == Some(Granularity::Chars))
-                {
+                let free = matches!(sym, Sym::T(term) if self.free_kind(t.mode, term) == Some(Granularity::Chars));
+                if free {
                     t.stops
                         .insert((p as u32, i as u16), after(prod, i, &follows));
                 }
+                if reach && let Sym::T(_) = sym {
+                    let next = after(prod, i, &follows);
+                    let (toks, _) = self.first_of(std::slice::from_ref(sym), &firsts, &nullable);
+                    for tok in toks.toks {
+                        t.then.entry(tok).or_default().absorb(&next);
+                    }
+                }
+                reach = free || (reach && matches!(sym, Sym::Nt(nt) if nullable[*nt as usize]));
                 if let Sym::T(Term::Lit(lit)) = sym {
                     literals.insert(lit);
                     let next = after(prod, i, &follows);
@@ -1861,7 +1872,7 @@ impl<'g, 'i> Chart<'g, 'i> {
     }
 
     /// Where a free hole starting at `at` may end. Text (`text`, `name: text`) `reads_on` past a
-    /// literal that follows it; any other value ends at the first.
+    /// literal that what follows it doesn't follow; any other value ends at the first.
     fn free_ends(&self, at: usize, item: &Item, reads_on: bool) -> Vec<usize> {
         if self.structure_at(at) {
             return Vec::new();
@@ -1877,13 +1888,18 @@ impl<'g, 'i> Chart<'g, 'i> {
             Input::Chars(_) => Vec::new(),
             Input::Words(ws) => (at + 1..=ws.len()).collect(),
         };
-        // Where a literal that follows the hole starts, unless it may join a word.
+        // Where a literal that follows the hole starts, unless it may join a word. Text ends
+        // there only where what follows the literal starts too, and reads on past it elsewhere:
+        // `[text (" " k: string@[limit] " " n: int)?]` reads `size > 1`, and stops before
+        // ` limit` of `size limit x`. A value ends at the first: `[host: string (":" port:
+        // int)?]` doesn't read `web:http`.
         let stops_at = |end: usize| {
             end < self.len()
                 && stop.toks.iter().any(|tok| {
                     (self.input.match_lit(end, &tok.text, false, tok.folds)).is_some_and(|after| {
                         !(self.t.joining.contains(&tok.text)
                             && matches!(self.input, Input::Chars(s) if joins_word(s, end, after)))
+                            && (!reads_on || self.then_starts(tok, after))
                     })
                 })
         };
@@ -1909,26 +1925,32 @@ impl<'g, 'i> Chart<'g, 'i> {
                             || ((stop.mask & F_DIGIT) != 0 && is_number_word(w, true))
                     }),
                 };
-            // Text that reads on doesn't end with a literal that follows it: that is the literal.
-            let ends_on_stop = || {
-                matches!(self.input, Input::Chars(s) if (stop.toks.iter()).any(|tok| {
-                    s[at..end].len() > tok.text.len()
-                        && s.is_char_boundary(end - tok.text.len())
-                        && tok.starts(&s[end - tok.text.len()..end])
-                }))
-            };
-            if may_end && !(reads_on && !self.claims && ends_on_stop()) {
+            if may_end {
                 ends.push(end);
             }
-            // The hole stops at the first literal that follows it. Where literals claim nothing,
-            // text reads on past it: `[text (" " k: string@[limit] " " n: int)?]` reads
-            // `size > 1 limit 5` and `size > 1`. A value ends at the first:
-            // `[host: string (":" port: int)?]` doesn't read `web:http`.
-            if (self.claims || !reads_on) && stops_at(end) {
+            if stops_at(end) {
                 break;
             }
         }
         ends
+    }
+
+    /// Whether what may follow the literal `tok` starts at `at`, or may yet: the end of the word,
+    /// or what is typed there, is no reason for text to read on.
+    fn then_starts(&self, tok: &Tok, at: usize) -> bool {
+        let (Some(then), Input::Chars(s)) = (self.t.then.get(tok), self.input) else {
+            return true;
+        };
+        let (rest, typed) = (
+            &s[at..],
+            self.cursor.and_then(|c| self.input.typed_at(at, c)),
+        );
+        rest.is_empty()
+            || (then.mask & F_ANY) != 0
+            || (then.toks.iter())
+                .any(|t| t.starts(rest) || typed.is_some_and(|ty| begins(&t.text, ty, t.folds)))
+            || ((then.mask & F_DIGIT) != 0
+                && rest.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.'))
     }
 
     fn bind_hole(&self, hole: Option<HoleId>, at: usize, end: usize) -> Vec<Bind> {
