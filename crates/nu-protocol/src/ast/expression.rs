@@ -96,7 +96,7 @@ impl Expression {
 
     pub fn as_string(&self) -> Option<String> {
         match &self.expr {
-            Expr::String(string) | Expr::RawString(string) => Some(string.clone()),
+            Expr::String(string) => Some(string.clone()),
             _ => None,
         }
     }
