@@ -312,12 +312,11 @@ fn leads_options(view: &CallView, c: char) -> bool {
     c == '-' || (!c.is_alphanumeric() && spellings(view).any(|sp| sp.starts_with(c)))
 }
 
-/// Whether `word` is a negative number (`-10`, `-1e5`), which is a value where the command spells
-/// no option so, as the parser reads it.
+/// Whether `word` begins as a negative number does (`-10`, `-1e5`, a slice `-3:-1`), which is a
+/// value where the command spells no option so: no option's name begins with a digit.
 fn is_negative_number(word: &str) -> bool {
-    word.strip_prefix('-').is_some_and(|number| {
-        number.starts_with(|c: char| c.is_ascii_digit()) && number.parse::<f64>().is_ok()
-    })
+    word.strip_prefix('-')
+        .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Whether `word` is what positional `slot` is spelled as (`"--listen=-"`): a literal is itself
