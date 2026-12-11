@@ -2165,7 +2165,8 @@ fn command_wide_completion_external() {
 #[test]
 fn extern_external_argument_rest_completion() {
     let (_, _, mut engine, mut stack) = new_engine();
-    // `generate completions` attaches positional completions this way, keeping how the arguments parse.
+    // nu_scripts' `generate completions` attaches positional completions this way, keeping how the
+    // arguments parse.
     let setup = /* lang=nu */ r#"
         def "nu-complete tool remotes" [] { [{value: origin} {value: upstream}] }
 
@@ -2442,7 +2443,7 @@ fn wrapped_rest_completer_chains_to_command_wide_on_flag_tokens(
     match_suggestions(&expected, &suggestions);
 }
 
-/// An extern's argument completer, such as one `generate completions` writes for hosts,
+/// An extern's argument completer, such as one nu_scripts' `generate completions` writes for hosts,
 /// doesn't hide the flags that the external completer lists at a flag token, whether it
 /// answers, declines, or contributes. A value the external completer returns with a trailing
 /// space is still the declared flag. Arguments keep their own completer.
