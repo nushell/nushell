@@ -2564,7 +2564,7 @@ mod tests {
             quoted: false,
             short: None,
             aliases: Vec::new(),
-            negatable: None,
+            negation: None,
             optional: Some(Spanned {
                 item: OptionalValue::Attached,
                 span: Span::unknown(),

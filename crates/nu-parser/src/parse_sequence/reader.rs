@@ -611,7 +611,7 @@ impl Reader<'_, '_> {
             quoted: false,
             short: None,
             aliases: vec![],
-            negatable: None,
+            negation: None,
             optional: None,
             repeatable: None,
             value: FlagValue::Switch,
@@ -647,17 +647,22 @@ impl Reader<'_, '_> {
                     flush(self, &mut flag, &mut text, text_start, at);
                     let span = self.span(at, close + 1);
                     let marker = &self.src()[at + 1..close];
-                    if marker == b"no-" && after_leader {
-                        flag.negatable = Some(span);
-                    } else if marker == b"=" {
+                    if marker == b"=" {
                         flag.optional = Some(Spanned {
                             item: OptionalValue::Attached,
                             span,
                         });
+                    } else if after_leader
+                        && marker
+                            .last()
+                            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'-')
+                    {
+                        let prefix = self.spanned(at + 1, close);
+                        flag.negation = Some(Spanned { span, ..prefix });
                     } else {
                         self.invalid(
                             "Unknown marker in a flag spelling",
-                            "not `[no-]` or `[=]`",
+                            "not a negation, `[no-]`, or `[=]`",
                             at,
                             close + 1,
                             "`--[no-]name` declares a negatable flag, \

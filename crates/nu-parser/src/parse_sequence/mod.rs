@@ -463,10 +463,10 @@ fn project_flag(
         named.long = long.to_string();
         named.short = flag.short.as_ref().map(|short| short.item);
         push_unique_projected_flag(signature, named);
-        if flag.negatable.is_some() {
+        if let Some(negated) = flag.negated() {
             push_unique_projected_flag(
                 signature,
-                Flag::new(format!("no-{long}")).desc(description),
+                Flag::new(negated.trim_start_matches('-')).desc(description),
             );
         }
     } else if let Some(short) = text.strip_prefix('-') {
