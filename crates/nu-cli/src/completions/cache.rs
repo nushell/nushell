@@ -208,6 +208,7 @@ fn hash_config<H: Hasher>(config: &nu_protocol::Config, hasher: &mut H) {
         external,
         use_ls_colors,
         cache,
+        modules,
         previewers,
         opening,
         examples,
@@ -250,7 +251,7 @@ fn hash_config<H: Hasher>(config: &nu_protocol::Config, hasher: &mut H) {
     );
     feed!(hash:
         float_precision, recursion_limit, case_sensitive, quick, partial, persistent_menus,
-        enable, max_results, completer, use_ls_colors, cache, opening, show_hints,
+        enable, max_results, completer, use_ls_colors, cache, modules, opening, show_hints,
         hinter_closure, pre_prompt, pre_execution, display_output, command_not_found,
         buffer_editor, bracketed_paste, error_lines, use_kitty_protocol,
         highlight_resolved_externals, auto_cd_implicit, max_last_result_size.get(),

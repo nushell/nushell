@@ -6,6 +6,7 @@ use crate::{
         catch_completion_panic, condition,
         declared::{HighlightCatalog, describe_atoms, extern_help_of},
         host::{self, LatestSlot},
+        on_demand::{OnDemand, Wait, with_modules},
         rank::nearest,
     },
     signature_help::{SignatureLabel, find_active_call, in_closure_params},
@@ -49,7 +50,11 @@ type Segments = Vec<(Style, String)>;
 
 /// The [`reedline::StatusLine`] of the REPL, built for each prompt.
 pub(crate) struct NuStatusLine {
+    /// The engine state given, which the completion modules a line names are loaded over.
+    base: Arc<EngineState>,
+    /// The engine state of the line being described: `base`, with the modules it names.
     engine_state: Arc<EngineState>,
+    on_demand: Option<Arc<OnDemand>>,
     stack: Arc<Stack>,
     parse_cache: LineParseCache,
     config: StatusLineConfig,
@@ -158,6 +163,7 @@ fn is_empty_pair_at(line: &str, pos: usize) -> bool {
 
 impl reedline::StatusLine for NuStatusLine {
     fn status(&mut self, line: &str, pos: usize, columns: u16, use_ansi_coloring: bool) -> String {
+        self.engine_state = with_modules(self.on_demand.as_ref(), &self.base, line, Wait::No);
         let pos = line.floor_char_boundary(pos.min(line.len()));
         let note = (self.sign(line, pos))
             .filter(|sign| (sign.span.start..=sign.span.end).contains(&pos))
@@ -189,7 +195,9 @@ impl NuStatusLine {
         styles: StatusStyles,
     ) -> Self {
         Self {
+            base: Arc::clone(&engine_state),
             engine_state,
+            on_demand: None,
             stack,
             parse_cache,
             config,
@@ -198,6 +206,14 @@ impl NuStatusLine {
             programs: Programs::default(),
             path: OnceLock::new(),
         }
+    }
+
+    /// Describe each line with the completion modules it names, from `on_demand`, once they
+    /// land.
+    #[must_use]
+    pub(crate) fn loading_on_demand(mut self, on_demand: Arc<OnDemand>) -> Self {
+        self.on_demand = Some(on_demand);
+        self
     }
 
     /// The `PATH` programs are found on, as the highlighter finds them.

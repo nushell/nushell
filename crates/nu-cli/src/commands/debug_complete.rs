@@ -1,12 +1,15 @@
 use super::commandline::extract_input_buffer;
 use crate::completions::{
-    CompletionCache, CompletionEngine, Trace, declared::answer_line, history_reader,
+    CompletionCache, CompletionEngine, Trace,
+    declared::answer_line,
+    history_reader,
+    on_demand::{OnDemand, Wait, with_modules},
     tables::table_cache,
 };
 use nu_completion::Answer;
 use nu_engine::command_prelude::*;
 use nu_utils::time::Instant;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Shared cache across `debug complete` invocations so `cached` reflects cross-run hits and
 /// history frecency is scanned only when the history grows.
@@ -134,6 +137,15 @@ as given, with the `reason` and the position `at` in the returned list."
             },
         };
         let cursor = line.floor_char_boundary(cursor.min(line.len()));
+        // The completion modules the line names, as the prompt has them loaded.
+        let base = Arc::new(engine_state.clone());
+        let loaded = with_modules(
+            Some(&OnDemand::of_session(engine_state)),
+            &base,
+            &line,
+            Wait::Yes,
+        );
+        let engine_state = &*loaded;
 
         let cache = CACHE.get_or_init(CompletionCache::default);
         if let Some(history) = history_reader(engine_state).and_then(|reader| reader()) {

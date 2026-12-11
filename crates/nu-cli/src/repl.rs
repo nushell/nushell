@@ -7,7 +7,9 @@ use crate::prompt_update::{
 };
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
-    completions::{CompletionCache, NuCompleter, TerminalTaken, history_reader},
+    completions::{
+        CompletionCache, NuCompleter, TerminalTaken, history_reader, on_demand::OnDemand,
+    },
     hints::{ExternalHinter, NuHinter},
     prompt_update,
     reedline_config::{KeybindingsMode, add_menus, create_keybindings},
@@ -912,11 +914,19 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .get_env_var("TERM_PROGRAM")
         .and_then(|v| v.as_str().ok())
         == Some("vscode");
+    // The completion modules a line names are loaded while it is edited, and the line painted
+    // again once they land.
+    let on_demand = OnDemand::of_session(engine_state);
+    on_demand.begin(engine_state, &config, || {
+        let repaint = line_editor.repaint_signal();
+        Box::new(move || repaint.request_repaint())
+    });
     let highlighter = NuHighlighter::new(
         engine_reference.clone(),
         // STACK-REFERENCE 1
         stack_arc.clone(),
-    );
+    )
+    .loading_on_demand(Arc::clone(&on_demand));
     let parse_cache = highlighter.parse_cache();
     let wake = line_editor.wake();
     let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
@@ -937,6 +947,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
                 completion_cache,
             )
             .with_parse_cache(parse_cache.clone())
+            .loading_on_demand(Arc::clone(&on_demand))
             .with_history_reader(history_reader(engine_state))
             .waking(wake)
             .with_blocked_items(crate::reedline_config::uses_completion_panel(&config))
@@ -997,13 +1008,16 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let hint_style = style_computer.compute("hints", &Value::nothing(Span::unknown()));
     let status_styles = StatusStyles::from_config(&config, &style_computer);
     line_editor = if config.status_line.enable {
-        line_editor.with_status_line(Box::new(NuStatusLine::new(
-            engine_reference.clone(),
-            Arc::clone(&stack_arc),
-            parse_cache,
-            config.status_line,
-            status_styles,
-        )))
+        line_editor.with_status_line(Box::new(
+            NuStatusLine::new(
+                engine_reference.clone(),
+                Arc::clone(&stack_arc),
+                parse_cache,
+                config.status_line,
+                status_styles,
+            )
+            .loading_on_demand(Arc::clone(&on_demand)),
+        ))
     } else {
         line_editor.disable_status_line()
     };
@@ -1126,6 +1140,13 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     engine_state.wait_for_foreground();
     let input = line_editor.read_line(&interactive_prompt);
     write_released_job_output(engine_state);
+    // Before the line runs, the completion modules it names, and those loaded while it was
+    // edited, become part of the shell.
+    let edited = match &input {
+        Ok(Signal::Success(line)) => line.as_str(),
+        _ => "",
+    };
+    on_demand.merge_into(engine_state, edited);
 
     // This lists all of the stack references that we have cleaned up
     line_editor = line_editor

@@ -1,5 +1,6 @@
 use super::{
     custom_completions::{DeclaredInputs, UserCompletion, completer_input},
+    on_demand::{OnDemand, Wait, with_modules},
     taking,
 };
 use crate::{
@@ -2523,6 +2524,11 @@ impl<'engine> CompletionEngine<'engine> {
 }
 
 pub struct NuCompleter {
+    /// The engine state given, which the completion modules a line names are loaded over.
+    base: Arc<EngineState>,
+    /// Where those modules come from.
+    on_demand: Option<Arc<OnDemand>>,
+    /// The engine state of the line last completed: `base`, with the modules it names.
     engine_state: Arc<EngineState>,
     /// The engine state of the completions that leave the terminal to the line editor, which
     /// shows what they print above the prompt. It is made the first time one runs.
@@ -2575,6 +2581,13 @@ fn build_worker_engine<'a>(
     engine
 }
 
+/// `engine_state`, for completions that leave the terminal to the line editor.
+fn routed(engine_state: &EngineState) -> Arc<EngineState> {
+    let mut engine_state = engine_state.clone();
+    engine_state.set_editor_owned_output(true);
+    Arc::new(engine_state)
+}
+
 fn is_decl(engine_state: Arc<EngineState>) -> impl Fn(&str) -> bool {
     move |name| engine_state.find_decl(name.as_bytes(), &[]).is_some()
 }
@@ -2594,6 +2607,8 @@ impl NuCompleter {
         cache.set_capacity(answers.try_into().unwrap_or(0));
         Self {
             history: None,
+            base: Arc::clone(&engine_state),
+            on_demand: None,
             engine_state,
             routed: OnceLock::new(),
             stack,
@@ -2616,6 +2631,22 @@ impl NuCompleter {
     pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
         self.terminal_taken = terminal_taken;
         self
+    }
+
+    /// Complete each line with the completion modules it names, from `on_demand`.
+    #[must_use]
+    pub(crate) fn loading_on_demand(mut self, on_demand: Arc<OnDemand>) -> Self {
+        self.on_demand = Some(on_demand);
+        self
+    }
+
+    /// Have the modules that `line` names loaded, waiting for them where `wait` says.
+    fn load_for(&mut self, line: &str, wait: Wait) {
+        let loaded = with_modules(self.on_demand.as_ref(), &self.base, line, wait);
+        if !Arc::ptr_eq(&loaded, &self.engine_state) {
+            self.engine_state = loaded;
+            self.routed = OnceLock::new();
+        }
     }
 
     /// Wake the line editor, through its [`Reedline::wake`](reedline::Reedline::wake), whenever
@@ -2658,11 +2689,7 @@ impl NuCompleter {
 
     /// The engine state of the completions that leave the terminal to the line editor.
     fn routed(&self) -> &Arc<EngineState> {
-        self.routed.get_or_init(|| {
-            let mut engine_state = (*self.engine_state).clone();
-            engine_state.set_editor_owned_output(true);
-            Arc::new(engine_state)
-        })
+        self.routed.get_or_init(|| routed(&self.engine_state))
     }
 
     /// An engine for one question: one that leaves the terminal to the line editor where
@@ -2687,7 +2714,9 @@ impl NuCompleter {
     fn spawn_worker(&self) -> Option<Worker> {
         let (requests, request_rx) = mpsc::channel::<Question>();
         let (answer_tx, answers) = mpsc::channel();
-        let engine_state = Arc::clone(self.routed());
+        // The engine state each line is completed with, and the same routed to the editor.
+        let mut engine_state = (Arc::clone(&self.engine_state), Arc::clone(self.routed()));
+        let (base, on_demand) = (Arc::clone(&self.base), self.on_demand.clone());
         let stack = Arc::clone(&self.stack);
         let (view, parse_cache) = (self.view.clone(), self.parse_cache.clone());
         let (include_blocked, wake) = (self.include_blocked, self.wake.clone());
@@ -2702,8 +2731,12 @@ impl NuCompleter {
                     }
                     let (query, usage, running) = request;
                     let mut running = Some(running);
+                    let loaded = with_modules(on_demand.as_ref(), &base, query.typed(), Wait::Yes);
+                    if !Arc::ptr_eq(&loaded, &engine_state.0) {
+                        engine_state = (Arc::clone(&loaded), routed(&loaded));
+                    }
                     let engine = build_worker_engine(
-                        &engine_state,
+                        &engine_state.1,
                         Arc::clone(&stack),
                         usage,
                         view.clone(),
@@ -2790,6 +2823,7 @@ impl NuCompleter {
         wanted: impl Fn() -> bool,
     ) -> Suggestions {
         let query = CompletionQuery::new(line, pos);
+        self.load_for(query.typed(), Wait::Yes);
         let mut answered = None;
         self.engine(true).answer_streaming(
             &query,
@@ -2813,6 +2847,7 @@ impl NuCompleter {
         pos: usize,
     ) -> (Suggestions, Option<String>) {
         let query = CompletionQuery::new(line, pos);
+        self.load_for(query.typed(), Wait::Yes);
         let interactive = self.is_interactive_at(query.typed(), query.cursor());
         let mut last = None;
         self.engine(!interactive).answer_streaming(
@@ -2840,6 +2875,8 @@ impl ReedlineCompleter for NuCompleter {
         }
         let query = CompletionQuery::new(line, pos);
         let origin = CompletionOrigin::new(line, pos);
+        // What has landed, for the questions answered here; the worker waits for the rest.
+        self.load_for(query.typed(), Wait::No);
         self.drain_answers();
         if let Some((picked, items)) = &self.picked
             && *picked == query
