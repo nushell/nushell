@@ -585,8 +585,22 @@ impl Compiled {
         input: Input<'_>,
         cur: Option<Cursor<'_>>,
     ) -> Result<Parse, Overflow> {
-        self.run_chart(&self.tables[sub.index()], input, cur, MAX_ITEMS)?
-            .finish()
+        let table = &self.tables[sub.index()];
+        let parse = self
+            .run_chart(table, input, cur, MAX_ITEMS, false)?
+            .finish()?;
+        // A word that fits nowhere ends the reading, and nothing is offered after it. Where
+        // nothing reaches the cursor, the words are read again with each word before it that no
+        // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`).
+        if cur.is_some() && parse.candidates.is_empty() {
+            let lenient = self
+                .run_chart(table, input, cur, MAX_ITEMS, true)?
+                .finish()?;
+            if !lenient.candidates.is_empty() {
+                return Ok(lenient);
+            }
+        }
+        Ok(parse)
     }
 
     /// How `input` is read, which `work` pays for: what is left of it is all the parse may
@@ -604,7 +618,7 @@ impl Compiled {
         let table = &self.tables[sub.index()];
         let mut done = 0;
         let chart = self
-            .run_chart(table, input, None, work.0)
+            .run_chart(table, input, None, work.0, false)
             .inspect(|chart| done = chart.items);
         // A parse that overflows has done all it was let to, and one more.
         work.spend(if chart.is_ok() { done } else { work.0 });
@@ -618,6 +632,7 @@ impl Compiled {
         input: Input<'i>,
         cursor: Option<Cursor<'i>>,
         room: usize,
+        lenient: bool,
     ) -> Result<Chart<'g, 'i>, Overflow> {
         if input.len() > MAX_INPUT {
             return Err(Overflow);
@@ -648,6 +663,7 @@ impl Compiled {
             wilds: Vec::new(),
             wild_ids: HashMap::new(),
             room: room.min(MAX_ITEMS),
+            lenient,
         };
         chart.run()?;
         Ok(chart)
@@ -1495,6 +1511,8 @@ struct Chart<'g, 'i> {
     wild_ids: HashMap<(usize, Expect, usize), u32>,
     /// How many items the chart may hold.
     room: usize,
+    /// Whether a word before the cursor that no value fits is taken as its hole's anyway.
+    lenient: bool,
 }
 
 impl<'g, 'i> Chart<'g, 'i> {
@@ -1843,15 +1861,31 @@ impl<'g, 'i> Chart<'g, 'i> {
                                 .map(|_| at + 1),
                         },
                     ),
-                    Lexeme::OneOf(opts) => opts
-                        .iter()
-                        .filter_map(|o| {
-                            (!o.is_empty())
-                                .then(|| self.input.match_lit(at, o, false))
-                                .flatten()
-                        })
-                        .map(|e| (e, self.bind_hole(Some(*h), at, e)))
-                        .collect(),
+                    Lexeme::OneOf(opts) => {
+                        let matched: Vec<_> = (opts.iter())
+                            .filter_map(|o| {
+                                (!o.is_empty())
+                                    .then(|| self.input.match_lit(at, o, false))
+                                    .flatten()
+                            })
+                            .map(|e| (e, self.bind_hole(Some(*h), at, e)))
+                            .collect();
+                        // A whole word before the cursor that none of the values is, and no part
+                        // of the grammar either, is still the hole's: the words after it go on
+                        // being read. `--strict` checks the value against the set.
+                        match self.input {
+                            Input::Words(ws)
+                                if self.lenient
+                                    && matched.is_empty()
+                                    && ws[at].is_some()
+                                    && self.cursor.is_none_or(|c| c.at != at)
+                                    && !self.structure_at(at) =>
+                            {
+                                one(Some(*h), Some(at + 1))
+                            }
+                            _ => matched,
+                        }
+                    }
                     Lexeme::Free => match self.input {
                         Input::Chars(_) => self
                             .free_ends(at, item)
@@ -1876,6 +1910,15 @@ impl<'g, 'i> Chart<'g, 'i> {
                         else {
                             return Vec::new();
                         };
+                        // A word before the cursor that doesn't read as its sequence is still the
+                        // hole's, as one that is no value of a choice is: what follows is read.
+                        if self.lenient
+                            && inner.readings.is_empty()
+                            && self.cursor.is_none_or(|c| c.at != at)
+                            && !self.structure_at(at)
+                        {
+                            return one(Some(*h), Some(at + 1));
+                        }
                         inner
                             .readings
                             .into_iter()
