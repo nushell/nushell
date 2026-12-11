@@ -38,8 +38,8 @@ pub(super) enum Level {
     /// A bracketed `[...]` sequence or anything nested inside one: a bare word is a type, so
     /// `TYPE` alone is an anonymous hole, and `...name:` is rejected.
     Nested,
-    /// The top of a `type` body: as nested, but `name?:`, `...name:` and `--` are kept for a
-    /// spread at the top of an extern, which is the only use of such a type.
+    /// A `type` body, its groups too: as nested, but `name?:`, `...name:` and `--` are kept for
+    /// a spread at the top of an extern, which is the only use of such a type.
     Type,
 }
 

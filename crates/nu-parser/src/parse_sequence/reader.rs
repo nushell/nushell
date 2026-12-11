@@ -204,10 +204,9 @@ impl Reader<'_, '_> {
     fn parse_group(&mut self, level: Level) -> ElementKind {
         let open = self.pos;
         self.pos += 1;
-        let inner = if level == Level::Nested {
-            Level::Nested
-        } else {
-            Level::ExternGroup
+        let inner = match level {
+            Level::Extern | Level::ExternGroup => Level::ExternGroup,
+            other => other,
         };
         let body = self.parse_sequence(Some(b')'), inner);
         self.expect_closer(open, b')');
@@ -232,15 +231,17 @@ impl Reader<'_, '_> {
         }))
     }
 
-    /// A quoted literal, or a quoted flag spelling (`"-c:<stream>": string`). Where parameters are
-    /// listed, a quoted word that begins with dashes and a name is a flag, as it is unquoted
-    /// (`"--graph:factored"`); inside a sequence, quoted text is the text.
+    /// A quoted literal, or a quoted flag spelling (`"-c:<stream>": string`). In an extern's body,
+    /// a quoted word that begins with dashes and a name is a flag, as it is unquoted
+    /// (`"--graph:factored"`); in a `type`, which may be a word's shape, quoted text is the text
+    /// unless a value or a mark follows it.
     fn parse_quoted_element(&mut self, level: Level) -> Option<ElementKind> {
         let start = self.pos;
         let (text, contents_start, contents_end) = self.read_quoted()?;
         let spelled = text.starts_with(['-', '+', '/'])
             && !text.trim_start_matches(['-', '+', '/']).is_empty();
-        if spelled && (level != Level::Nested || matches!(self.peek(), Some(b':' | b'*'))) {
+        let among_parameters = matches!(level, Level::Extern | Level::ExternGroup);
+        if spelled && (among_parameters || matches!(self.peek(), Some(b':' | b'*'))) {
             return Some(ElementKind::Flag(Box::new(
                 self.parse_flag(Some((contents_start, contents_end)))?,
             )));
