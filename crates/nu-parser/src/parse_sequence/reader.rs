@@ -1,6 +1,9 @@
 //! Reading sequences, groups, flags and holes using the shared [`Reader`].
 
-use super::{Level, ends_word, find_route_type, is_commented_out_parameter, is_name_byte};
+use super::{
+    Level, ends_word, find_route_type, is_commented_out_parameter, is_name_byte,
+    type_has_parameters,
+};
 use crate::parse_shape_specs::Reader;
 use nu_protocol::{
     Branch, Element, ElementKind, FlagSpec, FlagValue, Group, Hole, OptionalValue, ParseError,
@@ -114,7 +117,7 @@ impl Reader<'_, '_> {
             b'.' if self.rest().starts_with(b"...") => self.parse_rest_hole(level)?,
             b'-' if self.rest().starts_with(b"--") && ends_word(self.peek_at(self.pos + 2)) => {
                 self.pos += 2;
-                if level != Level::Extern {
+                if !matches!(level, Level::Extern | Level::Type) {
                     self.invalid(
                         "A bare `--` in a sequence",
                         "write the literal as `\"--\"`",
@@ -215,9 +218,20 @@ impl Reader<'_, '_> {
 
     /// A `[ … ]` at the current position, as a sequence.
     pub(crate) fn parse_bracketed(&mut self) -> Sequence {
+        self.parse_bracketed_at(Level::Nested)
+    }
+
+    /// The `[ … ]` of a `type` body at the current position, whose top may list an extern's
+    /// parameters for a spread.
+    pub(crate) fn parse_type_body(&mut self) -> Sequence {
+        self.parse_bracketed_at(Level::Type)
+    }
+
+    /// A `[ … ]` at the current position, as a sequence whose top is read at `level`.
+    pub(super) fn parse_bracketed_at(&mut self, level: Level) -> Sequence {
         let open = self.pos;
         self.pos += 1;
-        let body = self.parse_sequence(Some(b']'), Level::Nested);
+        let body = self.parse_sequence(Some(b']'), level);
         self.expect_closer(open, b']');
         body
     }
@@ -326,6 +340,15 @@ impl Reader<'_, '_> {
                         TypeUse::Spread,
                         spread_span,
                         def_span,
+                    );
+                }
+                if level == Level::Nested && type_has_parameters(self.working_set, id) {
+                    self.invalid(
+                        "A list of parameters spread inside a sequence",
+                        "its `name?:`, `...name:` or `--` go at the top of an extern",
+                        start,
+                        name_end,
+                        "spread it at the top of the extern: `extern x [...name]`",
                     );
                 }
                 if self.peek() == Some(b'@') {
@@ -472,7 +495,7 @@ impl Reader<'_, '_> {
         }
         if optional {
             self.pos += 1;
-            if level != Level::Extern {
+            if !matches!(level, Level::Extern | Level::Type) {
                 self.invalid(
                     "An optional hole inside a sequence",
                     "`?` only makes an extern's positional optional",

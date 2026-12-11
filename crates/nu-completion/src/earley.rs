@@ -272,15 +272,20 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Whether a literal word (`host`, `FS`) is read at `start..end` of `s` as a whole run of it,
-/// not as a piece of a longer name: a run is of letters or of digits, so `FS` begins `FS0026`
-/// and `2` begins `2C`, but `host` doesn't begin `hostname`.
+/// Whether a literal is read at `start..end` of `s` as a whole run of it, not as a piece of a
+/// longer name: a run is of letters or of digits, so `FS` begins `FS0026`, but `host` doesn't
+/// begin `hostname`. Only a literal that is a word, one run longer than a character, keeps to
+/// runs: one that mixes them (`0x` of `0xa0d`) or a single character (`P` of `PT10H`, `_` of
+/// `size_`) is a sigil, read wherever it is written.
 fn at_boundaries(s: &str, start: usize, end: usize, lit: &str) -> bool {
+    let one_run = |a: char, b: char| {
+        a.is_alphanumeric() && b.is_alphanumeric() && a.is_numeric() == b.is_numeric()
+    };
     let (Some(first), Some(last)) = (lit.chars().next(), lit.chars().next_back()) else {
         return true;
     };
-    let one_run = |a: char, b: char| is_ident(a) && is_ident(b) && a.is_numeric() == b.is_numeric();
-    !(is_ident(first) && is_ident(last))
+    let word = lit.chars().nth(1).is_some() && lit.chars().all(|c| one_run(first, c));
+    !word
         || !(s[end..].chars().next().is_some_and(|c| one_run(last, c))
             || s[..start]
                 .chars()

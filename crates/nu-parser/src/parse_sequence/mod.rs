@@ -38,6 +38,9 @@ pub(super) enum Level {
     /// A bracketed `[...]` sequence or anything nested inside one: a bare word is a type, so
     /// `TYPE` alone is an anonymous hole, and `...name:` is rejected.
     Nested,
+    /// The top of a `type` body: as nested, but `name?:`, `...name:` and `--` are kept for a
+    /// spread at the top of an extern, which is the only use of such a type.
+    Type,
 }
 
 pub(crate) fn is_name_byte(byte: u8) -> bool {
@@ -782,6 +785,12 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
 
 /// If the first word of a route names a sequence `type` (or a predeclared `type` in the same
 /// block when no command of that name exists), return its [`TypeAliasId`].
+/// Whether the `type` `id` is a list of an extern's parameters (`name?:`, `...name:`, `--`),
+/// which is spread at the top of an extern and is no word's shape.
+pub(crate) fn type_has_parameters(working_set: &StateWorkingSet, id: TypeAliasId) -> bool {
+    sequence_of_type_alias(working_set, id).is_some_and(Sequence::has_parameters)
+}
+
 pub(super) fn find_route_type(working_set: &StateWorkingSet, name: &[u8]) -> Option<TypeAliasId> {
     if let Some(id) = working_set.find_type_alias(name)
         && (sequence_of_type_alias(working_set, id).is_some()
