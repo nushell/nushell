@@ -1289,9 +1289,7 @@ impl Router<'_> {
                     && !sec.offers.is_empty()
                     && sec.offers.iter().all(|o| o.value == typed)
                     && matches!(sec.verdict, Verdict::Offered);
-                if exact_only {
-                    exact_ranges.push((before_len + offset, typed.to_owned()));
-                } else if !sec.offers.is_empty()
+                let answered = !sec.offers.is_empty()
                     || sec.delegated
                     || matches!(
                         sec.verdict,
@@ -1300,10 +1298,16 @@ impl Router<'_> {
                                 | Deferred::CommandLine { .. }
                                 | Deferred::Custom { .. }
                         )
-                    )
-                {
+                    );
+                // In a word, a hole nothing is typed of yet stands beside a literal that may
+                // begin the word instead (`string@[a b] | ["x=" text]`): both are offered. Where
+                // the hole is typed, or is a word of its own, what it offers comes first.
+                let beside = typed.is_empty() && outer.first_word.is_none();
+                if exact_only {
+                    exact_ranges.push((before_len + offset, typed.to_owned()));
+                } else if answered && !beside {
                     still_in_hole = true;
-                } else if !typed.is_empty() {
+                } else if !answered && !typed.is_empty() {
                     after_open_hole = true;
                 }
             }
