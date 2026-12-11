@@ -210,15 +210,22 @@ fn push_group_rules(
     demanded: bool,
     out: &mut Vec<RuleView>,
 ) {
-    if branches.len() < 2 && repeat != Repeat::OneOrMore {
-        return;
-    }
     let rule = |kind, group| RuleView {
         kind,
         group,
         needs: Vec::new(),
         label: None,
     };
+    if branches.len() < 2 && repeat != Repeat::OneOrMore {
+        // A group of one branch that every line takes asks for what the branch writes:
+        // `(--reference: path)` is a flag the reading needs.
+        if demanded && !repeat.is_optional() {
+            for &at in branches.iter().copied().flatten() {
+                out.push(rule(RuleKind::AtLeastOne, vec![at]));
+            }
+        }
+        return;
+    }
     let mut all = Vec::new();
     for &at in branches.iter().copied().flatten() {
         push_uniq(&mut all, at);
