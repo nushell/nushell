@@ -53,22 +53,14 @@ pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> 
     }
     let help = (atoms.iter().filter_map(|a| a.text))
         .any(|word| word == "--help" || word.starts_with("--help="));
-    // The words left for the program aren't reported. A number (`-10`, `-1e5`) is read as a
-    // word the line doesn't spell, which a positional may take; a flag (`--help`, `-$x`) as any
-    // undeclared option is, a switch that keeps the places of the words after it.
+    // The words left for the program are read as they are written, and aren't reported: a flag
+    // (`--help`, `-$x`) as any undeclared option, a switch that keeps the places of the words
+    // after it, and a number (`-10`) as the value it is, unless the command declares it a flag.
     let left: Vec<bool> = (atoms.iter())
         .map(|a| a.text.is_some_and(|word| forwarded(word.as_bytes())))
         .chain([false])
         .collect();
-    let number = |word: &str| {
-        forwarded(word.as_bytes()) && word[1..].starts_with(|c: char| c.is_ascii_digit())
-    };
-    let mut line: Vec<Atom<'_>> = (atoms.iter())
-        .map(|a| Atom {
-            text: a.text.filter(|word| !number(word)),
-            ..a.clone()
-        })
-        .collect();
+    let mut line = atoms.to_vec();
     let end = line.last().map_or(0, |a| a.span.end);
     line.push(Atom::bare("", end..end));
     let hole = atoms.len();
