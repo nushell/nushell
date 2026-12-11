@@ -101,7 +101,7 @@ const CLOUD: &str = "
     extern 'cargo run' [--bin: string@bins.name, --release]
 
     def keys [file?: path] { if $file == null { [] } else { open $file | columns | wrap key } }
-    type jq-filter = [ws '.' key: string@keys]
+    type jq-filter = [(' ')* '.' key: string@keys]
     extern jq [--raw-output(-r), filter: jq-filter, file?: path]";
 
 /// Operands that are `key=value`, and values with text that the shell would read as its own.

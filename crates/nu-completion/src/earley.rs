@@ -178,9 +178,7 @@ pub enum Read {
     Literal,
     Flag(FlagId),
     Hole(HoleId),
-    Space,
     Text,
-    Quoted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,28 +306,12 @@ fn is_int(s: &str) -> bool {
     !s.is_empty() && int_len(s) == s.len()
 }
 
-fn quoted_len(s: &str) -> Option<usize> {
-    let quote = s.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let mut chars = s.char_indices().skip(1);
-    while let Some((i, c)) = chars.next() {
-        if c == quote {
-            return Some(i + c.len_utf8());
-        }
-        if quote == '"' && c == '\\' {
-            chars.next()?;
-        }
-    }
-    None
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Term {
     Lit(String),
     Hole(HoleId),
     Flag(FlagId),
-    Space,
     Text,
-    Quoted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,8 +327,6 @@ struct Prod {
 }
 
 const F_DIGIT: u8 = 1;
-const F_QUOTE: u8 = 2;
-const F_SPACE: u8 = 4;
 const F_ANY: u8 = 8;
 
 /// The literals and character classes a free hole stops before.
@@ -703,8 +683,6 @@ impl Compiled {
                         Term::Flag(f) => {
                             _ = out.toks.insert(self.flags[f.index()].spelling.clone())
                         }
-                        Term::Quoted => out.mask |= F_QUOTE,
-                        Term::Space => out.mask |= F_SPACE,
                         Term::Text => out.mask |= F_ANY,
                         Term::Hole(h) => match &self.holes[h.index()].lexeme {
                             Lexeme::Int => out.mask |= F_DIGIT,
@@ -1238,16 +1216,9 @@ impl<'c> Lower<'_, 'c> {
 
     fn shape(&mut self, name: Option<&str>, shape: &SyntaxShape) -> Vec<Sym> {
         match shape.strip_completion() {
-            SyntaxShape::SequenceBuiltin(builtin) => match (name, builtin) {
-                (None, SequenceBuiltin::Ws) if self.t.mode == Granularity::Words => Vec::new(),
-                (None, SequenceBuiltin::Ws) => {
-                    vec![Sym::Nt(self.t.make_opt(vec![Sym::T(Term::Space)]))]
-                }
-                (None, SequenceBuiltin::Text) => vec![Sym::T(Term::Text)],
-                (_, SequenceBuiltin::Quoted) => {
-                    self.wrap_capture(name, shape, false, vec![Sym::T(Term::Quoted)])
-                }
-                (Some(_), _) => vec![Sym::T(Term::Hole(self.hole_id(
+            SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text) => match name {
+                None => vec![Sym::T(Term::Text)],
+                Some(_) => vec![Sym::T(Term::Hole(self.hole_id(
                     name,
                     Lexeme::Free,
                     shape,
@@ -1773,13 +1744,9 @@ impl<'g, 'i> Chart<'g, 'i> {
                             .any(|l| rest.starts_with(l) || typed.is_some_and(|t| l.starts_with(t)))
                             || ((stop.mask & F_DIGIT) != 0
                                 && rest.starts_with(|c: char| c.is_ascii_digit() || c == '-'))
-                            || ((stop.mask & F_QUOTE) != 0 && rest.starts_with(['"', '\'']))
-                            || ((stop.mask & F_SPACE) != 0 && rest.starts_with(char::is_whitespace))
                     }
                     Input::Words(ws) => ws[end].is_none_or(|w| {
-                        literals.contains(&w)
-                            || ((stop.mask & F_DIGIT) != 0 && is_int(w))
-                            || (stop.mask & F_QUOTE) != 0
+                        literals.contains(&w) || ((stop.mask & F_DIGIT) != 0 && is_int(w))
                     }),
                 };
             if may_end {
@@ -1819,21 +1786,6 @@ impl<'g, 'i> Chart<'g, 'i> {
             Term::Flag(f) => one(
                 None,
                 self.input.match_lit(at, &self.c.flag(*f).spelling, true),
-            ),
-            Term::Space => one(
-                None,
-                match self.input {
-                    Input::Chars(s) => (s[at..].trim_start().len() < s[at..].len())
-                        .then(|| s.len() - s[at..].trim_start().len()),
-                    Input::Words(_) => None,
-                },
-            ),
-            Term::Quoted => one(
-                None,
-                match self.input {
-                    Input::Chars(s) => quoted_len(&s[at..]).map(|len| at + len),
-                    Input::Words(_) => Some(at + 1),
-                },
             ),
             Term::Text => self
                 .free_ends(at, item)
@@ -1997,7 +1949,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                 };
                 admits.then_some(Expect::Hole(*hole))
             }
-            Term::Space | Term::Text | Term::Quoted => None,
+            Term::Text => None,
         };
         let Some(expect) = expect else { return Ok(()) };
 
@@ -2118,9 +2070,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                                 Term::Lit(s) => (Read::Literal, Some(s.as_str())),
                                 Term::Flag(f) => (Read::Flag(*f), None),
                                 Term::Hole(h) => (Read::Hole(*h), None),
-                                Term::Space => (Read::Space, None),
                                 Term::Text => (Read::Text, None),
-                                Term::Quoted => (Read::Quoted, None),
                             };
                             pieces.push((
                                 Piece {

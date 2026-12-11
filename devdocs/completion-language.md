@@ -335,15 +335,12 @@ joins two parts of a name: with `[rev: string ("-")* ("::")?]`, `sub-main::` is 
 `sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port never joins: in
 `[host: string (":" port: int)?]`, `web:http` is no host.
 
-### Parts of words nushell has no type for: `text`, `ws`, `quoted`
+### A part of a word nushell has no type for: `text`
 
-Inside a sequence, three more types read parts of a word:
-
-| Type | Matches |
-|---|---|
-| `text` | one or more characters, up to the literal that follows it. Before a final part, it runs to the *last* such literal: in `[text "." ext: string]`, `my.song.mp3` reads `ext` as `mp3`. |
-| `ws` | optional whitespace |
-| `quoted` | a `'…'` or `"…"` string |
+Inside a sequence, `text` reads one or more characters, up to the literal that follows it. Before
+a final part, it runs to the *last* such literal: in `[text "." ext: string]`, `my.song.mp3` reads
+`ext` as `mp3`. Whitespace or quotes inside a word are literals like any other, `(" ")*` or
+`"'" text "'"`.
 
 Two `text` holes in a row are an error (`AdjacentText`): nothing says where the first one ends.
 
@@ -865,7 +862,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | several words for a flag | `--arg: (a: T, b?: U)` | yes | `ExternOnlySyntax` | yes |
 | values up to the next flag | `--ids: ...T` | yes | `ExternOnlySyntax` | yes |
 | sequence, literal | `[user: string "@" host: string]` | yes | `ExternOnlySyntax`; a named sequence `type` is accepted as `string`, without its completion | yes |
-| `text`, `ws`, `quoted` | `[text "." ext: string]` | in sequences | unknown type | yes |
+| `text` | `[text "." ext: string]` | in sequences | unknown type | yes |
 | group | `( a \| b )`, `?`, `*`, `+` | yes | `ExternOnlySyntax` | yes |
 | spread | `...git-diff-flags` | yes | `...name` is a rest parameter, as always | yes |
 | `--` | `[…, --, ...paths: path]` | yes | `ExternOnlySyntax` | at the top of a spread `type`; in a sequence write `"--"` |
@@ -894,7 +891,7 @@ ELEMENT  := "literal" | name: TYPE | name?: TYPE | ...name: TYPE | TYPE
           | ( ALT ) | ( ALT )? | ( ALT )* | ( ALT )+ | ...TYPENAME | FLAG | --
 ALT      := ELEMENT … ( | ELEMENT … )*
 TYPE     := int | string | path | directory | glob | bool | any | …
-          | text | ws | quoted | TYPENAME | SEQUENCE
+          | text | TYPENAME | SEQUENCE
           | list<TYPE> | TYPE@SOURCE | TYPE | TYPE
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
