@@ -692,3 +692,22 @@ fn terminal_taken_marks_once_per_interactive_completion_and_zero_otherwise() {
     assert!(!completer.complete_blocking("ls -", 4).is_empty());
     assert_eq!(marks.load(Relaxed), 3);
 }
+
+/// `completions.opening` opens the closure a completed command takes, and only while it is on.
+#[test]
+fn opening_follows_its_setting() {
+    let engine = test_engine();
+    let opening_of = |opening: bool| {
+        let mut config = engine.get_config().as_ref().clone();
+        config.completions.opening = opening;
+        let mut stack = Stack::new();
+        stack.config = Some(Arc::new(config));
+        NuCompleter::new(engine.clone(), Arc::new(stack))
+            .complete_blocking("[1] | eac", 9)
+            .iter()
+            .find(|s| s.value == "each")
+            .map(|s| s.opening.is_some())
+    };
+    assert_eq!(opening_of(true), Some(true));
+    assert_eq!(opening_of(false), Some(false));
+}

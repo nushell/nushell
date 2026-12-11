@@ -154,8 +154,8 @@ pub struct CompletionConfig {
     /// What previews each kind of suggestion in place of the shell's own preview, by the name of
     /// the kind (`file`, `directory`, `command`, ...): a closure given the suggestion.
     pub previewers: HashMap<String, Closure>,
-    /// Put in what the line can only go on with once a space is typed, with the cursor where the
-    /// writing goes on: the closure of `each `, the `= ` of `let x `.
+    /// Open the closure that a completed command or flag takes (`each {  }`), with the cursor
+    /// where its body goes.
     pub opening: bool,
     /// How the examples of a command's help show in its preview.
     pub examples: ExamplesMode,
