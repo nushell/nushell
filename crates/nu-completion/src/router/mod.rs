@@ -9,7 +9,6 @@ mod describe;
 mod route;
 mod site;
 
-pub use route::open_sections;
 pub use site::{At, Bound, Given, Said, Site};
 
 pub(crate) use crate::script::{unescape_double_quoted, unquoted_attached_range};

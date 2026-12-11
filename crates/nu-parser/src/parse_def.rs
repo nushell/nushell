@@ -22,8 +22,8 @@ use crate::{
 use itertools::Itertools;
 use nu_protocol::{
     Category, CommandWideCompleter, CustomExample, DeclId, ExternDecl, ExternReading, ExternRule,
-    FromValue, GlobalFlags, ParseError, PositionalArg, RefreshPolicy, RuleKind, Signature, Span,
-    Spanned, Spreads, SyntaxShape, Type, Value,
+    FromValue, GlobalFlags, ParseError, PositionalArg, RefreshPolicy, RoutePart, RuleKind,
+    Signature, Span, Spanned, Spreads, SyntaxShape, Type, Value,
     ast::{Argument, AttributeBlock, Call, Expr, Expression, Pipeline},
     category_from_string,
     engine::Command,
@@ -1329,7 +1329,8 @@ fn apply_extern_attributes(
             }),
             "at-most-one" => strings(working_set, &value).and_then(|flags| {
                 if let Some(reading) = decl.readings.first_mut() {
-                    let canonical = canonical_declared_flags(working_set, reading, &flags)?;
+                    let canonical =
+                        canonical_declared_flags(working_set, reading, &decl.route, &flags)?;
                     let label = format!("@at-most-one [{}]", join_items(&flags));
                     reading.rules.push(ExternRule {
                         kind: RuleKind::AtMostOne,
@@ -1356,11 +1357,13 @@ fn apply_extern_attributes(
                                     let when = canonical_declared_flags(
                                         working_set,
                                         reading,
+                                        &decl.route,
                                         &when_flags,
                                     )?;
                                     let needs = canonical_declared_flags(
                                         working_set,
                                         reading,
+                                        &decl.route,
                                         &needs_flags,
                                     )?;
                                     let label = format!(
@@ -1407,27 +1410,48 @@ fn check_declared_flags(
     reading: &ExternReading,
     flags: &[Spanned<String>],
 ) -> Result<(), ParseError> {
-    canonical_declared_flags(working_set, reading, flags).map(|_| ())
+    canonical_declared_flags(working_set, reading, &[], flags).map(|_| ())
 }
 
-/// Check that each spelling names a flag of `reading` (including `...type` spreads) and normalize
+/// Check that each spelling names a flag of `reading` (including `...type` spreads), or a flag
+/// that reaches it as `@global` from an extern named by the first words of `route`, and normalize
 /// aliases (`-s` -> `--long`).
 fn canonical_declared_flags(
     working_set: &StateWorkingSet,
     reading: &ExternReading,
+    route: &[RoutePart],
     flags: &[Spanned<String>],
 ) -> Result<Vec<String>, ParseError> {
     let resolve = |spread_id| sequence_of_type_alias(working_set, spread_id);
+    let words: Vec<&str> = (route.iter())
+        .filter_map(|part| match part {
+            RoutePart::Word(word) => Some(word.item.as_str()),
+            _ => None,
+        })
+        .collect();
+    let ancestors: Vec<&ExternDecl> = (1..words.len())
+        .filter_map(|len| working_set.find_decl(words[..len].join(" ").as_bytes()))
+        .filter_map(|id| working_set.get_decl(id).as_extern())
+        .filter(|ancestor| ancestor.global.is_any())
+        .collect();
     flags
         .iter()
         .map(|flag| {
+            let inherited = || {
+                ancestors.iter().find_map(|ancestor| {
+                    (ancestor.readings.iter())
+                        .filter_map(|r| r.flag_with(&flag.item, &mut Spreads::new(&resolve)))
+                        .find(|spec| ancestor.global.matches_flag(spec))
+                })
+            };
             reading
                 .flag_with(&flag.item, &mut Spreads::new(&resolve))
+                .or_else(inherited)
                 .and_then(|spec| spec.canonical_spelling(&flag.item))
                 .ok_or_else(|| {
                     ParseError::LabeledError(
                         format!("No flag `{}` in this extern", flag.item),
-                        "not declared in the body".into(),
+                        "not declared in the body, nor `@global` above it".into(),
                         flag.span,
                     )
                 })

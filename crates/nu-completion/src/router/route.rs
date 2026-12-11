@@ -509,18 +509,6 @@ fn child_available(
             .any(|grand| child_available(grand, parent_depth, words, hole, ancestors))
 }
 
-pub fn open_sections(
-    reading: &CallView,
-    keyed: &[Arc<ExternDecl>],
-    catalog: &dyn Declarations,
-    words: &[Option<&str>],
-    spreads: &[bool],
-    from: usize,
-    hole: usize,
-) -> (CallView, Vec<Arc<ExternDecl>>) {
-    open_sections_with_leading(reading, keyed, catalog, words, spreads, from, hole, &[])
-}
-
 #[allow(clippy::too_many_arguments)]
 fn open_sections_with_leading(
     reading: &CallView,
