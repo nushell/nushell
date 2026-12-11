@@ -70,8 +70,9 @@ constant (`@$names`). All of it means the same as before.
 A value's type says what is offered when it names no source: `path` and `glob` offer files,
 `directory` directories, and `bool` `true` and `false`. `string`, `int` and the other value types
 offer nothing: their values are the user's to make up, unless the extern has a completer of its
-own (`@complete`), which is then asked. A parameter with no type offers files, as it does in
-nushell today.
+own (`@complete`), which is then asked, beside the subcommands where those go too: `cargo `
+offers the subcommands declared and the ones its completer finds. A parameter with no type offers
+files, as it does in nushell today.
 
 A call to an `extern` runs the program with its words exactly as written, as `^git` would. A flag
 the extern does not declare is read as a switch, so a partial declaration still completes the
@@ -617,7 +618,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 
 | Source | Reads |
 |---|---|
-| `@command` | the rest of the words as a command line; on a flag, `nix shell --command hello -g x`, the rest of the call |
+| `@command` | the rest of the words as a command line; on a flag, `nix shell --command hello -g x`, the rest of the call; attached, `flatpak run --command=bash`, the command's name alone |
 | `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
 | `@(argv-of CMD)` | the words as the arguments of the extern `CMD`; `--split ","` splits one word into them, as `list<CMD>` does |
 | `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
