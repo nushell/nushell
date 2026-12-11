@@ -889,7 +889,6 @@ pub enum Delegation {
     Command {
         until: Vec<String>,
         repeat: bool,
-        lazy: bool,
         #[serde(default)]
         placeholder: Option<String>,
     },
