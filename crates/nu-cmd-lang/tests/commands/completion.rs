@@ -1425,3 +1425,13 @@ fn a_parameter_of_an_extern_may_be_of_either_of_two_types() {
     assert_eq!(shelf.offered("conv --format ⌶"), ["json", "yaml"]);
     assert_eq!(shelf.offered("conv --sort ⌶"), ["asc", "desc"]);
 }
+
+#[test]
+fn a_reading_whose_list_a_word_is_no_value_of_is_dropped() {
+    let shelf = Shelf::of(
+        "extern t [option: string@[a b], value?: string@[x]]
+         extern t [option: string@[c d], value?: string@[y]]",
+    );
+    assert_eq!(shelf.offered("t a ⌶"), ["x"]);
+    assert_eq!(shelf.offered("t c ⌶"), ["y"]);
+}
