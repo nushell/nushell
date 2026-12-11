@@ -773,6 +773,12 @@ pub(crate) fn has_delegation(answer: &Answer) -> bool {
     })
 }
 
+/// Whether the answer leaves a part to what completes the command otherwise (its `@complete`), as
+/// a word the declaration gives no values for does beside the subcommands offered at it.
+pub(crate) fn leaves_fallback(answer: &Answer) -> bool {
+    (answer.sections.iter()).any(|sec| matches!(sec.verdict, Verdict::Deferred(Deferred::Fallback)))
+}
+
 fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
     if !list.contains(&item) {
         list.push(item);
