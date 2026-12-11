@@ -337,6 +337,20 @@ impl Router<'_> {
                     Verdict::Deferred(Deferred::Fallback),
                 ));
             }
+            // A word past the positionals the reading declares, where no subcommand goes, is one
+            // of the options left, or nothing where options are over (`@options-first`, `--`).
+            Some((Kind::Positional { slot: None }, _)) if selectors.is_empty() => {
+                if scan.options_allowed_at_hole {
+                    self.answer_options(cx, at, sections)
+                } else {
+                    sections.push(Section::new(
+                        view.route.clone(),
+                        Part::Positional,
+                        None,
+                        Verdict::Empty("no-positional-here"),
+                    ))
+                }
+            }
             Some((Kind::Option { .. } | Kind::Name, _)) => {
                 self.answer_options_and_value(cx, at, sections)
             }
