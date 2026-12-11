@@ -20,7 +20,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// The most sources whose rows a [`TableCache`] keeps.
 const CAPACITY: usize = 256;
+/// The most cells of rows a [`TableCache`] keeps in all, by what each [weighs](Weigh): the rows
+/// of a couple of sources that give as many as completion reads, or of hundreds that give few.
+const CELLS: usize = 250_000;
 const DIRECTORY_ENTRIES: usize = 2_048;
 const TRACED_READS: usize = 64;
 /// How long after a change a file is too recent to tell another change of it by its stamp: the
@@ -365,6 +369,8 @@ pub struct CacheEntry {
 
 struct Entry<V> {
     value: V,
+    /// What the value [weighs](Weigh).
+    cells: usize,
     fetched: Instant,
     used: Instant,
     refresh: RefreshPolicy,
@@ -476,7 +482,8 @@ impl<V> Inner<V> {
         self.active.iter().any(|req| req.id == id)
     }
 
-    /// Keep `value` for `key`, making room for it by the entry used longest ago.
+    /// Keep `value` for `key`, making room for it by the entries used longest ago: no more than
+    /// [`CAPACITY`] of them, of no more than [`CELLS`] cells in all.
     fn keep(
         &mut self,
         key: SourceKey,
@@ -484,20 +491,25 @@ impl<V> Inner<V> {
         refresh: RefreshPolicy,
         stamps: Vec<FileRead>,
         requests: Vec<RequestId>,
-    ) {
-        if self.entries.len() >= CAPACITY
-            && !self.entries.contains_key(&key)
-            && let Some(oldest) = self
-                .entries
-                .iter()
+    ) where
+        V: Weigh,
+    {
+        let cells = value.cells();
+        self.entries.remove(&key);
+        let mut kept: usize = self.entries.values().map(|e| e.cells).sum();
+        while self.entries.len() >= CAPACITY || kept + cells > CELLS {
+            let Some(oldest) = (self.entries.iter())
                 .min_by_key(|(_, e)| e.used)
                 .map(|(k, _)| k.clone())
-        {
-            self.entries.remove(&oldest);
+            else {
+                break;
+            };
+            kept -= self.entries.remove(&oldest).map_or(0, |e| e.cells);
         }
         let now = Instant::now();
         let entry = Entry {
             value,
+            cells,
             fetched: now,
             used: now,
             refresh,
@@ -531,6 +543,24 @@ pub struct Request<V: Clone> {
 struct Shared<V> {
     inner: Mutex<Inner<V>>,
     signal: Arc<Signal>,
+}
+
+/// How much room a value takes in a [`TableCache`]: the cells of the rows it holds.
+pub trait Weigh {
+    fn cells(&self) -> usize;
+}
+
+impl<T: Weigh, E> Weigh for Result<T, E> {
+    /// An error weighs one cell.
+    fn cells(&self) -> usize {
+        self.as_ref().map_or(1, T::cells)
+    }
+}
+
+impl<T: Weigh> Weigh for Arc<T> {
+    fn cells(&self) -> usize {
+        T::cells(self)
+    }
 }
 
 /// The rows completion's sources gave, kept by [`SourceKey`] and refreshed per [`RefreshPolicy`].
@@ -735,63 +765,6 @@ impl<V: Clone> TableCache<V> {
         })
     }
 
-    /// End the run of `ticket` with what it gave, if it gave anything: a value, when it is to be
-    /// fetched again, and the files whose change says so before then, beside those the policy
-    /// watches. The files are looked at outside the cache lock.
-    pub fn finish(&self, mut ticket: Ticket, fetched: Option<(V, RefreshPolicy, Vec<FileRead>)>) {
-        ticket.signal = None;
-        let fetched =
-            fetched
-                .filter(|_| !ticket.stop.is_stopped())
-                .map(|(value, refresh, reads)| {
-                    let stamps = stamps(&refresh, reads);
-                    (value, refresh, stamps)
-                });
-
-        let mut inner = self.inner();
-        let matched = inner
-            .runs
-            .get(&ticket.key)
-            .is_some_and(|run| run.stop.is(&ticket.stop));
-        let wanted = matched
-            .then(|| inner.runs.remove(&ticket.key))
-            .flatten()
-            .map(|mut run| {
-                run.scripts.extend(run.editor);
-                run.scripts
-            });
-        if let (Some(mut wanted), Some((value, refresh, stamps))) = (wanted, fetched)
-            && !ticket.stop.is_stopped()
-        {
-            if refresh == RefreshPolicy::Live {
-                wanted.retain(|req_id| inner.is_active(*req_id));
-            }
-            if refresh != RefreshPolicy::Live || !wanted.is_empty() {
-                inner.keep(ticket.key.clone(), value, refresh, stamps, wanted);
-            }
-        }
-        inner.finished += 1;
-        drop(inner);
-        self.shared.signal.finished.notify_all();
-    }
-
-    /// Stop the run of `key` that `stop` stops, without keeping what it gives, and keep
-    /// `instead` in its place: what says why it gave nothing, until the policy says to run it
-    /// again.
-    pub fn abandon(&self, key: &SourceKey, stop: &Stop, instead: Option<(V, RefreshPolicy)>) {
-        stop.stop();
-        let mut inner = self.inner();
-        if inner.runs.get(key).is_some_and(|run| run.stop.is(stop)) {
-            inner.runs.remove(key);
-            if let Some((value, refresh)) = instead {
-                inner.keep(key.clone(), value, refresh, Vec::new(), Vec::new());
-            }
-            inner.finished += 1;
-        }
-        drop(inner);
-        self.shared.signal.finished.notify_all();
-    }
-
     /// Wait until all `keys` have finished running, the editor request `request` is superseded,
     /// or `timeout` elapses.
     fn wait_for_all_request(
@@ -867,6 +840,65 @@ impl<V: Clone> TableCache<V> {
         inner.entries.clear();
         inner.runs.values().for_each(|run| run.stop.stop());
         inner.runs.clear();
+        drop(inner);
+        self.shared.signal.finished.notify_all();
+    }
+}
+
+impl<V: Clone + Weigh> TableCache<V> {
+    /// End the run of `ticket` with what it gave, if it gave anything: a value, when it is to be
+    /// fetched again, and the files whose change says so before then, beside those the policy
+    /// watches. The files are looked at outside the cache lock.
+    pub fn finish(&self, mut ticket: Ticket, fetched: Option<(V, RefreshPolicy, Vec<FileRead>)>) {
+        ticket.signal = None;
+        let fetched =
+            fetched
+                .filter(|_| !ticket.stop.is_stopped())
+                .map(|(value, refresh, reads)| {
+                    let stamps = stamps(&refresh, reads);
+                    (value, refresh, stamps)
+                });
+
+        let mut inner = self.inner();
+        let matched = inner
+            .runs
+            .get(&ticket.key)
+            .is_some_and(|run| run.stop.is(&ticket.stop));
+        let wanted = matched
+            .then(|| inner.runs.remove(&ticket.key))
+            .flatten()
+            .map(|mut run| {
+                run.scripts.extend(run.editor);
+                run.scripts
+            });
+        if let (Some(mut wanted), Some((value, refresh, stamps))) = (wanted, fetched)
+            && !ticket.stop.is_stopped()
+        {
+            if refresh == RefreshPolicy::Live {
+                wanted.retain(|req_id| inner.is_active(*req_id));
+            }
+            if refresh != RefreshPolicy::Live || !wanted.is_empty() {
+                inner.keep(ticket.key.clone(), value, refresh, stamps, wanted);
+            }
+        }
+        inner.finished += 1;
+        drop(inner);
+        self.shared.signal.finished.notify_all();
+    }
+
+    /// Stop the run of `key` that `stop` stops, without keeping what it gives, and keep
+    /// `instead` in its place: what says why it gave nothing, until the policy says to run it
+    /// again.
+    pub fn abandon(&self, key: &SourceKey, stop: &Stop, instead: Option<(V, RefreshPolicy)>) {
+        stop.stop();
+        let mut inner = self.inner();
+        if inner.runs.get(key).is_some_and(|run| run.stop.is(stop)) {
+            inner.runs.remove(key);
+            if let Some((value, refresh)) = instead {
+                inner.keep(key.clone(), value, refresh, Vec::new(), Vec::new());
+            }
+            inner.finished += 1;
+        }
         drop(inner);
         self.shared.signal.finished.notify_all();
     }
@@ -994,6 +1026,13 @@ impl<V: Clone> Drop for Request<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A number kept in these tests weighs as many cells as it says.
+    impl Weigh for u32 {
+        fn cells(&self) -> usize {
+            *self as usize
+        }
+    }
 
     struct TempDir(PathBuf);
 
@@ -1204,6 +1243,18 @@ mod tests {
             (Kept::Fresh(0), Kept::Missing)
         );
         assert_eq!(cache.entries().len(), CAPACITY);
+
+        // Room is made by the cells kept as well, the entries used longest ago going first.
+        cache.clear();
+        let half = (CELLS / 2) as u32;
+        fetch(&cache, "a", half, RefreshPolicy::Once);
+        fetch(&cache, "b", half, RefreshPolicy::Once);
+        assert_eq!(get(&cache, "a"), Kept::Fresh(half));
+        fetch(&cache, "c", 1, RefreshPolicy::Once);
+        assert_eq!(
+            (get(&cache, "a"), get(&cache, "b"), get(&cache, "c")),
+            (Kept::Fresh(half), Kept::Missing, Kept::Fresh(1))
+        );
 
         let dir = TempDir::new("watches");
         std::fs::create_dir_all(dir.0.join("refs")).expect("refs");

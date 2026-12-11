@@ -6,6 +6,9 @@ use std::{fmt, ops::Index};
 
 /// The most rows a table may hold.
 pub const MAX_ROWS: usize = 4096;
+/// The most cells a table read from a value may hold: rows of records that each name columns
+/// of their own would otherwise fill every row with a cell for every column.
+pub const MAX_CELLS: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableError {
@@ -220,6 +223,9 @@ impl Table {
         }
         if columns.is_empty() {
             return Some(Self::default());
+        }
+        if vals.len().saturating_mul(columns.len()) > MAX_CELLS {
+            return None;
         }
         let cell = |v: Option<&Value>| {
             v.and_then(|x| x.coerce_str().ok())

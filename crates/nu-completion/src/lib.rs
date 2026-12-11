@@ -30,7 +30,7 @@ pub use earley::{
 pub use highlight::{Highlight, Highlights, Role, highlight};
 pub use refresh::{
     CacheEntry, FileRead, FileReads, Kept, Request, RequestId, RequestKind, SourceKey, Stop,
-    TableCache, Ticket, WeakStop,
+    TableCache, Ticket, WeakStop, Weigh,
 };
 pub use router::{
     ActiveSlot, Answer, Asked, At, Atom, Bound, CallHelp, Catalog, Declarations, Deferred, Files,
