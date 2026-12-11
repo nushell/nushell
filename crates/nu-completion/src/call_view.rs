@@ -173,7 +173,14 @@ impl OptionView {
         };
         let (arity, cwd) = match &flag.value {
             FlagValue::Switch => (OptionArity::Switch, false),
-            FlagValue::Glued { .. } => (OptionArity::Glued, false),
+            // `-C<dir>: directory@cwd`, whose word ends with the directory.
+            FlagValue::Glued { hole } => (
+                OptionArity::Glued,
+                hole + 1 == flag.spelling.len()
+                    && flag
+                        .value_hole()
+                        .is_some_and(|h| names_cwd(catalog, &h.shape)),
+            ),
             FlagValue::Value(ty) => (
                 match flag.optional.map(|o| o.item) {
                     Some(OptionalValue::Attached) => OptionArity::OptionalAttached,
