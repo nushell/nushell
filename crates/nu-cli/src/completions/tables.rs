@@ -243,8 +243,9 @@ where
             };
         }
         // A watched or traced file changed on disk: wait the foreground budget so fast providers
-        // return fresh rows immediately instead of flashing stale data.
-        Kept::Invalidated(stale_rows) => (Some(stale_rows), FOREGROUND),
+        // return fresh rows immediately instead of flashing stale data, and a script as long as
+        // it waits for any source.
+        Kept::Invalidated(stale_rows) => (Some(stale_rows), host::budget(FOREGROUND)),
         Kept::Missing => (None, host::budget(FOREGROUND)),
     };
 

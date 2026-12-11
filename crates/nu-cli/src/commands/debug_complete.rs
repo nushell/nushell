@@ -156,7 +156,11 @@ as given, with the `reason` and the position `at` in the returned list."
             .caching_in(cache)
             .traced(trace.clone())
             .with_usage(cache.usage());
-        let shown = engine.fetch_completions_for_editor(&line, cursor);
+        // A script waits for slow sources, as `declared` below does, rather than answering
+        // without them the way a prompt that keeps being typed at would.
+        let shown = crate::completions::host::patiently(|| {
+            engine.fetch_completions_for_editor(&line, cursor)
+        });
         let message = engine.message(!shown.is_empty());
         let elapsed = started.elapsed();
         let declared = answer_line(engine_state, stack, &line, cursor).map_or_else(
