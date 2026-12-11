@@ -983,8 +983,8 @@ the grammar that completes it: one of a list or a constant table or record, a nu
 values that hole offers. Words a grammar of their own reads, `find`'s expression or `--arg name
 value`, are read as it too: `find . -type q` is an error where `-type` takes `f`, `d` and the rest.
 A word a glued flag reads, `-O9` of `-O<level>: string@[0 1 2 3 s fast]`, must read as its
-spelling. The words a rest hands to another extern, `@(argv-of cargo)`, are checked as that extern's call,
-when it is declared strict. The subcommand the call reaches decides whether it is checked: it must
+spelling. The words a rest hands to another extern, `@(argv-of cargo)`, or a command line that names it
+first (`sudo git push`), are checked as its call, when it is declared strict. The subcommand the call reaches decides whether it is checked: it must
 be declared `--strict`, or a section the call opens must be. Where no reading fits, the errors are
 those of the reading that knows the flags the call writes: `fresh --cmd config` is missing the
 action of `extern "fresh --cmd config"`, rather than another reading's unknown flag. Where a command takes subcommands and no positionals, a word that names

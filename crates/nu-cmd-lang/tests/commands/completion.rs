@@ -1283,6 +1283,15 @@ fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
     assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.command_starts("t -v -c git ch⌶"), Some(3));
+    // The command line is a call of the command it names, checked when that one is strict.
+    let checked = strict_errors(
+        "extern --strict t [-c: ...string@command]
+         extern --strict sudo [...command: string@command]
+         extern --strict git [--quiet]",
+        &["t -c git --quiet", "t -c git --bogus", "sudo git --bogus"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 1], "{checked:#?}");
 
     // A `--` where a command line begins is no part of it, after the options have ended too.
     let shelf = Shelf::of("@options-first\nextern mosh [host: string, ...cmd: string@command]");
