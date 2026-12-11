@@ -265,6 +265,23 @@ fn another_name_is_shown_with_its_command() {
     shell.at("makers -p ⌶").offers(&["dev", "release"]);
 }
 
+/// A module `use`d by its name, without `*`, declares the program its extern names: `^find`
+/// completes from it, and `find` stays the command it was.
+#[test]
+fn a_module_used_by_its_name_completes_its_program() {
+    let shell = shell(
+        "module find-completions { export extern find [--name: string, --maxdepth: int] }
+         use find-completions",
+    );
+    shell.at("^find . --⌶").offers(&["--maxdepth", "--name"]);
+    let builtin = shell.at("[a] | find --⌶");
+    assert!(
+        !builtin.values().contains(&"--name"),
+        "{:?}",
+        builtin.values()
+    );
+}
+
 /// A value that holds values like itself is read as deep as it was written.
 #[rstest]
 #[case::a_name_three_deep("tmux neww -F \"#{?#{==:#{pane_c⌶", &["pane_current_command"])]
