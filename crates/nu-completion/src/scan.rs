@@ -14,7 +14,7 @@ use crate::{
     earley::{Compiled, Cursor, Input, Lexeme, leaf_lexeme},
     router::{Declarations, TailDelegation, command_delegation, tail_delegation},
 };
-use nu_protocol::{Completion, SyntaxShape};
+use nu_protocol::{Completion, FlagValue, SyntaxShape};
 use std::{collections::VecDeque, ops::Range};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -393,10 +393,15 @@ pub(crate) fn cluster_mentions_option(view: &CallView, word: &str, opt_idx: usiz
             .any(|i| i == opt_idx)
 }
 
-/// The words that end the command line an option takes as its value: none, for one that runs to
-/// the end of the call (`--command: string@command`).
+/// The words that end the command line an option takes as its value: those its source names
+/// (`-exec: string@(command --until [";"])`), or none, for one that runs to the end of the call
+/// as its `...` says (`--command: ...string@command`). An option of one command word,
+/// `--pager: string@command`, takes no command line: it names the command.
 fn option_until(view: &CallView, catalog: &dyn Declarations, slot: usize) -> Option<Vec<String>> {
-    command_delegation(catalog, view.options.get(slot)?.value_shape()?).map(|c| c.until)
+    let option = view.options.get(slot)?;
+    let command = command_delegation(catalog, option.value_shape()?)?;
+    let rest = matches!(option.flag.value, FlagValue::Variadic(_));
+    (rest || !command.until.is_empty()).then_some(command.until)
 }
 
 fn chars_viable(compiled: &Compiled, s: &str) -> bool {
