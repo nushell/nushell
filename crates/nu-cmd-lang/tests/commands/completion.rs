@@ -1583,3 +1583,24 @@ fn a_section_names_a_glued_flag_without_its_equals_sign() {
     assert_eq!(shelf.offered("gcc2 -std=c17 --⌶"), ["--c17-only", "--y"]);
     assert_eq!(shelf.offered("gcc2 -std=c11 --⌶"), ["--y"]);
 }
+
+#[test]
+fn a_word_that_begins_as_a_negative_number_is_a_value() {
+    let checked = strict_errors(
+        r#"type slice = [("+" | "-")? start: int (":" (("-")? end: int)?)?]
+           extern --strict choose [-f: string, ...choices: slice]"#,
+        &["choose -3:-1", "choose -1 0:2", "choose -x"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+}
+
+#[test]
+fn options_first_offers_no_options_once_its_positional_is_given() {
+    let shelf = Shelf::of(
+        "@options-first
+         extern gron [--ungron, --stream, target?: path]",
+    );
+    assert_eq!(shelf.offered("gron --⌶"), ["--stream", "--ungron"]);
+    assert!(shelf.offered("gron data.json -⌶").is_empty());
+}
