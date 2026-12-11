@@ -414,7 +414,9 @@ fn get_converted_value(
         .get_env_var(engine_state, var::ENV_CONVERSIONS)
         .ok_or(ConversionError::CellPathError)?
         .as_record()?
-        .get(name)
+        .iter()
+        .find(|(key, _)| env_var_eq(key, name))
+        .map(|(_, conversion)| conversion)
         .ok_or(ConversionError::CellPathError)?
         .as_record()?
         .get(direction)
