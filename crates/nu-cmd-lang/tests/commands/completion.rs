@@ -820,6 +820,8 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         extern k [--ns: string, file: path, mode: string@[r w]]
         extern t [-C: directory@cwd, f: string@files.name, mode: string@[r w]]
         extern t [-C: directory@cwd, x: path, y: string@[p q]]
+        extern t2 ["-C<dir>": directory@cwd, -X: directory@cwd, f: string@files.name, m: string@[r]]
+        extern t2 ["-C<dir>": directory@cwd, -X: directory@cwd, x: path, y: string@[p]]
         extern env [...e: [n: string@[HOME PATH] "=" text], -u: string@env, ...c: string@command]
         @bundle
         extern tar [-x, -c, -b: int@[10 20], -f: path, ...files: path]
@@ -907,6 +909,8 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         ("k --ns b pod ⌶", &["r", "w"]),
         ("t -C /d here ⌶", &["p", "q", "r", "w"]),
         ("t -C /d home ⌶", &["p", "q"]),
+        ("t2 -C/d here ⌶", &["p", "r"]),
+        ("t2 -C/d home ⌶", &["p"]),
         ("tar xbf ⌶", &["10", "20"]),
         ("pm -Syu ⌶", &["fd", "ripgrep"]),
         ("pod ⌶", &["ru", "run"]),
