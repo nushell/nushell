@@ -1476,3 +1476,10 @@ fn a_bare_global_marks_the_flags_of_its_own_reading() {
     );
     assert_eq!(shelf.offered("gc sub --⌶"), ["--verbose", "--x"]);
 }
+
+#[test]
+fn a_command_attached_to_its_flag_completes_as_a_command_name() {
+    let shelf = Shelf::of("extern fp [--command: string@command, app: string@[org.app]]");
+    assert_eq!(shelf.command_starts("fp --command=ba⌶"), Some(1));
+    assert_eq!(shelf.offered("fp --command=bash ⌶"), ["org.app"]);
+}

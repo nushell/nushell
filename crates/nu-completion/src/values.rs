@@ -990,7 +990,9 @@ impl Router<'_> {
                 typed: cx.typed(&range, at),
                 skip,
                 hole_lexeme: None,
-                command_from: None,
+                // A value that names a command in a word of its own or attached to its flag
+                // (`--command=bash`) is that command's name; the words after it are the call's.
+                command_from: Some(cx.hole),
                 in_word: false,
             },
             sections,
