@@ -511,7 +511,7 @@ fn parse_and_validation_invariants() {
                 SpellingPart::Text(t) => t.span,
                 SpellingPart::Hole(h) => h.name.as_ref().unwrap().span,
             })
-            .chain(f.negatable)
+            .chain(f.negation.as_ref().map(|n| n.span))
             .chain(f.optional.map(|o| o.span))
             .chain(f.repeatable)
             .chain(f.short.as_ref().map(|s| s.span))
@@ -1728,6 +1728,21 @@ fn a_declaration_that_names_positionals_takes_no_others() {
             vec![],
             vec!["Missing required positional argument.".to_owned()],
         ]
+    );
+}
+
+#[test]
+fn a_flag_may_be_negated_by_any_prefix() {
+    let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
+    let checked = strict_errors(
+        declarations,
+        &["bazel --nohome_rc --no-color", "bazel --no-home_rc"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered("bazel --no⌶"),
+        ["--no-color", "--nohome_rc"]
     );
 }
 
