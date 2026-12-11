@@ -1912,7 +1912,13 @@ impl<'g, 'i> Chart<'g, 'i> {
                 return Ok(());
             }
         }
-        let fits = cursor.fits;
+        // Inside a word, what is typed is matched from its start: a looser match could only
+        // drop the literals that place it (`-comm` is no `committerdate`, `lim=1` no `lim=`).
+        let from_start = |typed: &str, candidate: &str| candidate.starts_with(typed);
+        let fits: &dyn Fn(&str, &str) -> bool = match self.input {
+            Input::Chars(_) => &from_start,
+            Input::Words(_) => cursor.fits,
+        };
         let expect = match term {
             Term::Lit(s) => fits(typed, s).then(|| Expect::Literal(s.clone())),
             Term::Flag(f) => fits(typed, &self.c.flag(*f).spelling).then_some(Expect::Flag(*f)),

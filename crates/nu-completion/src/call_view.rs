@@ -1225,6 +1225,13 @@ pub fn is_sequence_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> boo
         shape: &SyntaxShape,
         seen: &mut BTreeSet<TypeAliasId>,
     ) -> bool {
+        // A union with a source of its own (`oneof<int, string>@[foo bar]`) offers that source,
+        // as one value: its variants say what the value may be, not how it is written.
+        if let SyntaxShape::WithCompletion(inner, _) = shape
+            && matches!(inner.as_ref(), SyntaxShape::OneOf(_))
+        {
+            return false;
+        }
         match shape.strip_completion() {
             SyntaxShape::TypeRef(id) => {
                 !seen.insert(*id)

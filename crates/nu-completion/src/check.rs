@@ -351,6 +351,13 @@ fn leaf(
     span: Span,
     errors: &mut Vec<ParseError>,
 ) {
+    // What a union offers is no bound on what its variants take.
+    if matches!(
+        crate::call_view::shape_and_completion(catalog, shape).0,
+        SyntaxShape::OneOf(_)
+    ) {
+        return;
+    }
     match leaf_lexeme(catalog, shape, name) {
         Lexeme::OneOf(words) if !words.iter().any(|w| w == value) => {
             errors.push(ParseError::LabeledError(
