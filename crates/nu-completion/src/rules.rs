@@ -32,8 +32,11 @@ impl CallView {
                 RuleKind::ExactlyOne | RuleKind::AtLeastOne if hits.is_empty() => {
                     out.missing.insert((rule.kind, group));
                 }
+                // What a positional need asks is told where the positionals given are known.
                 RuleKind::Requires
-                    if !hits.is_empty() && !rule.needs.iter().any(|n| present.contains(n)) =>
+                    if !hits.is_empty()
+                        && rule.needs_positionals.is_empty()
+                        && !rule.needs.iter().any(|n| present.contains(n)) =>
                 {
                     out.missing
                         .insert((RuleKind::Requires, self.option_names(&rule.needs)));
@@ -141,6 +144,7 @@ impl CallView {
                             kind: RuleKind::Overrides,
                             group: vec![at, negation],
                             needs: Vec::new(),
+                            needs_positionals: Vec::new(),
                             label: Some(format!("--[no-]{}", flag.name())),
                         });
                     }
@@ -214,6 +218,7 @@ fn push_group_rules(
         kind,
         group,
         needs: Vec::new(),
+        needs_positionals: Vec::new(),
         label: None,
     };
     if branches.len() < 2 && repeat != Repeat::OneOrMore {
