@@ -172,7 +172,15 @@ impl Checker<'_, '_> {
             if found.is_empty() {
                 return errors;
             }
-            if best.as_ref().is_none_or(|prev| found.len() < prev.len()) {
+            // The reading that knows the flags the call writes is the one it meant, and says
+            // what else is wrong: a missing value rather than another reading's unknown flag.
+            let fit = |found: &[ParseError]| {
+                let unknown = (found.iter())
+                    .filter(|error| matches!(error, ParseError::UnknownFlag(..)))
+                    .count();
+                (unknown, found.len())
+            };
+            if best.as_deref().is_none_or(|prev| fit(&found) < fit(prev)) {
                 best = Some(found);
             }
         }
@@ -281,9 +289,9 @@ impl Checker<'_, '_> {
                         self.value(view, shape, None, value, span, errors);
                     }
                 }
-                // A reading that declares no positionals says nothing of them, as an extern on
+                // A declaration that names no positionals says nothing of them, as an extern on
                 // `main` doesn't: the program takes what follows.
-                Kind::Positional { slot: None } if !view.positionals.is_empty() => {
+                Kind::Positional { slot: None } if view.declares_positionals => {
                     errors.push(ParseError::ExtraPositional(view.route.join(" "), span));
                 }
                 Kind::Positional { slot: None } if unknown_subcommand => {

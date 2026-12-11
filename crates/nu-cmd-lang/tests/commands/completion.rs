@@ -1703,6 +1703,49 @@ fn a_type_may_list_an_externs_parameters_for_a_spread() {
 }
 
 #[test]
+fn a_declaration_that_names_positionals_takes_no_others() {
+    let checked = strict_errors(
+        r#"extern --strict ruff [(--all | rule: string)]
+        extern --strict "shards install" [--frozen, --]
+        extern --strict cococo [--x]
+        extern --strict fresh [--safe, ...files: path]
+        extern --strict fresh [(--cmd: string@[config grammar])]
+        extern --strict "fresh --cmd config" [action: string@[show paths]]"#,
+        &[
+            "ruff --all E501",
+            "ruff E501",
+            "shards install --frozen extra",
+            "cococo --x anything -- --y",
+            "fresh --cmd config",
+        ],
+    );
+    assert_eq!(
+        checked,
+        [
+            vec!["Extra positional argument.".to_owned()],
+            vec![],
+            vec!["Extra positional argument.".to_owned()],
+            vec![],
+            vec!["Missing required positional argument.".to_owned()],
+        ]
+    );
+}
+
+#[test]
+fn a_call_that_opens_a_strict_section_is_checked() {
+    let checked = strict_errors(
+        r#"extern lnav [-m, file?: path]
+        extern --strict "lnav -m instances list" [--all]"#,
+        &[
+            "lnav -m instances list --zzz",
+            "lnav -m instances list --all",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [1, 0], "{checked:#?}");
+}
+
+#[test]
 fn a_rest_repeated_once_or_more_needs_a_word() {
     let checked = strict_errors(
         "extern --strict rargs [-e, (...cmd: string@command)+]
