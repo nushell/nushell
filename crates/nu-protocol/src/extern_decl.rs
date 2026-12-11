@@ -541,11 +541,23 @@ pub struct ExternReading {
     pub strict: bool,
     pub elements: Vec<Element>,
     pub rules: Vec<ExternRule>,
-    pub last_wins: Vec<Spanned<String>>,
     pub complete: Option<CommandWideCompleter>,
     /// The flags of this reading that may follow the command's subcommands: `@global`.
     #[serde(default)]
     pub global: GlobalFlags,
+    /// Whether a unique prefix stands for a long flag or a subcommand: `@prefix`.
+    #[serde(default)]
+    pub prefix: bool,
+    /// Whether `--` does not end the options: `@no-terminator`.
+    #[serde(default)]
+    pub no_terminator: bool,
+    /// Whether the first word may pack option letters without a dash: `@bundle`.
+    #[serde(default)]
+    pub bundle: bool,
+    /// Whether the first positional ends the options, so that the words after it are the
+    /// arguments of what it names (`python script.py --port 80`): `@options-first`.
+    #[serde(default)]
+    pub options_first: bool,
 }
 
 impl ExternReading {
@@ -621,6 +633,9 @@ impl ExternReading {
 }
 
 /// Full declaration of a `KnownExternal` command across all symmetric readings in scope.
+///
+/// What an attribute says of how words are read belongs to the reading it is written on; the
+/// command's other names (`@alias`, `@expand`) are the command's, whichever reading names them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExternDecl {
     pub name: String,
@@ -628,13 +643,6 @@ pub struct ExternDecl {
     pub readings: Vec<ExternReading>,
     pub aliases: Vec<Spanned<String>>,
     pub expand: Option<Spanned<DeclId>>,
-    pub prefix: bool,
-    pub no_terminator: bool,
-    pub bundle: bool,
-    /// Whether the first positional ends the options, so that the words after it are the
-    /// arguments of what it names (`python script.py --port 80`): `@options-first`.
-    #[serde(default)]
-    pub options_first: bool,
     pub input_output_types: Vec<(Type, Type)>,
 }
 
@@ -654,10 +662,6 @@ impl ExternDecl {
         if other.expand.is_some() {
             self.expand = other.expand;
         }
-        self.prefix |= other.prefix;
-        self.no_terminator |= other.no_terminator;
-        self.bundle |= other.bundle;
-        self.options_first |= other.options_first;
         self.input_output_types.extend(other.input_output_types);
     }
 
@@ -700,6 +704,11 @@ impl ExternDecl {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// Whether a unique prefix stands for a subcommand: a reading says `@prefix`.
+    pub fn prefix(&self) -> bool {
+        self.readings.iter().any(|reading| reading.prefix)
     }
 
     /// Whether a reading marks flags `@global`, which its subcommands then take.
