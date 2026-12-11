@@ -225,9 +225,10 @@ pub fn path_at<'a>(
             None => true,
             Some((_, prev)) => {
                 // Prefer an expression that strictly contains `at`, or is non-garbage over
-                // garbage on a shared boundary, or starts closer to `at`. Garbage never wins a
-                // boundary it shares: what is unfinished before the cursor (`@example { $x`)
-                // is where the cursor is, not the empty item the parser puts after it.
+                // garbage on a shared boundary, or starts closer to `at`, or is the shorter of
+                // two that start together. Garbage never wins a boundary it shares: what is
+                // unfinished before the cursor (`@example { $x`) is where the cursor is, not the
+                // empty item the parser puts after it.
                 let prev_strict = prev.span.start < at && at < prev.span.end;
                 let cur_strict = expr.span.start < at && at < expr.span.end;
                 let (prev_garbage, cur_garbage) = (
@@ -239,7 +240,7 @@ pub fn path_at<'a>(
                 } else if prev_garbage != cur_garbage {
                     prev_garbage
                 } else {
-                    expr.span.start >= prev.span.start && expr.span.len() <= prev.span.len()
+                    (expr.span.start, prev.span.len()) >= (prev.span.start, expr.span.len())
                 }
             }
         };
