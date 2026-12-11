@@ -258,6 +258,8 @@ pub struct PositionalView {
     pub kind: PosKind,
     pub post_terminator: bool,
     pub description: Option<String>,
+    /// For a tail of several holes ([`PosShape::Words`]), the description of each.
+    pub hole_descriptions: Vec<String>,
     pub cwd: bool,
     pub shape: PosShape,
 }
@@ -729,6 +731,7 @@ impl CallView {
                     },
                     post_terminator: *after_terminator,
                     description: (!desc.is_empty()).then(|| desc.to_owned()),
+                    hole_descriptions: Vec::new(),
                     cwd: false,
                     shape: PosShape::Literal(word.clone()),
                 }),
@@ -878,6 +881,7 @@ impl CallView {
             },
             post_terminator,
             description: (!desc.is_empty()).then(|| desc.to_owned()),
+            hole_descriptions: Vec::new(),
             cwd: names_cwd(catalog, &hole.shape),
             shape: PosShape::Single(hole.shape.clone()),
         });
@@ -905,6 +909,11 @@ impl CallView {
             kind: PosKind::Rest,
             post_terminator,
             description: (!desc.is_empty()).then(|| desc.clone()),
+            hole_descriptions: if is_words {
+                rests.iter().map(|(_, d)| d.clone()).collect()
+            } else {
+                Vec::new()
+            },
             cwd: rests.len() == 1 && names_cwd(catalog, &first.shape),
             shape: if is_words {
                 PosShape::Words(rests.iter().map(|(h, _)| h.clone()).collect())
@@ -1384,11 +1393,13 @@ fn add_shape_keys(catalog: &dyn Declarations, shape: &SyntaxShape, keys: &mut Ve
     }
 }
 
-/// One piece of how a word with a grammar is written: text written as is, or a hole, by name.
+/// One piece of how a word with a grammar is written: text written as is, or a hole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormPart {
     pub text: String,
-    pub hole: Option<String>,
+    /// For a hole, which part of the form it is: the holes are numbered in order, as the grammar
+    /// of the word numbers them (see [`crate::earley::CompiledHole::part`]).
+    pub part: Option<u32>,
 }
 
 /// How a word with a grammar is written, its holes named and optional parts bracketed:
@@ -1399,7 +1410,8 @@ pub fn word_form(catalog: &dyn Declarations, shape: &SyntaxShape) -> Option<Vec<
         match cur.strip_completion() {
             SyntaxShape::Sequence(sequence) => {
                 let mut form = Vec::new();
-                spliced_sequence_form(catalog, &splice_sequence(catalog, sequence), &mut form);
+                let sequence = splice_sequence(catalog, sequence);
+                spliced_sequence_form(catalog, &sequence, &mut form, &mut 0);
                 form.retain(|part| !part.text.is_empty());
                 return Some(form);
             }
@@ -1411,10 +1423,15 @@ pub fn word_form(catalog: &dyn Declarations, shape: &SyntaxShape) -> Option<Vec<
     }
 }
 
-fn spliced_sequence_form(catalog: &dyn Declarations, seq: &SplicedSeq, form: &mut Vec<FormPart>) {
+fn spliced_sequence_form(
+    catalog: &dyn Declarations,
+    seq: &SplicedSeq,
+    form: &mut Vec<FormPart>,
+    parts: &mut u32,
+) {
     let text = |t: &str| FormPart {
         text: t.to_owned(),
-        hole: None,
+        part: None,
     };
     for (at, branch) in seq.branches.iter().enumerate() {
         if at > 0 {
@@ -1430,8 +1447,9 @@ fn spliced_sequence_form(catalog: &dyn Declarations, seq: &SplicedSeq, form: &mu
                         .map_or_else(|| format_shape_label(catalog, &h.shape), |n| n.item.clone());
                     form.push(FormPart {
                         text: format!("<{name}>"),
-                        hole: Some(name),
+                        part: Some(*parts),
                     });
+                    *parts += 1;
                 }
                 SplicedKind::Group { repeat, body } => {
                     let (open, close) = match repeat {
@@ -1442,7 +1460,7 @@ fn spliced_sequence_form(catalog: &dyn Declarations, seq: &SplicedSeq, form: &mu
                         Repeat::OneOrMore => ("(", ")…"),
                     };
                     form.push(text(open));
-                    spliced_sequence_form(catalog, body, form);
+                    spliced_sequence_form(catalog, body, form, parts);
                     form.push(text(close));
                 }
                 SplicedKind::BackRef(name) => form.push(text(&format!("${name}"))),

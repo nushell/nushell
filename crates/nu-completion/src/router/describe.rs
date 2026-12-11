@@ -396,8 +396,10 @@ fn describe_body_help(
     if hole <= cmd_start {
         let active = ActiveSlot::Sequence {
             slot_name,
+            shape: String::new(),
             expected: vec!["<command>".into()],
             form: Vec::new(),
+            active: Vec::new(),
             description,
         };
         return CallHelp {
@@ -460,17 +462,20 @@ fn describe_reading(
     at: usize,
     selectors: &[(String, Option<String>)],
 ) -> ReadingHelp {
-    let seq_slot =
-        |name: &str, expected: Vec<String>, form: Vec<FormPart>, desc: &Option<String>| {
-            ActiveSlot::Sequence {
-                slot_name: name.to_owned(),
-                expected,
-                form,
-                description: desc.clone(),
-            }
-        };
+    let seq_slot = |name: &str,
+                    shape: String,
+                    expected: Expected,
+                    form: Vec<FormPart>,
+                    desc: &Option<String>| ActiveSlot::Sequence {
+        slot_name: name.to_owned(),
+        shape,
+        expected: expected.labels,
+        form,
+        active: expected.parts,
+        description: desc.clone(),
+    };
     let seq_for_shape =
-        |shape: &SyntaxShape, word: &str, cursor: usize| -> Option<(Vec<String>, Vec<FormPart>)> {
+        |shape: &SyntaxShape, word: &str, cursor: usize| -> Option<(Expected, Vec<FormPart>)> {
             if word.is_empty() || !is_sequence_shape(catalog, shape) {
                 return None;
             }
@@ -482,11 +487,12 @@ fn describe_reading(
                 typed_prefix(word, cursor).len(),
                 0,
             );
-            (!exp.is_empty()).then(|| (exp, word_form(catalog, shape).unwrap_or_default()))
+            (!exp.labels.is_empty()).then(|| (exp, word_form(catalog, shape).unwrap_or_default()))
         };
     let describe_pos = |pos: &PositionalView, value: &str| match &pos.shape {
         PosShape::Single(shape) if let Some((exp, form)) = seq_for_shape(shape, value, at) => {
-            seq_slot(&pos.name, exp, form, &pos.description)
+            let label = format_shape_label(catalog, shape);
+            seq_slot(&pos.name, label, exp, form, &pos.description)
         }
         _ => ActiveSlot::Positional(summarize_pos(catalog, pos)),
     };
@@ -528,12 +534,12 @@ fn describe_reading(
                     typed_prefix(value, at).len(),
                     0,
                 );
-                seq_slot(&opt.name, exp, Vec::new(), &opt.description)
-            } else if let Some((exp, form)) = opt
-                .value_shape()
-                .and_then(|s| seq_for_shape(s, val_text, val_at))
+                seq_slot(&opt.name, String::new(), exp, Vec::new(), &opt.description)
+            } else if let Some(shape) = opt.value_shape()
+                && let Some((exp, form)) = seq_for_shape(shape, val_text, val_at)
             {
-                seq_slot(&opt.name, exp, form, &opt.description)
+                let label = format_shape_label(catalog, shape);
+                seq_slot(&opt.name, label, exp, form, &opt.description)
             } else {
                 let shape = match &opt.flag.value {
                     FlagValue::Value(ty) | FlagValue::Variadic(ty) => {
@@ -589,7 +595,33 @@ fn describe_reading(
                         hole - start,
                         at,
                     );
-                    seq_slot(&pos.name, exp, Vec::new(), &pos.description)
+                    // The hole of the tail the word is in: the one whose flags it begins, or the
+                    // first that is still to come.
+                    let typed = typed_prefix(value, at);
+                    let in_hole = (!typed.is_empty())
+                        .then(|| exp.worded.first())
+                        .flatten()
+                        .or(exp.parts.iter().min())
+                        .and_then(|&part| holes.get(part as usize));
+                    let (name, shape) = in_hole.map_or_else(
+                        || (pos.name.clone(), String::new()),
+                        |h| {
+                            let name = h.name.as_ref().map_or(&pos.name, |n| &n.item);
+                            (name.clone(), format_shape_label(catalog, &h.shape))
+                        },
+                    );
+                    let description = (exp.labels.len() == 1)
+                        .then(|| exp.value_of.clone())
+                        .flatten()
+                        .or_else(|| {
+                            in_hole
+                                .and_then(|h| holes.iter().position(|x| std::ptr::eq(x, h)))
+                                .and_then(|at| pos.hole_descriptions.get(at))
+                                .filter(|d| !d.is_empty())
+                                .cloned()
+                        })
+                        .or_else(|| pos.description.clone());
+                    seq_slot(&name, shape, exp, Vec::new(), &description)
                 }
                 PosShape::Single(shape)
                     if matches!(
@@ -618,13 +650,26 @@ fn describe_reading(
     }
 }
 
+/// What a parse expects at the cursor.
+#[derive(Default)]
+struct Expected {
+    /// A label for each candidate: `"@"`, `--long`, `<host: string>`, `-name <glob>`.
+    labels: Vec<String>,
+    /// The parts of the form the candidates are in (see [`crate::earley::CompiledHole::part`]).
+    parts: Vec<u32>,
+    /// The parts of the flags among them, which a word that is typed begins.
+    worded: Vec<u32>,
+    /// The description of the flag whose value comes next, when that is what comes next.
+    value_of: Option<String>,
+}
+
 fn expected_in_parse(
     catalog: &SyntaxOnlyCatalog<'_>,
     compiled: &Compiled,
     input: Input<'_>,
     at: usize,
     offset: usize,
-) -> Vec<String> {
+) -> Expected {
     let fits = |typed: &str, cand: &str| cand.starts_with(typed);
     let Ok(parse) = compiled.parse(
         input,
@@ -634,27 +679,42 @@ fn expected_in_parse(
             fits: &fits,
         }),
     ) else {
-        return Vec::new();
+        return Expected::default();
     };
-    let mut out = Vec::new();
+    let mut out = Expected::default();
     for cand in &parse.candidates {
-        let label = match &cand.expect {
-            Expect::Literal(lit) => format!("\"{lit}\""),
-            Expect::Flag(fid) => compiled.flag(*fid).spelling.clone(),
+        let (label, part) = match &cand.expect {
+            Expect::Literal(lit) => (format!("\"{lit}\""), None),
+            Expect::Flag(fid) => {
+                let flag = compiled.flag(*fid);
+                if let Some(part) = flag.part.filter(|p| !out.worded.contains(p)) {
+                    out.worded.push(part);
+                }
+                (flag.spelling.clone(), flag.part)
+            }
             Expect::Hole(hid) => {
                 let h = compiled.hole(*hid);
                 let shape = format_shape_label(catalog, &h.shape);
-                match h.name.as_deref() {
-                    Some(name) if name != shape && !shape.is_empty() => {
+                let flag = compiled.flag_of_value(*hid);
+                if let Some(description) = flag.and_then(|f| f.description.clone()) {
+                    out.value_of = Some(description);
+                }
+                let label = match (flag, h.name.as_deref()) {
+                    (Some(flag), _) => format!("{} <{shape}>", flag.spelling),
+                    (None, Some(name)) if name != shape && !shape.is_empty() => {
                         format!("<{name}: {shape}>")
                     }
-                    Some(name) => format!("<{name}>"),
-                    None => format!("<{shape}>"),
-                }
+                    (None, Some(name)) => format!("<{name}>"),
+                    (None, None) => format!("<{shape}>"),
+                };
+                (label, h.part)
             }
         };
-        if !out.contains(&label) {
-            out.push(label);
+        if !out.labels.contains(&label) {
+            out.labels.push(label);
+        }
+        if let Some(part) = part.filter(|p| !out.parts.contains(p)) {
+            out.parts.push(part);
         }
     }
     out

@@ -765,10 +765,16 @@ pub enum ActiveSlot {
         optional_attached: bool,
     },
     Positional(SlotSummary),
+    /// A word with a grammar of its own, or a tail of words: what may come next at the cursor,
+    /// and, for a word, how it is written and the parts of that form the cursor may be in.
     Sequence {
         slot_name: String,
+        /// The label of the slot's type, as a summary where `expected` is too long to show.
+        shape: String,
         expected: Vec<String>,
         form: Vec<FormPart>,
+        /// The parts of `form` that may come next (see [`FormPart::part`]).
+        active: Vec<u32>,
         description: Option<String>,
     },
     Body {
