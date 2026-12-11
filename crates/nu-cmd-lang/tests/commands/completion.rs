@@ -1174,3 +1174,22 @@ fn options_first_leaves_the_words_after_the_first_positional_to_it() {
     assert_eq!(shelf.offered("python3 -⌶"), ["-c", "-u"]);
     assert!(shelf.offered("python3 script.py -⌶").is_empty());
 }
+
+#[test]
+fn a_word_is_read_wherever_its_parts_fit() {
+    let shelf = Shelf::of(
+        r#"def revs []: nothing -> table<value: string> { [] }
+           type revset = [rev: string@revs.value ("-")* ("::")?]
+           extern jj [-r: revset]"#,
+    )
+    .table("revs", &["value"], &[&["main"], &["sub-main"]]);
+    assert_eq!(shelf.offered("jj -r sub-m⌶"), ["sub-main"]);
+    assert_eq!(shelf.offered("jj -r sub-main::⌶"), Vec::<String>::new());
+    let checked = strict_errors(
+        r#"type warning = ["FS" code: int | name: string@[unused]]
+           extern --strict fsc [--warn: warning]"#,
+        &["fsc --warn FS0026", "fsc --warn unused", "fsc --warn FSx"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+}

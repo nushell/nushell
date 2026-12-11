@@ -272,11 +272,28 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Whether a literal word (`host`, `FS`) is read at `start..end` of `s` as a whole run of it,
+/// not as a piece of a longer name: a run is of letters or of digits, so `FS` begins `FS0026`
+/// and `2` begins `2C`, but `host` doesn't begin `hostname`.
 fn at_boundaries(s: &str, start: usize, end: usize, lit: &str) -> bool {
-    let word = lit.chars().next().is_some_and(is_ident) && lit.chars().last().is_some_and(is_ident);
-    !word
-        || !(s[end..].chars().next().is_some_and(is_ident)
-            || s[..start].chars().next_back().is_some_and(is_ident))
+    let (Some(first), Some(last)) = (lit.chars().next(), lit.chars().next_back()) else {
+        return true;
+    };
+    let one_run = |a: char, b: char| is_ident(a) && is_ident(b) && a.is_numeric() == b.is_numeric();
+    !(is_ident(first) && is_ident(last))
+        || !(s[end..].chars().next().is_some_and(|c| one_run(last, c))
+            || s[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| one_run(c, first)))
+}
+
+/// Whether the literal at `start..end` of `s` joins two parts of a word, as the `-` of `sub-main`
+/// does: where no name can follow the literal, the hole before it may hold the whole word.
+fn joins_word(s: &str, start: usize, end: usize) -> bool {
+    s[start..end].chars().all(|c| !is_ident(c))
+        && s[..start].chars().next_back().is_some_and(is_ident)
+        && s[end..].chars().next().is_some_and(is_ident)
 }
 
 fn int_len(s: &str) -> usize {
@@ -357,6 +374,9 @@ struct TableProds {
     type_nts: HashMap<(Option<u32>, TypeAliasId), u32>,
     start: u32,
     stops: HashMap<(u32, u16), First>,
+    /// The literals after which no name can follow, as jj's postfix `-` in `x-`: where one
+    /// joins two parts of a name (`sub-main`), it may be inside the hole before it instead.
+    joining: BTreeSet<String>,
     leading_literal: Option<String>,
     attached_prefix: Option<String>,
     inline: bool,
@@ -716,6 +736,7 @@ impl Compiled {
             }
             ch
         }) {}
+        let (mut literals, mut named) = (BTreeSet::new(), BTreeSet::new());
         for (p, prod) in t.prods.iter().enumerate() {
             for (i, sym) in prod.rhs.iter().enumerate() {
                 if matches!(sym, Sym::T(term) if self.free_kind(t.mode, term) == Some(Granularity::Chars))
@@ -723,8 +744,22 @@ impl Compiled {
                     t.stops
                         .insert((p as u32, i as u16), after(prod, i, &follows));
                 }
+                if let Sym::T(Term::Lit(lit)) = sym {
+                    literals.insert(lit);
+                    let next = after(prod, i, &follows);
+                    if next.mask & (F_ANY | F_DIGIT) != 0
+                        || (next.toks.iter())
+                            .any(|(is_ref, tok)| *is_ref || tok.starts_with(is_ident))
+                    {
+                        named.insert(lit);
+                    }
+                }
             }
         }
+        t.joining = (literals.into_iter())
+            .filter(|lit| !named.contains(lit) && !lit.chars().any(is_ident))
+            .cloned()
+            .collect();
     }
 }
 
@@ -1716,10 +1751,14 @@ impl<'g, 'i> Chart<'g, 'i> {
             if may_end {
                 ends.push(end);
             }
+            // The hole stops at a literal that follows it, unless the literal may join a word.
             if end < self.len()
-                && literals
-                    .iter()
-                    .any(|lit| self.input.match_lit(end, lit, false).is_some())
+                && literals.iter().any(|lit| {
+                    self.input.match_lit(end, lit, false).is_some_and(|after| {
+                        !(self.t.joining.contains(*lit)
+                            && matches!(self.input, Input::Chars(s) if joins_word(s, end, after)))
+                    })
+                })
             {
                 break;
             }
@@ -1887,10 +1926,13 @@ impl<'g, 'i> Chart<'g, 'i> {
                     Lexeme::OneOf(ws) => ws.iter().any(|w| fits(typed, w)),
                     Lexeme::Free if self.t.mode == Granularity::Chars => {
                         let literals = self.stops_for(item).1.unwrap_or_default();
-                        !typed
-                            .char_indices()
-                            .skip(1)
-                            .any(|(i, _)| literals.iter().any(|l| typed[i..].starts_with(l)))
+                        !typed.char_indices().skip(1).any(|(i, _)| {
+                            literals.iter().any(|l| {
+                                typed[i..].starts_with(l)
+                                    && !(self.t.joining.contains(*l)
+                                        && joins_word(typed, i, i + l.len()))
+                            })
+                        })
                     }
                     Lexeme::Seq(sub) => self.c.tables[sub.index()]
                         .attached_prefix
