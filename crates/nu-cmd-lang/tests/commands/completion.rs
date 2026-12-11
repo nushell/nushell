@@ -1325,3 +1325,22 @@ fn a_flag_may_require_a_positional() {
         parse_source("@requires [--edit-page] [cmd]\nextern tldr [command?: string, --edit-page]");
     assert!(!errs.is_empty(), "a need that names no flag or positional");
 }
+
+#[test]
+fn a_word_written_in_named_parts_joins_as_one_written_whole() {
+    let shelf = Shelf::of(
+        r#"def windows []: nothing -> table<session: string, window: string> { [] }
+           def sessions []: nothing -> table<session: string> { [] }
+           type session = [session: string@sessions.session]
+           type target = [session ":" window: string@windows.window]
+           extern tm [-t: target]"#,
+    )
+    .table("sessions", &["session"], &[&["main"], &["work"]])
+    .table(
+        "windows",
+        &["session", "window"],
+        &[&["main", "editor"], &["main", "logs"], &["work", "build"]],
+    );
+    assert_eq!(shelf.offered("tm -t work:⌶"), ["build"]);
+    assert_eq!(shelf.offered("tm -t ⌶"), ["main", "work"]);
+}

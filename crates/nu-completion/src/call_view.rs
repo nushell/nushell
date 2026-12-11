@@ -1386,13 +1386,18 @@ pub(crate) fn words_are_inline(holes: &[Hole]) -> bool {
 /// Collect join keys for a `SyntaxShape`, expanding any `...type` spreads through `catalog`.
 pub fn shape_join_keys_with(catalog: &dyn Declarations, shape: &SyntaxShape) -> Vec<String> {
     let mut keys = Vec::new();
-    add_shape_keys(catalog, shape, &mut keys);
+    add_shape_keys(catalog, shape, &mut keys, &mut BTreeSet::new());
     keys
 }
 
-fn add_hole_keys(catalog: &dyn Declarations, hole: &Hole, keys: &mut Vec<String>) {
+fn add_hole_keys(
+    catalog: &dyn Declarations,
+    hole: &Hole,
+    keys: &mut Vec<String>,
+    seen: &mut BTreeSet<TypeAliasId>,
+) {
     push_key(keys, hole.join_key());
-    add_shape_keys(catalog, &hole.shape, keys);
+    add_shape_keys(catalog, &hole.shape, keys, seen);
 }
 
 /// The join keys of a declaration at `route` whose body splices to `body`: the names of its holes
@@ -1402,13 +1407,13 @@ pub(crate) fn join_keys_of(
     route: &[RoutePart],
     body: &[SplicedElement],
 ) -> Vec<String> {
-    let mut keys = Vec::new();
+    let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
     for part in route {
         if let RoutePart::Hole { hole, .. } = part {
-            add_hole_keys(catalog, hole, &mut keys);
+            add_hole_keys(catalog, hole, &mut keys, &mut seen);
         }
     }
-    add_spliced_keys(catalog, body, &mut keys);
+    add_spliced_keys(catalog, body, &mut keys, &mut seen);
     keys
 }
 
@@ -1416,42 +1421,55 @@ fn add_spliced_keys(
     catalog: &dyn Declarations,
     elements: &[SplicedElement],
     keys: &mut Vec<String>,
+    seen: &mut BTreeSet<TypeAliasId>,
 ) {
     visit_spliced(elements, &mut |el| match &el.kind {
-        SplicedKind::Hole(hole) => add_hole_keys(catalog, hole, keys),
+        SplicedKind::Hole(hole) => add_hole_keys(catalog, hole, keys, seen),
         SplicedKind::Flag(flag) => {
             push_key(keys, Some(&flag.name()));
             for hole in flag.holes() {
-                add_hole_keys(catalog, hole, keys);
+                add_hole_keys(catalog, hole, keys, seen);
             }
             if let Some(shape) = flag.direct_shape() {
                 push_key(keys, shape.table_column());
-                add_shape_keys(catalog, shape, keys);
+                add_shape_keys(catalog, shape, keys, seen);
             }
         }
         _ => {}
     });
 }
 
-fn add_shape_keys(catalog: &dyn Declarations, shape: &SyntaxShape, keys: &mut Vec<String>) {
+/// Add the keys the holes of `shape` join on, those of the `type`s it names among them: a word
+/// written in named parts (`[sess ":" window: …]`) joins as the same word written in one does.
+fn add_shape_keys(
+    catalog: &dyn Declarations,
+    shape: &SyntaxShape,
+    keys: &mut Vec<String>,
+    seen: &mut BTreeSet<TypeAliasId>,
+) {
     match shape {
         SyntaxShape::WithCompletion(inner, _) | SyntaxShape::List(inner) => {
-            add_shape_keys(catalog, inner, keys)
+            add_shape_keys(catalog, inner, keys, seen)
         }
         SyntaxShape::Record(fields) => {
             for (key, fshape) in fields {
                 push_key(keys, Some(key));
-                add_shape_keys(catalog, fshape, keys);
+                add_shape_keys(catalog, fshape, keys, seen);
             }
         }
         SyntaxShape::OneOf(variants) => variants
             .iter()
-            .for_each(|v| add_shape_keys(catalog, v, keys)),
+            .for_each(|v| add_shape_keys(catalog, v, keys, seen)),
         SyntaxShape::Sequence(seq) => {
             splice_sequence(catalog, seq)
                 .branches
                 .iter()
-                .for_each(|b| add_spliced_keys(catalog, b, keys));
+                .for_each(|b| add_spliced_keys(catalog, b, keys, seen));
+        }
+        SyntaxShape::TypeRef(id) if seen.insert(*id) => {
+            if let Some(def) = catalog.resolve_type(*id) {
+                add_shape_keys(catalog, def.shape, keys, seen);
+            }
         }
         _ => {}
     }
