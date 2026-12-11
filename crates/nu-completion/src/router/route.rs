@@ -8,9 +8,9 @@ use super::{
 use crate::{
     call_view::{
         CallView, OptionArity, OptionView, PosKind, PosShape, RuleView, SplicedKind,
-        is_sequence_shape, list_words, shape_and_completion, splice_elements, visit_spliced,
+        is_sequence_shape, shape_and_completion, splice_elements, visit_spliced,
     },
-    earley::{Compiled, Input},
+    earley::{Compiled, Input, unfit_leaf},
     scan::{Event, Kind, Scan, cluster_mentions_option, positionals_for},
     table::Table,
     values::{Call, Given, filter_table_rows, given_options_upto, provider_params},
@@ -808,11 +808,8 @@ pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'
             return (!c.parse(Input::Chars(text), None).is_ok_and(|p| p.complete))
                 .then_some("unreadable-value");
         }
-        // A word no value of a list is: a list is all a value may be, but for a union's.
-        if let (base, Some(Completion::List(words))) = shape_and_completion(catalog, shape)
-            && !matches!(base, SyntaxShape::OneOf(_))
-            && !list_words(words).iter().any(|w| w == text)
-        {
+        // A word no value of a list or constant is, or no number where one goes.
+        if unfit_leaf(catalog, shape, slot_name, text).is_some() {
             return Some("unknown-value");
         }
         if let Some(Completion::Table(src)) = shape_and_completion(catalog, shape).1
@@ -891,9 +888,11 @@ fn fits_table_source(
         TableRef::Provider(_) | TableRef::Builtin(_) => None,
     };
     let Some(rows) = rows else { return true };
+    let folds = matches!(&source.table, TableRef::Const(table) if crate::table::folds_case(table));
     rows.column(column).is_none()
         || filter_table_rows(&rows, &source.fixed, own_key, scope_keys, given, column)
             .0
             .into_iter()
-            .any(|row| rows.cell(row, column) == Some(text))
+            .filter_map(|row| rows.cell(row, column))
+            .any(|cell| cell == text || (folds && cell.eq_ignore_ascii_case(text)))
 }

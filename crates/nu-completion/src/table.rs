@@ -108,6 +108,27 @@ impl<'a> Index<usize> for Rows<'a> {
     }
 }
 
+/// The rows of an answer written as a completer gives one, `{completions: [...], options: {...}}`.
+fn completions_of(value: &Value) -> Option<&Value> {
+    match value {
+        Value::Record { val, .. } => val.get("completions"),
+        _ => None,
+    }
+}
+
+/// Whether an answer says its values are matched without regard to case, as a completer says
+/// with `options: {case_sensitive: false}`: `--strict` takes `info` for `INFO` then too.
+pub fn folds_case(value: &Value) -> bool {
+    let Value::Record { val, .. } = value else {
+        return false;
+    };
+    matches!(
+        val.get("options"),
+        Some(Value::Record { val: options, .. })
+            if matches!(options.get("case_sensitive"), Some(Value::Bool { val: false, .. }))
+    )
+}
+
 fn valid_columns(columns: &[String]) -> bool {
     columns
         .iter()
@@ -198,6 +219,9 @@ impl Table {
 
     /// Build a table from a Nushell `Value::List` of records or scalar values.
     pub fn from_value(value: &Value) -> Option<Self> {
+        if let Some(completions) = completions_of(value) {
+            return Self::from_value(completions);
+        }
         let Value::List { vals, .. } = value else {
             return None;
         };

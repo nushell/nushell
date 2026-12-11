@@ -1824,12 +1824,21 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
 }
 
 /// A constant record of values and what each means (`{always: "…", never: "…"}`), read as the
-/// table of `value` and `description` it stands for. Any other value is itself.
+/// table of `value` and `description` it stands for. A record that answers as a completer does,
+/// `{completions: …, options: {case_sensitive: false}}`, keeps its options, with its completions
+/// read so. Any other value is itself.
 fn record_as_table(value: Value) -> Value {
     let span = value.span();
     let Value::Record { val, .. } = value else {
         return value;
     };
+    if val.contains("completions") {
+        let mut envelope = val.into_owned();
+        if let Some(completions) = envelope.get_mut("completions") {
+            *completions = record_as_table(std::mem::take(completions));
+        }
+        return Value::record(envelope, span);
+    }
     let rows = val
         .into_owned()
         .into_iter()
@@ -1876,7 +1885,10 @@ pub fn table_columns(
                 _ => vec![],
             })
             .collect(),
-        TableRef::Const(value) => match &**value {
+        TableRef::Const(value) => match match &**value {
+            Value::Record { val, .. } => val.get("completions").unwrap_or(value),
+            other => other,
+        } {
             Value::List { vals, .. } => {
                 let mut cols: Vec<(String, Type)> = vec![];
                 for val in vals {

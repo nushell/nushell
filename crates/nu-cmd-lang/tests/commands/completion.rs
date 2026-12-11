@@ -1756,6 +1756,31 @@ fn a_quoted_spelling_among_parameters_is_a_flag() {
 }
 
 #[test]
+fn a_constant_that_answers_as_a_completer_says_how_its_values_match() {
+    let declarations = r#"const LEVELS = {
+            options: {case_sensitive: false}
+            completions: {INFO: "Information", DEBUG: "Everything"}
+        }
+        const MODES = [fast safe]
+        extern --strict log [--level: string@$LEVELS, --mode: string@$MODES]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "log --level info",
+            "log --level Debug",
+            "log --level trace",
+            "log --mode FAST",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered("log --level ⌶"),
+        ["DEBUG", "INFO"]
+    );
+}
+
+#[test]
 fn a_flag_may_be_negated_by_any_prefix() {
     let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
     let checked = strict_errors(

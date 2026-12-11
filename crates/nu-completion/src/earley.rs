@@ -1391,6 +1391,49 @@ pub(crate) fn leaf_lexeme(
     }
 }
 
+/// Why a value of `shape`, which is no sequence, isn't one it takes.
+pub(crate) enum Unfit {
+    /// It is none of the words that are all the value can be.
+    Value(Vec<String>),
+    Int,
+    Number,
+}
+
+/// Whether `value` is one `shape` takes, as far as what is declared can tell: one of the words of
+/// a list or constant table that are all it can be (by case, unless the table answers as a
+/// completer that says otherwise), or a number as it's typed. What a union offers is no bound on
+/// what its variants take.
+pub(crate) fn unfit_leaf(
+    catalog: &dyn Declarations,
+    shape: &SyntaxShape,
+    name: Option<&str>,
+    value: &str,
+) -> Option<Unfit> {
+    let (base, completion) = shape_and_completion(catalog, shape);
+    if matches!(base, SyntaxShape::OneOf(_)) {
+        return None;
+    }
+    let folds = matches!(
+        completion,
+        Some(Completion::Table(src)) if matches!(&src.table, TableRef::Const(table) if crate::table::folds_case(table))
+    );
+    match leaf_lexeme(catalog, shape, name) {
+        Lexeme::OneOf(words)
+            if !(words.iter()).any(|w| w == value || (folds && w.eq_ignore_ascii_case(value))) =>
+        {
+            Some(Unfit::Value(words))
+        }
+        Lexeme::Int if value.parse::<i64>().is_err() => Some(Unfit::Int),
+        Lexeme::Free
+            if matches!(base, SyntaxShape::Float | SyntaxShape::Number)
+                && value.parse::<f64>().is_err() =>
+        {
+            Some(Unfit::Number)
+        }
+        _ => None,
+    }
+}
+
 fn const_table_lexeme(
     val: &nu_protocol::Value,
     column: Option<&str>,

@@ -9,7 +9,7 @@
 
 use crate::{
     call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape, words_are_inline},
-    earley::{Compiled, Input, Lexeme, Read, Work, leaf_lexeme},
+    earley::{Compiled, Input, Read, Unfit, Work, unfit_leaf},
     router::{
         Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation,
         extern_argv_command, route, tail_delegation,
@@ -526,7 +526,7 @@ fn given_values(view: &CallView, events: &[&Event], slot: usize) -> bool {
 }
 
 /// The errors of a value whose `shape` is no sequence: one of the words it offers, when they are
-/// all it can be, or a number or boolean as it's typed.
+/// all it can be, or a number as it's typed.
 fn leaf(
     catalog: &dyn Declarations,
     shape: &SyntaxShape,
@@ -535,34 +535,17 @@ fn leaf(
     span: Span,
     errors: &mut Vec<ParseError>,
 ) {
-    // What a union offers is no bound on what its variants take.
-    if matches!(
-        crate::call_view::shape_and_completion(catalog, shape).0,
-        SyntaxShape::OneOf(_)
-    ) {
-        return;
-    }
-    match leaf_lexeme(catalog, shape, name) {
-        Lexeme::OneOf(words) if !words.iter().any(|w| w == value) => {
-            errors.push(ParseError::LabeledError(
+    errors.extend(
+        unfit_leaf(catalog, shape, name, value).map(|unfit| match unfit {
+            Unfit::Value(words) => ParseError::LabeledError(
                 "Invalid argument value".into(),
                 format!("expected one of: {}", words.join(", ")),
                 span,
-            ));
-        }
-        Lexeme::Int if value.parse::<i64>().is_err() => {
-            errors.push(ParseError::Expected("int", span));
-        }
-        Lexeme::Free
-            if matches!(
-                crate::call_view::shape_and_completion(catalog, shape).0,
-                SyntaxShape::Float | SyntaxShape::Number
-            ) && value.parse::<f64>().is_err() =>
-        {
-            errors.push(ParseError::Expected("number", span));
-        }
-        _ => {}
-    }
+            ),
+            Unfit::Int => ParseError::Expected("int", span),
+            Unfit::Number => ParseError::Expected("number", span),
+        }),
+    );
 }
 
 fn unknown_flag(view: &CallView, word: &str, span: Span) -> ParseError {
