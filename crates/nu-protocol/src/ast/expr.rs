@@ -57,8 +57,9 @@ pub enum Expr {
     ImportPattern(Box<ImportPattern>),
     Overlay(Option<ModuleId>),
     Signature(Box<Signature>),
-    /// An `extern` declaration's signature and completion-language AST as written on the call.
-    ExternSignature(Box<crate::ExternDecl>),
+    /// An `extern` declaration's signature and completion-language AST as written on the call,
+    /// shared with the command it declares.
+    ExternSignature(std::sync::Arc<crate::ExternDecl>),
     /// The right-hand side of a `type Name = <type>` statement, pointing directly to the alias.
     TypeAlias(TypeAliasId),
     StringInterpolation(Vec<Expression>),
