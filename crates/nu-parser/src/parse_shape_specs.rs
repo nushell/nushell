@@ -1555,7 +1555,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                     head.span,
                     "not a source form".into(),
                     Some(
-                        "a parenthesized source is `(command …)`, `(argv-of …)`,                          `(script …)`, `(remote …)` or `(labels …)`"
+                        "a parenthesized source is `(command …)`, `(argv-of …)`, `(script …)`, \
+                         `(remote …)` or `(labels …)`"
                             .into(),
                     ),
                 ));
