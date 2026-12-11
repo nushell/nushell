@@ -1804,6 +1804,27 @@ fn a_constant_that_answers_as_a_completer_says_how_its_values_match() {
         Shelf::of(declarations).offered("log --level ⌶"),
         ["DEBUG", "INFO"]
     );
+
+    // Inside a word, the values are read as words in any case, so they end the text before them.
+    let declarations = r#"const HEX = {options: {case_sensitive: false}, completions: {"0x": ""}}
+        const UNITS = {options: {case_sensitive: false}, completions: {Gi: "", KiB: "", Ki: ""}}
+        extern --strict hx [
+            --skip: [p: string@$HEX n: text] | [(n: int | f: float) u: string@$UNITS]
+        ]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "hx --skip 0X1f",
+            "hx --skip 10gi",
+            "hx --skip 1.5Gi",
+            "hx --skip 10",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("hx --skip 4k⌶"), ["Ki", "KiB"]);
+    assert_eq!(shelf.offered("hx --skip 10G⌶"), ["Gi"]);
 }
 
 #[test]
