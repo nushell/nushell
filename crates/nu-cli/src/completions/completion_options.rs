@@ -608,6 +608,8 @@ impl Candidates<SemanticSuggestion> {
                     && item.suggestion.value == *h
                     && needle.len() > h.len()
                     && needle.starts_with(h.as_str())
+                    // A space forgotten is told of a word, not of text that has one already.
+                    && !needle.contains(char::is_whitespace)
             })
             .max_by_key(|(h, _)| h.len())?;
         super::taking::space_between(item, haystack, &needle[haystack.len()..], needle)
