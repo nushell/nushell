@@ -438,7 +438,9 @@ fn project_flag(
     description: &str,
     signature: &mut Signature,
 ) {
-    if flag.is_glued() || flag.optional.is_some() {
+    // A value that may be left out (`--color[=]: T`, `--bin?: T`) is shown as the flag's value:
+    // a known external's calls are read as written, so the signature only says what it takes.
+    if flag.is_glued() {
         return;
     }
     let (arg, completion) = match &flag.value {
