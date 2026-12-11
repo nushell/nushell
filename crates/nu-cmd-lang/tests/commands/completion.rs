@@ -1379,6 +1379,22 @@ fn a_group_of_one_negatable_flag_asks_for_either_spelling() {
 }
 
 #[test]
+fn a_word_no_value_of_its_set_does_not_derail_what_follows() {
+    let shelf = Shelf::of(
+        r#"const C = {a: "x"}
+           extern f [...e: [(-perm: [m: string@$C] | -name: string)]]"#,
+    );
+    assert_eq!(shelf.offered("f -perm b -⌶"), ["-name", "-perm"]);
+    let checked = strict_errors(
+        r#"const C = {a: "x"}
+           extern --strict p [-e: string@$C]"#,
+        &["p -e a", "p -e b"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
+}
+
+#[test]
 fn a_provider_s_value_inside_a_word_is_matched_from_its_start() {
     let shelf = Shelf::of(
         r#"def nets []: nothing -> table<name: string> { [] }
