@@ -529,6 +529,6 @@ fn read_role(read: Read, text: &str, glued_head: bool) -> Option<Role> {
         Read::Literal if glued_head => Some(Role::Flag),
         Read::Literal => Some(literal_role(text)),
         Read::Flag(_) => Some(Role::Flag),
-        Read::Hole(_) | Read::Space | Read::Text | Read::Quoted => None,
+        Read::Hole(_) | Read::Text => None,
     }
 }

@@ -797,7 +797,7 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         def aliases [] { [] }
         def jq-keys [file?: path] { [] }
         type ssh-target = [(user: string "@")? host: string (":" port: int)?]
-        type jq-filter = [ws "." key: string@jq-keys]
+        type jq-filter = [(" ")* "." key: string@jq-keys]
         type ext-file = [text "." ext: string@[webm mp4]]
         type host-port = [text ":" port: string@[22 80]]
         type expr = [
