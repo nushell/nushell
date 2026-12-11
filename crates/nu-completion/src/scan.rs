@@ -11,7 +11,7 @@ use crate::{
         CallView, OptionArity, PosKind, PosShape, is_sequence_shape, list_words, parse_terminators,
         shape_and_completion,
     },
-    earley::{Compiled, Cursor, Input},
+    earley::{Compiled, Cursor, Input, Lexeme, leaf_lexeme},
     router::{Declarations, TailDelegation, command_delegation, tail_delegation},
 };
 use nu_protocol::{Completion, SyntaxShape};
@@ -202,7 +202,7 @@ impl Scan {
                 if !typing
                     && opt.starts_with('-')
                     && !is_negative_number(opt)
-                    && !positional.is_some_and(|&p| spells_positional(view, p, opt))
+                    && !positional.is_some_and(|&p| spells_positional(view, catalog, p, opt))
                 {
                     if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, catalog, p, opt)) {
                         tail = Some(slot);
@@ -321,10 +321,17 @@ fn is_negative_number(word: &str) -> bool {
         .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// Whether `word` is what positional `slot` is spelled as (`"--listen=-"`): a literal is itself
-/// where it goes, however much it looks like an option.
-fn spells_positional(view: &CallView, slot: usize, word: &str) -> bool {
-    matches!(&view.positionals[slot].shape, PosShape::Literal(literal) if literal == word)
+/// Whether `word` is one of the values positional `slot` lists (`listen: string@["--listen=-"]`):
+/// a value is itself where it goes, however much it looks like an option.
+fn spells_positional(view: &CallView, catalog: &dyn Declarations, slot: usize, word: &str) -> bool {
+    match &view.positionals[slot].shape {
+        PosShape::Literal(literal) => literal == word,
+        PosShape::Single(shape) => matches!(
+            leaf_lexeme(catalog, shape, None),
+            Lexeme::OneOf(values) if values.iter().any(|value| value == word)
+        ),
+        PosShape::Words(_) => false,
+    }
 }
 
 /// Whether `word` is made only of option leaders, as `--` is: a flag spelled as them and a name

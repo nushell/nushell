@@ -1487,8 +1487,8 @@ fn strict_reads_a_grammar_of_words_as_completion_does() {
 }
 
 #[test]
-fn a_literal_spelled_like_an_option_is_its_positional() {
-    let declarations = r#"extern --strict nc2 ["--listen=-", port: int@[8080]]"#;
+fn a_value_spelled_like_an_option_is_its_positional() {
+    let declarations = r#"extern --strict nc2 [listen: string@["--listen=-"], port: int@[8080]]"#;
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.offered("nc2 --listen=- ⌶"), ["8080"]);
     let checked = strict_errors(
@@ -1728,6 +1728,25 @@ fn a_declaration_that_names_positionals_takes_no_others() {
             vec![],
             vec!["Missing required positional argument.".to_owned()],
         ]
+    );
+}
+
+#[test]
+fn a_quoted_spelling_among_parameters_is_a_flag() {
+    let declarations = r#"extern --strict bazel ["--graph:factored", "--<sw: string@[no-tests with-x]>", target?: string]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "bazel --graph:factored //app",
+            "bazel --no-tests //app",
+            "bazel --other",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered("bazel --g⌶"),
+        ["--graph:factored"]
     );
 }
 
