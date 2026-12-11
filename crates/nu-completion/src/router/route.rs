@@ -443,12 +443,13 @@ fn flag_satisfied_on(
                     })
                 })
         }
-        // A flag given once at most is overridden by a later value: only the last one counts.
-        // Each value of a flag that may come again (`-m*`) does.
+        // A flag given once at most is overridden by a later value, and so is one a `( … )*`
+        // group repeats: only the last one counts. Each value of one that may come again (`-m*`)
+        // does.
         Some(val)
-            if reading
-                .option_any(flag_name)
-                .is_some_and(|slot| reading.options[slot].once) =>
+            if reading.option_any(flag_name).is_some_and(|slot| {
+                reading.options[slot].once || reading.options[slot].overrides
+            }) =>
         {
             given.last() == Some(&val)
         }
