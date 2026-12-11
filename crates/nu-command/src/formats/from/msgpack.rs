@@ -140,6 +140,8 @@ MessagePack: https://msgpack.org/
 #[derive(Debug)]
 pub(crate) enum ReadError {
     MaxDepth(Span),
+    /// Clean end of the stream at an object boundary.
+    Eof(io::Error, Span),
     Io(io::Error, Span),
     TypeMismatch(rmp::Marker, Span),
     Utf8(FromUtf8Error, Span),
@@ -190,23 +192,25 @@ impl From<ReadError> for ShellError {
                 format!("exceeded depth limit ({MAX_DEPTH})"),
                 span,
             )),
-            ReadError::Io(err, span) => match ShellErrorBridge::try_from(err) {
-                Ok(ShellErrorBridge(err)) => err,
-                Err(err) => ShellError::Generic(
-                    GenericError::new(
-                        "Error while reading MessagePack data",
-                        err.to_string(),
-                        span,
-                    )
-                    .with_inner(
-                        err.source()
-                            .and_then(|s| s.downcast_ref::<ShellError>())
-                            .cloned()
-                            .into_iter()
-                            .collect::<Vec<_>>(),
+            ReadError::Eof(err, span) | ReadError::Io(err, span) => {
+                match ShellErrorBridge::try_from(err) {
+                    Ok(ShellErrorBridge(err)) => err,
+                    Err(err) => ShellError::Generic(
+                        GenericError::new(
+                            "Error while reading MessagePack data",
+                            err.to_string(),
+                            span,
+                        )
+                        .with_inner(
+                            err.source()
+                                .and_then(|s| s.downcast_ref::<ShellError>())
+                                .cloned()
+                                .into_iter()
+                                .collect::<Vec<_>>(),
+                        ),
                     ),
-                ),
-            },
+                }
+            }
             ReadError::TypeMismatch(marker, span) => ShellError::Generic(GenericError::new(
                 "Invalid marker while reading MessagePack data",
                 format!("unexpected {marker:?} in data"),
@@ -245,8 +249,9 @@ pub(crate) fn read_msgpack(
                 let result = read_value(&mut input, span, 0);
                 match result {
                     Ok(value) => Some(value),
-                    // Any error should cause us to not read anymore
-                    Err(ReadError::Io(err, _)) if err.kind() == ErrorKind::UnexpectedEof => {
+                    // A clean EOF between objects ends the stream; an EOF
+                    // inside an object's payload is an error.
+                    Err(ReadError::Eof(_, _)) => {
                         done = true;
                         None
                     }
@@ -274,9 +279,25 @@ fn read_value(input: &mut impl io::Read, span: Span, depth: usize) -> Result<Val
         return Err(ReadError::MaxDepth(span));
     }
 
-    let marker = mp::read_marker(input)
+    let marker = match mp::read_marker(input)
         .map_err(ValueReadError::from)
-        .err_span(span)?;
+        .err_span(span)
+    {
+        Ok(marker) => marker,
+        Err(spanned) => {
+            return Err(match ReadError::from(spanned) {
+                // Only an EOF at the top-level object boundary is a clean
+                // end of the stream; inside an object's payload it is an
+                // error, including when read recursively.
+                ReadError::Io(err, span)
+                    if depth == 0 && err.kind() == ErrorKind::UnexpectedEof =>
+                {
+                    ReadError::Eof(err, span)
+                }
+                other => other,
+            });
+        }
+    };
 
     // We decide what kind of value to make depending on the marker. rmp doesn't really provide us
     // a lot of utilities for reading the data after the marker, I think they assume you want to
@@ -516,6 +537,54 @@ mod test {
     use crate::{Metadata, MetadataSet, ToMsgpack};
 
     use super::*;
+
+    #[test]
+    fn objects_error_on_truncated_object() {
+        let opts = Opts {
+            span: Span::test_data(),
+            objects: true,
+            signals: Signals::empty(),
+        };
+        let values: Vec<Value> = read_msgpack(Cursor::new(vec![0x01, 0xd9, 0x03, 0x61]), opts)
+            .expect("read_msgpack")
+            .into_iter()
+            .collect();
+
+        assert_eq!(values.len(), 2);
+        assert!(matches!(&values[1], Value::Error { .. }), "got {values:?}");
+    }
+
+    #[test]
+    fn objects_error_on_truncated_container() {
+        let opts = Opts {
+            span: Span::test_data(),
+            objects: true,
+            signals: Signals::empty(),
+        };
+        let values: Vec<Value> = read_msgpack(Cursor::new(vec![0x92, 0x01]), opts)
+            .expect("read_msgpack")
+            .into_iter()
+            .collect();
+
+        assert_eq!(values.len(), 1);
+        assert!(matches!(&values[0], Value::Error { .. }), "got {values:?}");
+    }
+
+    #[test]
+    fn objects_clean_eof_boundary() {
+        let opts = Opts {
+            span: Span::test_data(),
+            objects: true,
+            signals: Signals::empty(),
+        };
+        let values: Vec<Value> = read_msgpack(Cursor::new(vec![0x01, 0x02]), opts)
+            .expect("read_msgpack")
+            .into_iter()
+            .collect();
+
+        assert_eq!(values.len(), 2);
+        assert!(values.iter().all(|v| !matches!(v, Value::Error { .. })));
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
