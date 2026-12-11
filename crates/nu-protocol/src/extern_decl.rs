@@ -320,44 +320,46 @@ impl FlagSpec {
 
     /// Parameter-binding stem (`track`, `exec`, `I`, `std`).
     pub fn name(&self) -> String {
-        self.leading_text()
+        unglued(&self.leading_text())
             .trim_start_matches(['-', '+', '/'])
-            .trim_end_matches(['=', ':'])
             .to_string()
     }
 
-    /// All spellings naming this flag (`--track`, `--no-track`, `-t`).
-    pub fn spellings(&self) -> Vec<String> {
-        let text = self.leading_text();
-        let mut out = vec![text.clone()];
-        if self.negatable.is_some()
-            && let Some(name) = text.strip_prefix("--")
-        {
-            out.push(format!("--no-{name}"));
-        }
-        if let Some(short) = &self.short {
-            out.push(format!("-{}", short.item));
-        }
-        out
+    /// The negation `--no-x` of a `--[no-]x` flag whose leading text is `leading`.
+    fn negation(&self, leading: &str) -> Option<String> {
+        let name = leading
+            .strip_prefix("--")
+            .filter(|_| self.negatable.is_some())?;
+        Some(format!("--no-{name}"))
     }
 
-    /// Canonical rule spelling for `written` (`--no-track` stays `--no-track`; `-t` -> `--track`).
+    /// All spellings naming this flag on a command line (`--track`, `--no-track`, `-t`).
+    pub fn spellings(&self) -> Vec<String> {
+        let leading = self.leading_text();
+        let negation = self.negation(&leading);
+        let short = self.short.as_ref().map(|s| format!("-{}", s.item));
+        std::iter::once(leading)
+            .chain(negation)
+            .chain(short)
+            .collect()
+    }
+
+    /// The spelling rules keep for this flag when a declaration names it `written`, if that names
+    /// it: its leading text for one of its [spellings](Self::spellings), or for that text without
+    /// the `=` or `:` that glues a value to it (`--color` for `--color=<when>`), and `--no-x` for
+    /// the negation of `--[no-]x`.
     pub fn canonical_spelling(&self, written: &str) -> Option<String> {
         let leading = self.leading_text();
-        if self.negatable.is_some()
-            && let Some(name) = leading.strip_prefix("--")
+        if self
+            .negation(&leading)
+            .is_some_and(|negation| negation == written)
         {
-            let negated = format!("--no-{name}");
-            if written == negated {
-                return Some(negated);
-            }
+            return Some(written.to_owned());
         }
-        let matches_short = self.short.as_ref().is_some_and(|s| {
-            written.len() == 1 + s.item.len_utf8()
-                && written.starts_with('-')
-                && written.ends_with(s.item)
+        let short = self.short.as_ref().is_some_and(|short| {
+            written.strip_prefix('-') == Some(short.item.encode_utf8(&mut [0; 4]))
         });
-        (written == leading || matches_short).then_some(leading)
+        (short || written == leading || written == unglued(&leading)).then_some(leading)
     }
 
     /// Iterate over every [`Hole`] inside `self.spelling` and `FlagValue::Words`.
@@ -380,6 +382,12 @@ impl FlagSpec {
             _ => None,
         }
     }
+}
+
+/// A flag's leading text without the `=` or `:` that glues a value to it (`--color` for
+/// `--color=`): the flag's name where a declaration names it.
+fn unglued(leading: &str) -> &str {
+    leading.trim_end_matches(['=', ':'])
 }
 
 /// Piece of a [`FlagSpec`] spelling.
@@ -405,6 +413,7 @@ pub enum GlobalFlags {
     #[default]
     None,
     All,
+    /// The flags listed, by their [canonical spellings](FlagSpec::canonical_spelling).
     Flags(Vec<Spanned<String>>),
 }
 
@@ -417,12 +426,9 @@ impl GlobalFlags {
         match self {
             Self::None => false,
             Self::All => true,
-            Self::Flags(listed) => {
-                let spellings = flag.spellings();
-                listed
-                    .iter()
-                    .any(|it| spellings.iter().any(|s| s == &it.item))
-            }
+            Self::Flags(listed) => listed
+                .iter()
+                .any(|it| flag.canonical_spelling(&it.item).is_some()),
         }
     }
 
@@ -527,14 +533,25 @@ impl ExternReading {
         self.flag_with(spelling, &mut Spreads::none())
     }
 
+    /// The flag a declaration names `spelling` (`@at-most-one`, `@global`, a section's route):
+    /// the one spelled so, or else the one it names without the `=` or `:` that glues a value
+    /// (`--color` for `--color=<when>`, when no flag is spelled `--color`).
     pub fn flag_with<'a>(
         &'a self,
         spelling: &str,
         spreads: &mut Spreads<'_, 'a>,
     ) -> Option<&'a FlagSpec> {
-        self.flags_with(spreads)
-            .into_iter()
-            .find(|flag| flag.spellings().iter().any(|s| s == spelling))
+        let flags = self.flags_with(spreads);
+        let spelled = flags
+            .iter()
+            .find(|flag| flag.spellings().iter().any(|s| s == spelling));
+        spelled
+            .or_else(|| {
+                flags
+                    .iter()
+                    .find(|flag| flag.canonical_spelling(spelling).is_some())
+            })
+            .copied()
     }
 }
 
