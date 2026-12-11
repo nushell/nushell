@@ -34,7 +34,12 @@ struct RouteNode {
 }
 
 impl RouteNode {
-    fn build(head: &str, family: &[Arc<ExternDecl>]) -> Self {
+    /// The routes of `family`, under `head`, with the `aliases` that name them.
+    fn build(
+        head: &str,
+        family: &[Arc<ExternDecl>],
+        aliases: &[(Vec<String>, Vec<String>)],
+    ) -> Self {
         let mut root = Self {
             word: head.to_owned(),
             ..Self::default()
@@ -64,6 +69,28 @@ impl RouteNode {
                 }
             }
             node.decls.push(Arc::clone(decl));
+        }
+        // An alias that names a subcommand by another last word (`alias "git co" = git
+        // checkout`) is a name of that subcommand, as `@alias` gives one.
+        for (name, target) in aliases {
+            let (Some((word, parents)), Some((_, target_parents))) =
+                (name.split_last(), target.split_last())
+            else {
+                continue;
+            };
+            if parents != target_parents || parents.first().is_none_or(|h| h != head) {
+                continue;
+            }
+            let Some(node) = target[1..]
+                .iter()
+                .try_fold(&mut root, |node, w| node.children.get_mut(w))
+                .filter(|node| !node.decls.is_empty())
+            else {
+                continue;
+            };
+            if !node.aliases.contains(word) {
+                node.aliases.push(word.clone());
+            }
         }
         root
     }
@@ -207,7 +234,7 @@ pub(crate) fn route<'w>(
         return Routed::Unknown;
     }
 
-    let root = RouteNode::build(head, &family);
+    let root = RouteNode::build(head, &family, &catalog.aliases(head));
     let (mut node, mut route_key, mut scan_from) = (&root, vec![head.to_owned()], base + 1);
     let (mut globals, mut global_rules) = (Vec::new(), Vec::new());
     let (mut ancestors, mut root_cwd, mut at_root) = (Vec::new(), None, true);
