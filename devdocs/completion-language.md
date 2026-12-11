@@ -199,7 +199,8 @@ extern cc [-I<dir>: directory, -O<level>: string@[0 1 2 3 s fast], -o: path, ...
 
 The spelling may end in `=` or `:` before the value, as `--color=<when: string>` does. Where a
 declaration names the flag, in an attribute (`@at-most-one [--color --plain]`, `@global
-[--color]`) or a section (`extern "ls --color always"`), it may leave the `=` out.
+[--color]`) or a section (`extern "ls --color always"`, `extern "gcc -std=c17"` for
+`-std=<std>`), it may leave the `=` out.
 
 A count with no letter, as `git log -10` and `head -5` take, is a glued value of its own:
 `"-<count>": int`. A spelling whose part right after the dashes has a type, as
@@ -973,7 +974,8 @@ the grammar that completes it: one of a list or a constant table or record, a nu
 `int` goes, and a sequence (`8080:public`) that must read as its `type`, each hole of it as the
 values that hole offers. Words a grammar of their own reads, `find`'s expression or `--arg name
 value`, are read as it too: `find . -type q` is an error where `-type` takes `f`, `d` and the rest.
-The words a rest hands to another extern, `@(argv-of cargo)`, are checked as that extern's call,
+A word a glued flag reads, `-O9` of `-O<level>: string@[0 1 2 3 s fast]`, must read as its
+spelling. The words a rest hands to another extern, `@(argv-of cargo)`, are checked as that extern's call,
 when it is declared strict. The subcommand the call reaches decides whether it is checked: it must
 be declared `--strict`. Where a command takes subcommands and no positionals, a word that names
 none is an unknown subcommand; one that declares neither says nothing of the words after it, as
