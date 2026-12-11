@@ -990,13 +990,25 @@ $env.config.completions.modules = [~/nu_scripts/custom-completions]
 At each prompt the directories that changed are read again, on a thread of their own, for the
 commands their modules declare: the `export extern`, `export def` and `export alias` of a module,
 or the `extern`s of a script that exports nothing, as nu_scripts' generated completions are. Only
-the first word of each command and the module's path are kept. A module is a `.nu` file in a
+the first two words of each command and the module's path are kept. A module is a `.nu` file in a
 directory or in a directory inside it. Where two declare a command, the earlier directory wins,
 and then the module named after the command (`git-completions.nu`, `git/…`). `completions` in
 `$nu.data-dir` comes before the directories of the setting.
 
+A module can add subcommands to a command another module declares, as `cargo-nextest.nu` adds
+`cargo nextest` to `cargo`'s, or `git-lfs.nu` adds `git lfs`. Where two declare the same
+subcommand, the one named after it (`cargo-nextest`) wins over the command's own.
+
 A module is loaded the first time a word of the line names one of its commands that is not a
-command already (`find` is one, so a module of `^find` is `use`d by hand):
+command already. A module of subcommands is loaded once the line names the subcommand after its
+command, or types a word where a subcommand goes: `cargo ` and `cargo +nightly nex` load
+`cargo-nextest.nu`, and `cargo build ` doesn't.
+
+A command that is one already, as `find` is, is named only as the program, `^find`. A module
+whose commands would shadow commands that are something else is loaded under its name, as
+`use find-completions.nu` (without `*`) would, so `find` stays Nushell's and `^find` completes
+from the module: an extern is found by the program it declares as well as by the name it is
+bound under.
 
 - While the line is edited, it is parsed on a thread of its own, over the engine state the prompt
   started with. The highlighter and the status line go on with what has landed and are painted
@@ -1014,7 +1026,8 @@ use std/completions
 completions fetch git docker vscode
 ```
 
-`debug complete` loads the modules of the line it completes, as the prompt would.
+`debug complete` loads the modules of the line it completes, as the prompt would, and reads the
+directories itself where no prompt has, as in a script.
 
 ## Memory
 
@@ -1113,7 +1126,10 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 
 ### Request flow
 
-1. A call whose head names an extern family in scope is routed through `nu-completion`.
+1. A call whose head names an extern family in scope is routed through `nu-completion`. An
+   extern is in the family of the first word it is bound under (`git`, or `myps` for
+   `use ps.nu as myps`) and of the program it declares, so `use git-completions.nu` without `*`
+   completes the program `git` too.
 2. The router builds `CallView`s (splicing `...type` spreads as needed) and scans the whole call,
    right of the cursor too, across nesting and delegation.
 3. Table sources ask the session's `TableCache`. Missing or invalidated sources are dispatched
