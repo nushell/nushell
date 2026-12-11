@@ -551,7 +551,9 @@ extern "kubectl logs" [
 | `kubectl logs web-1 -n ` | `default`: the pod already says which namespace |
 
 The flag `--namespace` and the hole `name` join the columns `namespace` and `name` by name (`-`
-and `_` count as the same). A hole named otherwise (`pod: string@k8s-objects.name`) narrows
+and `_` count as the same). The holes of a word join wherever its `type` names them:
+`[session ":" window: string@windows.window]`, where `type session = [session: …]`, narrows the
+windows to the session written, as the same word written in one `type` does. A hole named otherwise (`pod: string@k8s-objects.name`) narrows
 nothing. A column whose type differs from the hole's is an error (`JoinTypeMismatch`).
 
 ### Provider parameters
