@@ -332,7 +332,7 @@ impl PipelineData {
             }
             OutDest::Pipe | OutDest::PipeRaw | OutDest::PipeSeparate => Ok(self),
             OutDest::Value => {
-                let metadata = self.take_metadata();
+                let metadata = self.take_metadata().and_then(PipelineMetadata::for_collect);
                 let span = self.span().unwrap_or(Span::unknown());
                 self.into_value(span).map(|val| Self::Value(val, metadata))
             }
@@ -1257,6 +1257,21 @@ impl From<PipelineData> for PipelineExecutionData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_to_out_dests_value_applies_for_collect() {
+        use crate::pipeline::metadata::DataSource;
+
+        let mut stack = Stack::new().collect_value();
+        let engine_state = EngineState::new();
+        let metadata =
+            PipelineMetadata::default().with_data_source(DataSource::FilePath("foo".into()));
+        let data = PipelineData::Value(Value::test_string("x"), Some(metadata));
+
+        let result = data.drain_to_out_dests(&engine_state, &mut stack).unwrap();
+
+        assert!(result.metadata_ref().is_none(), "got {result:?}");
+    }
 
     #[test]
     fn write_to_out_dest_routes_through_job_output_when_editor_owned() {
