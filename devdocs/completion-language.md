@@ -485,8 +485,9 @@ unstable-options"`. The parent has to declare the flag; a section of an undeclar
 
 Each value of a flag that may come again (`-m*`) keeps its section open, as iptables loads every
 match it is given. A later value of a flag given once replaces the earlier one, and so does its
-section: with `extern ffmpeg [-f: string@[mp4 hls], …]`, `ffmpeg -f mp4 -f hls -` offers the
-options of `extern "ffmpeg -f hls"` and not those of `-f mp4`.
+section, as does one a `( … )*` group repeats, where the last one wins: with
+`extern ffmpeg [(-f: string@[mp4 hls])*, …]`, `ffmpeg -f mp4 -f hls -` offers the options of
+`extern "ffmpeg -f hls"` and not those of `-f mp4`, and `-f` again for the next output.
 
 ### More than one form: readings
 

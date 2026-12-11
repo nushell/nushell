@@ -149,6 +149,9 @@ pub struct OptionView {
     /// Group header inherited from a `...type` spread (from its doc comment or humanized name).
     pub group_title: Option<String>,
     pub once: bool,
+    /// Whether a later value replaces an earlier one, though the option may come again: one a
+    /// `( … )*` group repeats, where the last one wins, as ffmpeg's `-f` of each output does.
+    pub overrides: bool,
     pub cwd: bool,
     pub negated_of: Option<usize>,
     pub arity: OptionArity,
@@ -208,6 +211,7 @@ impl OptionView {
             description: (!desc.is_empty()).then(|| desc.to_owned()),
             group_title: group_title.map(str::to_owned),
             once: flag.repeatable.is_none() && !repeated,
+            overrides: repeated && flag.repeatable.is_none(),
             cwd,
             negated_of: None,
             arity,
@@ -244,6 +248,7 @@ impl OptionView {
             description: None,
             group_title,
             once,
+            overrides: false,
             cwd: false,
             negated_of: Some(base_at),
             arity: OptionArity::Switch,
