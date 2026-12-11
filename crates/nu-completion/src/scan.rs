@@ -203,7 +203,7 @@ impl Scan {
                     }
                     continue;
                 }
-                if !typing && opt.starts_with('-') {
+                if !typing && opt.starts_with('-') && !is_negative_number(opt) {
                     if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, catalog, p, opt)) {
                         tail = Some(slot);
                         push(Kind::Tail { slot }, whole);
@@ -310,6 +310,14 @@ pub fn spellings(view: &CallView) -> impl Iterator<Item = &str> + '_ {
 
 fn leads_options(view: &CallView, c: char) -> bool {
     c == '-' || (!c.is_alphanumeric() && spellings(view).any(|sp| sp.starts_with(c)))
+}
+
+/// Whether `word` is a negative number (`-10`, `-1e5`), which is a value where the command spells
+/// no option so, as the parser reads it.
+fn is_negative_number(word: &str) -> bool {
+    word.strip_prefix('-').is_some_and(|number| {
+        number.starts_with(|c: char| c.is_ascii_digit()) && number.parse::<f64>().is_ok()
+    })
 }
 
 /// Whether `word` is made only of option leaders, as `--` is: a flag spelled as them and a name
