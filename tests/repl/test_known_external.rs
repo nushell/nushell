@@ -248,3 +248,18 @@ fn known_external_names_a_glued_flag_without_its_separator() -> TestResult {
         "Incompatible flags",
     )
 }
+
+/// A call that misses a flag hears which flags would do, and which rule asks for one.
+#[test]
+fn known_external_missing_flag_names_what_would_do() -> TestResult {
+    fail_test(
+        "extern --strict echo [(--a | --b)]; echo",
+        "needs one of --a | --b (exactly-one)",
+    )?;
+    fail_test(
+        "@requires [--a] [--b --c]
+        extern --strict echo [--a, --b, --c]
+        echo --a",
+        "needs one of --b | --c (requires)",
+    )
+}
