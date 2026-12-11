@@ -1205,6 +1205,13 @@ fn a_word_is_read_wherever_its_parts_fit() {
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+    // After a value whose end is known, a word begins where it is written.
+    let checked = strict_errors(
+        r#"extern --strict erl ["+M<alloc: string@[E S]>as": string@[bf gf]]"#,
+        &["erl +MEas bf", "erl +MXas bf"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
 }
 
 #[test]

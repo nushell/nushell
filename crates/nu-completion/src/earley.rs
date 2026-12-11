@@ -83,7 +83,7 @@ impl<'a> Input<'a> {
     fn match_lit(self, at: usize, lit: &str, boundary: bool, folds: bool) -> Option<usize> {
         match self {
             Self::Chars(s) => (begins(&s[at..], lit, folds)
-                && (!boundary || at_boundaries(s, at, at + lit.len(), lit)))
+                && (!boundary || at_boundaries(s, at + lit.len(), lit)))
             .then_some(at + lit.len()),
             Self::Words(ws) => ws
                 .get(at)
@@ -293,25 +293,38 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Whether a literal is read at `start..end` of `s` as a whole run of it, not as a piece of a
-/// longer name: a run is of letters or of digits, so `FS` begins `FS0026`, but `host` doesn't
-/// begin `hostname`. Only a literal that is a word, one run longer than a character, keeps to
-/// runs: one that mixes them (`0x` of `0xa0d`) or a single character (`P` of `PT10H`, `_` of
-/// `size_`) is a sigil, read wherever it is written.
-fn at_boundaries(s: &str, start: usize, end: usize, lit: &str) -> bool {
-    let one_run = |a: char, b: char| {
-        a.is_alphanumeric() && b.is_alphanumeric() && a.is_numeric() == b.is_numeric()
-    };
-    let (Some(first), Some(last)) = (lit.chars().next(), lit.chars().next_back()) else {
-        return true;
-    };
-    let word = lit.chars().nth(1).is_some() && lit.chars().all(|c| one_run(first, c));
-    !word
-        || !(s[end..].chars().next().is_some_and(|c| one_run(last, c))
-            || s[..start]
-                .chars()
-                .next_back()
-                .is_some_and(|c| one_run(c, first)))
+/// Whether `a` and `b` are of one run: both letters, or both digits.
+fn one_run(a: char, b: char) -> bool {
+    a.is_alphanumeric() && b.is_alphanumeric() && a.is_numeric() == b.is_numeric()
+}
+
+/// Whether a literal is a word, one run longer than a character, which is read only as a whole
+/// run: `FS` begins `FS0026`, but `host` doesn't begin `hostname`. One that mixes them (`0x` of
+/// `0xa0d`) or a single character (`P` of `PT10H`, `_` of `size_`) is a sigil, read wherever it
+/// is written.
+fn is_word(lit: &str) -> bool {
+    let first = lit.chars().next();
+    lit.chars().nth(1).is_some()
+        && first.is_some_and(|first| lit.chars().all(|c| one_run(first, c)))
+}
+
+/// Whether the literal `lit` that ends at `end` of `s` ends a run there, as a word does.
+fn at_boundaries(s: &str, end: usize, lit: &str) -> bool {
+    !is_word(lit)
+        || !(s[end..].chars().next())
+            .zip(lit.chars().next_back())
+            .is_some_and(|(c, last)| one_run(last, c))
+}
+
+/// Whether the word `lit` would begin at `at` of `s` inside a run, which a free hole before it
+/// reads on: `[text "as" x: string]` doesn't read `classes` as `cl`. After a literal or a
+/// value whose end is known, a word begins where it is written: `["M" a: string@[E S] "as"]`
+/// reads `MEas`.
+fn inside_run(s: &str, at: usize, lit: &str) -> bool {
+    is_word(lit)
+        && (s[..at].chars().next_back())
+            .zip(lit.chars().next())
+            .is_some_and(|(c, first)| one_run(c, first))
 }
 
 /// Whether the literal at `start..end` of `s` joins two parts of a word, as the `-` of `sub-main`
@@ -1914,8 +1927,9 @@ impl<'g, 'i> Chart<'g, 'i> {
                             self.cursor.and_then(|c| self.input.typed_at(end, c)),
                         );
                         (stop.toks.iter()).any(|tok| {
-                            tok.starts(rest)
-                                || typed.is_some_and(|t| begins(&tok.text, t, tok.folds))
+                            (tok.starts(rest)
+                                || typed.is_some_and(|t| begins(&tok.text, t, tok.folds)))
+                                && !inside_run(s, end, &tok.text)
                         }) || ((stop.mask & F_DIGIT) != 0
                             && rest
                                 .starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.'))
