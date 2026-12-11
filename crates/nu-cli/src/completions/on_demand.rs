@@ -7,7 +7,8 @@
 //! it is parsed on a thread of its own and merged into the engine states of the editor's parts:
 //! the completer waits for it, and the highlighter and the status line are painted again once it
 //! lands. Before the line runs it is merged into the shell's engine state, as `use <module> *`
-//! would.
+//! would. A module whose commands would shadow commands that are something else, as one of
+//! `find` would, is named only by the program (`^find`), and loaded as `use <module>` would.
 
 use super::host::lock;
 use nu_parser::parse;
@@ -63,8 +64,20 @@ pub(crate) struct OnDemand {
 struct Index {
     /// The directories read, and when each was last modified.
     read: Vec<(PathBuf, Option<SystemTime>)>,
-    /// The module of each command, by the command's first word.
-    modules: HashMap<String, Module>,
+    /// The modules of the commands that start with each word.
+    modules: HashMap<String, Named>,
+    /// The first words of the commands each module declares.
+    commands: HashMap<Module, Vec<String>>,
+}
+
+/// The modules of the commands that start with one word: the module of the command itself, and
+/// those that add subcommands to it, as a module of `cargo-nextest` adds `cargo nextest`.
+#[derive(Default)]
+struct Named {
+    /// The module that declares the command, and with it whatever subcommands it declares.
+    itself: Option<Module>,
+    /// The modules of the subcommands that another module declares, by their first word.
+    under: HashMap<String, Module>,
 }
 
 /// A file of completions, and how it is loaded.
@@ -76,22 +89,31 @@ struct Module {
     sourced: bool,
 }
 
+/// How a module is loaded: with its commands bound by their own names, or by the module's name
+/// before them, where they would shadow commands that are something else already: a module of
+/// `find` is `use`d without `*`, so `^find` completes from it and `find` stays Nushell's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    Own,
+    UnderModule,
+}
+
 impl Module {
     /// The line that loads it.
-    fn loading(&self) -> String {
+    fn loading(&self, binding: Binding) -> String {
         let path = self.path.display();
-        if self.sourced {
-            format!("source r#'{path}'#")
-        } else {
-            format!("use r#'{path}'# *")
+        match (self.sourced, binding) {
+            (true, _) => format!("source r#'{path}'#"),
+            (false, Binding::Own) => format!("use r#'{path}'# *"),
+            (false, Binding::UnderModule) => format!("use r#'{path}'#"),
         }
     }
 
     /// The delta of loading it over `engine_state`, or the working set with the errors that
     /// loading it gave.
-    fn parse(&self, engine_state: &EngineState) -> Result<StateDelta, ()> {
+    fn parse(&self, engine_state: &EngineState, binding: Binding) -> Result<StateDelta, ()> {
         let mut working_set = StateWorkingSet::new(engine_state);
-        parse_loading(&mut working_set, self);
+        parse_loading(&mut working_set, self, binding);
         if working_set.parse_errors.is_empty() {
             Ok(working_set.render())
         } else {
@@ -100,8 +122,8 @@ impl Module {
     }
 }
 
-fn parse_loading(working_set: &mut StateWorkingSet, module: &Module) {
-    let loading = module.loading();
+fn parse_loading(working_set: &mut StateWorkingSet, module: &Module, binding: Binding) {
+    let loading = module.loading(binding);
     parse(
         working_set,
         Some("completion module"),
@@ -171,13 +193,7 @@ impl OnDemand {
         config: &Config,
         repaint: impl FnOnce() -> Repaint,
     ) {
-        let read: Vec<_> = directories(engine_state, config)
-            .into_iter()
-            .filter_map(|dir| {
-                let modified = fs::metadata(&dir).ok()?.modified().ok();
-                Some((dir, modified))
-            })
-            .collect();
+        let read = to_read(engine_state, config);
         *lock(&self.repaint) = (!read.is_empty()).then(repaint);
         if lock(&self.index).read == read || self.indexing.swap(true, Ordering::AcqRel) {
             return;
@@ -192,6 +208,15 @@ impl OnDemand {
             });
         if spawned.is_err() {
             self.indexing.store(false, Ordering::Release);
+        }
+    }
+
+    /// Read the directories again where one of them changed, before going on: for a caller
+    /// with no prompt to have begun, as `debug complete` in a script.
+    pub(crate) fn read_now(&self, engine_state: &EngineState, config: &Config) {
+        let read = to_read(engine_state, config);
+        if lock(&self.index).read != read {
+            self.reindex(read);
         }
     }
 
@@ -260,9 +285,9 @@ impl OnDemand {
     }
 
     /// Parse `wanted` over `base`, one after the other, unless the prompt moves on.
-    fn load(&self, base: &Arc<EngineState>, wanted: Vec<Module>) {
+    fn load(&self, base: &Arc<EngineState>, wanted: Vec<(Module, Binding)>) {
         let stamp = Some(Stamp::of(base));
-        for module in wanted {
+        for (module, binding) in wanted {
             let over = {
                 let mut prompt = lock(&self.prompt);
                 if prompt.over != stamp {
@@ -270,7 +295,7 @@ impl OnDemand {
                 }
                 prompt.merged_into(base)
             };
-            let parsed = module.parse(&over);
+            let parsed = module.parse(&over, binding);
             let mut prompt = lock(&self.prompt);
             if prompt.over != stamp {
                 break;
@@ -321,9 +346,9 @@ impl OnDemand {
             return;
         }
         let mut failed = lock(&self.failed);
-        for module in Prompt::default().wanted(&index, &failed, engine_state, line) {
+        for (module, binding) in Prompt::default().wanted(&index, &failed, engine_state, line) {
             let mut working_set = StateWorkingSet::new(engine_state);
-            parse_loading(&mut working_set, &module);
+            parse_loading(&mut working_set, &module, binding);
             if let Some(err) = working_set.parse_errors.first() {
                 report_parse_error(None, &working_set, err);
                 failed.insert(module);
@@ -351,25 +376,68 @@ impl Prompt {
         }
     }
 
-    /// The modules that `line` names and that aren't loaded: those of its words that are
-    /// commands of a module, and not commands of `engine_state`.
+    /// The modules that `line` names and that aren't loaded, and how each is bound: those of
+    /// its words that are commands of a module, and not commands of `engine_state`, or, written
+    /// as a program (`^find`), not externs of it. A module that adds a subcommand is named by the
+    /// subcommand's word after the command, or by the word being typed where a subcommand goes,
+    /// after the command and its flags: `cargo nex` and `cargo ` name `cargo-nextest`'s, and
+    /// `cargo build ` doesn't.
     fn wanted(
         &self,
         index: &Index,
         failed: &HashSet<Module>,
         engine_state: &EngineState,
         line: &str,
-    ) -> Vec<Module> {
-        let mut wanted: Vec<Module> = Vec::new();
-        for word in words(line) {
-            if let Some(module) = index.modules.get(word)
-                && !wanted.contains(module)
+    ) -> Vec<(Module, Binding)> {
+        // Whether `command` is a command of `engine_state` that isn't an extern.
+        let other = |command: &str| {
+            engine_state
+                .find_decl(command.as_bytes(), &[])
+                .is_some_and(|decl| !engine_state.get_decl(decl).is_known_external())
+        };
+        let mut wanted: Vec<(Module, Binding)> = Vec::new();
+        let mut want = |module: &Module, command: &str, program: bool| {
+            let named = engine_state.find_decl(command.as_bytes(), &[]).is_none()
+                || program && other(command);
+            let binding = match index.commands.get(module) {
+                Some(commands) if commands.iter().any(|command| other(command)) => {
+                    Binding::UnderModule
+                }
+                _ => Binding::Own,
+            };
+            if named
+                && !(module.sourced && binding == Binding::UnderModule)
+                && !wanted.iter().any(|(wanted, _)| wanted == module)
                 && !failed.contains(module)
                 && !self.broken.contains(module)
                 && !self.loaded.iter().any(|(loaded, _)| loaded == module)
-                && engine_state.find_decl(word.as_bytes(), &[]).is_none()
             {
-                wanted.push(module.clone());
+                wanted.push((module.clone(), binding));
+            }
+        };
+        for (words, typed) in elements(line) {
+            for (at, written) in words.iter().enumerate() {
+                let word = written.strip_prefix('^').unwrap_or(written);
+                let Some(named) = index.modules.get(word) else {
+                    continue;
+                };
+                if let Some(module) = &named.itself {
+                    want(module, word, word != *written);
+                }
+                let after = &words[at + 1..];
+                let opening = typed.filter(|&typed| {
+                    typed > at
+                        && words[at + 1..typed]
+                            .iter()
+                            .all(|word| word.starts_with(['-', '+']))
+                });
+                for (sub, module) in &named.under {
+                    if after.contains(&sub.as_str())
+                        || opening.is_some_and(|typed| sub.starts_with(words[typed]))
+                    {
+                        want(module, &format!("{word} {sub}"), false);
+                    }
+                }
             }
         }
         wanted
@@ -410,37 +478,61 @@ impl Prompt {
 
 impl Index {
     /// Read the modules of the directories of `read`: the `.nu` files in each, and in each of
-    /// its directories. Where two declare a command, the one in the earlier directory wins, and
-    /// in one directory the one named after the command (`git-completions.nu`, `git/…`).
+    /// its directories. Where two declare a command, or a subcommand's first word, the one in
+    /// the earlier directory wins, and in one directory the one named after the subcommand
+    /// (`cargo-nextest.nu` for `cargo nextest`) and then after the command
+    /// (`git-completions.nu`, `git/…`).
     fn read(read: Vec<(PathBuf, Option<SystemTime>)>) -> Self {
-        let mut modules: HashMap<String, ((usize, bool), Module)> = HashMap::new();
+        type Rank = (usize, bool, bool);
+        let mut ranked: HashMap<(String, Option<String>), (Rank, Module)> = HashMap::new();
+        let mut heads: HashMap<Module, Vec<String>> = HashMap::new();
         for (at, (dir, _)) in read.iter().enumerate() {
             for path in module_files(dir) {
                 let Some(text) = read_module(&path) else {
                     continue;
                 };
                 let (sourced, commands) = commands(&text);
-                for command in commands {
-                    let rank = (at, !named_after(&path, command));
-                    match modules.get(command) {
-                        Some((kept, _)) if *kept <= rank => {}
-                        _ => {
-                            let module = Module {
-                                path: path.clone(),
-                                sourced,
-                            };
-                            modules.insert(command.to_owned(), (rank, module));
-                        }
+                let module = Module {
+                    path: path.clone(),
+                    sourced,
+                };
+                let of_module = heads.entry(module.clone()).or_default();
+                for (command, sub) in commands {
+                    if !of_module.iter().any(|head| head == command) {
+                        of_module.push(command.to_owned());
+                    }
+                    let rank = (
+                        at,
+                        !sub.is_some_and(|sub| named_after(&path, &format!("{command}-{sub}"))),
+                        !named_after(&path, command),
+                    );
+                    let key = (command.to_owned(), sub.map(str::to_owned));
+                    if ranked.get(&key).is_none_or(|(kept, _)| rank < *kept) {
+                        ranked.insert(key, (rank, module.clone()));
                     }
                 }
             }
         }
+        let mut modules: HashMap<String, Named> = HashMap::new();
+        for ((command, sub), (_, module)) in ranked {
+            let named = modules.entry(command).or_default();
+            match sub {
+                Some(sub) => {
+                    named.under.insert(sub, module);
+                }
+                None => named.itself = Some(module),
+            }
+        }
+        // The subcommands of the command's own module come with it.
+        for named in modules.values_mut() {
+            if let Some(itself) = &named.itself {
+                named.under.retain(|_, module| module != itself);
+            }
+        }
         Self {
             read,
-            modules: modules
-                .into_iter()
-                .map(|(command, (_, module))| (command, module))
-                .collect(),
+            modules,
+            commands: heads,
         }
     }
 }
@@ -454,6 +546,17 @@ fn directories(engine_state: &EngineState, config: &Config) -> Vec<PathBuf> {
         .into_iter()
         .chain(config.completions.modules.iter().map(nu_path::expand_tilde))
         .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
+/// The directories modules are looked for in, and when each was last modified.
+fn to_read(engine_state: &EngineState, config: &Config) -> Vec<(PathBuf, Option<SystemTime>)> {
+    directories(engine_state, config)
+        .into_iter()
+        .filter_map(|dir| {
+            let modified = fs::metadata(&dir).ok()?.modified().ok();
+            Some((dir, modified))
+        })
         .collect()
 }
 
@@ -508,11 +611,11 @@ fn named_after(path: &Path, command: &str) -> bool {
         || dir == Some(command)
 }
 
-/// Whether a file's text is a script to source, and the first words of the commands it
+/// Whether a file's text is a script to source, and the first two words of the commands it
 /// declares: those it exports (`export extern`, `export def`, `export alias`), or, in a script
 /// that exports nothing, its externs.
-fn commands(text: &str) -> (bool, Vec<&str>) {
-    let named = |exported| -> Vec<&str> {
+fn commands(text: &str) -> (bool, Vec<(&str, Option<&str>)>) {
+    let named = |exported| -> Vec<_> {
         text.lines()
             .filter_map(|line| declared(line, exported))
             .collect()
@@ -525,9 +628,10 @@ fn commands(text: &str) -> (bool, Vec<&str>) {
     }
 }
 
-/// The first word of the command that `line` declares, with `export extern`, `export def` or
+/// The first word of the command that `line` declares, and the second where it is a subcommand
+/// (`git` and `lfs` of `extern "git lfs pull"`), with `export extern`, `export def` or
 /// `export alias` where `exported`, and with `extern` where not.
-fn declared(line: &str, exported: bool) -> Option<&str> {
+fn declared(line: &str, exported: bool) -> Option<(&str, Option<&str>)> {
     let line = line.trim_start();
     let rest = if exported {
         let rest = line.strip_prefix("export")?.trim_start();
@@ -547,17 +651,28 @@ fn declared(line: &str, exported: bool) -> Option<&str> {
             .split(|c: char| c.is_whitespace() || c == '[' || c == '=')
             .next()?,
     };
-    let command = name.split_whitespace().next()?;
+    let mut words = name.split_whitespace();
+    let command = words.next()?;
     let command = command.strip_prefix('^').unwrap_or(command);
-    is_command_word(command).then_some(command)
+    let sub = words.next().filter(|sub| is_command_word(sub));
+    is_command_word(command).then_some((command, sub))
 }
 
-/// The words of `line` that could name a command: those of letters, digits and `-_.+`, outside
-/// brackets and without a `^`, that aren't flags.
-fn words(line: &str) -> impl Iterator<Item = &str> {
-    line.split(|c: char| c.is_whitespace() || "|;(){}[]".contains(c))
-        .map(|word| word.strip_prefix('^').unwrap_or(word))
-        .filter(|word| is_command_word(word))
+/// The words of each command of `line`, between brackets, `|`, `;` and new lines, and which of
+/// them is being typed: the line's last word, or an empty one after it where the line ends in
+/// whitespace.
+fn elements(line: &str) -> Vec<(Vec<&str>, Option<usize>)> {
+    let mut elements: Vec<(Vec<&str>, Option<usize>)> = line
+        .split(|c: char| "|;(){}[]\n".contains(c))
+        .map(|element| (element.split_whitespace().collect(), None))
+        .collect();
+    if let Some((words, typed)) = elements.last_mut() {
+        if line.ends_with(char::is_whitespace) {
+            words.push("");
+        }
+        *typed = words.len().checked_sub(1);
+    }
+    elements
 }
 
 fn is_command_word(word: &str) -> bool {
@@ -596,7 +711,11 @@ mod tests {
             fs::create_dir_all(path.parent().expect("a parent")).expect("made");
             fs::write(path, text).expect("written");
         };
-        write("tool-completions.nu", "export extern tool [--fast]\n");
+        write(
+            "tool-completions.nu",
+            "export extern tool [--fast]\nexport extern \"tool extra\" []\n",
+        );
+        write("tool-extra.nu", "export extern \"tool extra\" [--more]\n");
         write(
             "gen.nu",
             "# Generated\nextern \"gen a\" [...args]\ndef helper [] {}\n",
@@ -606,6 +725,10 @@ mod tests {
             "def helper [] { [] }\nexport extern \"box shell\" [--root]\n  export def --wrapped boxed [...rest] {}\n",
         );
         write("broken.nu", "export extern broken [\n");
+        write(
+            "find/find-completions.nu",
+            "export extern find [--name: string]\nexport extern ffind []\n",
+        );
         write("shadow.nu", "export extern if []\n");
         write(".hidden/hidden.nu", "export extern hidden []\n");
         dir
@@ -619,17 +742,78 @@ mod tests {
         let index = Arc::clone(&lock(&on_demand.index));
         let mut found: Vec<_> = index.modules.keys().map(String::as_str).collect();
         found.sort_unstable();
-        assert_eq!(found, ["box", "boxed", "broken", "gen", "if", "tool"]);
-        assert!(
-            index.modules["box"]
-                .path
-                .ends_with("box/box-completions.nu")
-        );
-        assert!(index.modules["gen"].sourced && !index.modules["box"].sourced);
         assert_eq!(
-            words("^tool --x | each { box shell } \"a b\"").collect::<Vec<_>>(),
-            ["tool", "each", "box", "shell"]
+            found,
+            [
+                "box", "boxed", "broken", "ffind", "find", "gen", "if", "tool"
+            ]
         );
+        let box_shell = &index.modules["box"].under["shell"];
+        assert!(box_shell.path.ends_with("box/box-completions.nu"));
+        assert!(index.modules["gen"].under["a"].sourced && !box_shell.sourced);
+        // `tool extra` is `tool-extra.nu`'s, named after it, and not `tool`'s own.
+        let tool = &index.modules["tool"];
+        assert!(
+            tool.itself
+                .as_ref()
+                .is_some_and(|module| module.path.ends_with("tool-completions.nu"))
+        );
+        assert!(tool.under["extra"].path.ends_with("tool-extra.nu"));
+        assert_eq!(
+            elements("^tool --x | each { box shell } \"a b\" "),
+            [
+                (vec!["^tool", "--x"], None),
+                (vec!["each"], None),
+                (vec!["box", "shell"], None),
+                (vec!["\"a", "b\"", ""], Some(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_that_would_shadow_a_command_is_loaded_under_its_name_for_the_program() {
+        let dir = modules();
+        let base = engine();
+        for line in ["^find . --name", "ffind"] {
+            let on_demand = Arc::new(OnDemand::default());
+            on_demand.index_now(&[dir.path()]);
+            let loaded = on_demand.engine_for(&base, line, Wait::Yes);
+            // `find` is still Nushell's, and the program's extern is found by its name.
+            let find = loaded.find_decl(b"find", &[]).expect("find");
+            assert!(!loaded.get_decl(find).is_known_external(), "{line}");
+            assert!(loaded.find_decl(b"find-completions find", &[]).is_some());
+            let working_set = StateWorkingSet::new(&loaded);
+            assert!(!working_set.extern_family(b"find").is_empty(), "{line}");
+            assert!(!working_set.extern_family(b"ffind").is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_module_of_subcommands_is_loaded_where_they_are_named_or_typed() {
+        let dir = modules();
+        let base = engine();
+        let extra = |line: &str| {
+            let on_demand = Arc::new(OnDemand::default());
+            on_demand.index_now(&[dir.path()]);
+            let loaded = on_demand.engine_for(&base, line, Wait::Yes);
+            let decl = loaded.find_decl(b"tool extra", &[])?;
+            Some(
+                loaded
+                    .get_decl(decl)
+                    .signature()
+                    .get_long_flag("more")
+                    .is_some(),
+            )
+        };
+        // Where `extra` is named, or is being typed where a subcommand goes, `tool-extra.nu` is
+        // loaded after `tool`'s own module, and its `tool extra` is the one kept.
+        for line in ["tool extra", "tool --fast ex", "tool ", "sudo tool +x e"] {
+            assert_eq!(extra(line), Some(true), "{line}");
+        }
+        // Elsewhere only `tool`'s own module is.
+        for line in ["tool", "tool build ", "tool x", "tool | ex"] {
+            assert_eq!(extra(line), Some(false), "{line}");
+        }
     }
 
     #[test]
@@ -639,8 +823,8 @@ mod tests {
         on_demand.index_now(&[dir.path()]);
         let base = engine();
 
-        // Nothing named, or only a command already, as `if` is: nothing to load.
-        for line in ["ls", "if true {}"] {
+        // Nothing named, or only a command already, as `if` and `find` are: nothing to load.
+        for line in ["ls", "if true {}", "[a] | find a"] {
             assert!(Arc::ptr_eq(
                 &on_demand.engine_for(&base, line, Wait::Yes),
                 &base
