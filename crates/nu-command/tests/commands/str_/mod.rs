@@ -33,6 +33,17 @@ fn error_trim_multiple_chars() -> Result {
 }
 
 #[test]
+fn error_trim_empty_char() -> Result {
+    let code = r#"
+    "  hi  " | str trim --char ""
+    "#;
+
+    let err = test().run(code).expect_shell_error()?;
+    assert_contains("char", err.to_string());
+    Ok(())
+}
+
+#[test]
 fn capitalizes(playground: Playground) -> Result {
     playground.file(
         "sample.toml",
