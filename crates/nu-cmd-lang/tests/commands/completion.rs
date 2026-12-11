@@ -1265,7 +1265,7 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
 
 #[test]
 fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
-    let declarations = "extern --strict t [-c: string@command, -v, file?: string]";
+    let declarations = "extern --strict t [-c: ...string@command, -v, file?: string]";
     let checked = strict_errors(
         declarations,
         &["t -c git status", "t -v -c rm -rf x", "t --help -v", "t -c"],
@@ -1526,6 +1526,15 @@ fn a_command_attached_to_its_flag_completes_as_a_command_name() {
     let shelf = Shelf::of("extern fp [--command: string@command, app: string@[org.app]]");
     assert_eq!(shelf.command_starts("fp --command=bas⌶"), Some(1));
     assert_eq!(shelf.offered("fp --command=bash ⌶"), ["org.app"]);
+    // A command's name in the next word is that word alone; what follows is the call's.
+    assert_eq!(shelf.command_starts("fp --command bas⌶"), Some(2));
+    assert_eq!(shelf.offered("fp --command bash ⌶"), ["org.app"]);
+    let checked = strict_errors(
+        "extern --strict bat [--pager: string@command, file?: path]",
+        &["bat --pager less file.rs", "bat --pager less file.rs extra"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
 }
 
 #[test]
@@ -1556,7 +1565,11 @@ fn a_flag_may_leave_out_its_values_or_its_last_words() {
     let declarations = "extern --strict pwsh [-File: (script: path, ...args: string), -NoLogo]";
     let checked = strict_errors(
         declarations,
-        &["pwsh -NoLogo -File a.ps1 x y", "pwsh -File a.ps1", "pwsh -File"],
+        &[
+            "pwsh -NoLogo -File a.ps1 x y",
+            "pwsh -File a.ps1",
+            "pwsh -File",
+        ],
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 0, 1], "{checked:#?}");
