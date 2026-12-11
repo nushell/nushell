@@ -1235,7 +1235,6 @@ const EXTERN_ATTRIBUTES: &[&str] = &[
     "bundle",
     "options-first",
     "at-most-one",
-    "last-wins",
     "requires",
 ];
 
@@ -1289,12 +1288,15 @@ fn apply_extern_attributes(
         let span = value.span();
         let applied = match name.as_str() {
             "alias" => strings(working_set, &value).map(|names| decl.aliases.extend(names)),
-            "prefix" => {
-                decl.prefix = true;
-                Ok(())
-            }
-            "no-terminator" => {
-                decl.no_terminator = true;
+            "prefix" | "no-terminator" | "bundle" | "options-first" => {
+                if let Some(reading) = decl.readings.first_mut() {
+                    *match name.as_str() {
+                        "prefix" => &mut reading.prefix,
+                        "no-terminator" => &mut reading.no_terminator,
+                        "bundle" => &mut reading.bundle,
+                        _ => &mut reading.options_first,
+                    } = true;
+                }
                 Ok(())
             }
             // What a reading's `@global` marks are its own flags, not another reading's.
@@ -1310,14 +1312,6 @@ fn apply_extern_attributes(
                     Ok(())
                 }),
             },
-            "bundle" => {
-                decl.bundle = true;
-                Ok(())
-            }
-            "options-first" => {
-                decl.options_first = true;
-                Ok(())
-            }
             "expand" => strings(working_set, &value).and_then(|names| match names.as_slice() {
                 [provider] => match working_set.find_decl(provider.item.as_bytes()) {
                     Some(decl_id) => {
@@ -1400,13 +1394,6 @@ fn apply_extern_attributes(
                     )),
                 }
             }
-            "last-wins" => strings(working_set, &value).and_then(|flags| {
-                if let Some(reading) = decl.readings.first_mut() {
-                    check_declared_flags(working_set, reading, &flags)?;
-                    reading.last_wins.extend(flags);
-                }
-                Ok(())
-            }),
             _ => Ok(()),
         };
         if let Err(err) = applied {

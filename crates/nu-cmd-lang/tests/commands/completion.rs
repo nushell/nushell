@@ -389,7 +389,6 @@ fn parse_and_validation_invariants() {
         @global [-n --context]
         @requires [--follow] [--since]
         @at-most-one [--follow --plain]
-        @last-wins [-n]
         @prefix
         @no-terminator
         @bundle
@@ -546,7 +545,8 @@ fn parse_and_validation_invariants() {
         RoutePart::Type(_)
     ));
     let kube = extern_decl(&es, "kube");
-    assert!(kube.prefix && kube.no_terminator && kube.bundle);
+    let reading = &kube.readings[0];
+    assert!(reading.prefix && reading.no_terminator && reading.bundle);
     assert!(matches!(&kube.readings[0].global, GlobalFlags::Flags(f) if f.len() == 2));
     let kinds: Vec<_> = kube.readings[0].rules.iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [RuleKind::Requires, RuleKind::AtMostOne]);
@@ -705,7 +705,6 @@ fn parse_and_validation_invariants() {
         "@global [--missing]\nextern tool [--ok]",
         "@requires [--missing] [--ok]\nextern tool [--ok]",
         "@requires [--ok] [--missing]\nextern tool [--ok]",
-        "@last-wins [-x]\nextern tool [--match(-m)*: string]",
         "@prefix\ndef tool [] {}",
         "@refresh live --watch [a]\ndef p [] { [] }",
         "@refresh soon\ndef p [] { [] }",
@@ -879,9 +878,11 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         64
     );
 
-    for (attr, keeps_state) in [("", true), ("@last-wins [-m]", false)] {
+    // Each value of a flag that may come again keeps its section open; a later value of one
+    // given once overrides the earlier.
+    for (repeats, keeps_state) in [("*", true), ("", false)] {
         let ipt = Shelf::of(&format!(
-            "{attr}\nextern iptables [--match(-m)*: string]\n\
+            "extern iptables [--match(-m){repeats}: string]\n\
              extern \"iptables -m state\" [--state: string]\n\
              extern \"iptables -m comment\" [--comment: string]"
         ));
@@ -973,7 +974,6 @@ fn declaration_flattening_highlighting_roles_and_budget() {
         type tmux-format = [(text | "#{" text "}")*]
         type sed-subst = ["s" d: string@["/" "|"] text $d text $d]
         @at-most-one [--oneline --format]
-        @last-wins [-m]
         @expand git-aliases
         extern iptables [--oneline, --format: string, --match(-m)*: string]
         extern "iptables -m state" [
@@ -993,7 +993,6 @@ fn declaration_flattening_highlighting_roles_and_budget() {
         ("\"|\"", "string"),
         ("$d", "literal"),
         ("--oneline", "flag"),
-        ("-m", "flag"),
         ("git-aliases", "internalcall"),
         ("-m", "flag"),
         ("[no-]", "operator"),
@@ -1173,6 +1172,15 @@ fn options_first_leaves_the_words_after_the_first_positional_to_it() {
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.offered("python3 -⌶"), ["-c", "-u"]);
     assert!(shelf.offered("python3 script.py -⌶").is_empty());
+
+    // It is the reading's: another reading of the command reads its options as before.
+    let declarations = "extern --strict dmd [-O, ...files: path]
+        @options-first
+        extern --strict dmd [-O, -run, script: path, ...args: string]";
+    let checked = strict_errors(declarations, &["dmd app.d -O", "dmd -run app.d --x"]);
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0], "{checked:#?}");
+    assert_eq!(Shelf::of(declarations).offered("dmd app.d -⌶"), ["-O"]);
 }
 
 #[test]

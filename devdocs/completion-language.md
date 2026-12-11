@@ -8,7 +8,7 @@ tells it, and a plain `extern` can only say so much: that `git checkout` takes a
 `--color=always`, or that `find -exec` runs a whole other command up to `;`.
 
 The completion language lets an `extern` say those things. It adds no keywords: it is a set of
-notations inside `extern [ … ]` and `type` declarations, plus ten attributes. Completion, syntax
+notations inside `extern [ … ]` and `type` declarations, plus nine attributes. Completion, syntax
 highlighting, the status line, `extern --strict` checks and the LSP all read the same declaration.
 A plain `extern` keeps working as it did.
 
@@ -489,8 +489,12 @@ one declares: `extern "pacman -Q -o"` applies once `pacman -Q` has opened `-o`. 
 section opens for an `@global` flag written before the subcommand too: `cargo semver-checks -Z
 unstable-options check-release` opens `extern "cargo semver-checks check-release -Z
 unstable-options"`. The parent has to declare the flag; a section of an undeclared flag is an error
-(`RouteFlagNotDeclared`). When only the last value of a flag should
-keep its section open, see [`@last-wins`](#last-wins).
+(`RouteFlagNotDeclared`).
+
+Each value of a flag that may come again (`-m*`) keeps its section open, as iptables loads every
+match it is given. A later value of a flag given once replaces the earlier one, and so does its
+section: with `extern ffmpeg [-f: string@[mp4 hls], …]`, `ffmpeg -f mp4 -f hls -` offers the
+options of `extern "ffmpeg -f hls"` and not those of `-f mp4`.
 
 ### More than one form: readings
 
@@ -675,7 +679,7 @@ extern qemu [
 ## Attributes
 
 Attributes are written on the lines above a declaration, like `@example`. The completion language
-adds the eleven in this table, and these eleven are all of them. Nushell's own attributes (`@example`,
+adds the ten in this table, and these ten are all of them. Nushell's own attributes (`@example`,
 `@search-terms`, `@category`, `@complete`, `@complete external`, `@deprecated`, `@interactive` and
 `@structured`) are unchanged. `help attr` lists every attribute.
 
@@ -690,10 +694,12 @@ adds the eleven in this table, and these eleven are all of them. Nushell's own a
 | `@options-first` | `extern` | the first positional ends the options |
 | `@at-most-one [flags]` | `extern` | at most one of the flags may be given |
 | `@requires [when] [needs]` | `extern` | giving one of `when` requires one of `needs`, flags or positionals |
-| `@last-wins [flags]` | `extern` | only the last value of the flag counts for opening sections |
 | `@refresh policy` | `def` (a provider) | when the provider's kept rows go stale |
 
-The ten `extern` attributes on a `def` are an error ("only applies to an `extern`"), and so is
+An attribute that says how words are read belongs to the `extern` it is written on, one reading
+of the command, as `@options-first` on a second reading of `dmd` leaves the first alone; `@alias`
+and `@expand` name the command, whichever reading carries them. The nine `extern` attributes on a
+`def` are an error ("only applies to an `extern`"), and so is
 `@refresh` on an `extern` ("only applies to a `def`"). An attribute that names a flag must name
 one the extern declares, or one that reaches it from an `@global` extern it is a subcommand of:
 `@at-most-one [--sso-session --profile]` on `extern "aws sso login"`, where `aws` declares
@@ -830,22 +836,6 @@ A need may name a positional instead: `@requires [--edit-page] [command]` on
 `extern tldr [command?: string, --edit-page]` makes `tldr --edit-page` without a page a parse
 error under `--strict`.
 
-### `@last-wins`
-
-An ffmpeg output takes one format; written twice, `-f mp4 -f hls`, the last one counts, and so do
-its options.
-
-```nu
-@last-wins [-f]
-extern ffmpeg [-i*: path, -f*: string@[mp4 hls], -y, output?: path]
-extern "ffmpeg -f mp4" [-movflags: string@[faststart frag_keyframe]]
-extern "ffmpeg -f hls" [-hls_time: int, -hls_list_size: int]
-```
-
-`ffmpeg -i in.mov -f mp4 -f hls -` offers `-hls_list_size` and `-hls_time`, not `-movflags`.
-Without the attribute, both sections stay open, which is right for `iptables -m`, where every
-match stays loaded.
-
 ### `@refresh`
 
 A provider's rows are kept between requests. `@refresh` says how long:
@@ -899,7 +889,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
 | built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
 | delegation, labels | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)`, `@(labels …)` | yes | not a constant (`argv-of` names an extern found when completing) | as for table sources |
-| the ten `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
+| the nine `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
 | `@refresh` | `@refresh live` | error | yes, on a provider | no |
 | nushell's own attributes | `@example`, `@complete`, … | as before | as before | no |
 
@@ -1246,7 +1236,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`, `Ledger`), the call-site `Slot<Flag>`, overlay indices (`extern_families`, type sections), `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
 | `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, `check` (what `extern --strict` reports, routed as completion routes) and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
-| `nu-cmd-lang` | `attr refresh`, and the ten `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
+| `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
 | `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `on_demand.rs` (`OnDemand`, the modules loaded as lines name them), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
 | `nu-lsp` | Hover, go-to-definition and semantic tokens for declarations, and file completion through `nu-cli`. |
 | `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate`, `fetch` and the `ssh` extern. |
