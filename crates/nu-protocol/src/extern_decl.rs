@@ -732,7 +732,7 @@ pub enum TableRef {
     Builtin(BuiltinTable),
 }
 
-/// Engine-supplied system tables (`@hosts`, `@users`, `@processes`, `@env`, `@cwd`, `@none`, …).
+/// Engine-supplied system tables (`@hosts`, `@users`, `@processes`, `@env`, `@cwd`, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuiltinTable {
     Hosts,
@@ -742,11 +742,10 @@ pub enum BuiltinTable {
     Processes,
     Env,
     Cwd,
-    None,
 }
 
 impl BuiltinTable {
-    const ALL: [(Self, &'static str); 8] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::Hosts, "hosts"),
         (Self::Users, "users"),
         (Self::Groups, "groups"),
@@ -754,7 +753,6 @@ impl BuiltinTable {
         (Self::Processes, "processes"),
         (Self::Env, "env"),
         (Self::Cwd, "cwd"),
-        (Self::None, "none"),
     ];
 
     pub fn from_name(name: &[u8]) -> Option<Self> {

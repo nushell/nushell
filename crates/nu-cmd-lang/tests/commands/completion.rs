@@ -374,7 +374,7 @@ fn parse_and_validation_invariants() {
             -a: string@$codecs.codec(ext: webm), -b: string@$words, -c: string@hosts,
             -d: string@(labels streams --declare), -e: string@(argv-of ld --split ","),
             -f: string@(script sh), -g: string@command, -h: string@(command --lazy),
-            -k: string@ld, -l: string@none, "-Wl,<args>": list<ld>
+            -k: string@ld, -l: string, "-Wl,<args>": list<ld>
         ]
         @expand git-aliases
         extern git []

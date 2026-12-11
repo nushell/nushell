@@ -1153,7 +1153,6 @@ impl Router<'_> {
                 };
                 section.verdict = Verdict::Opaque(reason.into());
             }
-            LeafDomain::Text => section.verdict = Verdict::Text,
             LeafDomain::Any if !is_hole => section.verdict = path_verdict(false),
             _ if let Some(Lexeme::OneOf(ws)) = q.hole_lexeme => {
                 offer_words(
@@ -1174,6 +1173,8 @@ impl Router<'_> {
             LeafDomain::Fallback { in_hole } if in_hole || !is_hole => {
                 section.verdict = Verdict::Deferred(Deferred::Fallback);
             }
+            // A value of a type that names no source is the user's to write, unless the command has
+            // a completer of its own (`@complete`), which is asked instead.
             _ if !is_hole && cx.view.has_command_wide => {
                 section.verdict = Verdict::Deferred(Deferred::Fallback)
             }

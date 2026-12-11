@@ -3,18 +3,18 @@
 
 # Run a command as another user.
 extern sudo [
-    ...env: [name: string@none "=" text]    # Variables to set for the command, NAME=value
-    --auth-type(-a): string@none            # PAM authentication type
-    --close-from(-C): string@none           # Close file descriptors >= num
-    --login-class(-c): string@none          # BSD login class
+    ...env: [name: string "=" text]    # Variables to set for the command, NAME=value
+    --auth-type(-a): string            # PAM authentication type
+    --close-from(-C): string           # Close file descriptors >= num
+    --login-class(-c): string          # BSD login class
     --chdir(-D): directory@cwd              # Run the command in this directory
     --group(-g): string@groups              # Run the command as this group
     --host(-h)[=]: string@hosts             # Run the command on this host
-    --prompt(-p): string@none               # Custom password prompt
+    --prompt(-p): string               # Custom password prompt
     --chroot(-R): directory                 # Change the root directory
-    --role(-r): string@none                 # SELinux role
-    --type(-t): string@none                 # SELinux type
-    --command-timeout(-T): string@none      # Command timeout
+    --role(-r): string                 # SELinux role
+    --type(-t): string                 # SELinux type
+    --command-timeout(-T): string      # Command timeout
     --other-user(-U): string@users          # List another user's privileges
     --user(-u): string@users                # Run the command as this user
     --preserve-env(-E)                      # Preserve the user's environment
@@ -40,14 +40,14 @@ extern sudo [
     --user(-u): string@users                # Run the command as this user
     --group(-g): string@groups              # Run the command as this group
     --host(-h)[=]: string@hosts             # Run the command on this host
-    --prompt(-p): string@none               # Custom password prompt
+    --prompt(-p): string               # Custom password prompt
     --non-interactive(-n)                   # Avoid prompting for a password
     --askpass(-A)                           # Use a helper program for the password
-    --close-from(-C): string@none           # Close file descriptors >= num
+    --close-from(-C): string           # Close file descriptors >= num
     --chdir(-D): directory@cwd              # Run the command in this directory
-    --role(-r): string@none                 # SELinux role
-    --type(-t): string@none                 # SELinux type
-    --command-timeout(-T): string@none      # Command timeout
+    --role(-r): string                 # SELinux role
+    --type(-t): string                 # SELinux type
+    --command-timeout(-T): string      # Command timeout
 ]
 
 # The files `sudo -e` edits.
@@ -68,13 +68,13 @@ extern doas [
 # Run a command in a modified environment.
 extern env [
     ("-")?                                  # Start with an empty environment, as -i does
-    ...env: [name: string@none "=" text]    # Variables to set, NAME=value (offered as NAME=)
+    ...env: [name: string "=" text]    # Variables to set, NAME=value (offered as NAME=)
     --unset(-u): string@env                 # Remove a variable from the environment
     --chdir(-C): directory@cwd              # Change the working directory
-    --split-string(-S): string@none         # Process and split a string into arguments
-    --argv0(-a): string@none                # Pass this as argv[0]
+    --split-string(-S): string         # Process and split a string into arguments
+    --argv0(-a): string                # Pass this as argv[0]
     --file(-f): path                        # Read the environment from a file
-    -P: string@none                         # Alternate PATH
+    -P: string                         # Alternate PATH
     --ignore-environment(-i)                # Start with an empty environment
     --null(-0)                              # End each output line with NUL
     --debug(-v)                             # Print verbose information
@@ -83,8 +83,8 @@ extern env [
 
 # Run a command with a modified scheduling priority.
 extern nice [
-    --adjustment(-n): int@none              # Add this to the niceness
-    -<adjustment>: int@none                 # Add this to the niceness (-10)
+    --adjustment(-n): int              # Add this to the niceness
+    -<adjustment>: int                 # Add this to the niceness (-10)
     ...command: string@command              # The command to run
 ]
 
@@ -96,7 +96,7 @@ extern nohup [
 # Time a command.
 extern time [
     --output(-o): path                      # Write the timing to a file
-    --format(-f): string@none               # Output format
+    --format(-f): string               # Output format
     --portability(-p)                       # POSIX output format
     --verbose(-v)                           # Verbose output
     --append(-a)                            # Append to the output file
@@ -108,20 +108,20 @@ extern time [
 # Run a command with a time limit.
 extern timeout [
     --signal(-s): string@signals            # Signal to send on timeout
-    --kill-after(-k): string@none           # Send KILL after this duration
+    --kill-after(-k): string           # Send KILL after this duration
     --foreground                            # Let the command read from the TTY
     --preserve-status                       # Exit with the command's status
     --verbose(-v)                           # Report any signal sent to stderr
-    duration: string@none                   # How long the command may run
+    duration: string                   # How long the command may run
     ...command: string@command              # The command to run
 ]
 
 # Run a command periodically, showing its output.
 extern watch [
-    --interval(-n): string@none             # Seconds to wait between updates
-    --equexit(-q): string@none              # Exit when the output is unchanged for N cycles
+    --interval(-n): string             # Seconds to wait between updates
+    --equexit(-q): string              # Exit when the output is unchanged for N cycles
     --shotsdir(-s): directory               # Screenshot directory
-    --differences(-d)[=]: string@none       # Highlight the differences between updates
+    --differences(-d)[=]: string       # Highlight the differences between updates
     --no-title(-t)                          # Turn off the header
     --color(-c)                             # Interpret ANSI color sequences
     --errexit(-e)                           # Freeze updates on a command error
@@ -133,19 +133,19 @@ extern watch [
 # Build and run command lines from standard input.
 extern xargs [
     --arg-file(-a): path                    # Read the items from a file
-    --delimiter(-d): string@none            # Input delimiter
-    -E: string@none                         # Logical EOF string
-    -e[=]: string@none                      # Logical EOF string (deprecated)
-    -I: string@none                         # Replace this string in the initial arguments
-    -i[=]: string@none                      # Replace string (deprecated)
-    -J: string@none                         # Replace string (BSD)
-    --max-lines(-L): string@none            # At most this many input lines per command
-    -l[=]: string@none                      # At most this many input lines (deprecated)
-    --max-args(-n): string@none             # At most this many arguments per command
-    --max-procs(-P): string@none            # Run up to this many processes at a time
-    -R: string@none                         # At most this many replacements (BSD)
-    --max-chars(-s): string@none            # At most this many characters per command
-    -S: string@none                         # At most this many characters replaced (BSD)
+    --delimiter(-d): string            # Input delimiter
+    -E: string                         # Logical EOF string
+    -e[=]: string                      # Logical EOF string (deprecated)
+    -I: string                         # Replace this string in the initial arguments
+    -i[=]: string                      # Replace string (deprecated)
+    -J: string                         # Replace string (BSD)
+    --max-lines(-L): string            # At most this many input lines per command
+    -l[=]: string                      # At most this many input lines (deprecated)
+    --max-args(-n): string             # At most this many arguments per command
+    --max-procs(-P): string            # Run up to this many processes at a time
+    -R: string                         # At most this many replacements (BSD)
+    --max-chars(-s): string            # At most this many characters per command
+    -S: string                         # At most this many characters replaced (BSD)
     --process-slot-var: string@env          # Set this variable to the process slot
     --null(-0)                              # Items are terminated by NUL
     --no-run-if-empty(-r)                   # Do not run the command if the input is empty
@@ -156,7 +156,7 @@ extern xargs [
 
 # Replace the shell with a command.
 extern exec [
-    -a: string@none                         # Pass this as argv[0]
+    -a: string                         # Pass this as argv[0]
     -c                                      # Run with an empty environment
     -l                                      # Place a dash at the start of argv[0]
     ...command: string@command              # The command to run
@@ -164,10 +164,10 @@ extern exec [
 
 # Trace the system calls of a command.
 extern strace [
-    -e: string@none                         # Qualifying expression
+    -e: string                         # Qualifying expression
     -o: path                                # Write the trace to a file
     -p: int@processes                       # Attach to a process
-    -s: string@none                         # Longest string to print
+    -s: string                         # Longest string to print
     -f                                      # Trace child processes
     -c                                      # Count time, calls and errors
     -t                                      # Prefix each line with the time

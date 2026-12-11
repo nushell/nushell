@@ -148,7 +148,7 @@ pub(crate) fn list(
             .collect(),
         ),
         BuiltinTable::Hosts => Some(HOSTS.get(read_ssh_hosts).as_ref().clone()),
-        BuiltinTable::Cwd | BuiltinTable::None => None,
+        BuiltinTable::Cwd => None,
     }
 }
 
