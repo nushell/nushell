@@ -575,15 +575,21 @@ fn unknown_flag(view: &CallView, word: &str, span: Span) -> ParseError {
             .map_or_else(default_help, |name| format!("Did you mean: `--{name}`?"));
         return ParseError::UnknownFlag(command, flag.to_owned(), span, suggestion);
     }
+    // The letter of a cluster that is no option, as `main` reports it; where the command spells
+    // flags with one dash and a name (`-name`), a word whose first letter is none is a name.
+    let names = (view.options.iter())
+        .any(|o| !o.leading.starts_with("--") && o.leading.chars().count() > 2);
     let mut bad = word.to_owned();
     if let Some(rest) = word.strip_prefix('-') {
-        for ch in rest.chars() {
+        for (at, ch) in rest.chars().enumerate() {
             let letter = format!("-{ch}");
             match view.option(&letter) {
                 Some(idx) if view.options[idx].arity != OptionArity::Switch => break,
                 Some(_) => continue,
                 None => {
-                    bad = letter;
+                    if at > 0 || !names {
+                        bad = letter;
+                    }
                     break;
                 }
             }

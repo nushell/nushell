@@ -235,6 +235,16 @@ impl Scan {
                 continue;
             }
             match typed_positional(view, catalog, &positionals, pos, said, typing) {
+                // A `--` where a command line begins is no part of it (`mosh host -- top`), as
+                // it isn't where options still end at it.
+                Some(&slot)
+                    if said == Some("--")
+                        && !typing
+                        && !view.no_terminator
+                        && reads_words(view, catalog, slot) =>
+                {
+                    push(Kind::Terminator, whole);
+                }
                 Some(&slot) if reads_words(view, catalog, slot) => {
                     tail = Some(slot);
                     push(Kind::Tail { slot }, whole);
