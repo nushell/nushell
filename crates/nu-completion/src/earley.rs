@@ -1259,6 +1259,16 @@ impl<'c> Lower<'_, 'c> {
                 let mut item = if is_sequence_shape(self.catalog, inner) {
                     let raw = self.shape(None, inner);
                     self.wrap_capture(name, inner, true, raw)
+                } else if extern_argv_command(inner).is_none()
+                    && !matches!(
+                        inner.strip_completion(),
+                        SyntaxShape::SequenceBuiltin(_) | SyntaxShape::List(_)
+                    )
+                {
+                    // Each item is an instance of the list's values, so that what the items
+                    // written give is known: it isn't offered again.
+                    let lexeme = leaf_lexeme(self.catalog, inner, name);
+                    vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, inner, true)))]
                 } else {
                     self.shape(name, inner)
                 };

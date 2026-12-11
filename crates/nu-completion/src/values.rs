@@ -793,6 +793,19 @@ struct SlotQuery<'a> {
     skip: &'a BTreeSet<String>,
     hole_lexeme: Option<&'a Lexeme>,
     command_from: Option<usize>,
+    /// Whether the hole is a part of a word, whose values are matched from the start of what is
+    /// typed of it: a looser match could only run past the part (`backend:` is no `backend`).
+    in_word: bool,
+}
+
+impl SlotQuery<'_> {
+    fn fits(&self, cx: &Call<'_, '_>, candidate: &str) -> bool {
+        if self.in_word {
+            candidate.starts_with(self.typed)
+        } else {
+            cx.fits_typed(self.typed, candidate)
+        }
+    }
 }
 
 fn offer_words(
@@ -805,7 +818,7 @@ fn offer_words(
     let atom = &cx.atoms[cx.hole];
     for (cand, desc) in items {
         let s = cand.as_ref();
-        if (!check_skip || !q.skip.contains(s)) && cx.fits_typed(q.typed, s) {
+        if (!check_skip || !q.skip.contains(s)) && q.fits(cx, s) {
             push_offer(section, atom, &q.range, s, desc, q.part.clone());
         }
     }
@@ -978,6 +991,7 @@ impl Router<'_> {
                 skip,
                 hole_lexeme: None,
                 command_from: None,
+                in_word: false,
             },
             sections,
         );
@@ -1213,7 +1227,6 @@ impl Router<'_> {
         });
 
         let (mut still_in_hole, mut after_open_hole, mut exact_ranges) = (false, false, Vec::new());
-        let no_skip = BTreeSet::new();
         for cand in &parse.candidates {
             let Expect::Hole(hole) = cand.expect else {
                 continue;
@@ -1237,6 +1250,12 @@ impl Router<'_> {
             if let Some(reading) = cand.readings.first() {
                 labels.extend(labels_of(self.catalog, compiled, &reading.bindings, read));
             }
+            // What the word already gave this hole, as the items of a list, isn't offered again.
+            let given_here: BTreeSet<String> = (cand.readings.first().into_iter())
+                .flat_map(|r| &r.bindings)
+                .filter(|b| b.hole == hole && b.range.end <= cand.replace.start)
+                .filter_map(|b| read(b).map(str::to_owned))
+                .collect();
             let before_len = sections.len();
             match &cand.nested {
                 Some(nested) => {
@@ -1276,9 +1295,10 @@ impl Router<'_> {
                             labels: &labels,
                             range,
                             typed,
-                            skip: &no_skip,
+                            skip: &given_here,
                             hole_lexeme: Some(&def.lexeme),
                             command_from: Some(from),
+                            in_word: outer.first_word.is_none(),
                         },
                         sections,
                     );
@@ -1498,7 +1518,7 @@ impl Router<'_> {
                     continue;
                 };
                 if !q.skip.contains(value)
-                    && (narrows || cx.fits_typed(q.typed, value))
+                    && (narrows || q.fits(cx, value))
                     && offered.insert(value.to_owned())
                 {
                     let desc = (column != "description")

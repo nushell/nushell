@@ -213,7 +213,7 @@ fn a_table_is_read_with_a_later_argument(#[values("jq .⌶ ", "jq -r .⌶ ")] be
 #[case::a_list_for_such_a_flag(
     IPTABLES,
     "iptables -m state --state NEW,⌶",
-    &["ESTABLISHED", "INVALID", "NEW", "RELATED"]
+    &["ESTABLISHED", "INVALID", "RELATED"]
 )]
 #[case::brought_by_a_value_in_a_repeat(FFMPEG, "ffmpeg -i in.mkv -f mp4 -mov⌶", &["-movflags"])]
 #[case::not_by_another_value(FFMPEG, "ffmpeg -i in.mkv -f webm -mov⌶", &[])]
