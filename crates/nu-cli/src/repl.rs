@@ -243,7 +243,7 @@ pub fn evaluate_repl(
     let mut previous_engine_state = engine_state.clone();
     let mut previous_stack_arc = Arc::new(unique_stack);
     // Cache survives the completer being rebuilt each prompt.
-    let completion_cache = CompletionCache::default();
+    let completion_cache = CompletionCache::of_session(engine_state);
     loop {
         // clone these values so that they can be moved by AssertUnwindSafe
         // If there is a panic within this iteration the last engine_state and stack

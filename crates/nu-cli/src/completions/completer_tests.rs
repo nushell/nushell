@@ -325,6 +325,29 @@ fn worker_parity_path_executables_parse_cache_and_producer_order() {
     }
 }
 
+/// A command that `completions.cache.live` names, by its first words, has no answer kept, and
+/// the refresh a menu opens with forgets the answers kept of the others.
+#[test]
+fn live_commands_keep_no_answer_and_a_refresh_forgets_the_rest() {
+    let (eng, mut stack) = state_from(
+        b"def comp [] { [apple banana] }\ndef t [x: string@comp] {}\ndef \"v w\" [x: string@comp] {}",
+    );
+    let mut cfg = eng.get_config().as_ref().clone();
+    cfg.completions.cache.live = vec!["v w".into()];
+    stack.config = Some(Arc::new(cfg));
+    let mut c = NuCompleter::with_cache(
+        eng.clone(),
+        Arc::new(stack),
+        CompletionCache::of_session(&eng),
+    );
+    assert_eq!(values(&mut c, "v w "), ["apple", "banana"]);
+    assert_eq!(c.view.answers_kept(), 0);
+    assert_eq!(values(&mut c, "t "), ["apple", "banana"]);
+    assert_eq!(c.view.answers_kept(), 1);
+    crate::completions::refresh_kept(&eng);
+    assert_eq!(c.view.answers_kept(), 0);
+}
+
 #[test]
 fn cache_retention_refresh_and_environment_invalidation() {
     use nu_protocol::{
@@ -419,7 +442,7 @@ fn cache_retention_refresh_and_environment_invalidation() {
         0
     );
 
-    cfg.completions.cache_size = 0;
+    cfg.completions.cache.answers = 0;
     let mut zero_stack = stack.clone();
     zero_stack.config = Some(Arc::new(cfg.clone()));
     let mut zero_local = NuCompleter::with_cache(eng.clone(), Arc::new(zero_stack), cache.clone());

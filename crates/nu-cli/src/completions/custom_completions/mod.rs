@@ -8,7 +8,7 @@ pub(crate) use output::{Returned, SpanClamp, map_menu_completions};
 
 use crate::completions::{
     Candidates, Context, Origin, SemanticSuggestion,
-    cache::AnswerKey,
+    cache::{AnswerKey, is_live},
     completer::{closure_is_interactive, decl_is_interactive},
     completion_common, to_reedline_span,
 };
@@ -303,9 +303,13 @@ impl UserCompletion {
             return None;
         }
         let token_start = to_reedline_span(ctx.span, ctx.offset).start;
+        let before = ctx.buffer.get(..token_start)?;
+        if is_live(&ctx.config().completions.cache.live, before) {
+            return None;
+        }
         Some(AnswerKey {
             block: self.block_id,
-            before: Arc::from(ctx.buffer.get(..token_start)?),
+            before: Arc::from(before),
         })
     }
 

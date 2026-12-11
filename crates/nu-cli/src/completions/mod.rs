@@ -40,6 +40,14 @@ pub use base::{Detail, Origin, SemanticSuggestion};
 pub(crate) use base::{ENV_VAR_SOURCE, HelpAt, HelpFor, Kinds, Slot, kind_name};
 pub(crate) use base::{Source, ask, ask_fallback, ask_open};
 pub(crate) use cache::CompletionCache;
+
+/// Have completion fetch again what it kept: the rows of every source and the answers of
+/// completers. A menu opened by a binding that says `refresh: true` does this as it opens, and
+/// shows the rows kept until new ones come.
+pub(crate) fn refresh_kept(engine_state: &nu_protocol::engine::EngineState) {
+    tables::table_cache(engine_state).invalidate();
+    CompletionCache::of_session(engine_state).forget_answers();
+}
 pub use command_completions::CommandScope;
 pub use completer::{CompletionEngine, NuCompleter};
 pub(crate) use completer::{Context, Request};

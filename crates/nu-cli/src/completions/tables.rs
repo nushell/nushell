@@ -10,8 +10,9 @@
 //!
 //! How long rows stay fresh is the source's [`Refresh`]: what a provider's `@refresh` says and
 //! nothing else, or by default as long as the files it reads (`open`, `ls`, `glob`) do not
-//! change, and [`UNTRACED_TTL`] when it runs an external command, reads what cannot be traced,
-//! or reads more files than are.
+//! change, and `completions.cache.untraced` when it runs an external command, reads what cannot
+//! be traced, or reads more files than are. The rest of `completions.cache` bounds what is kept,
+//! and names the commands whose sources are run every time.
 
 use super::host;
 use nu_completion::{
@@ -35,9 +36,6 @@ use std::{
 pub(crate) const FOREGROUND: Duration = Duration::from_millis(100);
 /// How long a source may run in all, once a worker runs it, before it is stopped.
 pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(10);
-/// How long the rows of a source stay fresh when what it reads cannot be traced: it runs an
-/// external command, or a builtin that reads the system rather than files (`ps`, `sys`).
-const UNTRACED_TTL: Duration = Duration::from_secs(2);
 /// How deep custom commands are looked through for what a source runs.
 const BODIES: usize = 4;
 /// The builtins whose reads are traced ([`EngineState::record_file_read`]).
@@ -132,28 +130,32 @@ pub(crate) enum Refresh {
     /// often than its author said.
     Said(RefreshPolicy),
     /// Nothing says. The rows are kept until a file the run read with one of [`TRACED`]
-    /// changes, and no longer than `ttl`, which a source has that does what cannot be traced.
-    /// A run that read more files than are traced keeps its rows for [`UNTRACED_TTL`].
-    Traced { ttl: Option<Duration> },
+    /// changes, and no longer than `completions.cache.untraced` for a source that does what
+    /// cannot be traced, or whose run read more files than are traced.
+    Traced { untraced: bool },
 }
 
 impl Refresh {
     /// Nothing is kept from one request to the next.
-    const LIVE: Self = Self::Said(RefreshPolicy::Live);
+    pub(crate) const LIVE: Self = Self::Said(RefreshPolicy::Live);
 
     /// How `rows` are kept that a run gave after `reads`: until when, and the files whose
-    /// change ends it sooner, beside those the policy names. Rows that are an error are asked
-    /// for again after [`UNTRACED_TTL`], whatever was said of rows.
-    fn keeping(self, rows: &SourceRows, reads: &FileReads) -> (RefreshPolicy, Vec<FileRead>) {
-        let again = RefreshPolicy::Ttl(UNTRACED_TTL);
+    /// change ends it sooner, beside those the policy names. What cannot be traced stays fresh
+    /// for `untraced`, and rows that are an error are asked for again after it, whatever was
+    /// said of rows.
+    fn keeping(
+        self,
+        rows: &SourceRows,
+        reads: &FileReads,
+        untraced: Duration,
+    ) -> (RefreshPolicy, Vec<FileRead>) {
+        let again = RefreshPolicy::Ttl(untraced);
         match self {
             Self::LIVE => (RefreshPolicy::Live, Vec::new()),
             Self::Said(policy) if rows.is_ok() => (policy, Vec::new()),
             Self::Said(_) => (again, Vec::new()),
-            Self::Traced { ttl } => match reads.traced() {
-                Some(reads) if rows.is_ok() => {
-                    (ttl.map_or(RefreshPolicy::Once, RefreshPolicy::Ttl), reads)
-                }
+            Self::Traced { untraced } => match reads.traced() {
+                Some(reads) if rows.is_ok() && !untraced => (RefreshPolicy::Once, reads),
                 Some(reads) => (again, reads),
                 None => (again, Vec::new()),
             },
@@ -172,8 +174,8 @@ pub(crate) struct Fetched {
 /// The rows of `key`: kept ones, or those of a run that `prepare` makes, waited for as
 /// [`FOREGROUND`] says (longer for a script that asks; see [`host::budget`]). Inside
 /// [`host::kickoff`], cold and invalidated runs start immediately without blocking inline so all
-/// sources share one foreground barrier. With `completions.cache_size = 0` nothing is kept from
-/// one request to the next, whatever `refresh` says.
+/// sources share one foreground barrier. With `completions.cache.answers = 0` nothing is kept
+/// from one request to the next, whatever `refresh` says.
 pub(crate) fn fetch<R>(
     engine_state: &EngineState,
     stack: &Stack,
@@ -197,7 +199,13 @@ where
             &own
         }
     };
-    let keeps = stack.get_config(engine_state).completions.cache_size > 0;
+    let config = stack.get_config(engine_state);
+    let kept_at_most = &config.completions.cache;
+    // The rows a request waits for are read from the cache, so one source is always kept.
+    let count = |n: i64| usize::try_from(n).unwrap_or(0).max(1);
+    cache.set_limits(count(kept_at_most.sources), count(kept_at_most.cells));
+    let untraced = Duration::from_nanos(u64::try_from(kept_at_most.untraced).unwrap_or(0));
+    let keeps = kept_at_most.answers > 0;
     let refresh = if keeps { refresh } else { Refresh::LIVE };
     let fresh = if refresh == Refresh::LIVE {
         Freshness::Live
@@ -214,7 +222,7 @@ where
     let mut prepare = Some(prepare);
     let mut start_run = || {
         if let (Some(ticket), Some(prep)) = (request.start(&key), prepare.take()) {
-            spawn(cache, ticket, refresh.clone(), prep());
+            spawn(cache, ticket, (refresh.clone(), untraced), prep());
         }
     };
 
@@ -294,7 +302,7 @@ impl Drop for Running {
 fn spawn(
     cache: &TableCache<SourceRows>,
     ticket: Ticket,
-    refresh: Refresh,
+    (refresh, untraced): (Refresh, Duration),
     run: impl FnOnce(Stop, FileReads) -> Option<SourceRows> + Send + 'static,
 ) {
     let stop = ticket.stop.clone();
@@ -310,7 +318,7 @@ fn spawn(
         deadlines::stop_after(RUN_LIMIT, &stop, move |stop| {
             // What is said of it until it is run again.
             let said = format!("stopped after {} s", RUN_LIMIT.as_secs());
-            let again = RefreshPolicy::Ttl(UNTRACED_TTL);
+            let again = RefreshPolicy::Ttl(untraced);
             expired.abandon(&key, stop, Some((Err(said), again)));
         });
         let reads = FileReads::default();
@@ -321,7 +329,7 @@ fn spawn(
             stop.stop();
         }
         running.finish(rows.map(|rows| {
-            let (policy, reads) = refresh.keeping(&rows, &reads);
+            let (policy, reads) = refresh.keeping(&rows, &reads, untraced);
             (rows, policy, reads)
         }));
     });
@@ -346,21 +354,20 @@ pub(crate) fn provider_refresh(
             })
         }
         Some(policy) => Refresh::Said(policy.clone()),
-        None => decl.block_id().map_or(
-            Refresh::Traced {
-                ttl: Some(UNTRACED_TTL),
-            },
-            |id| refresh_of_block(working_set, working_set.get_block(id)),
-        ),
+        None => decl
+            .block_id()
+            .map_or(Refresh::Traced { untraced: true }, |id| {
+                refresh_of_block(working_set, working_set.get_block(id))
+            }),
     }
 }
 
 /// How long what `block` gives stays fresh when nothing says: until a file it reads changes,
-/// and no longer than [`UNTRACED_TTL`] unless every command it runs computes or reads traced
-/// files only.
+/// and no longer than `completions.cache.untraced` unless every command it runs computes or
+/// reads traced files only.
 pub(crate) fn refresh_of_block(working_set: &StateWorkingSet, block: &Block) -> Refresh {
     Refresh::Traced {
-        ttl: untraced(working_set, block, 0).then_some(UNTRACED_TTL),
+        untraced: untraced(working_set, block, 0),
     }
 }
 

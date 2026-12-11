@@ -376,18 +376,23 @@ struct Entry<V> {
     refresh: RefreshPolicy,
     stamps: Vec<FileRead>,
     requests: Vec<RequestId>,
+    /// Whether the value is to be fetched again before it is offered as fresh, as if a file it
+    /// was read from had changed: see [`TableCache::invalidate`].
+    invalidated: bool,
 }
 
 #[derive(Clone)]
 struct EntrySnap {
     expired: bool,
     live: bool,
+    invalidated: bool,
     stamps: Vec<FileRead>,
 }
 
 impl EntrySnap {
     fn into_kept<V>(self, value: V) -> Kept<V> {
-        let changed = !self.stamps.is_empty() && self.stamps.iter().any(FileRead::changed);
+        let changed = self.invalidated
+            || (!self.stamps.is_empty() && self.stamps.iter().any(FileRead::changed));
         match (changed, self.expired, self.live) {
             (false, false, _) => Kept::Fresh(value),
             (_, _, true) => Kept::Missing,
@@ -422,6 +427,7 @@ impl<V> Entry<V> {
         EntrySnap {
             expired,
             live,
+            invalidated: self.invalidated,
             stamps: if live {
                 Vec::new()
             } else {
@@ -483,7 +489,7 @@ impl<V> Inner<V> {
     }
 
     /// Keep `value` for `key`, making room for it by the entries used longest ago: no more than
-    /// [`CAPACITY`] of them, of no more than [`CELLS`] cells in all.
+    /// `sources` of them, of no more than `cells` cells in all.
     fn keep(
         &mut self,
         key: SourceKey,
@@ -491,13 +497,16 @@ impl<V> Inner<V> {
         refresh: RefreshPolicy,
         stamps: Vec<FileRead>,
         requests: Vec<RequestId>,
+        (sources, cells_kept): (usize, usize),
     ) where
         V: Weigh,
     {
         let cells = value.cells();
         self.entries.remove(&key);
         let mut kept: usize = self.entries.values().map(|e| e.cells).sum();
-        while self.entries.len() >= CAPACITY || kept + cells > CELLS {
+        while !self.entries.is_empty()
+            && (self.entries.len() >= sources || kept + cells > cells_kept)
+        {
             let Some(oldest) = (self.entries.iter())
                 .min_by_key(|(_, e)| e.used)
                 .map(|(k, _)| k.clone())
@@ -515,6 +524,7 @@ impl<V> Inner<V> {
             refresh,
             stamps,
             requests,
+            invalidated: false,
         };
         self.entries.insert(key, entry);
     }
@@ -543,6 +553,9 @@ pub struct Request<V: Clone> {
 struct Shared<V> {
     inner: Mutex<Inner<V>>,
     signal: Arc<Signal>,
+    /// The most sources, and cells of their rows in all, that are kept: [`CAPACITY`] and
+    /// [`CELLS`] until [set](TableCache::set_limits) otherwise.
+    limits: Mutex<(usize, usize)>,
 }
 
 /// How much room a value takes in a [`TableCache`]: the cells of the rows it holds.
@@ -589,6 +602,7 @@ impl<V> Default for TableCache<V> {
             shared: Arc::new(Shared {
                 inner: Mutex::new(inner),
                 signal: Arc::default(),
+                limits: Mutex::new((CAPACITY, CELLS)),
             }),
         }
     }
@@ -835,6 +849,16 @@ impl<V: Clone> TableCache<V> {
         out
     }
 
+    /// Have every source that is kept fetched again the next time it is asked for: its rows are
+    /// offered after a short wait for new ones, as when a file they were read from changed.
+    pub fn invalidate(&self) {
+        let mut inner = self.inner();
+        inner
+            .entries
+            .values_mut()
+            .for_each(|e| e.invalidated = true);
+    }
+
     pub fn clear(&self) {
         let mut inner = self.inner();
         inner.entries.clear();
@@ -846,6 +870,12 @@ impl<V: Clone> TableCache<V> {
 }
 
 impl<V: Clone + Weigh> TableCache<V> {
+    /// Keep no more than `sources` sources, and `cells` cells of their rows in all, from the
+    /// next one kept on.
+    pub fn set_limits(&self, sources: usize, cells: usize) {
+        *lock(&self.shared.limits) = (sources, cells);
+    }
+
     /// End the run of `ticket` with what it gave, if it gave anything: a value, when it is to be
     /// fetched again, and the files whose change says so before then, beside those the policy
     /// watches. The files are looked at outside the cache lock.
@@ -878,7 +908,8 @@ impl<V: Clone + Weigh> TableCache<V> {
                 wanted.retain(|req_id| inner.is_active(*req_id));
             }
             if refresh != RefreshPolicy::Live || !wanted.is_empty() {
-                inner.keep(ticket.key.clone(), value, refresh, stamps, wanted);
+                let limits = *lock(&self.shared.limits);
+                inner.keep(ticket.key.clone(), value, refresh, stamps, wanted, limits);
             }
         }
         inner.finished += 1;
@@ -895,7 +926,8 @@ impl<V: Clone + Weigh> TableCache<V> {
         if inner.runs.get(key).is_some_and(|run| run.stop.is(stop)) {
             inner.runs.remove(key);
             if let Some((value, refresh)) = instead {
-                inner.keep(key.clone(), value, refresh, Vec::new(), Vec::new());
+                let limits = *lock(&self.shared.limits);
+                inner.keep(key.clone(), value, refresh, Vec::new(), Vec::new(), limits);
             }
             inner.finished += 1;
         }
@@ -1308,6 +1340,39 @@ mod tests {
 
     /// A run that kept nothing, and one whose value is stale at once, are not run again for the
     /// request they were run for: the next request runs them.
+    /// The limits set are the ones room is made by, and what is invalidated is fetched again
+    /// the next time it is asked for, its rows offered meanwhile.
+    #[test]
+    fn set_limits_and_invalidation() {
+        let cache: TableCache<u32> = TableCache::default();
+        cache.set_limits(2, CELLS);
+        for source in ["a", "b", "c"] {
+            fetch(&cache, source, 1, RefreshPolicy::Once);
+        }
+        assert_eq!(
+            (get(&cache, "a"), get(&cache, "b"), get(&cache, "c")),
+            (Kept::Missing, Kept::Fresh(1), Kept::Fresh(1))
+        );
+        cache.set_limits(CAPACITY, 3);
+        fetch(&cache, "d", 2, RefreshPolicy::Once);
+        assert_eq!(
+            (get(&cache, "b"), get(&cache, "c")),
+            (Kept::Missing, Kept::Fresh(1))
+        );
+
+        cache.set_limits(CAPACITY, CELLS);
+        cache.invalidate();
+        assert_eq!(
+            (get(&cache, "c"), get(&cache, "d")),
+            (Kept::Invalidated(1), Kept::Invalidated(2))
+        );
+        fetch(&cache, "c", 3, RefreshPolicy::Once);
+        assert_eq!(
+            (get(&cache, "c"), get(&cache, "d")),
+            (Kept::Fresh(3), Kept::Invalidated(2))
+        );
+    }
+
     #[test]
     fn a_request_has_a_source_run_once() {
         let cache: TableCache<u32> = TableCache::default();

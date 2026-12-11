@@ -107,7 +107,7 @@ fn a_source_is_run_as_often_as_it_says(
 /// A shell that is set to keep nothing runs a source each time, whatever the source says.
 #[test]
 fn a_shell_that_keeps_nothing_runs_a_source_each_time() {
-    let shell = counted("@refresh once").with_source("$env.config.completions.cache_size = 0");
+    let shell = counted("@refresh once").with_source("$env.config.completions.cache.answers = 0");
     for _ in 0..2 {
         shell.at("tool ⌶").offers(&["v1"]);
     }
@@ -247,4 +247,18 @@ fn a_source_without_end_is_read_to_a_bound() {
     shell("", "1.. | each { $'v($in)' }")
         .at("tool v10⌶")
         .includes(&["v10", "v100", "v1000"]);
+}
+
+/// A command that `completions.cache.live` names has its sources run each time, whatever they
+/// say, and one it doesn't name keeps them.
+#[rstest]
+#[case::named("tool", 2)]
+#[case::not_named("other", 1)]
+fn a_live_command_has_its_sources_run_each_time(#[case] live: &str, #[case] ran: usize) {
+    let shell = counted("@refresh once")
+        .with_source(&format!("$env.config.completions.cache.live = [{live}]"));
+    for _ in 0..2 {
+        shell.at("tool ⌶").offers(&["v1"]);
+    }
+    assert_eq!(runs(&shell), ran);
 }

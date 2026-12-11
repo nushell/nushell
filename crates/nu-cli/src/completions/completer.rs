@@ -1189,12 +1189,13 @@ impl<'engine> CompletionEngine<'engine> {
 
     #[must_use]
     pub(crate) fn caching_in(mut self, cache: &CompletionCache) -> Self {
-        let size = self
+        let answers = self
             .stack
             .get_config(self.engine_state)
             .completions
-            .cache_size;
-        cache.set_capacity(size.try_into().unwrap_or(0));
+            .cache
+            .answers;
+        cache.set_capacity(answers.try_into().unwrap_or(0));
         self.cache = CacheView::new(cache.clone(), CacheEnv::of(self.engine_state, &self.stack));
         self
     }
@@ -2589,8 +2590,8 @@ impl NuCompleter {
         cache: CompletionCache,
     ) -> Self {
         let env = CacheEnv::of(&engine_state, &stack);
-        let cache_size = stack.get_config(&engine_state).completions.cache_size;
-        cache.set_capacity(cache_size.try_into().unwrap_or(0));
+        let answers = stack.get_config(&engine_state).completions.cache.answers;
+        cache.set_capacity(answers.try_into().unwrap_or(0));
         Self {
             history: None,
             engine_state,
