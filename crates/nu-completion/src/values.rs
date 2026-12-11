@@ -1512,7 +1512,8 @@ impl Router<'_> {
         if !narrows
             && !section.ordered
             && section.offers.len() > 1
-            && section.offers.iter().all(|o| is_version_like(&o.value))
+            && (section.offers.iter())
+                .all(|o| is_version_like(&o.value) || o.value.parse::<u64>().is_ok())
         {
             section
                 .offers

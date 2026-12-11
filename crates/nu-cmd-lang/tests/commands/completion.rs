@@ -1260,3 +1260,17 @@ fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.command_starts("t -v -c git ch⌶"), Some(3));
 }
+
+#[test]
+fn numbers_a_provider_gives_are_offered_by_value() {
+    let shelf = Shelf::of(
+        "def jobs []: nothing -> table<value: string> { [] }
+         extern make [-j: string@jobs.value]",
+    )
+    .table("jobs", &["value"], &[&["1"], &["10"], &["11"], &["2"]]);
+    let (answer, _) = shelf.answer("make -j ⌶");
+    let section = &answer.sections[0];
+    let values: Vec<&str> = section.offers.iter().map(|o| o.value.as_str()).collect();
+    assert!(section.ordered);
+    assert_eq!(values, ["1", "2", "10", "11"]);
+}
