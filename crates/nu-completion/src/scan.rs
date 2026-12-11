@@ -66,14 +66,11 @@ impl Scan {
             .filter(|&p| view.positionals[p].post_terminator)
             .collect();
         let mut rest_slot = positionals.last().copied().filter(|&p| is_rest(p));
-        let owe = |opt: usize| match view.options[opt].arity {
-            OptionArity::Words(n) => (opt, Some(n.max(1))),
-            OptionArity::UntilOption => (opt, None),
-            _ => (opt, Some(1)),
-        };
+        // An option owed words, and how many of them it was given.
+        let owe = |opt: usize| (opt, 0usize);
 
         let (mut options, mut pos, mut options_allowed_at_hole) = (true, 0usize, false);
-        let (mut owed, mut queued) = (None::<(usize, Option<usize>)>, VecDeque::new());
+        let (mut owed, mut queued) = (None::<(usize, usize)>, VecDeque::new());
         let (mut unproved, mut tail, mut body, mut rest_started) = (false, None, None, None);
         let mut events = Vec::new();
 
@@ -87,8 +84,12 @@ impl Scan {
                     rest_shape(view, slot),
                     Some(PosShape::Single(s)) if command_delegation(catalog, s).is_some_and(|c| c.lazy)
                 );
-                if lazy && let Some((opt, left)) = owed {
-                    owed = left.filter(|&n| n > 1).map(|n| (opt, Some(n - 1)));
+                if lazy && let Some((opt, given)) = owed {
+                    // Where the command has begun, an option reads no more than the words it
+                    // must have up to some most.
+                    let arity = view.options[opt].arity;
+                    let bounded = !matches!(arity, OptionArity::Words { most: None, .. });
+                    owed = (bounded && arity.takes_more(given + 1)).then_some((opt, given + 1));
                     push(Kind::Operand { slot: opt }, whole);
                 } else if let Some((parts, pend)) = said
                     .filter(|w| lazy && !typing && starts_option(view, w))
@@ -134,21 +135,16 @@ impl Scan {
                 }
                 body = None;
             }
-            let optional = |slot: usize| view.options[slot].arity == OptionArity::OptionalNext;
             match owed {
-                Some((slot, left))
-                    if (left.is_none() || optional(slot))
+                Some((slot, given))
+                    if view.options[slot].arity.ends_at_option(given)
                         && said.is_some_and(|w| starts_option(view, w) || is_leader(view, w)) =>
                 {
                     owed = None
                 }
-                Some((slot, None)) => {
-                    push(Kind::Operand { slot }, whole);
-                    continue;
-                }
-                Some((slot, Some(left))) => {
-                    owed = (left > 1)
-                        .then_some((slot, Some(left - 1)))
+                Some((slot, given)) => {
+                    owed = (view.options[slot].arity.takes_more(given + 1))
+                        .then_some((slot, given + 1))
                         .or_else(|| queued.pop_front().map(owe));
                     if option_until(view, catalog, slot).is_some() {
                         body = Some((slot, atom));

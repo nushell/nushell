@@ -493,13 +493,18 @@ impl Compiled {
             holes
                 .iter()
                 .flat_map(|h| {
-                    l.part(|l| {
+                    let word = l.part(|l| {
                         if h.rest {
                             l.rest_hole(h)
                         } else {
                             l.word_hole(h.name.as_ref().map(|n| n.item.as_str()), &h.shape)
                         }
-                    })
+                    });
+                    // A word that may be left out, as a flag's `(depth: int)?`.
+                    match h.optional {
+                        true => vec![Sym::Nt(l.t.make_opt(word))],
+                        false => word,
+                    }
                 })
                 .collect()
         })
