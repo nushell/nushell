@@ -8,10 +8,9 @@
 
 use crate::{
     call_view::{
-        SplicedElement, SplicedKind, SplicedSeq, is_sequence_shape,
-        is_union_source_alias_in_catalog, is_word_level_shape, join_keys_of, list_words,
-        shape_and_completion, shape_is_inline, shape_join_keys_with, splice_elements,
-        splice_sequence, visit_spliced,
+        SplicedElement, SplicedKind, SplicedSeq, is_sequence_shape, is_union, is_word_level_shape,
+        join_keys_of, list_words, shape_and_completion, shape_is_inline, shape_join_keys_with,
+        splice_elements, splice_sequence, visit_spliced,
     },
     router::{Declarations, TypeDef, command_delegation, extern_argv_command},
     table::Table,
@@ -909,7 +908,7 @@ impl<'c> Lower<'_, 'c> {
         let Some(TypeDef { shape, .. }) = self.catalog.resolve_type(id) else {
             return nt;
         };
-        let (type_scope, type_inline) = if is_union_source_alias_in_catalog(self.catalog, shape) {
+        let (type_scope, type_inline) = if is_union(self.catalog, shape) {
             (self.scope.to_vec(), self.inline)
         } else {
             (shape_join_keys_with(self.catalog, shape), false)
@@ -1282,22 +1281,7 @@ impl<'c> Lower<'_, 'c> {
                 self.wrap_capture(name, shape, false, inner)
             }
             SyntaxShape::List(inner) if !matches!(inner.as_ref(), SyntaxShape::Any) => {
-                let mut item = if is_sequence_shape(self.catalog, inner) {
-                    let raw = self.shape(None, inner);
-                    self.wrap_capture(name, inner, true, raw)
-                } else if extern_argv_command(inner).is_none()
-                    && !matches!(
-                        inner.strip_completion(),
-                        SyntaxShape::SequenceBuiltin(_) | SyntaxShape::List(_)
-                    )
-                {
-                    // Each item is an instance of the list's values, so that what the items
-                    // written give is known: it isn't offered again.
-                    let lexeme = leaf_lexeme(self.catalog, inner, name);
-                    vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, inner, true)))]
-                } else {
-                    self.shape(name, inner)
-                };
+                let mut item = self.list_item(name, inner);
                 let more = std::iter::once(Sym::T(Term::Lit(",".into())))
                     .chain(item.iter().cloned())
                     .collect();
@@ -1324,6 +1308,33 @@ impl<'c> Lower<'_, 'c> {
                 let lexeme = leaf_lexeme(self.catalog, shape, name);
                 vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, shape, false)))]
             }
+        }
+    }
+
+    /// One item of a list. Each is an instance of the list's values, so that what the items
+    /// written give is known and isn't offered again; so is each type a `|` joins.
+    fn list_item(&mut self, name: Option<&str>, inner: &SyntaxShape) -> Vec<Sym> {
+        if let SyntaxShape::OneOf(variants) = inner
+            && variants.len() > 1
+        {
+            let branches: Vec<_> = (variants.iter())
+                .map(|variant| self.list_item(name, variant))
+                .collect();
+            return self.t.one_or_alt(branches);
+        }
+        if is_sequence_shape(self.catalog, inner) {
+            let raw = self.shape(None, inner);
+            self.wrap_capture(name, inner, true, raw)
+        } else if extern_argv_command(inner).is_none()
+            && !matches!(
+                inner.strip_completion(),
+                SyntaxShape::SequenceBuiltin(_) | SyntaxShape::List(_)
+            )
+        {
+            let lexeme = leaf_lexeme(self.catalog, inner, name);
+            vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, inner, true)))]
+        } else {
+            self.shape(name, inner)
         }
     }
 
