@@ -1,4 +1,4 @@
-use crate::strings::{Utf8Validator, for_each_byte_stream_chunk};
+use crate::strings::{ChunkWriter, Utf8Validator};
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::{ByteStream, ByteStreamType, PipelineMetadata, Signals};
@@ -98,19 +98,11 @@ fn run(
     if cell_paths.is_empty()
         && let PipelineData::ByteStream(stream, metadata) = input
     {
-        return stream_byte_len(stream, metadata, head, signals);
+        return stream_byte_len(stream, metadata, head);
     }
 
     let arg = CellPathOnlyArgs::from(cell_paths);
     operate(length, arg, input, head, signals)
-}
-
-fn overflow_err(span: Span) -> ShellError {
-    ShellError::OperatorOverflow {
-        msg: "byte stream has more bytes than an int can hold".into(),
-        span,
-        help: None,
-    }
 }
 
 fn string_type_error(
@@ -137,62 +129,25 @@ fn stream_byte_len(
     stream: ByteStream,
     metadata: Option<PipelineMetadata>,
     head: Span,
-    signals: &Signals,
 ) -> Result<PipelineData, ShellError> {
     let span = stream.span();
     let stream_type = stream.type_();
 
-    match stream_type {
-        ByteStreamType::Binary => {
-            let mut total: u64 = 0;
-            let mut overflowed = false;
-            for_each_byte_stream_chunk(stream, signals, |bytes| {
-                if !overflowed {
-                    match total.checked_add(bytes.len() as u64) {
-                        Some(next) => total = next,
-                        None => overflowed = true,
-                    }
-                }
-                Ok(())
-            })?;
-            if overflowed {
-                return Err(overflow_err(head));
-            }
-            let len = i64::try_from(total).map_err(|_| overflow_err(head))?;
-            Ok(Value::int(len, span).into_pipeline_data_with_metadata(metadata))
+    let mut total: u64 = 0;
+    let mut validator = Utf8Validator::new();
+    stream.write_to(ChunkWriter(|bytes: &[u8]| {
+        total += bytes.len() as u64;
+        if stream_type != ByteStreamType::Binary {
+            validator.feed(bytes, |_| ());
         }
-        ByteStreamType::String => {
-            let mut validator = Utf8Validator::new();
-            for_each_byte_stream_chunk(stream, signals, |bytes| validator.feed(bytes, |_| Ok(())))?;
-            match validator.finish() {
-                Ok(()) => Ok(string_type_error(head, span, metadata)),
-                Err(failure) => Err(failure.into_shell_error(span)),
-            }
+    }))?;
+
+    match (stream_type, validator.finish()) {
+        (ByteStreamType::Binary, _) | (ByteStreamType::Unknown, Err(_)) => {
+            Ok(Value::int(total as i64, span).into_pipeline_data_with_metadata(metadata))
         }
-        ByteStreamType::Unknown => {
-            let mut total: u64 = 0;
-            let mut overflowed = false;
-            let mut validator = Utf8Validator::new();
-            for_each_byte_stream_chunk(stream, signals, |bytes| {
-                if !overflowed {
-                    match total.checked_add(bytes.len() as u64) {
-                        Some(next) => total = next,
-                        None => overflowed = true,
-                    }
-                }
-                validator.feed(bytes, |_| Ok(()))
-            })?;
-            match validator.finish() {
-                Ok(()) => Ok(string_type_error(head, span, metadata)),
-                Err(_) => {
-                    if overflowed {
-                        return Err(overflow_err(head));
-                    }
-                    let len = i64::try_from(total).map_err(|_| overflow_err(head))?;
-                    Ok(Value::int(len, span).into_pipeline_data_with_metadata(metadata))
-                }
-            }
-        }
+        (_, Ok(())) => Ok(string_type_error(head, span, metadata)),
+        (ByteStreamType::String, Err(failure)) => Err(failure.into_shell_error(span)),
     }
 }
 
@@ -264,8 +219,7 @@ mod test {
                     chunk_size,
                 };
                 let stream = ByteStream::read(reader, src_span, Signals::empty(), stream_type);
-                let out =
-                    stream_byte_len(stream, md.clone(), call_span, &Signals::empty()).unwrap();
+                let out = stream_byte_len(stream, md.clone(), call_span).unwrap();
                 assert_eq!(out.metadata_ref(), md.as_ref());
                 let val = out.into_value(call_span).unwrap();
                 assert_eq!(val.span(), src_span);
@@ -285,7 +239,7 @@ mod test {
             Signals::empty(),
             ByteStreamType::Binary,
         );
-        let out = stream_byte_len(bin, None, call_span, &Signals::empty()).unwrap();
+        let out = stream_byte_len(bin, None, call_span).unwrap();
         let val = out.into_value(call_span).unwrap();
         assert_eq!(val.span(), src_span);
         assert_eq!(val.as_int().unwrap(), 0);
@@ -297,7 +251,7 @@ mod test {
             Signals::empty(),
             ByteStreamType::Unknown,
         );
-        let out = stream_byte_len(unk, None, call_span, &Signals::empty()).unwrap();
+        let out = stream_byte_len(unk, None, call_span).unwrap();
         match out {
             PipelineData::Value(Value::Error { error, .. }, _) => {
                 assert!(matches!(
@@ -334,7 +288,7 @@ mod test {
                 Signals::empty(),
                 stream_type,
             );
-            let out = stream_byte_len(stream, md.clone(), call_span, &Signals::empty()).unwrap();
+            let out = stream_byte_len(stream, md.clone(), call_span).unwrap();
             assert_eq!(out.metadata_ref(), md.as_ref());
             match out {
                 PipelineData::Value(Value::Error { error, .. }, _) => {
@@ -368,7 +322,7 @@ mod test {
             Signals::empty(),
             ByteStreamType::String,
         );
-        let err = stream_byte_len(stream, md, call_span, &Signals::empty()).unwrap_err();
+        let err = stream_byte_len(stream, md, call_span).unwrap_err();
         assert!(matches!(
             err,
             ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_msg
@@ -382,10 +336,10 @@ mod test {
         let stream = ByteStream::read(
             io::Cursor::new(vec![0u8; 64]),
             Span::test_data(),
-            Signals::empty(),
+            signals.clone(),
             ByteStreamType::Binary,
         );
-        let err = stream_byte_len(stream, None, Span::test_data(), &signals).unwrap_err();
+        let err = stream_byte_len(stream, None, Span::test_data()).unwrap_err();
         assert!(matches!(err, ShellError::Interrupted { .. }));
         assert!(signals.interrupted());
     }
@@ -416,8 +370,7 @@ mod test {
                 Signals::empty(),
                 ty,
             );
-            let err =
-                stream_byte_len(stream, None, Span::test_data(), &Signals::empty()).unwrap_err();
+            let err = stream_byte_len(stream, None, Span::test_data()).unwrap_err();
             assert!(matches!(
                 err,
                 ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7

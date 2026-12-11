@@ -530,7 +530,7 @@ fn str_length_and_stats_stream_byte_streams(playground: Playground) -> Result {
 
     let mut tester = test().cwd(playground.path());
 
-    // str length across -b, -c, -g on Unknown (file) and String (to text) byte streams
+    // str length across -b, -c, -g on Unknown (file) and String (str join) byte streams
     tester
         .run("open --raw unicode.txt | str length")
         .expect_value_eq(content.len() as i64)?;
@@ -547,12 +547,12 @@ fn str_length_and_stats_stream_byte_streams(playground: Playground) -> Result {
         .run("open --raw empty.txt | str length --grapheme-clusters")
         .expect_value_eq(0)?;
     tester
-        .run("['hello' 'world'] | to text | str length")
-        .expect_value_eq(12)?;
+        .run(r#"['hello' 'world'] | str join "\n" | str length"#)
+        .expect_value_eq(11)?;
 
     // str stats on Unknown (file) byte stream matches in-memory string stats
     tester
-        .run("(open --raw unicode.txt | str stats) == (open --raw unicode.txt | into string | str stats)")
+        .run("let s = open --raw unicode.txt | into string; (open --raw unicode.txt | str stats) == ($s | str stats)")
         .expect_value_eq(true)?;
     tester
         .run("(open --raw empty.txt | str stats) == ('' | str stats)")
