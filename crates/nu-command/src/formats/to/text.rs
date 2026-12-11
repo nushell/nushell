@@ -48,7 +48,7 @@ impl Command for ToTextLike {
         match input {
             PipelineData::Empty => Ok(Value::string(String::new(), head)
                 .into_pipeline_data_with_metadata(update_metadata(None))),
-            PipelineData::Value(value, ..) => {
+            PipelineData::Value(value, meta) => {
                 let value = value.unwrap_error()?;
                 let add_trailing = !no_newline
                     && match &value {
@@ -63,7 +63,7 @@ impl Command for ToTextLike {
                 }
                 Ok(
                     Value::string(str, head)
-                        .into_pipeline_data_with_metadata(update_metadata(None)),
+                        .into_pipeline_data_with_metadata(update_metadata(meta)),
                 )
             }
             PipelineData::ListStream(stream, meta) => {

@@ -50,3 +50,11 @@ fn list_stream_no_newline(#[case] input: &[&str]) -> Result {
         .run_with_data("each {} | to text --no-newline", input.to_vec())
         .expect_value_eq(expect)
 }
+
+// `to text` should keep the input metadata for a materialized value, as it does for a ListStream.
+#[test]
+fn keeps_metadata_on_materialized_values() -> Result {
+    test()
+        .run("[a b] | metadata set --path-columns [name] | to text | metadata | get path_columns.0")
+        .expect_value_eq("name")
+}
