@@ -11,7 +11,7 @@ use crate::{
         CallView, OptionArity, PosKind, PosShape, is_sequence_shape, list_words, parse_terminators,
         shape_and_completion,
     },
-    earley::{Compiled, Cursor, Input, Lexeme, leaf_lexeme},
+    earley::{Compiled, Cursor, Input, Lexeme, begins, leaf_lexeme},
     router::{Declarations, TailDelegation, command_delegation, tail_delegation},
 };
 use nu_protocol::{Completion, FlagValue, SyntaxShape};
@@ -365,7 +365,7 @@ fn spells_positional(view: &CallView, catalog: &dyn Declarations, slot: usize, w
         PosShape::Literal(literal) => literal == word,
         PosShape::Single(shape) => matches!(
             leaf_lexeme(catalog, shape, None),
-            Lexeme::OneOf(values) if values.iter().any(|value| value == word)
+            Lexeme::OneOf { words, folds } if words.iter().any(|w| w.len() == word.len() && begins(word, w, folds))
         ),
         PosShape::Words(_) => false,
     }

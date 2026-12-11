@@ -79,14 +79,26 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn match_lit(self, at: usize, lit: &str, boundary: bool) -> Option<usize> {
+    /// Where `lit` ends when it is written at `at`, in any case when it `folds`.
+    fn match_lit(self, at: usize, lit: &str, boundary: bool, folds: bool) -> Option<usize> {
         match self {
-            Self::Chars(s) => (s[at..].starts_with(lit)
+            Self::Chars(s) => (begins(&s[at..], lit, folds)
                 && (!boundary || at_boundaries(s, at, at + lit.len(), lit)))
             .then_some(at + lit.len()),
-            Self::Words(ws) => (ws.get(at).copied().flatten() == Some(lit)).then_some(at + 1),
+            Self::Words(ws) => ws
+                .get(at)
+                .copied()
+                .flatten()
+                .is_some_and(|w| w.len() == lit.len() && begins(w, lit, folds))
+                .then_some(at + 1),
         }
     }
+}
+
+/// Whether `text` begins with `word`, in any case when it `folds`.
+pub(crate) fn begins(text: &str, word: &str, folds: bool) -> bool {
+    text.get(..word.len())
+        .is_some_and(|head| head == word || (folds && head.eq_ignore_ascii_case(word)))
 }
 
 macro_rules! index_id {
@@ -119,8 +131,17 @@ impl fmt::Display for Granularity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lexeme {
     Free,
-    Int,
-    OneOf(Vec<String>),
+    /// A number as it is typed: digits after an optional `-`, and a `.` and digits when it may
+    /// have a `fraction`.
+    Number {
+        fraction: bool,
+    },
+    /// One of the words, in any case when it `folds` (a table that answers with
+    /// `options: {case_sensitive: false}`).
+    OneOf {
+        words: Vec<String>,
+        folds: bool,
+    },
     Seq(SubId),
 }
 
@@ -296,14 +317,30 @@ fn joins_word(s: &str, start: usize, end: usize) -> bool {
         && s[end..].chars().next().is_some_and(is_ident)
 }
 
-fn int_len(s: &str) -> usize {
+/// The length of the number `s` starts with: digits after an optional `-`, and with a
+/// `fraction`, a `.` and digits after them or in place of them (`1.5`, `.5`).
+fn number_len(s: &str, fraction: bool) -> usize {
+    let digits = |from: usize| s[from..].bytes().take_while(u8::is_ascii_digit).count();
     let sign = usize::from(s.starts_with('-'));
-    let digits = s[sign..].bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 { 0 } else { sign + digits }
+    let whole = digits(sign);
+    let fraction = if fraction && s[sign + whole..].starts_with('.') {
+        digits(sign + whole + 1)
+    } else {
+        0
+    };
+    match (whole, fraction) {
+        (0, 0) => 0,
+        (_, 0) => sign + whole,
+        _ => sign + whole + 1 + fraction,
+    }
 }
 
-fn is_int(s: &str) -> bool {
-    !s.is_empty() && int_len(s) == s.len()
+/// Whether `typed` may begin a number: digits after an optional `-`, and one `.` among them when
+/// the number may have a `fraction`.
+fn begins_number(typed: &str, fraction: bool) -> bool {
+    let digits = typed.strip_prefix('-').unwrap_or(typed);
+    digits.matches('.').count() <= usize::from(fraction)
+        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -332,8 +369,30 @@ const F_ANY: u8 = 8;
 /// The literals and character classes a free hole stops before.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct First {
-    toks: BTreeSet<String>,
+    toks: BTreeSet<Tok>,
     mask: u8,
+}
+
+/// A word that may come next: a literal, or one of the words a hole reads, in any case when it
+/// `folds`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Tok {
+    text: String,
+    folds: bool,
+}
+
+impl Tok {
+    fn exact(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            folds: false,
+        }
+    }
+
+    /// Whether `text` begins with the word.
+    fn starts(&self, text: &str) -> bool {
+        begins(text, &self.text, self.folds)
+    }
 }
 
 impl First {
@@ -716,14 +775,19 @@ impl Compiled {
             match sym {
                 Sym::T(term) => {
                     match term {
-                        Term::Lit(s) => _ = out.toks.insert(s.clone()),
+                        Term::Lit(s) => _ = out.toks.insert(Tok::exact(s)),
                         Term::Flag(f) => {
-                            _ = out.toks.insert(self.flags[f.index()].spelling.clone())
+                            _ = out.toks.insert(Tok::exact(&self.flags[f.index()].spelling))
                         }
                         Term::Text => out.mask |= F_ANY,
                         Term::Hole(h) => match &self.holes[h.index()].lexeme {
-                            Lexeme::Int => out.mask |= F_DIGIT,
-                            Lexeme::OneOf(ws) => out.toks.extend(ws.iter().cloned()),
+                            Lexeme::Number { .. } => out.mask |= F_DIGIT,
+                            Lexeme::OneOf { words, folds } => {
+                                out.toks.extend(words.iter().map(|text| Tok {
+                                    text: text.clone(),
+                                    folds: *folds,
+                                }))
+                            }
                             Lexeme::Free | Lexeme::Seq(_) => out.mask |= F_ANY,
                         },
                     }
@@ -780,7 +844,7 @@ impl Compiled {
                     literals.insert(lit);
                     let next = after(prod, i, &follows);
                     if next.mask & (F_ANY | F_DIGIT) != 0
-                        || next.toks.iter().any(|tok| tok.starts_with(is_ident))
+                        || next.toks.iter().any(|tok| tok.text.starts_with(is_ident))
                     {
                         named.insert(lit);
                     }
@@ -1353,12 +1417,23 @@ pub(crate) fn leaf_lexeme(
         closed_values(catalog, shape, name),
         shape_and_completion(catalog, shape).0,
     ) {
-        // Values matched without regard to case are read as text and checked as given.
-        (Some((_, true)), _) => Lexeme::Free,
-        (Some((values, false)), _) => Lexeme::OneOf(values),
-        (None, SyntaxShape::Int) => Lexeme::Int,
-        (None, SyntaxShape::Boolean) => Lexeme::OneOf(vec!["true".into(), "false".into()]),
+        (Some((words, folds)), _) => Lexeme::OneOf { words, folds },
+        (None, SyntaxShape::Int) => Lexeme::Number { fraction: false },
+        (None, SyntaxShape::Float | SyntaxShape::Number) => Lexeme::Number { fraction: true },
+        (None, SyntaxShape::Boolean) => Lexeme::OneOf {
+            words: vec!["true".into(), "false".into()],
+            folds: false,
+        },
         _ => Lexeme::Free,
+    }
+}
+
+/// Whether the word `w` is a number, as `--strict` reads one.
+fn is_number_word(w: &str, fraction: bool) -> bool {
+    if fraction {
+        w.parse::<f64>().is_ok()
+    } else {
+        w.parse::<i64>().is_ok()
     }
 }
 
@@ -1398,22 +1473,22 @@ pub(crate) fn unfit_leaf(
     name: Option<&str>,
     value: &str,
 ) -> Option<Unfit> {
-    let base = shape_and_completion(catalog, shape).0;
-    if matches!(base, SyntaxShape::OneOf(_)) {
+    if matches!(
+        shape_and_completion(catalog, shape).0,
+        SyntaxShape::OneOf(_)
+    ) {
         return None;
     }
-    if let Some((values, folds)) = closed_values(catalog, shape, name) {
-        let given = |w: &String| w == value || (folds && w.eq_ignore_ascii_case(value));
-        return (!values.iter().any(given)).then_some(Unfit::Value(values));
-    }
     match leaf_lexeme(catalog, shape, name) {
-        Lexeme::OneOf(words) if !words.iter().any(|w| w == value) => Some(Unfit::Value(words)),
-        Lexeme::Int if value.parse::<i64>().is_err() => Some(Unfit::Int),
-        Lexeme::Free
-            if matches!(base, SyntaxShape::Float | SyntaxShape::Number)
-                && value.parse::<f64>().is_err() =>
+        Lexeme::OneOf { words, folds }
+            if !words
+                .iter()
+                .any(|w| w.len() == value.len() && begins(value, w, folds)) =>
         {
-            Some(Unfit::Number)
+            Some(Unfit::Value(words))
+        }
+        Lexeme::Number { fraction } if !is_number_word(value, fraction) => {
+            Some(if fraction { Unfit::Number } else { Unfit::Int })
         }
         _ => None,
     }
@@ -1737,9 +1812,8 @@ impl<'g, 'i> Chart<'g, 'i> {
         Ok(())
     }
 
-    fn stops_for(&self, item: &Item) -> (&'g First, Vec<&'g str>) {
-        let stop = &self.t.stops[&(item.prod, item.dot)];
-        (stop, stop.toks.iter().map(String::as_str).collect())
+    fn stops_for(&self, item: &Item) -> &'g First {
+        &self.t.stops[&(item.prod, item.dot)]
     }
 
     fn structure(&self, at: usize) -> impl Iterator<Item = &'g str> + '_ {
@@ -1757,14 +1831,14 @@ impl<'g, 'i> Chart<'g, 'i> {
         self.claims
             && self
                 .structure(at)
-                .any(|lit| self.input.match_lit(at, lit, true).is_some())
+                .any(|lit| self.input.match_lit(at, lit, true, false).is_some())
     }
 
     fn free_ends(&self, at: usize, item: &Item) -> Vec<usize> {
         if self.structure_at(at) {
             return Vec::new();
         }
-        let (stop, literals) = self.stops_for(item);
+        let stop = self.stops_for(item);
         let steps: Vec<usize> = match self.input {
             Input::Chars(s) if !s[at..].is_empty() => s[at..]
                 .char_indices()
@@ -1785,14 +1859,16 @@ impl<'g, 'i> Chart<'g, 'i> {
                             &s[end..],
                             self.cursor.and_then(|c| self.input.typed_at(end, c)),
                         );
-                        literals
-                            .iter()
-                            .any(|l| rest.starts_with(l) || typed.is_some_and(|t| l.starts_with(t)))
-                            || ((stop.mask & F_DIGIT) != 0
-                                && rest.starts_with(|c: char| c.is_ascii_digit() || c == '-'))
+                        (stop.toks.iter()).any(|tok| {
+                            tok.starts(rest)
+                                || typed.is_some_and(|t| begins(&tok.text, t, tok.folds))
+                        }) || ((stop.mask & F_DIGIT) != 0
+                            && rest
+                                .starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.'))
                     }
                     Input::Words(ws) => ws[end].is_none_or(|w| {
-                        literals.contains(&w) || ((stop.mask & F_DIGIT) != 0 && is_int(w))
+                        (stop.toks.iter()).any(|tok| tok.text.len() == w.len() && tok.starts(w))
+                            || ((stop.mask & F_DIGIT) != 0 && is_number_word(w, true))
                     }),
                 };
             if may_end {
@@ -1800,9 +1876,9 @@ impl<'g, 'i> Chart<'g, 'i> {
             }
             // The hole stops at a literal that follows it, unless the literal may join a word.
             if end < self.len()
-                && literals.iter().any(|lit| {
-                    self.input.match_lit(end, lit, false).is_some_and(|after| {
-                        !(self.t.joining.contains(*lit)
+                && stop.toks.iter().any(|tok| {
+                    (self.input.match_lit(end, &tok.text, false, tok.folds)).is_some_and(|after| {
+                        !(self.t.joining.contains(&tok.text)
                             && matches!(self.input, Input::Chars(s) if joins_word(s, end, after)))
                     })
                 })
@@ -1828,10 +1904,11 @@ impl<'g, 'i> Chart<'g, 'i> {
                 .collect()
         };
         match term {
-            Term::Lit(s) => one(None, self.input.match_lit(at, s, true)),
+            Term::Lit(s) => one(None, self.input.match_lit(at, s, true, false)),
             Term::Flag(f) => one(
                 None,
-                self.input.match_lit(at, &self.c.flag(*f).spelling, true),
+                self.input
+                    .match_lit(at, &self.c.flag(*f).spelling, true, false),
             ),
             Term::Text => self
                 .free_ends(at, item)
@@ -1845,25 +1922,25 @@ impl<'g, 'i> Chart<'g, 'i> {
                     return one(Some(*h), Some(at + 1));
                 }
                 match &self.c.hole(*h).lexeme {
-                    Lexeme::Int => one(
+                    &Lexeme::Number { fraction } => one(
                         Some(*h),
                         match self.input {
-                            Input::Chars(s) => {
-                                (int_len(&s[at..]) > 0).then(|| at + int_len(&s[at..]))
-                            }
+                            Input::Chars(s) => Some(number_len(&s[at..], fraction))
+                                .filter(|&len| len > 0)
+                                .map(|len| at + len),
                             Input::Words(ws) => ws
                                 .get(at)
                                 .copied()
                                 .flatten()
-                                .filter(|w| is_int(w))
+                                .filter(|w| is_number_word(w, fraction))
                                 .map(|_| at + 1),
                         },
                     ),
-                    Lexeme::OneOf(opts) => {
-                        let matched: Vec<_> = (opts.iter())
+                    Lexeme::OneOf { words, folds } => {
+                        let matched: Vec<_> = (words.iter())
                             .filter_map(|o| {
                                 (!o.is_empty())
-                                    .then(|| self.input.match_lit(at, o, false))
+                                    .then(|| self.input.match_lit(at, o, false, *folds))
                                     .flatten()
                             })
                             .map(|e| (e, self.bind_hole(Some(*h), at, e)))
@@ -1975,15 +2052,19 @@ impl<'g, 'i> Chart<'g, 'i> {
             Term::Flag(f) => fits(typed, &self.c.flag(*f).spelling).then_some(Expect::Flag(*f)),
             Term::Hole(hole) => {
                 let admits = match &self.c.hole(*hole).lexeme {
-                    Lexeme::Int => typed.is_empty() || typed == "-" || is_int(typed),
-                    Lexeme::OneOf(ws) => ws.iter().any(|w| fits(typed, w)),
+                    &Lexeme::Number { fraction } => begins_number(typed, fraction),
+                    Lexeme::OneOf { words, folds } => words.iter().any(|w| {
+                        fits(typed, w)
+                            || (*folds
+                                && fits(&typed.to_ascii_lowercase(), &w.to_ascii_lowercase()))
+                    }),
                     Lexeme::Free if self.t.mode == Granularity::Chars => {
-                        let literals = self.stops_for(item).1;
+                        let stop = self.stops_for(item);
                         !typed.char_indices().skip(1).any(|(i, _)| {
-                            literals.iter().any(|l| {
-                                typed[i..].starts_with(l)
-                                    && !(self.t.joining.contains(*l)
-                                        && joins_word(typed, i, i + l.len()))
+                            stop.toks.iter().any(|tok| {
+                                tok.starts(&typed[i..])
+                                    && !(self.t.joining.contains(&tok.text)
+                                        && joins_word(typed, i, i + tok.text.len()))
                             })
                         })
                     }
@@ -2007,11 +2088,11 @@ impl<'g, 'i> Chart<'g, 'i> {
                     cursor.at + after.find(|c: char| !is_ident(c)).unwrap_or(after.len()),
                 ];
                 if fk == Some(Granularity::Chars) {
-                    let literals = self.stops_for(item).1;
+                    let stop = self.stops_for(item);
                     let next = after
                         .char_indices()
                         .map(|(i, _)| i)
-                        .find(|&i| literals.iter().any(|l| after[i..].starts_with(l)));
+                        .find(|&i| stop.toks.iter().any(|tok| tok.starts(&after[i..])));
                     ends.push(cursor.at + next.unwrap_or(after.len()));
                 }
                 ends.sort_unstable();
