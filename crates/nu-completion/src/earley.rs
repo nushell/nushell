@@ -157,11 +157,16 @@ pub struct CompiledHole {
     pub table_column: Option<String>,
     /// The part of the form this hole was compiled in (see [`Compiled::part`]).
     pub part: Option<u32>,
+    /// The `type`s the hole is written in, outermost first.
+    pub within: Vec<TypeAliasId>,
+    /// For the capture of where a `type` is written, the type: the values of one of its places
+    /// don't narrow those of another (`kv ("&" kv)*`).
+    pub of_type: Option<TypeAliasId>,
 }
 
 impl CompiledHole {
     pub fn binds(&self) -> bool {
-        self.instance || self.key().is_some()
+        self.instance || self.of_type.is_some() || self.key().is_some()
     }
     pub fn key(&self) -> Option<&str> {
         self.name.as_deref().or(self.table_column.as_deref())
@@ -485,6 +490,8 @@ pub struct Compiled {
     parts: u32,
     /// Whether what is compiled now is a second reading of parts already numbered.
     renumbering: bool,
+    /// The `type`s being compiled, outermost first.
+    within: Vec<TypeAliasId>,
 }
 
 impl Compiled {
@@ -995,10 +1002,12 @@ impl<'c> Lower<'_, 'c> {
             (shape_join_keys_with(self.catalog, shape), false)
         };
         let sections = self.catalog.type_sections(id);
+        self.c.within.push(id);
         let mut sub = self.with_scope(&type_scope, type_inline);
         let SyntaxShape::Sequence(seq) = shape.strip_completion() else {
             let rhs = sub.shape(None, shape.strip_completion());
             sub.t.prod(nt, rhs, None);
+            sub.c.within.pop();
             return nt;
         };
         for branch in &splice_sequence(sub.catalog, seq).branches {
@@ -1010,6 +1019,7 @@ impl<'c> Lower<'_, 'c> {
                 sub.c.renumbering = renumbering;
             }
         }
+        sub.c.within.pop();
         nt
     }
 
@@ -1339,7 +1349,10 @@ impl<'c> Lower<'_, 'c> {
             },
             SyntaxShape::TypeRef(id) if is_sequence_shape(self.catalog, shape) => {
                 let target_nt = self.type_alias(*id);
-                self.wrap_capture(name, shape, false, vec![Sym::Nt(target_nt)])
+                let (hid, nt) = (self.hole_id(name, Lexeme::Free, shape, false), self.t.nt());
+                self.c.holes[hid.index()].of_type = Some(*id);
+                self.t.prod(nt, vec![Sym::Nt(target_nt)], Some(hid));
+                vec![Sym::Nt(nt)]
             }
             SyntaxShape::Sequence(seq) => {
                 let inner = self.spliced_seq(&splice_sequence(self.catalog, seq));
@@ -1411,6 +1424,8 @@ impl<'c> Lower<'_, 'c> {
             instance,
             table_column,
             part: self.c.part,
+            within: self.c.within.clone(),
+            of_type: None,
         });
         id
     }
@@ -2388,9 +2403,11 @@ mod tests {
         out
     }
 
+    /// The values `r` binds, by the names of their holes. Where a `type` is written binds no name.
     fn bound(c: &Compiled, r: &Reading, text: &[&str]) -> Vec<String> {
         r.bindings
             .iter()
+            .filter(|b| c.hole(b.hole).of_type.is_none() || c.hole(b.hole).name.is_some())
             .map(|b| {
                 format!(
                     "{}={}",
