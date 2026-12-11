@@ -236,9 +236,14 @@ pub(crate) fn project_extern_signature(
 
     if let Some(reading) = decl.readings.last() {
         signature.rejects_unknown_flags = reading.strict;
-        signature.complete = reading.complete;
         project_elements_with_working_set(working_set, &reading.elements, &mut signature);
     }
+    // A completer one reading names (`@complete`) completes the command, whichever reading it is.
+    signature.complete = decl
+        .readings
+        .iter()
+        .rev()
+        .find_map(|reading| reading.complete);
 
     if signature.rest_positional.is_none() {
         signature = signature.rest(
