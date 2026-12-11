@@ -77,7 +77,7 @@ impl Reader<'_, '_> {
 
     pub(super) fn parse_element(&mut self, level: Level) -> Option<Element> {
         let start = self.pos;
-        let kind = match self.peek()? {
+        let mut kind = match self.peek()? {
             b'(' => self.parse_group(level),
             b'[' => {
                 let body = self.parse_bracketed();
@@ -157,11 +157,60 @@ impl Reader<'_, '_> {
                 return None;
             }
         };
+        if level == Level::Extern {
+            self.continue_union(&mut kind);
+        }
         Some(Element {
             kind,
             span: self.span(start, self.pos),
             description: String::new(),
         })
+    }
+
+    /// At the top of an extern, where a body has no alternatives, a `|` after a parameter's type
+    /// joins another type to it: `--format: string@$FORMATS | string` offers the constant's values
+    /// and takes any other, and `--sort: ["a"] | ["b"]` is either word.
+    fn continue_union(&mut self, kind: &mut ElementKind) {
+        let shape = match kind {
+            ElementKind::Hole(hole) if hole.name.is_some() => &mut hole.shape,
+            ElementKind::Flag(flag) => match &mut flag.value {
+                FlagValue::Value(ty) => &mut ty.item,
+                _ => return,
+            },
+            _ => return,
+        };
+        let mut variants = Vec::new();
+        loop {
+            let save = self.pos;
+            self.skip_spaces();
+            if self.peek() != Some(b'|') {
+                self.pos = save;
+                break;
+            }
+            self.pos += 1;
+            self.skip_spaces();
+            if !self.at_type() {
+                self.pos = save;
+                break;
+            }
+            variants.push(self.parse_shape(true).item);
+        }
+        if !variants.is_empty() {
+            let first = std::mem::replace(shape, SyntaxShape::Any);
+            *shape = SyntaxShape::OneOf(std::iter::once(first).chain(variants).collect());
+        }
+    }
+
+    /// Whether a type begins here, rather than another parameter (`name:`), a flag or a group.
+    fn at_type(&self) -> bool {
+        match self.peek() {
+            Some(b'[') => true,
+            Some(byte) if is_name_byte(byte) => {
+                let name = self.rest().iter().take_while(|b| is_name_byte(**b)).count();
+                !matches!(self.peek_at(self.pos + name), Some(b':' | b'?'))
+            }
+            _ => false,
+        }
     }
 
     /// A `[ … ]` at the current position, as a sequence.
