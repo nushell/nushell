@@ -758,6 +758,8 @@ pub(crate) struct CommandBody<'a> {
     pub(crate) placeholder: Option<&'a str>,
     pub(crate) subword_head: bool,
     pub(crate) fits: &'a dyn Fn(&str, &str) -> bool,
+    /// The directory the call that hands the command line on names.
+    pub(crate) cwd: Option<&'a str>,
     pub(crate) depth: usize,
 }
 
@@ -787,6 +789,7 @@ impl<'a> CommandBody<'a> {
             placeholder: None,
             subword_head: false,
             fits,
+            cwd: None,
             depth,
         }
     }
@@ -806,7 +809,7 @@ impl<'a> Router<'a> {
         fits: &dyn Fn(&str, &str) -> bool,
     ) -> Answer {
         let mut sections = Vec::new();
-        self.route_call(atoms, 0, hole, typed_in_hole, fits, 0, &mut sections);
+        self.route_call(atoms, 0, hole, typed_in_hole, fits, None, 0, &mut sections);
         let has_primary = sections.iter().any(|sec| {
             sec.delegated
                 || matches!(sec.verdict, Verdict::Deferred(_))
@@ -891,6 +894,7 @@ impl<'a> Router<'a> {
             b.hole,
             b.typed_in_hole,
             b.fits,
+            b.cwd,
             b.depth + 1,
             sections,
         );

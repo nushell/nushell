@@ -229,6 +229,7 @@ impl Router<'_> {
             atoms,
             0,
             hole,
+            None,
             0,
             false,
             &mut |atoms, words, route, hole, depth| {

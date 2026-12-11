@@ -33,6 +33,7 @@ impl Router<'_> {
         hole: usize,
         typed_in_hole: usize,
         fits: &dyn Fn(&str, &str) -> bool,
+        cwd: Option<&str>,
         depth: usize,
         sections: &mut Vec<Section>,
     ) {
@@ -41,6 +42,7 @@ impl Router<'_> {
             atoms,
             base,
             hole,
+            cwd,
             depth,
             true,
             &mut |atoms, words, route, hole, depth| {
@@ -251,6 +253,7 @@ impl Router<'_> {
                         placeholder: cmd.placeholder.as_deref(),
                         subword_head: false,
                         fits: cx.fits,
+                        cwd: cx.cwd(),
                         depth: cx.depth,
                     },
                     sections,
@@ -733,17 +736,20 @@ impl Router<'_> {
                     let start = last_terminated(cx.words, &cmd.until, start, cx.hole)
                         .map_or(start, |i| i + 1);
                     self.answer_command_body(
-                        CommandBody::simple(
-                            key,
-                            Part::Positional,
-                            cx.atoms,
-                            cx.words,
-                            start,
-                            cx.hole,
-                            typed_in_hole,
-                            cx.fits,
-                            cx.depth,
-                        ),
+                        CommandBody {
+                            cwd: cx.cwd(),
+                            ..CommandBody::simple(
+                                key,
+                                Part::Positional,
+                                cx.atoms,
+                                cx.words,
+                                start,
+                                cx.hole,
+                                typed_in_hole,
+                                cx.fits,
+                                cx.depth,
+                            )
+                        },
                         sections,
                     );
                 }
@@ -829,6 +835,7 @@ impl Router<'_> {
                 prefix + offset,
                 typed_in_hole,
                 cx.fits,
+                cx.cwd(),
                 cx.depth + 1,
                 sections,
             );
