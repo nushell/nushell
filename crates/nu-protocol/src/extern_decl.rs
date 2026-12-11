@@ -270,9 +270,21 @@ pub struct FlagSpec {
     pub quoted: bool,
     pub short: Option<Spanned<char>>,
     pub negatable: Option<Span>,
-    pub optional_attached: Option<Span>,
+    /// How the value may be left out, and the marker that says so.
+    pub optional: Option<Spanned<OptionalValue>>,
     pub repeatable: Option<Span>,
     pub value: FlagValue,
+}
+
+/// How a flag's value may be left out, as getopt's optional arguments and clap's
+/// `num_args(0..=1)` are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OptionalValue {
+    /// `--color[=]: T`: a value only when attached, `--color=always`; the next word is not it.
+    Attached,
+    /// `--bin?: T`: a value attached, or in the next word unless that word is an option, as
+    /// `cargo build --bin demo` and `git branch --merged main` read.
+    Next,
 }
 
 impl FlagSpec {
