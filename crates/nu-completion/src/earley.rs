@@ -335,6 +335,14 @@ fn number_len(s: &str, fraction: bool) -> usize {
     }
 }
 
+/// Whether `shape` is `text`, the part of a word nushell has no type for.
+fn is_text(shape: &SyntaxShape) -> bool {
+    matches!(
+        shape.strip_completion(),
+        SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text)
+    )
+}
+
 /// Whether `typed` may begin a number: digits after an optional `-`, and one `.` among them when
 /// the number may have a `fraction`.
 fn begins_number(typed: &str, fraction: bool) -> bool {
@@ -646,11 +654,14 @@ impl Compiled {
         }
         // A word that fits nowhere ends the reading, and nothing is offered after it. Where
         // nothing reaches the cursor, the words are read again with each word before it that no
-        // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`).
+        // value fits taken as its hole's anyway (`f -perm b -` offers the flags after `b`), and
+        // then with no literal claiming what a hole before the cursor reads.
         if cur.is_some() && parse.candidates.is_empty() {
-            let lenient = read(true, true)?;
-            if !lenient.candidates.is_empty() {
-                return Ok(lenient);
+            for (lenient, claims) in [(true, true), (false, false)] {
+                let again = read(lenient, claims)?;
+                if !again.candidates.is_empty() {
+                    return Ok(again);
+                }
             }
         }
         Ok(parse)
@@ -1104,7 +1115,7 @@ impl<'c> Lower<'_, 'c> {
             matches!(
                 &el.kind,
                 SplicedKind::Hole(h) if h.name.is_none() && !h.rest
-                    && matches!(h.shape.strip_completion(), SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text))
+                    && is_text(&h.shape)
             )
         };
         let (mut out, mut i) = (Vec::new(), 0);
@@ -1834,7 +1845,9 @@ impl<'g, 'i> Chart<'g, 'i> {
                 .any(|lit| self.input.match_lit(at, lit, true, false).is_some())
     }
 
-    fn free_ends(&self, at: usize, item: &Item) -> Vec<usize> {
+    /// Where a free hole starting at `at` may end. Text (`text`, `name: text`) `reads_on` past a
+    /// literal that follows it; any other value ends at the first.
+    fn free_ends(&self, at: usize, item: &Item, reads_on: bool) -> Vec<usize> {
         if self.structure_at(at) {
             return Vec::new();
         }
@@ -1848,6 +1861,16 @@ impl<'g, 'i> Chart<'g, 'i> {
                 .collect(),
             Input::Chars(_) => Vec::new(),
             Input::Words(ws) => (at + 1..=ws.len()).collect(),
+        };
+        // Where a literal that follows the hole starts, unless it may join a word.
+        let stops_at = |end: usize| {
+            end < self.len()
+                && stop.toks.iter().any(|tok| {
+                    (self.input.match_lit(end, &tok.text, false, tok.folds)).is_some_and(|after| {
+                        !(self.t.joining.contains(&tok.text)
+                            && matches!(self.input, Input::Chars(s) if joins_word(s, end, after)))
+                    })
+                })
         };
         let mut ends = Vec::new();
         for end in steps {
@@ -1871,18 +1894,22 @@ impl<'g, 'i> Chart<'g, 'i> {
                             || ((stop.mask & F_DIGIT) != 0 && is_number_word(w, true))
                     }),
                 };
-            if may_end {
+            // Text that reads on doesn't end with a literal that follows it: that is the literal.
+            let ends_on_stop = || {
+                matches!(self.input, Input::Chars(s) if (stop.toks.iter()).any(|tok| {
+                    s[at..end].len() > tok.text.len()
+                        && s.is_char_boundary(end - tok.text.len())
+                        && tok.starts(&s[end - tok.text.len()..end])
+                }))
+            };
+            if may_end && !(reads_on && !self.claims && ends_on_stop()) {
                 ends.push(end);
             }
-            // The hole stops at a literal that follows it, unless the literal may join a word.
-            if end < self.len()
-                && stop.toks.iter().any(|tok| {
-                    (self.input.match_lit(end, &tok.text, false, tok.folds)).is_some_and(|after| {
-                        !(self.t.joining.contains(&tok.text)
-                            && matches!(self.input, Input::Chars(s) if joins_word(s, end, after)))
-                    })
-                })
-            {
+            // The hole stops at the first literal that follows it. Where literals claim nothing,
+            // text reads on past it: `[text (" " k: string@[limit] " " n: int)?]` reads
+            // `size > 1 limit 5` and `size > 1`. A value ends at the first:
+            // `[host: string (":" port: int)?]` doesn't read `web:http`.
+            if (self.claims || !reads_on) && stops_at(end) {
                 break;
             }
         }
@@ -1911,7 +1938,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                     .match_lit(at, &self.c.flag(*f).spelling, true, false),
             ),
             Term::Text => self
-                .free_ends(at, item)
+                .free_ends(at, item, true)
                 .into_iter()
                 .map(|e| (e, Vec::new()))
                 .collect(),
@@ -1963,7 +1990,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                     }
                     Lexeme::Free => match self.input {
                         Input::Chars(_) => self
-                            .free_ends(at, item)
+                            .free_ends(at, item, is_text(&self.c.hole(*h).shape))
                             .into_iter()
                             .map(|e| (e, self.bind_hole(Some(*h), at, e)))
                             .collect(),
