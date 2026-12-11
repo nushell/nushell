@@ -235,10 +235,11 @@ extern ffmpeg [
 The difference from `-I<dir>` is only whether the hole has its own type: `<dir>` without one *is*
 the value; `<stream: T>` with one is part of the name.
 
-Where parameters are listed, any quoted word that begins with dashes and a name is a flag, a
-switch when nothing follows it: `"--graph:factored"`. A positional whose value looks like an
-option lists it as its value, `listen: string@["--listen=-"]`, and the word is then read as that
-positional where it goes. Inside a sequence, quoted text is the text itself.
+In an extern's body, any quoted word that begins with dashes and a name is a flag, a switch when
+nothing follows it: `"--graph:factored"`. A positional whose value looks like an option lists it
+as its value, `listen: string@["--listen=-"]`, and the word is then read as that positional where
+it goes. In a `type`, which may be a word's shape, quoted text is the text itself unless a value or
+a mark follows it (`"--graph:factored"*`).
 
 ### A flag that takes several words: `--arg: [a: T, b: U]` and `--ids: ...T`
 
