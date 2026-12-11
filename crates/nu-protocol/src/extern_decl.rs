@@ -579,6 +579,10 @@ pub struct ExternDecl {
     pub global: GlobalFlags,
     pub no_terminator: bool,
     pub bundle: bool,
+    /// Whether the first positional ends the options, so that the words after it are the
+    /// arguments of what it names (`python script.py --port 80`): `@options-first`.
+    #[serde(default)]
+    pub options_first: bool,
     pub input_output_types: Vec<(Type, Type)>,
 }
 
@@ -602,6 +606,7 @@ impl ExternDecl {
         self.global.merge(other.global);
         self.no_terminator |= other.no_terminator;
         self.bundle |= other.bundle;
+        self.options_first |= other.options_first;
         self.input_output_types.extend(other.input_output_types);
     }
 
