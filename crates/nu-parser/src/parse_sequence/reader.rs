@@ -94,7 +94,7 @@ impl Reader<'_, '_> {
                     repeat_span: None,
                 }))
             }
-            b'"' | b'\'' | b'`' => self.parse_quoted_element()?,
+            b'"' | b'\'' | b'`' => self.parse_quoted_element(level)?,
             b'$' => {
                 self.pos += 1;
                 let (name_start, name_end) = self.read_name();
@@ -232,11 +232,15 @@ impl Reader<'_, '_> {
         }))
     }
 
-    /// A quoted literal, or a quoted flag spelling followed by `:` (`"-c:<stream>": string`).
-    fn parse_quoted_element(&mut self) -> Option<ElementKind> {
+    /// A quoted literal, or a quoted flag spelling (`"-c:<stream>": string`). Where parameters are
+    /// listed, a quoted word that begins with dashes and a name is a flag, as it is unquoted
+    /// (`"--graph:factored"`); inside a sequence, quoted text is the text.
+    fn parse_quoted_element(&mut self, level: Level) -> Option<ElementKind> {
         let start = self.pos;
         let (text, contents_start, contents_end) = self.read_quoted()?;
-        if matches!(self.peek(), Some(b':' | b'*')) && text.starts_with(['-', '+', '/']) {
+        let spelled = text.starts_with(['-', '+', '/'])
+            && !text.trim_start_matches(['-', '+', '/']).is_empty();
+        if spelled && (level != Level::Nested || matches!(self.peek(), Some(b':' | b'*'))) {
             return Some(ElementKind::Flag(Box::new(
                 self.parse_flag(Some((contents_start, contents_end)))?,
             )));
