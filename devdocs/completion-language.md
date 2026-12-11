@@ -308,10 +308,13 @@ place: `extern ssh [destination: [(user: string "@")? host: string@hosts], …]`
 Elements of a sequence are separated by spaces, commas or newlines. Inside a sequence, a bare
 type name is a hole without a name (`[text "." ext: string]`). Its holes can't be optional
 (`name?:`) or rest (`...name:`): the parts that may be left out or repeated are groups, `( … )?`
-and `( … )*`. A `|` makes choices, in place as anywhere: `--indent: ["tabs" | "spaces=" n: int]`.
-At the top of an extern a parameter's type may be a choice of types, `--sort: ["asc"] | ["desc"]`;
-`--format: string@$FORMATS | string` offers the constant's values and takes any other word, under
-`--strict` too, where the constant alone would be a closed set.
+and `( … )*`. Between the parts of a sequence, as between parameters, a `|` separates
+alternatives: `--indent: ["tabs" | "spaces=" n: int]`. Between types it makes a type that is
+either, wherever a type is written: `--format: string@$FORMATS | string` offers the constant's
+values and takes any other word, under `--strict` too, where the constant alone would be a closed
+set, and `--jobs: int | string@[auto max]` takes a number, `auto` or `max`. A `|` followed by a
+type goes on with the type before it; one followed by a parameter (`name:`) or a flag begins an
+alternative, so `(--quiet | --level: string@$LEVELS | string)?` is two alternatives.
 
 A word is read wherever its parts fit. A hole ends where a literal after it starts. A literal
 word such as `FS` is read only as a whole run of letters, or of digits: `["FS" code: int]` reads
@@ -514,9 +517,10 @@ the same in an `extern`:
 | A command | `string@git-branches` | what the command returns, as any completer |
 | A constant | `string@$colors` | the items of the list `const colors = […]` |
 
-The completion language adds tables, built-in lists and delegation. A source written on a
-union is the whole value's: `oneof<int, string>@[auto max]` offers `auto` and `max`, and takes
-any number too.
+The completion language adds tables, built-in lists and delegation. A source written after a
+whole `oneof<…>`, nushell's own spelling of a union, only suggests: `oneof<int, string>@[auto max]`
+offers `auto` and `max` and takes any word, where `int | string@[auto max]` takes only a number,
+`auto` or `max`.
 
 ### Tables: `@provider.column`
 
@@ -909,7 +913,7 @@ not lent.
 
 ```text
 extern NAME [ ELEMENT … ]           NAME := "cmd sub… (FLAG VALUE?)… (<hole: T>)… (--)?"
-type NAME = TYPE                    TYPE may be a SEQUENCE, or alternatives SEQUENCE | SEQUENCE …
+type NAME = TYPE
 
 SEQUENCE := [ ELEMENT … ]           (elements separated by spaces, commas, or newlines)
 ELEMENT  := "literal" | name: TYPE | name?: TYPE | ...name: TYPE | TYPE
@@ -917,7 +921,7 @@ ELEMENT  := "literal" | name: TYPE | name?: TYPE | ...name: TYPE | TYPE
 ALT      := ELEMENT … ( | ELEMENT … )*
 TYPE     := int | string | path | directory | glob | bool | any | …
           | text | ws | quoted | TYPENAME | SEQUENCE
-          | list<TYPE> | list<EXTERN> | record<k: TYPE, …> | TYPE@SOURCE
+          | list<TYPE> | list<EXTERN> | record<k: TYPE, …> | TYPE@SOURCE | TYPE | TYPE
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[no-]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"

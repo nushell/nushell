@@ -1419,24 +1419,26 @@ pub fn list_words(words: &NuCow<&'static [&'static str], Vec<String>>) -> Vec<St
     }
 }
 
-pub(crate) fn is_union_source_alias_in_catalog(
-    catalog: &dyn Declarations,
-    shape: &SyntaxShape,
-) -> bool {
-    let SyntaxShape::Sequence(seq) = shape.strip_completion() else {
-        return false;
-    };
-    let spliced = splice_sequence(catalog, seq);
-    spliced.branches.len() > 1 && spliced.branches.iter().all(|b| {
-        matches!(b.as_slice(), [SplicedElement { kind: SplicedKind::Hole(h), .. }] if h.name.is_none() && !h.rest)
-    })
+/// Whether `shape` is a choice of values, `A | B`: a `oneof`, or a sequence whose alternatives
+/// are each one unnamed hole (`[A | B]`). Its holes read in the scope of where it is used.
+pub(crate) fn is_union(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
+    match shape.strip_completion() {
+        SyntaxShape::OneOf(variants) => variants.len() > 1,
+        SyntaxShape::Sequence(seq) => {
+            let spliced = splice_sequence(catalog, seq);
+            spliced.branches.len() > 1 && spliced.branches.iter().all(|b| {
+                matches!(b.as_slice(), [SplicedElement { kind: SplicedKind::Hole(h), .. }] if h.name.is_none() && !h.rest)
+            })
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn shape_is_inline(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
     match shape.strip_completion() {
         SyntaxShape::TypeRef(id) => catalog
             .resolve_type(*id)
-            .is_some_and(|def| is_union_source_alias_in_catalog(catalog, def.shape)),
+            .is_some_and(|def| is_union(catalog, def.shape)),
         _ => true,
     }
 }

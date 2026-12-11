@@ -17,10 +17,10 @@ use crate::{
     parser::parse_value,
 };
 use nu_protocol::{
-    AttachedCompletion, Branch, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation,
-    Element, ElementKind, FixedColumn, Group, Hole, IntoSpanned, Ledger, LedgerOp, ParseError,
-    Repeat, Sequence, SequenceBuiltin, ShellError, SourceToken, Span, Spanned, SyntaxShape,
-    TableRef, TableSource, Type, TypeAliasId, Value,
+    AttachedCompletion, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation, Element,
+    ElementKind, FixedColumn, Hole, IntoSpanned, Ledger, LedgerOp, ParseError, Sequence,
+    SequenceBuiltin, ShellError, SourceToken, Span, Spanned, SyntaxShape, TableRef, TableSource,
+    Type, TypeAliasId, Value,
     engine::{Command, StateWorkingSet, TypeUse},
     eval_const::eval_constant,
 };
@@ -909,6 +909,90 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.read_word_list_spanned().0
     }
 
+    /// A type, with the types a `|` joins to it: `string@$FORMATS | string` offers the constant's
+    /// values and takes any other word. Wherever a type is written, a `|` and another type go on
+    /// with it; between parameters, or the parts of a sequence, a `|` separates alternatives.
+    pub(crate) fn parse_type(&mut self, in_sequence: bool) -> Spanned<SyntaxShape> {
+        self.parse_union(|reader| reader.parse_shape(in_sequence))
+    }
+
+    /// The types `member` reads, joined by `|`: one is itself, sequences are one sequence of
+    /// their alternatives (`["asc"] | ["desc"]` is `["asc" | "desc"]`), and others a `oneof`.
+    pub(crate) fn parse_union(
+        &mut self,
+        mut member: impl FnMut(&mut Self) -> Spanned<SyntaxShape>,
+    ) -> Spanned<SyntaxShape> {
+        let first = member(self);
+        let (start, mut end) = (first.span.start, first.span.end);
+        let (mut members, mut pipes) = (vec![first.item], vec![]);
+        loop {
+            let save = self.pos;
+            self.skip_whitespace();
+            if self.peek() != Some(b'|') {
+                self.pos = save;
+                break;
+            }
+            let pipe = self.span(self.pos, self.pos + 1);
+            self.pos += 1;
+            self.skip_whitespace();
+            if !self.at_type() {
+                self.pos = save;
+                break;
+            }
+            let next = member(self);
+            end = next.span.end;
+            members.push(next.item);
+            pipes.push(pipe);
+        }
+        let span = Span::new(start, end);
+        if members.len() == 1 {
+            let item = members.pop().unwrap_or(SyntaxShape::Any);
+            return Spanned { item, span };
+        }
+        let sequences: Option<Vec<Sequence>> = (members.iter())
+            .map(|member| match member {
+                SyntaxShape::Sequence(sequence) => Some((**sequence).clone()),
+                _ => None,
+            })
+            .collect();
+        let item = match sequences {
+            Some(sequences) => {
+                let mut joined = Sequence {
+                    branches: vec![],
+                    pipes,
+                    span,
+                };
+                for sequence in sequences {
+                    joined.branches.extend(sequence.branches);
+                    joined.pipes.extend(sequence.pipes);
+                }
+                SyntaxShape::Sequence(Box::new(joined))
+            }
+            None => SyntaxShape::OneOf(members),
+        };
+        Spanned { item, span }
+    }
+
+    /// Whether a type begins here: a sequence, or a name of a type that names no parameter
+    /// (`name:`, `name?:`), so that `(--quiet | --level: string | count: int)` reads `count` as
+    /// the third alternative.
+    fn at_type(&mut self) -> bool {
+        match self.peek() {
+            Some(b'[') => true,
+            Some(byte) if is_name_byte(byte) => {
+                let len = self.rest().iter().take_while(|b| is_name_byte(**b)).count();
+                let name = self.rest()[..len].to_vec();
+                !matches!(self.peek_at(self.pos + len), Some(b':' | b'?'))
+                    && (BUILTIN_TYPE_NAMES.contains(&name.as_slice())
+                        || SequenceBuiltin::from_name(&name).is_some()
+                        || self.working_set.find_type_alias(&name).is_some()
+                        || self.working_set.find_type_predecls(&name).next().is_some()
+                        || self.working_set.find_custom_type(&name))
+            }
+            _ => false,
+        }
+    }
+
     /// Parse a type shape and any trailing `@source`.
     pub(crate) fn parse_shape(&mut self, in_sequence: bool) -> Spanned<SyntaxShape> {
         let start = self.pos;
@@ -1019,7 +1103,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 let mut inner = self
                     .parse_command_name(inner_end)
-                    .unwrap_or_else(|| self.parse_shape(in_sequence).item);
+                    .unwrap_or_else(|| self.parse_type(in_sequence).item);
                 self.skip_whitespace();
                 if self.pos < inner_end {
                     if self.peek() == Some(b',') {
@@ -1055,7 +1139,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         break;
                     }
                     let before = self.pos;
-                    items.push(self.parse_shape(in_sequence).item);
+                    items.push(self.parse_type(in_sequence).item);
                     if self.pos == before {
                         break;
                     }
@@ -1130,7 +1214,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     .error(ParseError::Expected("type after colon", span));
                 break;
             }
-            fields.push((key, self.parse_shape(in_sequence).item));
+            fields.push((key, self.parse_type(in_sequence).item));
         }
         self.pos = end;
         fields.into()
@@ -1582,105 +1666,61 @@ pub(crate) fn unescape_double_quoted(bytes: &[u8]) -> String {
     out
 }
 
-/// Parse the right-hand side of `type Name = <rhs>` using the unified type and sequence parser.
+/// Parse the right-hand side of `type Name = <rhs>`: a type, whose bracketed body may list an
+/// extern's parameters for a spread.
 pub(crate) fn parse_type_alias_rhs(
     working_set: &mut StateWorkingSet,
     span: Span,
 ) -> Option<SyntaxShape> {
     let starting_errors = working_set.parse_errors.len();
     let mut reader = Reader::new(working_set, span);
-    let start = reader.pos;
-    let (mut branches, mut pipes, mut single_unbracketed) = (vec![], vec![], None);
-
-    loop {
-        reader.skip_trivia();
-        if reader.peek().is_none() {
-            if branches.is_empty() {
-                reader.working_set.error(ParseError::MissingType(span));
-                return None;
-            }
-            break;
-        }
-        let branch_start = reader.pos;
-        let branch = if reader.peek() == Some(b'[') {
-            single_unbracketed = None;
-            let mut inner = reader.parse_type_body();
-            reader.reject_trailing_completer(
-                "a bracketed sequence",
-                "attach `@source` to the typed holes inside `[ … ]` instead",
-            );
-            if inner.branches.len() == 1 {
-                let mut branch = inner.branches.remove(0);
-                branch.span = reader.span(branch_start, reader.pos);
-                branch
-            } else {
-                let span = inner.span;
-                Branch {
-                    elements: vec![Element {
-                        kind: ElementKind::Group(Box::new(Group {
-                            body: inner,
-                            repeat: Repeat::Once,
-                            repeat_span: None,
-                        })),
-                        span,
-                        description: String::new(),
-                    }],
-                    span,
-                }
-            }
-        } else {
-            let parsed = reader.parse_shape(false);
-            single_unbracketed = branches.is_empty().then(|| parsed.item.clone());
-            let branch_span = reader.span(branch_start, reader.pos);
-            Branch {
-                elements: vec![Element {
-                    kind: ElementKind::Hole(Hole {
-                        name: None,
-                        optional: false,
-                        rest: false,
-                        shape: parsed.item,
-                        shape_span: parsed.span,
-                    }),
-                    span: branch_span,
-                    description: String::new(),
-                }],
-                span: branch_span,
-            }
-        };
-        branches.push(branch);
-        reader.skip_trivia();
-        match reader.peek() {
-            Some(b'|') => {
-                single_unbracketed = None;
-                pipes.push(reader.span(reader.pos, reader.pos + 1));
-                reader.pos += 1;
-            }
-            None => break,
-            Some(_) => {
-                let extra = reader.span(reader.pos, reader.src().len());
-                reader.working_set.error(ParseError::ExtraTokens(extra));
-                break;
-            }
-        }
+    reader.skip_trivia();
+    if reader.peek().is_none() {
+        reader.working_set.error(ParseError::MissingType(span));
+        return None;
     }
-
-    let seq_span = reader.span(start, reader.pos);
-    if let Some(shape) = single_unbracketed {
+    let parsed = reader.parse_union(|reader| {
+        if reader.peek() != Some(b'[') {
+            return reader.parse_shape(false);
+        }
+        let start = reader.pos;
+        let mut body = reader.parse_type_body();
+        body.span = reader.span(start, reader.pos);
+        reader.reject_trailing_completer(
+            "a bracketed sequence",
+            "attach `@source` to the typed holes inside `[ … ]` instead",
+        );
+        Spanned {
+            item: SyntaxShape::Sequence(Box::new(body)),
+            span: reader.span(start, reader.pos),
+        }
+    });
+    reader.skip_trivia();
+    if reader.peek().is_some() {
+        let extra = reader.span(reader.pos, reader.src().len());
+        reader.working_set.error(ParseError::ExtraTokens(extra));
+    }
+    let shape = parsed.item;
+    if !resolves_to_sequence(working_set, &shape) {
         return (working_set.parse_errors.len() == starting_errors).then_some(shape);
     }
-
-    let sequence = Sequence {
-        branches,
-        pipes,
-        span: seq_span,
+    // The type is checked as the hole of a declaration that has nothing else.
+    let hole = Element {
+        kind: ElementKind::Hole(Hole {
+            name: None,
+            optional: false,
+            rest: false,
+            shape,
+            shape_span: parsed.span,
+        }),
+        span: parsed.span,
+        description: String::new(),
     };
-    let elements: Vec<Element> = sequence
-        .branches
-        .iter()
-        .flat_map(|b| b.elements.iter().cloned())
-        .collect();
-    check_declaration(working_set, &elements, None);
-    Some(SyntaxShape::Sequence(Box::new(sequence)))
+    check_declaration(working_set, std::slice::from_ref(&hole), None);
+    match hole.kind {
+        ElementKind::Hole(hole) => Some(hole.shape),
+        _ => None,
+    }
 }
 
 fn elements_have_spread(elements: &[Element]) -> bool {
