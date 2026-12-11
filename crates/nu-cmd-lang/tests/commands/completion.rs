@@ -365,7 +365,7 @@ fn parse_and_validation_invariants() {
         ]
         extern tool [
             --[no-]track(-t), --color[=]: string@[always never auto], -I*: directory,
-            --files: ...path, --arg*: [name: string, value: string], -L<dir>: directory,
+            --files: ...path, --arg*: (name: string, value: string), -L<dir>: directory,
             -std=<std>: string@[c11 c17], "-c:<stream: string@[v a]>": string,
             +<toolchain>: string, /MIR, -exec, source: path, --, target: path
         ]
@@ -1485,7 +1485,7 @@ fn strict_reads_a_grammar_of_words_as_completion_does() {
     let checked = strict_errors(
         "type expr = [(-type: string@[f d] | -name: string)*]
          extern --strict fd3 [...e: expr]
-         extern --strict jqx [--arg*: [name: string, value: int]]",
+         extern --strict jqx [--arg*: (name: string, value: int)]",
         &[
             "fd3 -type f -name x",
             "fd3 -type q",
@@ -1532,7 +1532,7 @@ fn a_command_attached_to_its_flag_completes_as_a_command_name() {
 fn a_flag_may_leave_out_its_values_or_its_last_words() {
     let declarations = "extern --strict tp [
             --out?: ...string@[Html Lcov], --bin: string@[a b],
-            --callers-of: [pattern: string, (depth: int)?], file?: path
+            --callers-of: (pattern: string, depth?: int), file?: path
         ]";
     let checked = strict_errors(
         declarations,
@@ -1551,6 +1551,15 @@ fn a_flag_may_leave_out_its_values_or_its_last_words() {
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.offered("tp --out ⌶"), ["Html", "Lcov"]);
     assert_eq!(shelf.offered("tp --out Html --bin ⌶"), ["a", "b"]);
+
+    // A flag's words may end in a rest, as a script's arguments after it do.
+    let declarations = "extern --strict pwsh [-File: (script: path, ...args: string), -NoLogo]";
+    let checked = strict_errors(
+        declarations,
+        &["pwsh -NoLogo -File a.ps1 x y", "pwsh -File a.ps1", "pwsh -File"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
 }
 
 #[test]
