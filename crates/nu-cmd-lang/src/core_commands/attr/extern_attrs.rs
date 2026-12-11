@@ -125,13 +125,6 @@ extern_attrs! {
         ],
     }
 
-    pub struct AttrLastWins = "attr last-wins" {
-        desc: "Attribute declaring flags of an extern whose later value replaces the earlier one.",
-        extra: "For a flag that opens a section, such as iptables' `-m`, only the section of the last value stays open.",
-        body: req("flags", SyntaxShape::List(Box::new(SyntaxShape::String)), Type::list(Type::String), "The flags whose later value replaces the earlier one."),
-        examples: [("Keep only the last `-m` section open.", "@last-wins [-m]\nextern iptables [--match(-m)*: string]")],
-    }
-
     pub struct AttrOptionsFirst = "attr options-first" {
         desc: "Attribute saying that an extern's first positional ends its options.",
         extra: "`python script.py --port 80` gives `--port` to the script, not to python: the words after the first positional are the arguments of what it names. getopt reads options so with `+` or `POSIXLY_CORRECT`, as ssh, env, sudo and the script interpreters do.",

@@ -61,7 +61,7 @@ impl RouteNode {
                 node.sections.push(Arc::clone(decl));
                 continue;
             }
-            node.prefix |= decl.prefix;
+            node.prefix |= decl.prefix();
             node.expand = decl.expand.as_ref().map(|e| e.item).or(node.expand);
             for alias in &decl.aliases {
                 if !node.aliases.contains(&alias.item) {
@@ -473,12 +473,12 @@ fn flag_satisfied_on(
                     })
                 })
         }
+        // A flag given once at most is overridden by a later value: only the last one counts.
+        // Each value of a flag that may come again (`-m*`) does.
         Some(val)
-            if reading.last_wins.iter().any(|w| {
-                reading
-                    .option_any(w)
-                    .is_some_and(|s| reading.option_any(flag_name) == Some(s))
-            }) =>
+            if reading
+                .option_any(flag_name)
+                .is_some_and(|slot| reading.options[slot].once) =>
         {
             given.last() == Some(&val)
         }

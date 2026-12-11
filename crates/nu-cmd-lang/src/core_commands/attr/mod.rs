@@ -15,7 +15,7 @@ pub use complete::{AttrComplete, AttrCompleteExternal};
 pub use deprecated::AttrDeprecated;
 pub use example::AttrExample;
 pub use extern_attrs::{
-    AttrAlias, AttrAtMostOne, AttrBundle, AttrExpand, AttrGlobal, AttrLastWins, AttrNoTerminator,
+    AttrAlias, AttrAtMostOne, AttrBundle, AttrExpand, AttrGlobal, AttrNoTerminator,
     AttrOptionsFirst, AttrPrefix, AttrRequires,
 };
 pub use interactive::AttrInteractive;

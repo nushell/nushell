@@ -1069,7 +1069,7 @@ fn spread_operator(start: usize) -> Option<(Span, FlatShape)> {
 }
 
 /// Recolor the flattened arguments of an extern's attributes: the flags `@at-most-one`,
-/// `@requires`, `@last-wins`, and `@global [...]` name are flags, and the provider `@expand`
+/// `@requires` and `@global [...]` name are flags, and the provider `@expand`
 /// names is a call.
 fn recolor_extern_attributes(decl: &ExternDecl, flattened: &mut [(Span, FlatShape)]) {
     let reading = decl.readings.first();
@@ -1079,7 +1079,6 @@ fn recolor_extern_attributes(decl: &ExternDecl, flattened: &mut [(Span, FlatShap
                 .rules
                 .iter()
                 .any(|rule| rule.span.contains_span(span))
-                || reading.last_wins.iter().any(|flag| flag.span == span)
         }) || reading.is_some_and(|reading| {
             matches!(
                 &reading.global,
