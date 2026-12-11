@@ -42,6 +42,17 @@ pub fn forwarded(word: &[u8]) -> bool {
     }
 }
 
+/// The command the words of `shape` are a call of: one named before them, as `@(argv-of mix)`
+/// does, or none where they name it first, a command line (`sudo git push`) that runs as
+/// written. One whose words stand for others (`--placeholder`) is the program's to fill in.
+fn handed_to(catalog: &dyn Declarations, shape: &SyntaxShape) -> Option<String> {
+    match tail_delegation(catalog, shape)? {
+        TailDelegation::ArgvWords(command) => Some(command),
+        TailDelegation::Command(command) if command.placeholder.is_none() => Some(String::new()),
+        _ => None,
+    }
+}
+
 /// The errors of the call of `atoms` (its head first, spans of the working set), when the
 /// command it reaches is declared `extern --strict`.
 pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> {
@@ -226,8 +237,15 @@ impl Checker<'_, '_> {
                 }
                 Kind::Tail { slot }
                     if let PosShape::Single(shape) = &view.positionals[slot].shape
-                        && let Some(TailDelegation::ArgvWords(command)) =
-                            tail_delegation(self.catalog, shape) =>
+                        && let Some(command) = handed_to(self.catalog, shape) =>
+                {
+                    if let Some(run) = run(ev.kind) {
+                        self.argv(&command, &run, errors);
+                    }
+                }
+                Kind::Body { slot }
+                    if let Some(shape) = view.options[slot].value_shape()
+                        && let Some(command) = handed_to(self.catalog, shape) =>
                 {
                     if let Some(run) = run(ev.kind) {
                         self.argv(&command, &run, errors);
@@ -377,14 +395,15 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The errors of the words of `run`, the arguments a rest hands to the extern `command`
-    /// (`@(argv-of cargo)`): they are checked as its call is, when it is declared strict.
+    /// The errors of the words of `run`, the call a rest hands to the extern `command`
+    /// (`@(argv-of cargo)`), or to the command they name first where `command` is empty: they
+    /// are checked as its call is, when it is declared strict.
     fn argv(&mut self, command: &str, run: &[usize], errors: &mut Vec<ParseError>) {
         let Some(&first) = run.first() else {
             return;
         };
         let at = self.atoms[first].span.start;
-        let atoms: Vec<Atom<'_>> = (command.split(' '))
+        let atoms: Vec<Atom<'_>> = (command.split_whitespace())
             .map(|word| Atom::bare(word, at..at))
             .chain(run.iter().map(|&atom| self.atoms[atom].clone()))
             .collect();
