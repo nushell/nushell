@@ -130,7 +130,6 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             Complete,
             External,
             Exec,
-            GenerateCompletions,
             NuCheck,
             NuCheckExamples,
             RunInternal,
