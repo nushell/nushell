@@ -93,7 +93,7 @@ impl Command for Join {
     }
 
     fn extra_description(&self) -> &str {
-        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
+        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key. To join a text column with a number column, convert one of them first, for example with `into int <column>`.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -391,13 +391,8 @@ fn join_rows(
             {
                 let mut matching_rows = candidates
                     .iter()
-                    .filter_map(|&(other_key, other_record)| {
-                        let (left_key, right_key) = match this_side {
-                            Side::Left => (this_key, other_key),
-                            Side::Right => (other_key, this_key),
-                        };
-                        left_key.strict_eq(right_key).then_some(other_record)
-                    })
+                    .filter(|(other_key, _)| this_key.strict_eq(other_key))
+                    .map(|(_, other_record)| other_record)
                     .peekable();
                 if matching_rows.peek().is_some() {
                     if matches!(include_rows, IncludeRows::Matched | IncludeRows::All) {
