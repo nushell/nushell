@@ -18,6 +18,21 @@ pub struct Sequence {
 }
 
 impl Sequence {
+    /// Whether the sequence is a list of an extern's parameters rather than the shape of a
+    /// word: it has an optional or rest positional (`name?: T`, `...name: T`) or a `--`, which
+    /// only a spread at the top of an extern takes.
+    pub fn has_parameters(&self) -> bool {
+        let mut found = false;
+        self.visit(&mut |element| {
+            found |= match &element.kind {
+                ElementKind::Hole(hole) => hole.optional || hole.rest,
+                ElementKind::Terminator => true,
+                _ => false,
+            };
+        });
+        found
+    }
+
     /// Visit every element in every branch (and nested groups) in source order.
     pub fn visit<'a>(&'a self, f: &mut impl FnMut(&'a Element)) {
         self.visit_with(&mut Spreads::none(), f);
