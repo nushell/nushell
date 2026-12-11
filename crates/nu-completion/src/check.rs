@@ -264,6 +264,30 @@ impl Checker<'_, '_> {
                 }
             }
         }
+        for rule in (view.rules.iter()).filter(|r| !r.needs_positionals.is_empty()) {
+            let given = |slot: usize| {
+                events
+                    .iter()
+                    .any(|e| e.kind == Kind::Positional { slot: Some(slot) })
+            };
+            if let Some(&when) = rule.group.iter().find(|slot| written.contains(slot))
+                && !rule.needs.iter().any(|slot| written.contains(slot))
+                && !rule.needs_positionals.iter().any(|&slot| given(slot))
+            {
+                let wanted: Vec<String> = (rule.needs_positionals.iter())
+                    .map(|&slot| format!("<{}>", view.positionals[slot].name))
+                    .collect();
+                errors.push(ParseError::LabeledError(
+                    "Missing required positional".into(),
+                    format!(
+                        "`{}` needs {}",
+                        view.options[when].name,
+                        wanted.join(" or ")
+                    ),
+                    name,
+                ));
+            }
+        }
         for (kind, group) in view.standing(written).missing {
             errors.push(ParseError::LabeledError(
                 "Missing required flag".into(),

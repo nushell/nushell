@@ -1365,12 +1365,19 @@ fn apply_extern_attributes(
                                         &decl.route,
                                         &when_flags,
                                     )?;
-                                    let needs = canonical_declared_flags(
+                                    // A need is a flag, or a positional the reading declares.
+                                    let (positionals, flags): (Vec<_>, Vec<_>) =
+                                        needs_flags.iter().cloned().partition(|need| {
+                                            !need.item.starts_with(['-', '+', '/'])
+                                                && reading.declares_positional(&need.item)
+                                        });
+                                    let mut needs = canonical_declared_flags(
                                         working_set,
                                         reading,
                                         &decl.route,
-                                        &needs_flags,
+                                        &flags,
                                     )?;
+                                    needs.extend(positionals.into_iter().map(|p| p.item));
                                     let label = format!(
                                         "@requires [{}] [{}]",
                                         join_items(&when_flags),
