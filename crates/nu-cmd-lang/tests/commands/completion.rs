@@ -372,13 +372,13 @@ fn parse_and_validation_invariants() {
         extern ld [...args: string]
         extern cc [
             -a: string@$codecs.codec(ext: webm), -b: string@$words, -c: string@hosts,
-            -d: string@(labels streams --declare), -e: string@(argv-of ld --split ","),
+            -d: string@(argv-of ld), -e: string@(argv-of ld --split ","),
             -f: string@(script sh), -g: string@command, -h: string@(command --lazy),
-            -k: string@ld, -l: string, "-Wl,<args>": list<ld>
+            -k: string@ld, -l: string, "-Wl,<args>": string@(argv-of ld --split ",")
         ]
         @expand git-aliases
         extern git []
-        extern "git checkout <branch: string@git-refs.name(kind: branch)>" [--force]
+        extern "git checkout" [branch: string@git-refs.name(kind: branch), --force]
         extern "ff-output -f mp4" [-movflags: string]
         type ff-output = [(-f: string)* out: text]
         extern iptables [--table(-t): string, --match(-m)*: string]
@@ -534,10 +534,13 @@ fn parse_and_validation_invariants() {
     assert_eq!(paint.required_positional[1].shape, str_list);
     let qid = es.find_type_alias(b"quoted", &[]).unwrap();
     assert!(!es.get_type_alias(qid).shape.has_completion_syntax());
-    assert_eq!(
-        flag(&body(&es, "cc")[10]).value_hole().unwrap().shape,
-        SyntaxShape::List(Box::new(SyntaxShape::ExternArgv("ld".into())))
-    );
+    assert!(matches!(
+        &flag(&body(&es, "cc")[10]).value_hole().unwrap().shape,
+        SyntaxShape::WithCompletion(_, source) if matches!(
+            &source.item,
+            Completion::Delegation(Delegation::ArgvOf { split: Some(split), .. }) if split == ","
+        )
+    ));
     assert_eq!(extern_decl(&es, "ps").readings.len(), 2);
     assert!(extern_decl(&es, "iptables -m state").is_section());
     assert!(matches!(
@@ -688,7 +691,7 @@ fn parse_and_validation_invariants() {
         ),
         (
             "unclosed_delimiter",
-            &["extern tool [x: string@(labels streams"],
+            &["extern tool [x: string@(argv-of streams"],
         ),
     ] {
         for src in cases {
@@ -707,6 +710,10 @@ fn parse_and_validation_invariants() {
         "@requires [--ok] [--missing]\nextern tool [--ok]",
         "@prefix\ndef tool [] {}",
         "@alias [moor]\nextern moar []",
+        "extern git []; extern \"git checkout <branch: string>\" [--force]",
+        "extern git []; extern \"git checkout --\" [...paths: path]",
+        "extern sed [script: [\"s\" d: string text $d]]",
+        "extern qemu [-netdev: string@(labels netdevs --declare)]",
         "@refresh live --watch [a]\ndef p [] { [] }",
         "@refresh soon\ndef p [] { [] }",
         "@refresh once\nextern tool []",
@@ -973,7 +980,7 @@ fn declaration_flattening_highlighting_roles_and_budget() {
         def git-aliases [word: string] { [] }
         type ssh-target = [(user: string "@")? host: string (":" port: int)?]
         type tmux-format = [(text | "#{" text "}")*]
-        type sed-subst = ["s" d: string@["/" "|"] text $d text $d]
+        type sed-subst = ["s" d: string@["/" "|"] text "/" text "/"]
         @at-most-one [--oneline --format]
         @expand git-aliases
         extern iptables [--oneline, --format: string, --match(-m)*: string]
@@ -982,7 +989,7 @@ fn declaration_flattening_highlighting_roles_and_budget() {
             ...args: string@(command --until ["]" ";"] --repeat)
         ]
         extern git []
-        extern "git checkout <branch: string@git-refs.name>" [--oneline, --format: string]
+        extern "git checkout" [branch: string@git-refs.name, --oneline, --format: string]
         def f [x: int, --y: string] {}
         "##,
     );
@@ -992,7 +999,6 @@ fn declaration_flattening_highlighting_roles_and_budget() {
         ("?", "operator"),
         ("|", "pipe"),
         ("\"|\"", "string"),
-        ("$d", "literal"),
         ("--oneline", "flag"),
         ("git-aliases", "internalcall"),
         ("-m", "flag"),

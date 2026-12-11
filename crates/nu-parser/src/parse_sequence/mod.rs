@@ -325,7 +325,7 @@ impl Projection<'_, '_, '_> {
                     }
                 }
                 ElementKind::Terminator => *after_terminator = true,
-                ElementKind::Literal(_) | ElementKind::BackRef(_) => {}
+                ElementKind::Literal(_) => {}
             }
         }
     }
@@ -670,32 +670,18 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
             break;
         };
         let start = reader.pos;
+        // A word in a place is a positional, and `--` is where the body's positionals say.
         if byte == b'<' {
-            let (inner_end, end) = reader.bracket_bounds(start);
-            let inner = Span::new(
-                reader.base + start + 1,
-                reader.base + inner_end.max(start + 1),
-            );
-            let mut inner_reader = Reader::new(reader.working_set, inner);
-            inner_reader.skip_whitespace();
-            match inner_reader.parse_element(Level::Nested) {
-                Some(Element {
-                    kind: ElementKind::Hole(hole),
-                    ..
-                }) if hole.name.is_some() => route.push(RoutePart::Hole {
-                    hole,
-                    span: reader.span(start, end),
-                }),
-                _ => {
-                    let span = reader.span(start, end);
-                    reader.working_set.error(ParseError::InvalidSequence(
-                        "Expected `<name: TYPE>` in a route".into(),
-                        span,
-                        "not a named hole".into(),
-                        None,
-                    ));
-                }
-            }
+            let (_, end) = reader.bracket_bounds(start);
+            let span = reader.span(start, end);
+            reader.working_set.error(ParseError::InvalidSequence(
+                "A positional in an extern's name".into(),
+                span,
+                "a name holds command words and flags".into(),
+                Some(
+                    "declare the positional in the body: `extern \"cmd sub\" [name: T, …]`".into(),
+                ),
+            ));
             reader.pos = end;
             continue;
         }
@@ -755,7 +741,12 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
         };
 
         if !was_quoted && word.item == "--" {
-            route.push(RoutePart::Terminator(word.span));
+            reader.working_set.error(ParseError::InvalidSequence(
+                "`--` in an extern's name".into(),
+                word.span,
+                "a name holds command words and flags".into(),
+                Some("write `--` in the body, before the positionals after it".into()),
+            ));
         } else if let Some(RoutePart::Flag { flag, value: None }) = route.last()
             && route_flag_consumes_word(
                 reader.working_set,

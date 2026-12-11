@@ -12,9 +12,8 @@ use crate::{
     },
     router::{
         Atom, Declarations, Inherited, LeafDomain, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog,
-        TailDelegation, argv_of_atoms, command_delegation, extern_argv_command, leaf_domain, route,
-        ruled_out, split_argv_spec, split_subword_argv, sub_range, tail_delegation,
-        unquoted_attached_range,
+        TailDelegation, argv_of_atoms, command_delegation, leaf_domain, route, ruled_out,
+        split_argv_spec, split_subword_argv, sub_range, tail_delegation, unquoted_attached_range,
     },
     scan::{Event, Kind},
     script::Quoting,
@@ -312,7 +311,7 @@ impl Painter<'_> {
         range: Range<usize>,
         depth: usize,
     ) {
-        if extern_argv_command(shape).is_none() && is_sequence_shape(&self.catalog, shape) {
+        if is_sequence_shape(&self.catalog, shape) {
             let c = Compiled::chars(&self.catalog, shape, name, &view.join_keys);
             self.chars(&c, None, atom, range, depth, false);
         } else {
@@ -359,7 +358,6 @@ impl Painter<'_> {
         let val = match leaf_domain(&self.catalog, shape) {
             LeafDomain::Words(_)
             | LeafDomain::Command(_)
-            | LeafDomain::Ledger(_)
             | LeafDomain::Table(_)
             | LeafDomain::System { .. } => Some(Value::String),
             LeafDomain::Paths { dirs } => Some(if dirs { Value::Directory } else { Value::Path }),
@@ -531,7 +529,6 @@ fn read_role(read: Read, text: &str, glued_head: bool) -> Option<Role> {
         Read::Literal if glued_head => Some(Role::Flag),
         Read::Literal => Some(literal_role(text)),
         Read::Flag(_) => Some(Role::Flag),
-        Read::BackRef => Some(Role::Operator),
         Read::Hole(_) | Read::Space | Read::Text | Read::Quoted => None,
     }
 }

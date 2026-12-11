@@ -115,9 +115,6 @@ pub(crate) fn tref_el(id: TypeAliasId) -> Element {
 pub(crate) fn spread_el(id: TypeAliasId) -> Element {
     el(ElementKind::Spread(sp(id)))
 }
-pub(crate) fn backref_el(name: &str) -> Element {
-    el(ElementKind::BackRef(sp(name.to_owned())))
-}
 pub(crate) fn switch_el(long: &str, short: Option<char>) -> Element {
     flag_el(long, short, false, FlagValue::Switch)
 }
