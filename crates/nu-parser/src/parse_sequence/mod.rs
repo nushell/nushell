@@ -442,19 +442,21 @@ fn project_flag(
     signature: &mut Signature,
 ) {
     // A value that may be left out (`--color[=]: T`, `--bin?: T`) is shown as the flag's value:
-    // a known external's calls are read as written, so the signature only says what it takes.
-    if flag.is_glued() {
-        return;
-    }
-    let (arg, completion) = match &flag.value {
-        FlagValue::Switch => (None, None),
-        FlagValue::Value(shape) => (
-            Some(word_shape(working_set, &shape.item)),
-            shape_completion(working_set, &shape.item),
-        ),
-        FlagValue::Glued { .. } | FlagValue::Variadic(_) | FlagValue::Words(_) => return,
-    };
+    // a known external's calls are read as written, so the signature only says what it takes. So
+    // is one glued to a long name, `--language=<lang>: T`; other glued spellings are no flag of
+    // nushell's to show.
     let text = flag.leading_text();
+    let value = match &flag.value {
+        FlagValue::Switch if !flag.is_glued() => None,
+        FlagValue::Value(shape) if !flag.is_glued() => Some(&shape.item),
+        FlagValue::Glued { .. } if text.starts_with("--") && text.ends_with(['=', ':']) => {
+            flag.value_hole().map(|hole| &hole.shape)
+        }
+        _ => return,
+    };
+    let text = text.trim_end_matches(['=', ':']);
+    let arg = value.map(|shape| word_shape(working_set, shape));
+    let completion = value.and_then(|shape| shape_completion(working_set, shape));
     let mut named = Flag::new(String::new());
     named.desc = description.to_string();
     named.arg = arg;

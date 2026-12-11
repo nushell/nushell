@@ -1809,6 +1809,19 @@ fn a_constant_that_answers_as_a_completer_says_how_its_values_match() {
 }
 
 #[test]
+fn help_shows_a_value_glued_to_a_long_flag() {
+    let es = parse_ok("extern gt [--font-size=<size>: int, -I<dir>: directory, --quiet]");
+    let named: Vec<_> = (decl(&es, "gt").signature().named.iter())
+        .map(|flag| (flag.long.clone(), flag.arg.clone()))
+        .collect();
+    assert!(
+        named.contains(&("font-size".to_owned(), Some(SyntaxShape::Int))),
+        "{named:?}"
+    );
+    assert!(named.contains(&("quiet".to_owned(), None)), "{named:?}");
+}
+
+#[test]
 fn a_flag_may_be_negated_by_any_prefix() {
     let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
     let checked = strict_errors(
