@@ -241,15 +241,15 @@ as its value, `listen: string@["--listen=-"]`, and the word is then read as that
 it goes. In a `type`, which may be a word's shape, quoted text is the text itself unless a value or
 a mark follows it (`"--graph:factored"*`).
 
-### A flag that takes several words: `--arg: [a: T, b: U]` and `--ids: ...T`
+### A flag that takes several words: `--arg: (a: T, b: U)` and `--ids: ...T`
 
-`jq --arg name value` gives `--arg` two words. A bracketed list of named holes, separated by
-commas, after the flag says how many words it takes and what each is:
+`jq --arg name value` gives `--arg` two words. The words a flag takes are written as the
+parameters they are, in parentheses after it:
 
 ```nu
 extern jq [
-  --arg*: [name: string, value: string]
-  --slurpfile*: [name: string, file: path]
+  --arg*: (name: string, value: string)
+  --slurpfile*: (name: string, file: path)
   --raw-output(-r)
   filter: string
   ...files: path
@@ -262,11 +262,12 @@ extern jq [
 | `jq --slurpfile data a.json ` | nothing: the next word is the filter |
 | `jq --slurpfile data a.json . ` | files |
 
-The commas matter: without them, `[ … ]` is the shape of a single word (see
-[sequences](#the-shape-of-one-word-sequences)). The last words may be left out, written `( … )?`:
+They are parameters as an extern's are: a word that may be left out is `name?: T`, so
 `cargo asm --callers-of 'foo.*' 3` and `cargo asm --callers-of 'foo.*'` both read
-`--callers-of: [pattern: string, (depth: int)?]`, whose depth is taken unless the next word is an
-option.
+`--callers-of: (pattern: string, depth?: int)`, whose depth is taken unless the next word is an
+option, and the last may be a rest, as `pwsh -File script.ps1 a b` reads
+`-File: (script: path, ...args: string)`. A `[ … ]` after a flag is the shape of its one word (see
+[sequences](#the-shape-of-one-word-sequences)).
 
 The AWS CLI takes a list after one flag, up to the next flag:
 `aws ec2 terminate-instances --instance-ids i-0abc i-0def --dry-run`. A `...` before the type says
@@ -858,7 +859,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | repeatable flag | `-I*: directory` | yes | `ExternOnlySyntax` | yes |
 | glued value | `-I<dir>: directory` | yes | `ExternOnlySyntax` | yes |
 | quoted spelling with a typed part | `"-c:<s: T>": U` | yes | `ExternOnlySyntax` | yes |
-| several words for a flag | `--arg: [a: T, b: U]` | yes | `ExternOnlySyntax` | yes |
+| several words for a flag | `--arg: (a: T, b?: U)` | yes | `ExternOnlySyntax` | yes |
 | values up to the next flag | `--ids: ...T` | yes | `ExternOnlySyntax` | yes |
 | sequence, literal | `[user: string "@" host: string]` | yes | `ExternOnlySyntax`; a named sequence `type` is accepted as `string`, without its completion | yes |
 | `text`, `ws`, `quoted` | `[text "." ext: string]` | in sequences | unknown type | yes |
@@ -896,7 +897,7 @@ FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
 MARKERS  := ([=] | ?)? *?
-VALUE    := TYPE | ...TYPE | [name: TYPE, …, (name: TYPE)?]
+VALUE    := TYPE | ...TYPE | ( PARAMETER … )   PARAMETER := name: TYPE | name?: TYPE | ...name: TYPE
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd
           | command | remote

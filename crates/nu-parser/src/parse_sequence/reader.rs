@@ -511,7 +511,7 @@ impl Reader<'_, '_> {
             flag.value = if self.rest().starts_with(b"...") {
                 self.pos += 3;
                 FlagValue::Variadic(self.parse_type(true))
-            } else if self.peek() == Some(b'[') && self.is_word_list(self.pos) {
+            } else if self.peek() == Some(b'(') {
                 self.parse_word_list()
             } else {
                 FlagValue::Value(self.parse_type(true))
@@ -768,98 +768,43 @@ impl Reader<'_, '_> {
         ))
     }
 
-    /// Whether `[ … ]` at `open` is a flag's fixed run of words (`--arg: [name: T, value: U]`).
-    fn is_word_list(&self, open: usize) -> bool {
-        let Some(end) = self.closing(open) else {
-            return false;
-        };
-        let src = self.src();
-        let (mut depth, mut at, mut comma) = (0usize, open + 1, false);
-        while at < end.saturating_sub(1) {
-            match src[at] {
-                b'"' | b'\'' | b'`' if depth == 0 => return false,
-                b'"' | b'\'' | b'`' => match self.quote_end(at) {
-                    Some(next) => {
-                        at = next;
-                        continue;
-                    }
-                    None => return false,
-                },
-                b'#' if at == open + 1
-                    || src[at - 1].is_ascii_whitespace()
-                    || matches!(src[at - 1], b',' | b'[' | b'(' | b'{') =>
-                {
-                    while at < end.saturating_sub(1) && src[at] != b'\n' {
-                        at += 1;
-                    }
-                    continue;
-                }
-                b'(' | b'[' | b'<' | b'{' => depth += 1,
-                b')' | b']' | b'>' | b'}' => depth = depth.saturating_sub(1),
-                b',' if depth == 0 => comma = true,
-                b'|' if depth == 0 => return false,
-                _ => {}
-            }
-            at += 1;
-        }
-        comma
-    }
-
-    /// `[name: T, value: U]` after a flag.
+    /// The words a flag takes, written as the parameters they are: `--arg: (name: T, value: U)`,
+    /// `--callers-of: (pattern: T, depth?: int)`, `--cmd: (script: path, ...args: string)`.
     fn parse_word_list(&mut self) -> FlagValue {
         let open = self.pos;
-        let body = self.parse_bracketed();
-        let mut holes = vec![];
-        for branch in body.branches {
-            for element in branch.elements {
-                let (start, end) = (
-                    element.span.start.saturating_sub(self.base),
-                    element.span.end.saturating_sub(self.base),
-                );
-                // A word that may be left out, `(depth: int)?`, comes after those that may not.
-                let (hole, optional) = match element.kind {
-                    ElementKind::Hole(hole) => (Some(hole), false),
-                    ElementKind::Group(group) if group.repeat == Repeat::Optional => {
-                        match group.body.branches.as_slice() {
-                            [only] => match only.elements.as_slice() {
-                                [
-                                    Element {
-                                        kind: ElementKind::Hole(hole),
-                                        ..
-                                    },
-                                ] => (Some(hole.clone()), true),
-                                _ => (None, true),
-                            },
-                            _ => (None, true),
-                        }
-                    }
-                    _ => (None, false),
-                };
-                match hole {
-                    Some(hole) if hole.name.is_none() || hole.rest || hole.optional => {}
-                    Some(_) if !optional && holes.last().is_some_and(|h: &Hole| h.optional) => {
-                        self.invalid(
-                            "A word a flag must have after one it may leave out",
-                            "",
-                            start,
-                            end,
-                            "the words a flag may leave out come last: `[pattern: T, (depth: int)?]`",
-                        );
-                        continue;
-                    }
-                    Some(hole) => {
-                        holes.push(Hole { optional, ..hole });
-                        continue;
-                    }
-                    None => {}
+        self.pos += 1;
+        let body = self.parse_sequence(Some(b')'), Level::Extern);
+        self.expect_closer(open, b')');
+        let mut holes: Vec<Hole> = vec![];
+        for element in body.branches.into_iter().flat_map(|branch| branch.elements) {
+            let (start, end) = (
+                element.span.start.saturating_sub(self.base),
+                element.span.end.saturating_sub(self.base),
+            );
+            let follows = |hole: &Hole| {
+                holes
+                    .last()
+                    .is_none_or(|last: &Hole| hole_after(last, hole))
+            };
+            match element.kind {
+                ElementKind::Hole(hole) if hole.name.is_some() && !follows(&hole) => {
+                    self.invalid(
+                        "A word a flag must have after one it may leave out",
+                        "",
+                        start,
+                        end,
+                        "the words a flag may leave out come last, and a rest after them: \
+                         `(pattern: T, depth?: int, ...more: T)`",
+                    );
                 }
-                self.invalid(
-                    "Expected a named hole in a flag's words",
+                ElementKind::Hole(hole) if hole.name.is_some() => holes.push(hole),
+                _ => self.invalid(
+                    "Expected a parameter in a flag's words",
                     "",
                     start,
                     end,
-                    "each word of `--arg: [name: T, value: U]` is a named hole, or `(name: T)?`",
-                );
+                    "each word of `--arg: (name: T, value: U)` is a parameter",
+                ),
             }
         }
         if holes.is_empty() {
@@ -867,4 +812,10 @@ impl Reader<'_, '_> {
         }
         FlagValue::Words(holes)
     }
+}
+
+/// Whether `hole` may come after `last` among a flag's words: one that must be given after those
+/// that must, one that may be left out after any but a rest, and a rest last.
+fn hole_after(last: &Hole, hole: &Hole) -> bool {
+    !last.rest && (hole.optional || hole.rest || !last.optional)
 }
