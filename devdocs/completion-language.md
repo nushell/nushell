@@ -252,7 +252,10 @@ extern jq [
 | `jq --slurpfile data a.json . ` | files |
 
 The commas matter: without them, `[ … ]` is the shape of a single word (see
-[sequences](#the-shape-of-one-word-sequences)).
+[sequences](#the-shape-of-one-word-sequences)). The last words may be left out, written `( … )?`:
+`cargo asm --callers-of 'foo.*' 3` and `cargo asm --callers-of 'foo.*'` both read
+`--callers-of: [pattern: string, (depth: int)?]`, whose depth is taken unless the next word is an
+option.
 
 The AWS CLI takes a list after one flag, up to the next flag:
 `aws ec2 terminate-instances --instance-ids i-0abc i-0def --dry-run`. A `...` before the type says
@@ -271,6 +274,9 @@ extern "aws ec2 terminate-instances" [
 |---|---|
 | `aws ec2 terminate-instances --instance-ids i-0abc ` | the instance ids again |
 | `aws ec2 terminate-instances --instance-ids i-0abc --` | `--dry-run`, `--region` |
+
+With a `?`, the list may be empty, as clap's `num_args(0..)` is: `cargo tarpaulin --out --bin x`
+and `cargo tarpaulin --out Html Lcov` both read `--out?: ...string@[Html Lcov Xml]`.
 
 ## The shape of one word: sequences
 
