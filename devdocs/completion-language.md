@@ -542,7 +542,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 | `@command` | the rest of the words as a command line |
 | `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
 | `@(argv-of CMD)` | the words as the arguments of the extern `CMD`; `--split ","` splits one word into them, as `list<CMD>` does |
-| `@(script sh)` | on a rest positional: the words as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
+| `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
 | `@remote`, `@(remote dest)` | a command line run on the host that the hole `dest` names (see below) |
 
 `@(remote dest)` is how `std/completions`' `ssh` completes `ssh host git ch`. When the extern has a
