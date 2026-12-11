@@ -1452,3 +1452,16 @@ fn strict_reads_a_grammar_of_words_as_completion_does() {
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1, 0, 1], "{checked:#?}");
 }
+
+#[test]
+fn a_literal_spelled_like_an_option_is_its_positional() {
+    let declarations = r#"extern --strict nc2 ["--listen=-", port: int@[8080]]"#;
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("nc2 --listen=- ⌶"), ["8080"]);
+    let checked = strict_errors(
+        declarations,
+        &["nc2 --listen=- 8080", "nc2 --listen=- 8080 2"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
+}
