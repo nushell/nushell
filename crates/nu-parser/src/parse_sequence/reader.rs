@@ -281,7 +281,13 @@ impl Reader<'_, '_> {
             "literals match fixed text; use `name: string@source` for completed values",
         );
         if text.is_empty() {
-            self.invalid("An empty literal", "matches nothing", start, self.pos, "");
+            self.invalid(
+                "An empty literal",
+                "matches nothing",
+                start,
+                self.pos,
+                "a part that may be left out is `( … )?`, and an empty word is a `string`",
+            );
             return None;
         }
         Some(ElementKind::Literal(text))
