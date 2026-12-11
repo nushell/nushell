@@ -320,7 +320,7 @@ impl Reader<'_, '_> {
             );
         }
         let name = self.spanned(name_start, name_end);
-        let parsed = self.parse_annotation("parameter", "name");
+        let (parsed, _) = self.parse_annotation("parameter", "name");
         Some(ElementKind::Hole(Hole {
             name: Some(name),
             optional: false,
@@ -330,9 +330,9 @@ impl Reader<'_, '_> {
         }))
     }
 
-    /// `: TYPE` after a name, or `any` when there is none; then any default value, which an
-    /// `extern` ignores as a signature does.
-    fn parse_annotation(&mut self, kind: &str, example: &str) -> Spanned<SyntaxShape> {
+    /// `: TYPE` after a name, or `any` when there is none, and whether a default value follows,
+    /// which makes a positional one that may be left out, as in a signature.
+    fn parse_annotation(&mut self, kind: &str, example: &str) -> (Spanned<SyntaxShape>, bool) {
         let parsed = if self.peek() == Some(b':') {
             self.pos += 1;
             self.skip_whitespace();
@@ -345,8 +345,8 @@ impl Reader<'_, '_> {
                 span: empty_span,
             }
         };
-        self.skip_default_value();
-        parsed
+        let defaulted = self.skip_default_value();
+        (parsed, defaulted)
     }
 
     fn reject_untyped_completer(&mut self, kind: &str, example: &str) {
@@ -363,9 +363,10 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// Skip ` = value` after a parameter, which an `extern` accepts and ignores as a signature
-    /// does, reporting a second default.
-    fn skip_default_value(&mut self) {
+    /// Skip ` = value` after a parameter, which an `extern` takes as a signature does: a flag with
+    /// one takes a value, and a positional may be left out. Reports a second default, and says
+    /// whether there was one.
+    fn skip_default_value(&mut self) -> bool {
         let mut defaults = 0;
         loop {
             let save = self.pos;
@@ -376,11 +377,11 @@ impl Reader<'_, '_> {
                 self.pos += 1;
                 self.skip_spaces();
                 self.skip_word();
-                return;
+                return true;
             }
             if self.peek() != Some(b'=') {
                 self.pos = save;
-                return;
+                return defaults > 0;
             }
             let equals = self.pos;
             self.pos += 1;
@@ -443,10 +444,10 @@ impl Reader<'_, '_> {
             }
         }
         let name = self.spanned(name_start, name_end);
-        let parsed = self.parse_annotation("parameter", "name");
+        let (parsed, defaulted) = self.parse_annotation("parameter", "name");
         ElementKind::Hole(Hole {
             name: Some(name),
-            optional,
+            optional: optional || (defaulted && matches!(level, Level::Extern | Level::Type)),
             rest: false,
             shape: parsed.item,
             shape_span: parsed.span,
@@ -519,7 +520,17 @@ impl Reader<'_, '_> {
         } else {
             self.reject_untyped_completer("flag value", "--flag");
         }
-        self.skip_default_value();
+        // A flag with a default value takes a value, as one of a `def` does.
+        if self.skip_default_value()
+            && matches!(flag.value, FlagValue::Switch)
+            && untyped.is_empty()
+        {
+            let at = self.span(self.pos, self.pos);
+            flag.value = FlagValue::Value(Spanned {
+                item: SyntaxShape::Any,
+                span: at,
+            });
+        }
         // A hole without a type of its own is the value, typed after `:`.
         match (
             untyped.as_slice(),

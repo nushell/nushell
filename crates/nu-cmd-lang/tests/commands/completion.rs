@@ -1822,6 +1822,23 @@ fn help_shows_a_value_glued_to_a_long_flag() {
 }
 
 #[test]
+fn a_default_value_reads_as_in_a_signature() {
+    let checked = strict_errors(
+        "extern --strict tool [--jobs = 4, target = main]
+        const props = {lightness: \"CIE L*\", hue: \"hue\"}
+        extern --strict \"pastel set\" [property: string@$props, value: number]",
+        &[
+            "tool --jobs 8",
+            "tool",
+            "pastel set hue 0.5",
+            "pastel set bogus 1",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
+}
+
+#[test]
 fn a_flag_may_be_negated_by_any_prefix() {
     let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
     let checked = strict_errors(
