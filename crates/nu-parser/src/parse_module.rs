@@ -780,6 +780,12 @@ fn parse_module_file(
     path_span: Span,
     name_override: Option<String>,
 ) -> Option<ModuleId> {
+    // One file can be reached under two spellings: `use mymod/mod.nu` hands over the path as
+    // written, while the directory branch of `parse_module_file_or_dir` joins `mod.nu` with
+    // forward slashes. `module.file`, the file stack and `add_file` all read this binding, so
+    // normalising it here keeps `scope modules` and `view files` from showing one file twice.
+    let path = path.normalize_slashes_forward();
+
     let module_name = if let Some(name) = name_override {
         name
     } else if let Some(stem) = path.file_stem() {
@@ -1067,10 +1073,7 @@ pub fn parse_module_file_or_dir(
             return None;
         };
 
-        let mod_nu_path = module_path
-            .clone()
-            .join("mod.nu")
-            .normalize_slashes_forward();
+        let mod_nu_path = module_path.clone().join("mod.nu");
 
         if !(mod_nu_path.exists() && mod_nu_path.is_file()) {
             working_set.error(ParseError::ModuleMissingModNuFile(
