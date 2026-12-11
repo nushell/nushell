@@ -230,3 +230,21 @@ fn known_external_group_counts_a_negation() -> TestResult {
         "Incompatible flags",
     )
 }
+
+/// A declaration names a flag with a glued value with or without its `=`.
+#[test]
+fn known_external_names_a_glued_flag_without_its_separator() -> TestResult {
+    run_test(
+        "@at-most-one [--color --plain]
+        extern foo [--color=<when: string>, --plain]
+        extern \"foo --color always\" [x: string]
+        'ok'",
+        "ok",
+    )?;
+    fail_test(
+        "@at-most-one [--color --plain]
+        extern --strict echo [--color=<when: string>, --plain]
+        echo --color=auto --plain",
+        "Incompatible flags",
+    )
+}

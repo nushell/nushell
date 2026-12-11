@@ -98,7 +98,7 @@ fn classify_flag_specs<'a>(
     let mut found = false;
     let mut takes_value = false;
     for spec in specs {
-        if spec.spellings().iter().any(|s| s == flag) {
+        if spec.canonical_spelling(flag).is_some() {
             found = true;
             let is_negated = spec.negatable.is_some()
                 && flag.starts_with("--no-")
