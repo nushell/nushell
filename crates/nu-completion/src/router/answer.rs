@@ -17,7 +17,10 @@ use crate::{
         CallView, OptionArity, PosKind, PosShape, RuleView, is_sequence_shape, words_are_inline,
     },
     earley::{Compiled, Cursor, Input},
-    scan::{Kind, Scan, argv_of_words_command, is_leader, is_leaders, spelling_of, starts_option},
+    scan::{
+        Kind, Scan, argv_of_words_command, chars_viable, is_leader, is_leaders, spelling_of,
+        starts_option,
+    },
     script::{Quoting, encode_for_quoting, quote_word},
     values::{Call, offer_parse_flags_and_literals},
 };
@@ -280,8 +283,26 @@ impl Router<'_> {
             {
                 self.answer_options(cx, at, sections)
             }
+            // Each glued flag that may yet read the word answers: `+M<a>as` and `+M<b>mmc`
+            // both read `+ME`, and `+MB<b>` may read `+M`.
             Some((Kind::Attached { slot }, sub)) if view.options[slot].is_glued() => {
-                self.answer_glued(cx, slot, at, sections);
+                let typed = &value[..at];
+                for (other, opt) in view.options.iter().enumerate() {
+                    if other == slot
+                        || (opt.is_glued()
+                            && chars_viable(
+                                &Compiled::for_glued(
+                                    self.catalog,
+                                    &opt.flag,
+                                    &view.join_keys,
+                                    true,
+                                ),
+                                typed,
+                            ))
+                    {
+                        self.answer_glued(cx, other, at, sections);
+                    }
+                }
                 harvest_flag_values(cx, slot, sub, at, sections);
             }
             Some((kind @ (Kind::Operand { slot } | Kind::Attached { slot }), sub)) => {
