@@ -23,7 +23,7 @@ use crate::{
 };
 use nu_protocol::{
     BuiltinTable, Completion, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, LedgerOp,
-    RuleKind, SyntaxShape, TableRef,
+    RuleKind, SyntaxShape, TableRef, Value,
 };
 use std::{cmp::Ordering, collections::BTreeSet, ops::Range, sync::Arc};
 
@@ -1432,6 +1432,9 @@ impl Router<'_> {
             return;
         }
         let narrows = provider_narrows(self.catalog, decl_id);
+        // An answer that says its rows are in order (`options: {sort: false}`) keeps it where a
+        // column of it is read, as it does where the answer is offered as it is.
+        section.ordered = provided.envelope.as_deref().is_some_and(keeps_order);
         self.narrow_and_offer_table(
             cx,
             section,
@@ -1503,6 +1506,7 @@ impl Router<'_> {
             }
         }
         if !narrows
+            && !section.ordered
             && section.offers.len() > 1
             && section.offers.iter().all(|o| is_version_like(&o.value))
         {
@@ -1519,6 +1523,18 @@ impl Router<'_> {
             });
         }
     }
+}
+
+/// Whether a completer's answer says to offer its rows in its own order: `options: {sort: false}`.
+fn keeps_order(answer: &Value) -> bool {
+    let Value::Record { val, .. } = answer else {
+        return false;
+    };
+    matches!(
+        val.get("options"),
+        Some(Value::Record { val: options, .. })
+            if matches!(options.get("sort"), Some(Value::Bool { val: false, .. }))
+    )
 }
 
 #[cfg(test)]
