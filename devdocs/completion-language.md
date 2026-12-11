@@ -341,7 +341,7 @@ The container types read words too:
 
 | Type | Word | Example |
 |---|---|---|
-| `list<T>` | comma-separated values | `--state: list<string@[NEW ESTABLISHED]>` reads `NEW,ESTABLISHED` |
+| `list<T>` | comma-separated values; an item's values leave out those given before it | `--state: list<string@[NEW ESTABLISHED]>` reads `NEW,ESTABLISHED` |
 | `record<k: T, …>` | `key=value`, or one per word as a rest | `extern dd [...ops: record<if: path, of: path, bs: string@[4k 1M]>]`: `dd if=a.txt bs=` offers `1M`, `4k` |
 | `list<CMD>`, where `CMD` is an extern | the arguments of `CMD`, comma-separated | `gcc "-Wl,<args>": list<ld>`: `gcc -Wl,--g` offers `ld`'s `--gc-sections` |
 
@@ -461,7 +461,8 @@ extern "iptables -m tcp" [--dport: int, --sport: int]
 | `iptables -m state -m tcp --` | the options of both sections |
 
 A section opens wherever its flag is: alone, with `=value`, or inside a cluster of short flags
-(`pacman -Sy` opens `extern "pacman -S"`). The parent has to declare the flag; a section of an
+(`pacman -Sy` opens `extern "pacman -S"`). A section may open inside another, by a flag the outer
+one declares: `extern "pacman -Q -o"` applies once `pacman -Q` has opened `-o`. The parent has to declare the flag; a section of an
 undeclared flag is an error (`RouteFlagNotDeclared`). When only the last value of a flag should
 keep its section open, see [`@last-wins`](#last-wins).
 
@@ -918,6 +919,9 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
   a value written later narrows what is offered now (joins, readings, rules).
 - **Undeclared flags.** Outside `--strict`, a flag the extern does not declare is read as a
   switch, so later positionals and files still complete.
+- **Words that fit nowhere.** Where a word before the cursor is no value its hole takes (`b` of
+  `-perm: string@[a]`), and nothing else then reaches the cursor, the words are read again with it
+  taken as its hole's, so what follows still completes. `--strict` rejects the word.
 - **Readings.** Every `extern` of one name in the same block or module is a reading; a nested
   block's shadows them. A group that mixes flags and positionals splits into readings too (at most
   64). A reading the line contradicts (a flag it lacks, a sequence it can't match, a broken rule,
@@ -933,8 +937,9 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 - **Ordering.** `@users` and `@signals` keep their own order. Sets of version numbers sort by
   version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`; sets of whole
   numbers by value, `2` before `10`.
-- **Inside a word.** What is typed of a structured word is matched from its start: `-comm`
-  completes the `committerdate` after the `-`, and is no loose match of it. The menu's looser
+- **Inside a word.** What is typed of a structured word is matched from its start, a provider's
+  values as a list's: `-comm` completes the `committerdate` after the `-`, and is no loose match of
+  it, and `backend:` is no `backend`. The menu's looser
   matching applies to whole values. Where nothing of a part is typed yet, the literals that may
   begin it are offered beside its values: `--o: string@[a b] | ["x=" text]` offers `a`, `b`, `x=`.
 
