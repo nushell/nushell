@@ -383,12 +383,14 @@ fn custom_value_keys_group_by_their_own_equality() -> Result {
 }
 
 #[rstest]
-#[case("group-by a")]
-#[case("group-by --to-table a")]
-fn preserves_metadata(#[case] command: &str) -> Result {
+#[case("[{a: 1} {a: 1}]", "group-by a")]
+#[case("[{a: 1} {a: 1}]", "group-by --to-table a")]
+#[case("[]", "group-by a")]
+#[case("[]", "group-by --to-table a")]
+fn preserves_metadata(#[case] input: &str, #[case] command: &str) -> Result {
     let code = format!(
         "
-        [{{a: 1}} {{a: 1}}]
+        {input}
         | metadata set --content-type text/plain
         | {command}
         | metadata | get content_type

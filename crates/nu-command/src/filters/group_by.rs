@@ -322,7 +322,7 @@ pub fn group_by(
         (KeyMode::Display(&config), None)
     };
 
-    let metadata = input.take_metadata();
+    let metadata = input.take_metadata().and_then(|md| md.for_collect());
     let values = input.into_iter().collect_values()?;
     if values.is_empty() {
         let val = if to_table {
