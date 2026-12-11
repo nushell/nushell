@@ -1940,6 +1940,21 @@ fn text_reads_on_to_where_the_rest_of_the_word_reads() {
 }
 
 #[test]
+fn each_place_a_type_is_written_joins_on_its_own() {
+    let shelf = Shelf::of(
+        r#"const KV = [[param value]; [tls "true"] [tls "false"] [journal "yes"]]
+        type kv = [param: string@$KV.param "=" value: string@$KV.value]
+        extern mg [uri: ["mongodb://" host: string "/?" kv ("&" kv)*]]"#,
+    );
+    assert_eq!(shelf.offered("mg mongodb://h/?tls=⌶"), ["false", "true"]);
+    assert_eq!(shelf.offered("mg mongodb://h/?tls=true&journal=⌶"), ["yes"]);
+    assert_eq!(
+        shelf.offered("mg mongodb://h/?tls=true&⌶"),
+        ["journal", "tls"]
+    );
+}
+
+#[test]
 fn a_flag_may_be_negated_by_any_prefix() {
     let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
     let checked = strict_errors(
