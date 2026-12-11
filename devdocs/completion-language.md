@@ -200,6 +200,11 @@ The spelling may end in `=` or `:` before the value, as `--color=<when: string>`
 declaration names the flag, in an attribute (`@at-most-one [--color --plain]`, `@global
 [--color]`) or a section (`extern "ls --color always"`), it may leave the `=` out.
 
+A count with no letter, as `git log -10` and `head -5` take, is a glued value of its own:
+`"-<count>": int`. A spelling whose part right after the dashes has a type, as
+`"--<opt: string@recipe-options.value>": string` does, names flags the provider lists: `mask
+deploy --` offers them beside the extern's other flags.
+
 ### A named part inside the flag: `"-c:<stream: T>": U`
 
 `ffmpeg` spells some options with a part of their own, `-c:v libx264` (the codec of the video
@@ -484,7 +489,9 @@ the same in an `extern`:
 | A command | `string@git-branches` | what the command returns, as any completer |
 | A constant | `string@$colors` | the items of the list `const colors = […]` |
 
-The completion language adds tables, built-in lists and delegation.
+The completion language adds tables, built-in lists and delegation. A source written on a
+union is the whole value's: `oneof<int, string>@[auto max]` offers `auto` and `max`, and takes
+any number too.
 
 ### Tables: `@provider.column`
 
@@ -603,7 +610,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 
 | Source | Reads |
 |---|---|
-| `@command` | the rest of the words as a command line |
+| `@command` | the rest of the words as a command line; on a flag, `nix shell --command hello -g x`, the rest of the call |
 | `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
 | `@(argv-of CMD)` | the words as the arguments of the extern `CMD`; `--split ","` splits one word into them, as `list<CMD>` does |
 | `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
@@ -917,7 +924,12 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 - **Route holes.** `extern "git checkout <branch: string@git-refs.name>" [...]` applies its body
   once a word in that place has been read.
 - **Ordering.** `@users` and `@signals` keep their own order. Sets of version numbers sort by
-  version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`.
+  version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`; sets of whole
+  numbers by value, `2` before `10`.
+- **Inside a word.** What is typed of a structured word is matched from its start: `-comm`
+  completes the `committerdate` after the `-`, and is no loose match of it. The menu's looser
+  matching applies to whole values. Where nothing of a part is typed yet, the literals that may
+  begin it are offered beside its values: `--o: string@[a b] | ["x=" text]` offers `a`, `b`, `x=`.
 
 ### `extern --strict`
 
@@ -932,7 +944,8 @@ options of the command they follow, so `jj -R repo log -r @` is the `jj log` it 
 the grammar that completes it: one of a list or a constant table or record, a number where an
 `int` goes, and a sequence (`8080:public`) that must read as its `type`, each hole of it as the
 values that hole offers. The subcommand the call reaches decides whether it is checked: it must be
-declared `--strict`.
+declared `--strict`. A word where a subcommand goes that names none may be an `@expand` alias,
+which only a run of its provider can read, so such a call isn't checked.
 
 ### Declaration errors
 
