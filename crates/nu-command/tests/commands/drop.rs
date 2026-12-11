@@ -337,3 +337,16 @@ fn drop_rows_preserves_metadata_on_list_stream() -> Result {
     assert_eq!(meta, out);
     Ok(())
 }
+
+// An error takes a place among the rows, so it still counts when later rows arrive. It goes out
+// at once, which puts it ahead of the row that was held when it arrived.
+#[test]
+fn drop_rows_counts_an_error_as_a_row() -> Result {
+    let code = "[1 2 3 4]
+        | each {|x| if $x == 3 { error make {msg: boom} } else { $x } }
+        | drop 2
+        | each {|c| try { $c | ignore; $c } catch { 'caught' } }";
+    test()
+        .run(code)
+        .expect_value_eq(test_value!([1, "caught", 2]))
+}

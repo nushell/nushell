@@ -142,17 +142,33 @@ impl Command for Drop {
                 let take = len.saturating_sub(rows);
                 Ok(Value::binary(&bytes[..take], head).into_pipeline_data_with_metadata(metadata))
             }
+            // A stored list is in memory already. Only a value can be an `http` body, or be saved
+            // back to the file it was opened from.
+            PipelineData::Value(Value::List { .. }, ..) => {
+                let mut values = input.into_iter_strict(head)?.collect_values()?;
+                values.truncate(values.len().saturating_sub(rows));
+                Ok(Value::list(values, head).into_pipeline_data_with_metadata(metadata))
+            }
             _ => {
                 // Hold back the last `rows` items in a ring buffer: once it is full, every new
                 // item pushes the oldest one out downstream, so the input is never collected.
-                let mut held = VecDeque::with_capacity(rows.min(1024).saturating_add(1));
-                let dropped = input.into_iter_strict(head)?.filter_map(move |value| {
-                    // An error must surface even when it sits among the dropped items.
-                    if matches!(value, Value::Error { .. }) {
-                        return Some(value);
-                    }
-                    held.push_back(value);
-                    (held.len() > rows).then(|| held.pop_front()).flatten()
+                let mut held: VecDeque<Option<Value>> =
+                    VecDeque::with_capacity(rows.min(1024).saturating_add(1));
+                let dropped = input.into_iter_strict(head)?.flat_map(move |value| {
+                    // An error goes out at once, so nothing after it runs first. It still takes a
+                    // place in the buffer (as `None`), so later rows are counted correctly.
+                    let (slot, error) = if value.is_error() {
+                        (None, Some(value))
+                    } else {
+                        (Some(value), None)
+                    };
+                    held.push_back(slot);
+                    let row = if held.len() > rows {
+                        held.pop_front().flatten()
+                    } else {
+                        None
+                    };
+                    row.into_iter().chain(error)
                 });
                 Ok(PipelineData::list_stream(
                     ListStream::new(dropped, head, engine_state.signals().clone()),
