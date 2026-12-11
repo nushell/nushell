@@ -41,6 +41,8 @@ use unicode_width::UnicodeWidthStr;
 const PREVIEW_BUDGET: Duration = Duration::from_millis(25);
 const PREVIEW_GRAPHEMES: usize = u16::MAX as usize;
 const GAP: &str = "   ";
+/// The most choices the status line spells out; past them it names the slot, as the menu lists them.
+const MAX_CHOICES: usize = 3;
 const INDENT: &str = "  ";
 
 type Segments = Vec<(Style, String)>;
@@ -542,24 +544,30 @@ impl NuStatusLine {
                 ActiveSlot::Sequence {
                     slot_name,
                     form,
-                    expected,
+                    active: parts,
                     description,
+                    ..
                 } if !form.is_empty() => {
+                    // How the word is written, the parts that may come next standing out.
                     let mut segs = text_part(format!("{slot_name}: "));
                     segs.extend(form.iter().map(|p| {
-                        let exp = p.hole.as_ref().is_some_and(|h| {
-                            expected.iter().any(|e| e.starts_with(&format!("<{h}")))
-                        });
-                        (
-                            if exp {
-                                self.styles.active
-                            } else {
-                                self.styles.text
-                            },
-                            p.text.clone(),
-                        )
+                        let next = p.part.is_some_and(|part| parts.contains(&part));
+                        let style = if next { active } else { self.styles.text };
+                        (style, p.text.clone())
                     }));
                     (vec![segs], description.clone())
+                }
+                ActiveSlot::Sequence {
+                    slot_name,
+                    shape,
+                    expected,
+                    description,
+                    ..
+                } if expected.len() > MAX_CHOICES => {
+                    // The menu lists the choices; the status line names the slot.
+                    let slot =
+                        self.typed_slot(format!("<{slot_name}>"), Some(shape), in_head, false);
+                    (vec![slot], description.clone())
                 }
                 ActiveSlot::Sequence {
                     slot_name,
@@ -586,9 +594,12 @@ impl NuStatusLine {
                     vec![self.typed_slot("<subcommand>".to_owned(), None, in_head, false)],
                     None,
                 ),
-                ActiveSlot::None | ActiveSlot::OptionName
-                    if reading.remaining.is_empty() && has_flags =>
-                {
+                // An option being typed: the menu lists them, and the line shows where they stand
+                // among the positionals still to come.
+                ActiveSlot::OptionName if has_flags => {
+                    (vec![vec![(active, "[options]".to_owned())]], None)
+                }
+                ActiveSlot::None if reading.remaining.is_empty() && has_flags => {
                     (vec![text_part("[options]".to_owned())], None)
                 }
                 _ => continue,
@@ -1858,6 +1869,56 @@ mod tests {
             }
         });
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// What the status line shows, with the parts that may come next marked `«…»`.
+    fn marked(sl: &mut NuStatusLine, line: &str) -> String {
+        let active = sl.styles.active;
+        let segments = sl.segments(line, line.len(), Paint::default()).0;
+        let mark = |(style, text): (Style, String)| {
+            if style == active {
+                format!("«{text}»")
+            } else {
+                text
+            }
+        };
+        segments.into_iter().map(mark).collect()
+    }
+
+    /// The status line says what the menu does not: where an option stands among the positionals
+    /// still to come, which part of a word may come next, and, past a few choices, only the slot
+    /// they are for.
+    #[test]
+    fn extern_status_says_where_the_cursor_stands() {
+        let mut sl = status_line_with(
+            r#"
+            type rev = [rev: string]
+            type revs = [(rev)? ((".." | "...") (rev)?)?]
+            # Show commit logs
+            extern log [revs?: revs, ...paths: path, --oneline]
+            type test = [(-a | -b | -c | -d | -e)]
+            extern search [
+                ...start: path # Starting points
+                ...expr: test # Tests to apply
+            ]
+            "#,
+            only("signature"),
+        );
+        for (line, want) in [
+            ("log -", "«[options]» (revs) ...(paths)   Show commit logs"),
+            (
+                "log ma",
+                "revs: [«<rev>»][(..|...)[<rev>]] ...(paths)   Show commit logs",
+            ),
+            (
+                "log main..",
+                "revs: [<rev>][(..|...)[«<rev>»]] ...(paths)   Show commit logs",
+            ),
+            ("search . -", "«<expr»«: »«test»«>»   Tests to apply"),
+            ("search ", "«<start»«: »«path»«>»   Starting points"),
+        ] {
+            assert_eq!(marked(&mut sl, line), want, "{line}");
+        }
     }
 
     const ANNOTATE_AND_ATTACH: &str = r#"
