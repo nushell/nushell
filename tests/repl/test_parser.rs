@@ -454,6 +454,20 @@ fn raw_string_with_hashtag() -> Result {
         .expect_value_eq(" one # two ")
 }
 
+/// A raw string names what a quoted string does: a command, an alias, a module, an imported
+/// member, an exported alias, and a record type's key.
+#[rstest]
+#[case::alias("alias r#'foo'# = echo hi; foo", "hi")]
+#[case::def("def r#'foo'# [] { 'hi' }; foo", "hi")]
+#[case::module("module r#'m'# { export def a [] { 'hi' } }; use m a; a", "hi")]
+#[case::member("module m { export def a [] { 'hi' } }; use m r#'a'#; a", "hi")]
+#[case::member_list("module m { export def a [] { 'hi' } }; use m [r#'a'#]; a", "hi")]
+#[case::exported_alias("module m { export alias r#'b'# = echo hi }; use m b; b", "hi")]
+#[case::record_key("def f [x: record<r#'a'#: string>] { $x.a }; f {a: hi}", "hi")]
+fn raw_string_names(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn list_quotes_with_equals() -> Result {
     test()
