@@ -120,10 +120,6 @@ impl OptionArity {
             _ => 0,
         }
     }
-    /// Whether the option must be given a value.
-    pub fn needs_value(self) -> bool {
-        self.least() > 0
-    }
     /// Whether the option reads another word as its value after the `given` ones.
     pub fn takes_more(self, given: usize) -> bool {
         match self {

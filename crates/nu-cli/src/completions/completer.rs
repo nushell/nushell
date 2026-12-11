@@ -47,7 +47,6 @@ use std::{
     rc::Rc,
     sync::{Arc, OnceLock, mpsc},
 };
-use strum::IntoEnumIterator;
 
 const STREAMED: usize = 4;
 const STREAM_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
@@ -156,41 +155,6 @@ fn unwrap_collect(mut expr: &Expression) -> &Expression {
 
 fn same_element(a: &Expression, b: &Expression) -> bool {
     std::ptr::eq(a, b) || std::ptr::eq(unwrap_collect(a), b)
-}
-
-/// Comparison LHS, operator, and in-progress RHS at the end of `term` (`_ if $f.type == ⌶`).
-fn awaited_comparison<'a>(
-    ws: &StateWorkingSet,
-    mut term: &'a Expression,
-    cursor: usize,
-) -> Option<(&'a Expression, Comparison, &'a Expression)> {
-    loop {
-        term = unwrap_collect(term);
-        match &term.expr {
-            Expr::BinaryOp(_, op, rhs)
-                if matches!(op.expr, Expr::Operator(Operator::Boolean(_)))
-                    || (matches!(op.expr, Expr::Garbage)
-                        && [&b"and"[..], b"or", b"xor"]
-                            .contains(&ws.get_span_contents(op.span))) =>
-            {
-                term = rhs;
-            }
-            Expr::UnaryNot(inner) => term = inner,
-            _ => break,
-        }
-    }
-    let Expr::BinaryOp(lhs, op, rhs) = &term.expr else {
-        return None;
-    };
-    let cmp = match op.expr {
-        Expr::Operator(Operator::Comparison(c)) => c,
-        Expr::Garbage => {
-            Comparison::iter().find(|c| c.as_str().as_bytes() == ws.get_span_contents(op.span))?
-        }
-        _ => return None,
-    };
-    let open = matches!(rhs.expr, Expr::Garbage) || rhs.span.end >= cursor;
-    (cursor > op.span.end && open).then_some((lhs.as_ref(), cmp, rhs.as_ref()))
 }
 
 /// Drop candidates already given earlier on `call` (`select name type ⌶`, `ls -a -⌶`).
@@ -2125,38 +2089,6 @@ impl<'engine> CompletionEngine<'engine> {
                 out.condition_operand = Operand::of(ws, lhs, *op);
             }
             return out;
-        }
-
-        // Unclosed `match` guard (`_ if $f.type == ⌶`) splits `==` into `arm.body` as Garbage,
-        // where `syntax::analyze` reports `Wants::Literal`; recover the guard comparison target.
-        if matches!(cursor.wants, Wants::Literal)
-            && let Some(Expr::Call(call)) = frames.last().map(|f| &unwrap_collect(f.element).expr)
-            && at > call.head.end
-            && let Some(found) = call
-                .positional_iter()
-                .filter(|a| a.span.touches(at))
-                .find_map(|arg| {
-                    let Expr::MatchBlock(arms) = &arg.expr else {
-                        return None;
-                    };
-                    arms.iter()
-                        .flat_map(|arm| [arm.guard.as_deref(), Some(&arm.body)])
-                        .flatten()
-                        .find_map(|term| {
-                            let (lhs, cmp, rhs) = awaited_comparison(ws, term, at)?;
-                            let val_span =
-                                if !matches!(rhs.expr, Expr::Garbage) && rhs.span.start <= at {
-                                    rhs.span
-                                } else {
-                                    Span::point(at)
-                                };
-                            let operand = Operand::of(ws, lhs, Operator::Comparison(cmp));
-                            let kind = operand.map_or(SiteKind::Literal, SiteKind::Operand);
-                            Some(CompletionSite::at(at, kind, val_span))
-                        })
-                })
-        {
-            return found;
         }
 
         let kind = match &cursor.wants {
