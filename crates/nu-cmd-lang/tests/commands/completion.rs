@@ -1563,3 +1563,23 @@ fn strict_checks_the_words_a_rest_hands_to_another_extern() {
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1], "{checked:#?}");
 }
+
+#[test]
+fn strict_reads_a_glued_value_as_its_flag_spelling() {
+    let checked = strict_errors(
+        "extern --strict cc2 [-O<level>: string@[0 1 2 3 s fast], -I<dir>: path, ...files: path]",
+        &["cc2 -O2 -Iinc a.c", "cc2 -O9 a.c", "cc2 -Ofast"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0], "{checked:#?}");
+}
+
+#[test]
+fn a_section_names_a_glued_flag_without_its_equals_sign() {
+    let shelf = Shelf::of(
+        r#"extern gcc2 [-std=<std>: string@[c11 c17], --y]
+           extern "gcc2 -std=c17" [--c17-only]"#,
+    );
+    assert_eq!(shelf.offered("gcc2 -std=c17 --⌶"), ["--c17-only", "--y"]);
+    assert_eq!(shelf.offered("gcc2 -std=c11 --⌶"), ["--y"]);
+}
