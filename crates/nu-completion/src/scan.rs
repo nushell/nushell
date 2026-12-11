@@ -415,7 +415,8 @@ fn option_until(view: &CallView, catalog: &dyn Declarations, slot: usize) -> Opt
     (rest || !command.until.is_empty()).then_some(command.until)
 }
 
-fn chars_viable(compiled: &Compiled, s: &str) -> bool {
+/// Whether `compiled` reads `s`, or may once more of it is typed.
+pub(crate) fn chars_viable(compiled: &Compiled, s: &str) -> bool {
     let fits = |typed: &str, candidate: &str| candidate.starts_with(typed);
     compiled
         .parse(

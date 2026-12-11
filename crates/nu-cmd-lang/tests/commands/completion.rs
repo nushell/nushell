@@ -1219,6 +1219,10 @@ fn a_word_is_read_wherever_its_parts_fit() {
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1], "{checked:#?}");
+    // Each glued flag that may read the word offers what it reads next.
+    let shelf =
+        Shelf::of(r#"extern erl ["+M<a: string@[E S]>as": string, "+M<b: string@[E S]>mmc": int]"#);
+    assert_eq!(shelf.offered("erl +ME⌶"), ["as", "mmc"]);
 }
 
 #[test]
