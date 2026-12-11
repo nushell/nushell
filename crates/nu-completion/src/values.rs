@@ -1772,7 +1772,7 @@ mod tests {
             ]),
         );
         let mut parent = extern_decl("app", &["app"], vec![switch_el("--verbose", Some('v'))]);
-        parent.global = GlobalFlags::All;
+        parent.readings[0].global = GlobalFlags::All;
         let mut sub = extern_decl(
             "app run",
             &["app", "run"],
