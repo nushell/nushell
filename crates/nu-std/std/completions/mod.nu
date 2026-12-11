@@ -4,7 +4,8 @@
 # language uses it for the host of its destination (`ssh-target`) and completes the remote
 # command on the remote host. `delegate` builds the record a
 # completer returns to have part of the line completed as a command line of its own, which is
-# how a command that runs other commands gets its completions.
+# how a command that runs other commands gets its completions. `fetch` downloads completion
+# modules to where the shell loads them from the first time a line names one of their commands.
 #
 #   use std/completions *
 
@@ -29,6 +30,43 @@ export def ssh-hosts [
     let known_hosts = $known_hosts | default ($nu.home-dir | path join '.ssh' 'known_hosts')
 
     (config-hosts $config) ++ (known-hosts $known_hosts) | uniq
+}
+
+# Download completion modules from nu_scripts into `completions` in the data directory, where
+# the shell finds them: a module there is loaded the first time a line names one of its commands,
+# and costs nothing until then.
+#
+# A name is that of a nu_scripts module, as `vscode` is the module of `code`. It is looked for as
+# `<name>/<name>-completions.nu`, and then among the generated completions as
+# `auto-generate/completions/<name>.nu`. A module downloaded again replaces the one there.
+@example "complete git and docker from their first use on" { fetch git docker }
+@example "download from a fork, into a directory of `$env.config.completions.modules`" {
+    fetch git --from https://raw.githubusercontent.com/me/nu_scripts/main/custom-completions --into ~/completions
+}
+export def fetch [
+    ...names: string  # The modules to download.
+    --from: string = "https://raw.githubusercontent.com/nushell/nu_scripts/main/custom-completions"  # The `custom-completions` directory to download from.
+    --into: path  # The directory to download into (default: `completions` in `$nu.data-dir`).
+]: nothing -> table<name: string, path: path> {
+    let into = $into | default ($nu.data-dir | path join completions)
+    $names | each {|name|
+        let module = try {
+            {file: $"($name)-completions.nu", text: (http get --raw $"($from)/($name)/($name)-completions.nu")}
+        } catch {
+            try {
+                {file: $"($name).nu", text: (http get --raw $"($from)/auto-generate/completions/($name).nu")}
+            } catch {
+                error make {
+                    msg: $"no completion module named ($name)"
+                    help: $"looked for ($name)/($name)-completions.nu and auto-generate/completions/($name).nu in ($from)"
+                }
+            }
+        }
+        mkdir $into
+        let path = $into | path join $module.file
+        $module.text | save --force $path
+        {name: $name, path: $path}
+    }
 }
 
 # Build the record a completer returns to complete part of the line as a command line of its
