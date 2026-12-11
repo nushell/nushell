@@ -368,7 +368,7 @@ fn parse_and_validation_invariants() {
         extern cc [
             -a: string@$codecs.codec(ext: webm), -b: string@$words, -c: string@hosts,
             -d: string@(argv-of ld), -e: string@(argv-of ld --split ","),
-            -f: string@(script sh), -g: string@command, -h: string@(command --lazy),
+            -f: string@(script sh), -g: string@command, -h: string@(command --repeat),
             -k: string@ld, -l: string, "-Wl,<args>": string@(argv-of ld --split ",")
         ]
         @expand git-aliases
@@ -463,7 +463,6 @@ fn parse_and_validation_invariants() {
         Some(&Completion::Delegation(Delegation::Command {
             until: vec![";".into(), "+".into()],
             repeat: false,
-            lazy: false,
             placeholder: None,
         }))
     );
