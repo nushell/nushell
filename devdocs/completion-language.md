@@ -784,7 +784,8 @@ extern python3 [-c: string, -m: string, -u, script?: path, ...args: string]
 
 Without the attribute, `python3 script.py -` offers `-c`, `-m` and `-u`, and with `--strict`,
 `python3 script.py --port 80` is an error (no flag `--port`). With it, the words after `script.py`
-are its arguments: nothing of python's is offered, and the line is fine. A rest that is a command
+are its arguments: nothing of python's is offered, even where no positional is left to give
+(`gron data.json -`), and the line is fine. A rest that is a command
 line (`@command`) ends the options without the attribute, as `sudo` shows.
 
 ### `@at-most-one`
@@ -964,8 +965,9 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), missing
 positionals, positionals beyond those a reading declares (one that declares none takes any, as an
 `extern` on `main` does), and broken group or attribute rules. As on `main`, `--help`, a
-flag spelled at run time and the items of a spread list pass unchecked, and a negative number
-(`-10`, `-1e5`) is a value, unless the command declares a flag spelled so (`ssh -4`).
+flag spelled at run time and the items of a spread list pass unchecked, and a word that begins as
+a negative number does (`-10`, `-1e5`, a slice `-3:-1`) is a value, unless the command declares a
+flag spelled so (`ssh -4`).
 
 The call is routed as completion routes it. Options written before a subcommand are checked as the
 options of the command they follow, so `jj -R repo log -r @` is the `jj log` it runs, and an
