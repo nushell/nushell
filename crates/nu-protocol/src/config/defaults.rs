@@ -430,6 +430,21 @@ pub fn default_keybindings() -> Vec<ParsedKeybinding> {
             until(vec![send("menupageprevious"), edit("undo")]),
         ),
         keybinding("help_menu", "none", "f1", send_menu("help_menu")),
+        // Close the menu if one is open, and open it again with what completion kept of the
+        // line fetched again.
+        keybinding(
+            "refresh_completions",
+            "none",
+            "f5",
+            list(vec![
+                send("esc"),
+                rec(record! {
+                    "send" => str("menu"),
+                    "name" => str("completion_menu"),
+                    "refresh" => bool(true),
+                }),
+            ]),
+        ),
         keybinding("search_history", "control", "char_q", send("searchhistory")),
     ]
 }

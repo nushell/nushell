@@ -12,8 +12,8 @@
 //! * what a source closure of a delegated line listed (see [`SourceKey`]), keyed by the closure
 //!   and what it was asked.
 //!
-//! The `cache_size` setting is the number of custom answers kept. A `cache_size` of `0` keeps
-//! nothing of the four. The rows of the providers externs name and of the pipelines value
+//! `completions.cache.answers` is the number of custom answers kept, and `0` keeps nothing of
+//! the four. A command in `completions.cache.live` has no answer kept. The rows of the providers externs name and of the pipelines value
 //! completions read are kept apart from these, in the engine state's table cache, as their
 //! refresh policies say (see [`super::tables`]).
 
@@ -42,7 +42,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Custom completer answers kept when `cache_size` is not set.
+/// Custom completer answers kept when `completions.cache.answers` is not set.
 pub(crate) const DEFAULT_CACHE_SIZE: usize = 100;
 /// Directories whose entries are kept.
 const LISTINGS: usize = 64;
@@ -52,6 +52,20 @@ const ANSWER_LIFETIME: Duration = Duration::from_secs(30);
 /// A directory last modified less than this before it was read may be modified again within the
 /// resolution of the clock without its modification time changing, so it is read again next time.
 const SETTLE: Duration = Duration::from_secs(2);
+
+/// Whether `completions.cache.live` names the command of the call that `line` ends in: by its
+/// first words, so that `git` names `git checkout` too. Nothing of a live command is kept.
+pub(crate) fn is_live(live: &[String], line: &str) -> bool {
+    // The words of the call, after whatever the line ran before it.
+    let call = line
+        .rsplit(['|', ';', '(', '{', '\n'])
+        .next()
+        .unwrap_or_default();
+    live.iter().any(|name| {
+        let mut words = call.split_whitespace().map(|w| w.trim_start_matches('^'));
+        !name.trim().is_empty() && name.split_whitespace().all(|n| words.next() == Some(n))
+    })
+}
 
 /// The environment a cached answer was computed against.
 ///
@@ -193,7 +207,7 @@ fn hash_config<H: Hasher>(config: &nu_protocol::Config, hasher: &mut H) {
         algorithm,
         external,
         use_ls_colors,
-        cache_size,
+        cache,
         previewers,
         opening,
         examples,
@@ -236,7 +250,7 @@ fn hash_config<H: Hasher>(config: &nu_protocol::Config, hasher: &mut H) {
     );
     feed!(hash:
         float_precision, recursion_limit, case_sensitive, quick, partial, persistent_menus,
-        enable, max_results, completer, use_ls_colors, cache_size, opening, show_hints,
+        enable, max_results, completer, use_ls_colors, cache, opening, show_hints,
         hinter_closure, pre_prompt, pre_execution, display_output, command_not_found,
         buffer_editor, bracketed_paste, error_lines, use_kitty_protocol,
         highlight_resolved_externals, auto_cd_implicit, max_last_result_size.get(),
@@ -406,7 +420,7 @@ impl Answers {
 }
 
 struct Inner {
-    /// Whether anything is kept: `cache_size = 0` says no.
+    /// Whether anything is kept: `completions.cache.answers = 0` says no.
     enabled: AtomicBool,
     answers: Mutex<Answers>,
     path: Mutex<Option<ScannedPath>>,
@@ -446,6 +460,16 @@ impl CompletionCache {
                 reading: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// The cache of the session `engine_state` belongs to, which its prompts share.
+    pub(crate) fn of_session(engine_state: &EngineState) -> Self {
+        Self::clone(&engine_state.completion.shared())
+    }
+
+    /// Forget every answer kept, so that each completer is asked again.
+    pub(crate) fn forget_answers(&self) {
+        lock(&self.inner.answers).entries.clear();
     }
 
     /// Resize in place; `0` keeps nothing and forgets what was kept. Reapplied each prompt.

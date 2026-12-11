@@ -5,7 +5,7 @@
 use super::{
     Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, Request, SemanticSuggestion, Slot,
     Source, System, ask, ask_open,
-    cache::CacheView,
+    cache::{CacheView, is_live},
     command_completions::is_executable_command,
     completer::Notice,
     custom_completions::{DeclaredInputs, UserCompletion, asked_inputs},
@@ -243,7 +243,12 @@ impl<'a> NuCatalog<'a> {
         cwd: Option<PathBuf>,
     ) -> tables::Fetched {
         let source_key = self.source_key(decl_id, key, cwd.clone());
-        let refresh = tables::provider_refresh(self.working_set(), decl_id, cwd.as_deref());
+        let config = self.stack.get_config(self.engine_state);
+        let refresh = if is_live(&config.completions.cache.live, self.buffer) {
+            tables::Refresh::LIVE
+        } else {
+            tables::provider_refresh(self.working_set(), decl_id, cwd.as_deref())
+        };
         tables::fetch(
             self.engine_state,
             self.stack,

@@ -2,7 +2,10 @@ use crate::{
     NuHelpCompleter,
     completion_panel::NuPanel,
     completions::TerminalTaken,
-    menus::{MenuLine, NuExampleCompleter, NuMenuCompleter, SourceMode, SourcedMenu},
+    menus::{
+        MenuLine, NuExampleCompleter, NuMenuCompleter, SourceMode, SourcedMenu, refreshed_menu,
+        refreshing_menu,
+    },
 };
 use crossterm::event::{KeyCode, KeyModifiers};
 use nu_ansi_term::Style;
@@ -40,6 +43,10 @@ pub(crate) fn add_menus(
 ) -> Result<Reedline, ShellError> {
     line_editor = line_editor.clear_menus();
 
+    let mut refreshed = Vec::new();
+    for keybinding in &config.keybindings {
+        menus_refreshed_by(&keybinding.event, &config, &mut refreshed);
+    }
     for menu in &config.menus {
         line_editor = add_menu(
             line_editor,
@@ -48,10 +55,62 @@ pub(crate) fn add_menus(
             stack,
             config.clone(),
             terminal_taken,
-        )?
+        )?;
+        let name = menu.name.to_expanded_string("", &config);
+        if menu.source.is_none() && refreshed.contains(&name) {
+            let twin = ParsedMenu {
+                name: Value::string(refreshing_menu(&name), menu.name.span()),
+                ..menu.clone()
+            };
+            line_editor = add_menu(
+                line_editor,
+                &twin,
+                engine_state_ref.clone(),
+                stack,
+                config.clone(),
+                terminal_taken,
+            )?;
+        }
     }
 
     Ok(line_editor)
+}
+
+/// The menus that `event` opens with `refresh: true`, whose twins are made to be opened so.
+fn menus_refreshed_by(event: &Value, config: &Config, names: &mut Vec<String>) {
+    match event {
+        Value::List { vals, .. } => {
+            for event in vals {
+                menus_refreshed_by(event, config, names);
+            }
+        }
+        Value::Record { val, .. } => {
+            let says = |key: &str| val.get(key).map(|v| v.to_expanded_string("", config));
+            if says("send").is_some_and(|send| send.eq_ignore_ascii_case("menu"))
+                && val
+                    .get("refresh")
+                    .is_some_and(|r| r.as_bool().unwrap_or(false))
+            {
+                names.extend(says("name"));
+            }
+            if let Some(until) = val.get("until") {
+                menus_refreshed_by(until, config, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A menu that the engine's completer fills. The twin a binding opens with `refresh: true`
+/// has what completion kept fetched again as it opens.
+fn engine_menu<M: Menu + 'static>(menu: M, engine_state: Arc<EngineState>) -> ReedlineMenu {
+    let refreshes = refreshed_menu(menu.name()).is_some();
+    let menu = SourcedMenu::abandoning(menu);
+    ReedlineMenu::EngineCompleter(Box::new(if refreshes {
+        menu.refreshing(engine_state)
+    } else {
+        menu
+    }))
 }
 
 /// True when `menu_type` is `Config::default()`'s untouched `completion_menu` layout record, so
@@ -112,7 +171,9 @@ fn add_menu(
     }
 
     let name = menu.name.to_expanded_string("", &config);
-    let is_default_completion = name == "completion_menu" && menu.source.is_none();
+    // The refreshing twin of the completion menu looks as the menu does.
+    let is_default_completion =
+        refreshed_menu(&name).unwrap_or(&name) == "completion_menu" && menu.source.is_none();
 
     // `nu-protocol` reads the layout, and checks it when the list is assigned.
     match menu.layout(&config)? {
@@ -231,7 +292,7 @@ pub(crate) fn add_panel_menu(
             completer: Box::new(NuExampleCompleter::new(engine_state)),
         }
     } else {
-        ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(panel_menu)))
+        engine_menu(panel_menu, engine_state)
     };
 
     Ok(line_editor.with_menu(completer))
@@ -416,7 +477,7 @@ pub(crate) fn add_columnar_menu(
             terminal_taken,
         )
     } else {
-        ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(columnar_menu)))
+        engine_menu(columnar_menu, engine_state)
     };
 
     Ok(line_editor.with_menu(completer))
@@ -651,7 +712,7 @@ pub(crate) fn add_ide_menu(
             terminal_taken,
         )
     } else {
-        ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(ide_menu)))
+        engine_menu(ide_menu, engine_state)
     };
 
     Ok(line_editor.with_menu(completer))
@@ -1030,8 +1091,18 @@ fn event_from_record(
         Ok(RED::LeaveHistory) => ReedlineEvent::LeaveHistory,
         Ok(RED::SearchHistory) => ReedlineEvent::SearchHistory,
         Ok(RED::Menu) => {
-            let menu = extract_value("name", record, span)?;
-            ReedlineEvent::Menu(menu.to_expanded_string("", config))
+            let menu = extract_value("name", record, span)?.to_expanded_string("", config);
+            // `refresh: true` opens the menu's twin, which has completion fetch again what it
+            // kept (see `add_menus`).
+            let refresh = match record.get("refresh") {
+                Some(refresh) => refresh.as_bool()?,
+                None => false,
+            };
+            ReedlineEvent::Menu(if refresh {
+                refreshing_menu(&menu)
+            } else {
+                menu
+            })
         }
         Ok(RED::MenuAccept) => ReedlineEvent::MenuAccept,
         Ok(RED::MenuNext) => ReedlineEvent::MenuNext,

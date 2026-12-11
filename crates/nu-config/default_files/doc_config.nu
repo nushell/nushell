@@ -396,7 +396,7 @@ $env.config.completions.examples = "folded"
 # Default: true
 $env.config.completions.use_ls_colors = true
 
-# completions.cache_size (int): How many answers of parameter completers to remember.
+# completions.cache (record): What completion remembers from one request to the next.
 # Completion remembers what is slow to find out, by what was asked and not by the text typed,
 # so typing more of a word, or deleting from it, ranks what is known again instead of finding it
 # out again:
@@ -410,14 +410,28 @@ $env.config.completions.use_ls_colors = true
 #     completions are never remembered;
 #   - the rows of the providers that externs name (`@git-refs.name`) and of the pipelines whose
 #     data value completions read, for as long as their `@refresh` says: by default until a
-#     file they read changes. Up to 256 sources and 250 000 cells in all are kept, those used
-#     longest ago dropped first, and each source's rows are cut to 2 000 rows and 100 000 cells.
+#     file they read changes, or for `untraced` when what they read can't be traced, such as a
+#     program they run. Each source's rows are cut to 2 000 rows and 100 000 cells.
 # Remembered completer answers are discarded when PATH, the working directory, the set of
-# commands, or `$env.config` changes. The setting is the number of completer answers kept:
-# least-recently-used ones are dropped when the limit is reached.
-# 0: Remember nothing; every request finds everything out again.
-# Default: 100
-$env.config.completions.cache_size = 100
+# commands, or `$env.config` changes. When a limit is reached, what was used longest ago is
+# dropped first. F5 (the `refresh_completions` keybinding) opens the completion menu with all of
+# it found out again, showing what was remembered while it is.
+#
+#   answers: int        completer answers remembered. 0 remembers nothing at all, of any kind.
+#   sources: int        sources whose rows are remembered.
+#   cells: int          cells of those rows, in all.
+#   untraced: duration  how long rows read from what can't be traced stay fresh.
+#   live: list<string>  commands, by their first words (`git log`, `kubectl`), whose completions
+#                       are never remembered: their sources run, and their completers are asked,
+#                       for every request.
+#
+# Default: {answers: 100, sources: 256, cells: 250_000, untraced: 2sec, live: []}
+$env.config.completions.cache = {answers: 100, sources: 256, cells: 250_000, untraced: 2sec, live: []}
+
+# Example: never remember what `kubectl` and `docker ps` complete
+# $env.config.completions.cache.live = [kubectl "docker ps"]
+#
+# completions.cache_size (int): The earlier name of `completions.cache.answers`, still read.
 
 # completions.previewers (record): What previews each kind of suggestion in place of the
 # shell's own preview, by the kind's name as `debug complete` gives it (`file`, `directory`,
@@ -487,7 +501,7 @@ $env.config.completions.external.max_results = 100
 #   case_sensitive: bool            as `completions.case_sensitive`.
 #   completion_algorithm: string    as `completions.algorithm`.
 #   match_description: bool         match the typed text against descriptions too.
-#   cache: bool                     false: ask again on later prompts (see `cache_size`).
+#   cache: bool                     false: ask again on later prompts (see `cache`).
 # `message` says something of the line: why there is nothing to offer, or what was meant
 # instead. The completion panel shows it where a description would go, and in place of an
 # empty list. A completer that fails, or a delegated source that raises an error with
@@ -1134,6 +1148,23 @@ $env.config.hooks.command_not_found = null
 # The older `ViChangeMode` (mode: "normal", "insert" or "visual") and
 # `HelixChangeMode` (mode: "normal", "insert" or "select") still parse and mean
 # the same as the `SwitchMode` above. An unknown mode name is a config error.
+
+# Example: Open a completion menu with what completion remembered (see `completions.cache`)
+# found out again. `refresh: true` on a `send: menu` event does that for any menu without a
+# `source`; it only opens a menu when none is open, so `esc` closes one first. The default
+# `refresh_completions` binding is this one on F5, for `completion_menu`:
+# $env.config.keybindings ++= [
+#   {
+#     name: refresh_ide_completions
+#     modifier: alt
+#     keycode: f5
+#     mode: [emacs vi_normal vi_insert]
+#     event: [
+#       { send: esc }
+#       { send: menu, name: ide_completion_menu, refresh: true }
+#     ]
+#   }
+# ]
 
 # -------------
 # Abbreviations
