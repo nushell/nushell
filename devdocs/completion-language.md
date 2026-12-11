@@ -331,7 +331,8 @@ reads does: an `int` reads digits after an optional `-`, a `float` or `number` a
 and a hole whose values are all it can be (a list, a constant) reads one of them, so
 `[n: float unit: string@[K M G]]` reads `1.5G`. A literal word such as `FS` is read only as a whole
 run of letters, or of digits: `["FS" code: int]` reads `FS0026`, and `"host"` doesn't begin
-`hostname`. A literal that mixes letters and digits (`0x`), or is one character (`P`, `_`), is read
+`hostname`. After a value whose end is known, a word begins where it is written:
+`["+M" a: string@[E S] "as"]` reads `+MEas`. A literal that mixes letters and digits (`0x`), or is one character (`P`, `_`), is read
 wherever it is written: `["0x" hex: text]` reads `0xff`, and
 `[verb: string@[copy paste] "_" name: string]` reads `copy_notes`. Where a literal of one
 alternative claims the start of a word that it then doesn't read, the others read it:
