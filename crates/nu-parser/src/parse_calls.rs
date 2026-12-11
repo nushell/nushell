@@ -2366,7 +2366,7 @@ fn validate_strict_extern_call(
                     for (kind, group) in standing.missing {
                         errs.push(ParseError::LabeledError(
                             "Missing required flag".into(),
-                            format!("{} requires {}", kind.name(), group.join(" | ")),
+                            format!("needs one of {} ({kind})", group.join(" | ")),
                             call.head,
                         ));
                     }
