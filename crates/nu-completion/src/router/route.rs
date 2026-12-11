@@ -722,11 +722,14 @@ fn given_to<'w>(
             && ((ev.kind == Kind::Option { slot })
                 || (ev.kind == Kind::Unknown
                     && words[ev.atom].is_some_and(|w| cluster_mentions_option(view, w, slot)))))
-            || (arity == OptionArity::OptionalAttached
-                && (ev.kind == Kind::Option { slot })
-                && !scan
-                    .of_atom(ev.atom)
-                    .any(|other| other.kind == Kind::Attached { slot }))
+            || (matches!(
+                arity,
+                OptionArity::OptionalAttached | OptionArity::OptionalNext
+            ) && (ev.kind == Kind::Option { slot })
+                && !scan.events.iter().any(|other| {
+                    (other.kind == Kind::Attached { slot } && other.atom == ev.atom)
+                        || (other.kind == Kind::Operand { slot } && other.atom == ev.atom + 1)
+                }))
         {
             out.push("");
         }

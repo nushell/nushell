@@ -17,8 +17,8 @@ use crate::{
     table::Table,
 };
 use nu_protocol::{
-    Completion, ExternDecl, FlagSpec, FlagValue, Hole as ProtoHole, Repeat, RoutePart,
-    SequenceBuiltin, SpellingPart, SyntaxShape, TableRef, TypeAliasId,
+    Completion, ExternDecl, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat,
+    RoutePart, SequenceBuiltin, SpellingPart, SyntaxShape, TableRef, TypeAliasId,
 };
 use std::{
     cmp::Reverse,
@@ -1050,7 +1050,7 @@ impl<'c> Lower<'_, 'c> {
         {
             let mut val_tail = Vec::new();
             let mut value_hole = None;
-            if flag.optional_attached.is_none() {
+            if flag.optional.is_none_or(|o| o.item == OptionalValue::Next) {
                 match self.word_hole(Some(&key), &ty.item).as_slice() {
                     [Sym::T(Term::Hole(hid))] => {
                         value_hole = Some(*hid);
@@ -1069,6 +1069,10 @@ impl<'c> Lower<'_, 'c> {
                     part: None,
                 });
                 let mut separate = vec![Sym::T(Term::Flag(fid))];
+                // A value the next word may give is also one the flag may go without.
+                if flag.optional.is_some() && !val_tail.is_empty() {
+                    branches.push(separate.clone());
+                }
                 separate.extend(val_tail.iter().cloned());
                 branches.push(separate);
 
@@ -2148,7 +2152,7 @@ mod tests {
         opt_grp, prefix_fits, rest_hole, seq_shape, sp, spread_el, star_grp, str_hole, switch_el,
         table_shape, tref_el,
     };
-    use nu_protocol::{ElementKind, Span};
+    use nu_protocol::{ElementKind, Span, Spanned};
 
     fn parse_chars(c: &Compiled, text: &str) -> Parse {
         match text.split_once('⌶') {
@@ -2438,7 +2442,10 @@ mod tests {
             quoted: false,
             short: None,
             negatable: None,
-            optional_attached: Some(Span::unknown()),
+            optional: Some(Spanned {
+                item: OptionalValue::Attached,
+                span: Span::unknown(),
+            }),
             repeatable: None,
             value: FlagValue::Value(sp(list_shape(&["auto", "always", "never"]))),
         };
