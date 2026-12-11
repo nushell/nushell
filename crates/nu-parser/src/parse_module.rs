@@ -235,22 +235,26 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                let alias_name = match spans.get(2) {
-                    Some(span) => working_set.get_span_contents(*span),
-                    None => &[],
-                };
-                let alias_name = trim_quotes(alias_name);
-
-                if let Some(alias_id) = working_set.find_decl(alias_name) {
-                    result.push(Exportable::Decl {
-                        name: alias_name.to_vec(),
-                        id: alias_id,
-                    });
-                } else {
-                    working_set.error(ParseError::InternalError(
-                        "failed to find added alias".into(),
-                        Span::concat(&spans[1..]),
-                    ));
+                // The name as the alias call read it, which a quoted or raw string writes too.
+                let alias_name =
+                    pipeline
+                        .elements
+                        .first()
+                        .and_then(|element| match &element.expr.expr {
+                            Expr::Call(call) => call.positional_iter().next()?.as_string(),
+                            _ => None,
+                        });
+                if let Some(alias_name) = alias_name {
+                    match working_set.find_decl(alias_name.as_bytes()) {
+                        Some(alias_id) => result.push(Exportable::Decl {
+                            name: alias_name.into_bytes(),
+                            id: alias_id,
+                        }),
+                        None => working_set.error(ParseError::InternalError(
+                            "failed to find added alias".into(),
+                            Span::concat(&spans[1..]),
+                        )),
+                    }
                 }
 
                 (pipeline, result)
