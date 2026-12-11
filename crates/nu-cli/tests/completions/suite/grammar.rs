@@ -11,7 +11,7 @@ const SSH: &str = "
     type ssh-target = [(user: string@ssh-hosts.user '@')? host: string@ssh-hosts.host (':' port: int)?]
     extern ssh [
         destination: ssh-target, -J: list<ssh-target>, -i*: path, -p: int, -v*,
-        -o*: record<ControlMaster: string@[yes no ask auto autoask], Compression: bool>
+        -o*: ['ControlMaster=' ControlMaster: string@[yes no ask auto autoask] | 'Compression=' Compression: bool]
     ]";
 
 /// A codec is for a stream, which is written in the flag itself, and for a container, which is
@@ -106,7 +106,8 @@ const CLOUD: &str = "
 
 /// Operands that are `key=value`, and values with text that the shell would read as its own.
 const WORDS: &str = "
-    type dd-op = record<if: path, of: path, bs: string@[512 1K 4M], status: string@[none noxfer progress]>
+    type dd-op = ['if=' if: path | 'of=' of: path | 'bs=' bs: string@[512 1K 4M]
+                 | 'status=' status: string@[none noxfer progress]]
     extern dd [...ops: dd-op]
     type kv = [key: string '=' val: string@[a b]]
     extern kvcmd [pair: kv]

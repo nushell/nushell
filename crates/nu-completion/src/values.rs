@@ -22,8 +22,8 @@ use crate::{
     table::Table,
 };
 use nu_protocol::{
-    BuiltinTable, Completion, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, LedgerOp,
-    RuleKind, SyntaxShape, TableRef, Value,
+    BuiltinTable, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, RuleKind, SyntaxShape,
+    TableRef, Value,
 };
 use std::{cmp::Ordering, collections::BTreeSet, ops::Range, sync::Arc};
 
@@ -301,17 +301,7 @@ pub(crate) fn given_options_upto(
     upto: usize,
 ) -> Given {
     let mut out = Given::new();
-    collect_scan_bindings(
-        view,
-        atoms,
-        words,
-        scan,
-        None,
-        upto,
-        None,
-        Some(&mut out),
-        None,
-    );
+    collect_scan_bindings(view, atoms, words, scan, None, upto, None, &mut out);
     out
 }
 
@@ -324,57 +314,40 @@ fn collect_scan_bindings(
     skip_atom: Option<usize>,
     upto: usize,
     catalog: Option<&dyn Catalog>,
-    mut given: Option<&mut Given>,
-    mut labels: Option<&mut Vec<Label>>,
+    given: &mut Given,
 ) {
-    let include_type_refs = labels.is_some();
     let (mut tails, mut runs) = (BTreeSet::new(), BTreeSet::new());
-    let superseded = given.is_some().then(|| superseded_switches(view, scan));
-    let emit_words = |cat: &dyn Catalog,
-                      holes: &[ProtoHole],
-                      run: Range<usize>,
-                      given: &mut Option<&mut Given>,
-                      labels: &mut Option<&mut Vec<Label>>| {
-        if !include_type_refs && !words_are_inline(holes) {
-            return;
-        }
-        let compiled = Compiled::for_words(cat, holes, &view.join_keys, true);
-        let mut tail: Vec<Option<&str>> = words[run.clone()].to_vec();
-        if let Some(at) = skip_atom
-            .and_then(|h| h.checked_sub(run.start))
-            .filter(|&at| at < tail.len())
-        {
-            tail[at] = None;
-        }
-        let read = |b: &Binding| tail.get(b.atom).copied().flatten()?.get(b.range.clone());
-        emit_parsed(cat, &compiled, Input::Words(&tail), &read, given, labels);
-    };
+    let superseded = superseded_switches(view, scan);
+    let emit_words =
+        |cat: &dyn Catalog, holes: &[ProtoHole], run: Range<usize>, given: &mut Given| {
+            if !words_are_inline(holes) {
+                return;
+            }
+            let compiled = Compiled::for_words(cat, holes, &view.join_keys, true);
+            let mut tail: Vec<Option<&str>> = words[run.clone()].to_vec();
+            if let Some(at) = skip_atom
+                .and_then(|h| h.checked_sub(run.start))
+                .filter(|&at| at < tail.len())
+            {
+                tail[at] = None;
+            }
+            let read = |b: &Binding| tail.get(b.atom).copied().flatten()?.get(b.range.clone());
+            emit_parsed(&compiled, Input::Words(&tail), &read, given);
+        };
     let emit_shape = |cat: &dyn Catalog,
                       shape: &SyntaxShape,
                       name: Option<&str>,
                       text: &str,
-                      given: &mut Option<&mut Given>,
-                      labels: &mut Option<&mut Vec<Label>>| {
-        if let Some(out) = labels.as_deref_mut()
-            && let Some(Completion::Ledger(l)) = shape_and_completion(cat, shape).1
-        {
-            return out.push(Label {
-                ledger: l.name.item.clone(),
-                op: l.op,
-                value: text.to_owned(),
-            });
-        }
+                      given: &mut Given| {
         if is_sequence_shape(cat, shape)
-            && (include_type_refs || !matches!(shape.strip_completion(), SyntaxShape::TypeRef(_)))
+            && !matches!(shape.strip_completion(), SyntaxShape::TypeRef(_))
         {
             let c = Compiled::chars(cat, shape, name, &view.join_keys);
             emit_parsed(
-                cat,
                 &c,
                 Input::Chars(text),
                 &|b| text.get(b.range.clone()),
                 given,
-                labels,
             );
         }
     };
@@ -387,24 +360,18 @@ fn collect_scan_bindings(
         match ev.kind {
             Kind::Option { slot } => {
                 let opt = &view.options[slot];
-                if let Some(out) = given.as_deref_mut()
-                    && !opt.takes_value()
-                    && !opt.is_glued()
-                    && superseded.as_ref().is_some_and(|s| !s.contains(&ev.atom))
-                {
-                    out.push(switch_given(view, slot));
+                if !opt.takes_value() && !opt.is_glued() && !superseded.contains(&ev.atom) {
+                    given.push(switch_given(view, slot));
                 }
                 if let (Some(cat), Some(word)) =
                     (catalog.filter(|_| opt.is_glued()), words[ev.atom])
                 {
                     let c = Compiled::for_glued(cat, &opt.flag, &view.join_keys, true);
                     emit_parsed(
-                        cat,
                         &c,
                         Input::Chars(word),
                         &|b| word.get(b.range.clone()),
-                        &mut given,
-                        &mut labels,
+                        given,
                     );
                 }
             }
@@ -413,7 +380,7 @@ fn collect_scan_bindings(
                 if let Some(cat) = catalog {
                     let run = operand_run_of(scan, slot, ev.atom);
                     if runs.insert(run.start) {
-                        emit_words(cat, holes, run, &mut given, &mut labels);
+                        emit_words(cat, holes, run, given);
                     }
                 }
             }
@@ -422,11 +389,9 @@ fn collect_scan_bindings(
                     continue;
                 };
                 let opt = &view.options[slot];
-                if let Some(out) = given.as_deref_mut() {
-                    out.push(option_given(opt, &text));
-                }
+                given.push(option_given(opt, &text));
                 if let (Some(cat), Some(shape)) = (catalog, opt.value_shape()) {
-                    emit_shape(cat, shape, None, &text, &mut given, &mut labels);
+                    emit_shape(cat, shape, None, &text, given);
                 }
             }
             Kind::Positional { slot: Some(slot) } if catalog.is_some() => {
@@ -434,18 +399,16 @@ fn collect_scan_bindings(
                     continue;
                 };
                 let pos = &view.positionals[slot];
-                if let Some(out) = given.as_deref_mut() {
-                    out.push(positional_given(pos, text));
-                }
+                given.push(positional_given(pos, text));
                 if let PosShape::Single(shape) = &pos.shape {
-                    emit_shape(cat, shape, Some(&pos.name), text, &mut given, &mut labels);
+                    emit_shape(cat, shape, Some(&pos.name), text, given);
                 }
             }
             Kind::Tail { slot } if catalog.is_some() && tails.insert(slot) => {
                 if let (Some(cat), PosShape::Words(holes)) =
                     (catalog, &view.positionals[slot].shape)
                 {
-                    emit_words(cat, holes, ev.atom..words.len(), &mut given, &mut labels);
+                    emit_words(cat, holes, ev.atom..words.len(), given);
                 }
             }
             _ => {}
@@ -540,7 +503,6 @@ pub(crate) fn filter_table_rows<'t>(
 #[derive(Debug, Clone, Default)]
 struct Outer {
     given: Vec<Given>,
-    labels: Vec<Label>,
     first_word: Option<usize>,
 }
 
@@ -563,35 +525,6 @@ pub(crate) fn command_start(cand: &Candidate, hole: HoleId, cursor: usize) -> us
         .unwrap_or(cursor)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Label {
-    ledger: String,
-    op: LedgerOp,
-    value: String,
-}
-
-fn labels_of<'t>(
-    catalog: &dyn Catalog,
-    compiled: &Compiled,
-    bindings: &[Binding],
-    text: impl Fn(&Binding) -> Option<&'t str>,
-) -> Vec<Label> {
-    bindings
-        .iter()
-        .filter(|b| compiled.hole(b.hole).is_ledger)
-        .filter_map(
-            |b| match shape_and_completion(catalog, &compiled.hole(b.hole).shape).1 {
-                Some(Completion::Ledger(l)) => Some(Label {
-                    ledger: l.name.item.clone(),
-                    op: l.op,
-                    value: text(b)?.to_owned(),
-                }),
-                _ => None,
-            },
-        )
-        .collect()
-}
-
 fn pairs<'t>(
     compiled: &Compiled,
     bindings: &[Binding],
@@ -605,22 +538,15 @@ fn pairs<'t>(
 }
 
 fn emit_parsed<'t>(
-    catalog: &dyn Catalog,
     compiled: &Compiled,
     input: Input<'t>,
     read: &dyn Fn(&Binding) -> Option<&'t str>,
-    given: &mut Option<&mut Given>,
-    labels: &mut Option<&mut Vec<Label>>,
+    given: &mut Given,
 ) {
     if let Ok(parse) = compiled.parse(input, None)
         && let Some(reading) = parse.readings.first()
     {
-        if let Some(out) = given.as_deref_mut() {
-            out.extend(pairs(compiled, &reading.bindings, read));
-        }
-        if let Some(out) = labels.as_deref_mut() {
-            out.extend(labels_of(catalog, compiled, &reading.bindings, read));
-        }
+        given.extend(pairs(compiled, &reading.bindings, read));
     }
 }
 
@@ -744,38 +670,8 @@ impl Call<'_, '_> {
             Some(self.hole),
             usize::MAX,
             Some(catalog),
-            Some(&mut out),
-            None,
+            &mut out,
         );
-        out
-    }
-
-    fn available(&self, catalog: &dyn Catalog, ledger: &str, also: &[Label]) -> Vec<String> {
-        let mut labels = Vec::new();
-        collect_scan_bindings(
-            self.view,
-            self.atoms,
-            self.words,
-            self.scan,
-            Some(self.hole),
-            usize::MAX,
-            Some(catalog),
-            None,
-            Some(&mut labels),
-        );
-        labels.extend_from_slice(also);
-        let of = |op| {
-            labels
-                .iter()
-                .filter(move |l| l.ledger == ledger && l.op == op)
-        };
-        let consumed: BTreeSet<&str> = of(LedgerOp::Consume).map(|l| l.value.as_str()).collect();
-        let mut out = Vec::new();
-        for label in of(LedgerOp::Declare) {
-            if !consumed.contains(label.value.as_str()) && !out.contains(&label.value) {
-                out.push(label.value.clone());
-            }
-        }
         out
     }
 }
@@ -787,7 +683,6 @@ struct SlotQuery<'a> {
     bind_key: Option<&'a str>,
     scope_keys: &'a [String],
     given: &'a [Given],
-    labels: &'a [Label],
     range: Range<usize>,
     typed: &'a str,
     skip: &'a BTreeSet<String>,
@@ -985,7 +880,6 @@ impl Router<'_> {
                 bind_key,
                 scope_keys: &cx.view.join_keys,
                 given: &given,
-                labels: &[],
                 range: range.clone(),
                 typed: cx.typed(&range, at),
                 skip,
@@ -1148,19 +1042,6 @@ impl Router<'_> {
                 }
                 None => section.verdict = Verdict::Opaque(format!("system-unavailable:{table}")),
             },
-            LeafDomain::Ledger(ledger) => match ledger.op {
-                LedgerOp::Declare => section.verdict = Verdict::Text,
-                LedgerOp::Available | LedgerOp::Consume => {
-                    let avail = cx.available(self.catalog, &ledger.name.item, q.labels);
-                    offer_words(
-                        cx,
-                        &mut section,
-                        &q,
-                        avail.into_iter().map(|w| (w, None)),
-                        false,
-                    );
-                }
-            },
             LeafDomain::Delegation => {
                 let reason = if is_hole {
                     "unsupported-hole-domain"
@@ -1248,10 +1129,6 @@ impl Router<'_> {
                 &outer.given,
                 hole_inline.then(|| cx.declared(self.catalog)),
             );
-            let mut labels = outer.labels.clone();
-            if let Some(reading) = cand.readings.first() {
-                labels.extend(labels_of(self.catalog, compiled, &reading.bindings, read));
-            }
             // What the word already gave this hole, as the items of a list, isn't offered again.
             let given_here: BTreeSet<String> = (cand.readings.first().into_iter())
                 .flat_map(|r| &r.bindings)
@@ -1265,7 +1142,6 @@ impl Router<'_> {
                         && matches!(def.lexeme, Lexeme::Seq(sub) if compiled.sub_is_inline(sub));
                     let next_outer = Outer {
                         given,
-                        labels,
                         first_word: None,
                     };
                     self.answer_parse(
@@ -1294,7 +1170,6 @@ impl Router<'_> {
                             bind_key: def.key(),
                             scope_keys: &def.scope_keys,
                             given: &given,
-                            labels: &labels,
                             range,
                             typed,
                             skip: &given_here,

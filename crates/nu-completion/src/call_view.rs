@@ -7,8 +7,8 @@
 use crate::router::{Declarations, TypeDef};
 use nu_protocol::{
     BuiltinTable, Completion, Delegation, Element, ElementKind, ExternDecl, ExternReading,
-    ExternRule, FlagSpec, FlagValue, Hole, OptionalValue, Repeat, RoutePart, RuleKind, Sequence,
-    SpellingPart, SyntaxShape, TableRef, TypeAliasId,
+    ExternRule, FlagSpec, FlagValue, Hole, OptionalValue, Repeat, RuleKind, Sequence, SpellingPart,
+    SyntaxShape, TableRef, TypeAliasId,
 };
 use nu_utils::NuCow;
 use std::{collections::BTreeSet, sync::Arc};
@@ -49,7 +49,6 @@ pub(crate) enum SplicedKind {
     Hole(Hole),
     Flag(Box<FlagSpec>),
     Group { repeat: Repeat, body: SplicedSeq },
-    BackRef(String),
     Terminator,
 }
 
@@ -497,7 +496,6 @@ impl Splicer<'_> {
                 ElementKind::Literal(w) => SplicedKind::Literal(w.clone()),
                 ElementKind::Hole(h) => SplicedKind::Hole(h.clone()),
                 ElementKind::Flag(f) => SplicedKind::Flag(f.clone()),
-                ElementKind::BackRef(n) => SplicedKind::BackRef(n.item.clone()),
                 ElementKind::Terminator => SplicedKind::Terminator,
                 ElementKind::Group(g) => SplicedKind::Group {
                     repeat: g.repeat,
@@ -596,8 +594,6 @@ pub struct CallView {
     pub options_first: bool,
     pub has_command_wide: bool,
     pub description: String,
-    /// True if the route itself has `RoutePart::Terminator` (`"git checkout --"`).
-    pub route_after_terminator: bool,
     /// Whether the reading is declared `extern --strict`, which a call is checked against.
     pub strict: bool,
     /// Whether the declaration says what its positionals are: it names one, in any of the
@@ -625,7 +621,6 @@ impl CallView {
             options_first: false,
             has_command_wide: false,
             description: String::new(),
-            route_after_terminator: false,
             strict: false,
             declares_positionals: false,
         };
@@ -674,30 +669,17 @@ impl CallView {
             options: Vec::new(),
             positionals: Vec::new(),
             rules: Vec::new(),
-            join_keys: join_keys_of(catalog, &decl.route, body),
+            join_keys: join_keys_of(catalog, body),
             no_terminator: reading.no_terminator,
             prefix: reading.prefix,
             bundle: reading.bundle,
             options_first: reading.options_first,
             has_command_wide: reading.complete.is_some(),
             description,
-            route_after_terminator: false,
             strict: reading.strict,
             declares_positionals: names_positionals(body),
         };
         let mut after_terminator = false;
-        for part in &decl.route {
-            match part {
-                RoutePart::Hole { hole, .. } => {
-                    view.declares_positionals = true;
-                    view.push_positional(catalog, hole, "", false, false)
-                }
-                RoutePart::Terminator(_) => {
-                    (after_terminator, view.route_after_terminator) = (true, true)
-                }
-                RoutePart::Word(_) | RoutePart::Type(_) | RoutePart::Flag { .. } => {}
-            }
-        }
         let (mut rests_before, mut rests_after) = (Vec::new(), Vec::new());
         view.collect_elements(
             catalog,
@@ -855,7 +837,6 @@ impl CallView {
                     }
                 }
                 SplicedKind::Terminator => *after_terminator = true,
-                SplicedKind::BackRef(_) => {}
             }
         }
     }
@@ -1313,7 +1294,7 @@ pub fn names_cwd(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
     )
 }
 
-/// Whether `shape` reads a structured sequence (sequence literal, non-any list, non-empty record,
+/// Whether `shape` reads a structured sequence (sequence literal, non-any list,
 /// `OneOf`, or a `TypeRef` resolving to one).
 pub fn is_sequence_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
     fn inner(
@@ -1336,11 +1317,7 @@ pub fn is_sequence_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> boo
                         .is_some_and(|def| inner(catalog, def.shape, seen))
             }
             SyntaxShape::Sequence(_) => true,
-            SyntaxShape::Record(fields) => !fields.is_empty(),
-            SyntaxShape::List(elem) => {
-                !matches!(elem.strip_completion(), SyntaxShape::ExternArgv(_))
-                    && !matches!(elem.as_ref(), SyntaxShape::Any)
-            }
+            SyntaxShape::List(elem) => !matches!(elem.as_ref(), SyntaxShape::Any),
             SyntaxShape::OneOf(variants) => variants.len() > 1,
             _ => false,
         }
@@ -1395,7 +1372,7 @@ pub fn is_word_level_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> b
                             !b.is_empty() && b.iter().all(|e| edge_free(catalog, e, None))
                         }))
             }
-            SplicedKind::Literal(_) | SplicedKind::BackRef(_) => false,
+            SplicedKind::Literal(_) => false,
         }) || elements.windows(2).any(|w| {
             edge_free(catalog, &w[0], Some(true)) && edge_free(catalog, &w[1], Some(false))
         })
@@ -1481,19 +1458,10 @@ fn add_hole_keys(
     add_shape_keys(catalog, &hole.shape, keys, seen);
 }
 
-/// The join keys of a declaration at `route` whose body splices to `body`: the names of its holes
-/// and flags, and the columns their sources and shapes name.
-pub(crate) fn join_keys_of(
-    catalog: &dyn Declarations,
-    route: &[RoutePart],
-    body: &[SplicedElement],
-) -> Vec<String> {
+/// The join keys of a declaration whose body splices to `body`: the names of its holes and flags,
+/// and the columns their sources and shapes name.
+pub(crate) fn join_keys_of(catalog: &dyn Declarations, body: &[SplicedElement]) -> Vec<String> {
     let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
-    for part in route {
-        if let RoutePart::Hole { hole, .. } = part {
-            add_hole_keys(catalog, hole, &mut keys, &mut seen);
-        }
-    }
     add_spliced_keys(catalog, body, &mut keys, &mut seen);
     keys
 }
@@ -1531,12 +1499,6 @@ fn add_shape_keys(
     match shape {
         SyntaxShape::WithCompletion(inner, _) | SyntaxShape::List(inner) => {
             add_shape_keys(catalog, inner, keys, seen)
-        }
-        SyntaxShape::Record(fields) => {
-            for (key, fshape) in fields {
-                push_key(keys, Some(key));
-                add_shape_keys(catalog, fshape, keys, seen);
-            }
         }
         SyntaxShape::OneOf(variants) => variants
             .iter()
@@ -1626,7 +1588,6 @@ fn spliced_sequence_form(
                     spliced_sequence_form(catalog, body, form, parts);
                     form.push(text(close));
                 }
-                SplicedKind::BackRef(name) => form.push(text(&format!("${name}"))),
                 SplicedKind::Flag(flag) => form.push(text(&flag.leading_text())),
                 SplicedKind::Terminator => form.push(text("--")),
             }

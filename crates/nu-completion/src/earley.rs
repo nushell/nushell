@@ -12,7 +12,7 @@ use crate::{
         join_keys_of, list_words, shape_and_completion, shape_is_inline, shape_join_keys_with,
         splice_elements, splice_sequence, visit_spliced,
     },
-    router::{Declarations, TypeDef, command_delegation, extern_argv_command},
+    router::{Declarations, TypeDef, command_delegation},
     table::Table,
 };
 use nu_protocol::{
@@ -133,7 +133,6 @@ pub struct CompiledHole {
     pub scope_keys: Vec<String>,
     pub inline: bool,
     pub instance: bool,
-    pub is_ledger: bool,
     pub table_column: Option<String>,
     /// The part of the form this hole was compiled in (see [`Compiled::part`]).
     pub part: Option<u32>,
@@ -141,7 +140,7 @@ pub struct CompiledHole {
 
 impl CompiledHole {
     pub fn binds(&self) -> bool {
-        self.instance || self.key().is_some() || self.is_ledger
+        self.instance || self.key().is_some()
     }
     pub fn key(&self) -> Option<&str> {
         self.name.as_deref().or(self.table_column.as_deref())
@@ -179,7 +178,6 @@ pub enum Read {
     Literal,
     Flag(FlagId),
     Hole(HoleId),
-    BackRef,
     Space,
     Text,
     Quoted,
@@ -329,7 +327,6 @@ enum Term {
     Lit(String),
     Hole(HoleId),
     Flag(FlagId),
-    BackRef(String),
     Space,
     Text,
     Quoted,
@@ -352,10 +349,10 @@ const F_QUOTE: u8 = 2;
 const F_SPACE: u8 = 4;
 const F_ANY: u8 = 8;
 
-/// `(is_backref, token)` set plus character-class mask for free-hole stop lookahead.
+/// The literals and character classes a free hole stops before.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct First {
-    toks: BTreeSet<(bool, String)>,
+    toks: BTreeSet<String>,
     mask: u8,
 }
 
@@ -702,21 +699,16 @@ impl Compiled {
             match sym {
                 Sym::T(term) => {
                     match term {
-                        Term::Lit(s) => _ = out.toks.insert((false, s.clone())),
+                        Term::Lit(s) => _ = out.toks.insert(s.clone()),
                         Term::Flag(f) => {
-                            _ = out
-                                .toks
-                                .insert((false, self.flags[f.index()].spelling.clone()))
+                            _ = out.toks.insert(self.flags[f.index()].spelling.clone())
                         }
-                        Term::BackRef(s) => _ = out.toks.insert((true, s.clone())),
                         Term::Quoted => out.mask |= F_QUOTE,
                         Term::Space => out.mask |= F_SPACE,
                         Term::Text => out.mask |= F_ANY,
                         Term::Hole(h) => match &self.holes[h.index()].lexeme {
                             Lexeme::Int => out.mask |= F_DIGIT,
-                            Lexeme::OneOf(ws) => {
-                                out.toks.extend(ws.iter().map(|w| (false, w.clone())))
-                            }
+                            Lexeme::OneOf(ws) => out.toks.extend(ws.iter().cloned()),
                             Lexeme::Free | Lexeme::Seq(_) => out.mask |= F_ANY,
                         },
                     }
@@ -773,8 +765,7 @@ impl Compiled {
                     literals.insert(lit);
                     let next = after(prod, i, &follows);
                     if next.mask & (F_ANY | F_DIGIT) != 0
-                        || (next.toks.iter())
-                            .any(|(is_ref, tok)| *is_ref || tok.starts_with(is_ident))
+                        || next.toks.iter().any(|tok| tok.starts_with(is_ident))
                     {
                         named.insert(lit);
                     }
@@ -998,7 +989,7 @@ impl<'c> Lower<'_, 'c> {
             };
             for reading in &section.readings {
                 let spliced_sec = splice_elements(self.catalog, &reading.elements);
-                let keys = join_keys_of(self.catalog, &section.route, &spliced_sec);
+                let keys = join_keys_of(self.catalog, &spliced_sec);
                 let mut sec = self.with_scope(&keys, false);
                 let mut items = vec![base_item.clone()];
                 items.extend(spliced_sec.iter().map(|el| sec.spliced_element(el)));
@@ -1091,7 +1082,6 @@ impl<'c> Lower<'_, 'c> {
                     }
                 }
             }
-            SplicedKind::BackRef(name) => vec![Sym::T(Term::BackRef(name.clone()))],
             SplicedKind::Terminator => vec![Sym::T(Term::Lit("--".into()))],
         }
     }
@@ -1247,14 +1237,6 @@ impl<'c> Lower<'_, 'c> {
     }
 
     fn shape(&mut self, name: Option<&str>, shape: &SyntaxShape) -> Vec<Sym> {
-        if extern_argv_command(shape).is_some() {
-            return vec![Sym::T(Term::Hole(self.hole_id(
-                name,
-                Lexeme::Free,
-                shape,
-                false,
-            )))];
-        }
         match shape.strip_completion() {
             SyntaxShape::SequenceBuiltin(builtin) => match (name, builtin) {
                 (None, SequenceBuiltin::Ws) if self.t.mode == Granularity::Words => Vec::new(),
@@ -1288,18 +1270,6 @@ impl<'c> Lower<'_, 'c> {
                 item.push(Sym::Nt(self.t.make_star(more)));
                 item
             }
-            SyntaxShape::Record(fields) if !fields.is_empty() => {
-                let branches: Vec<_> = fields
-                    .iter()
-                    .map(|(key, fshape)| {
-                        std::iter::once(Sym::T(Term::Lit(format!("{key}="))))
-                            .chain(self.shape(Some(key), fshape))
-                            .collect()
-                    })
-                    .collect();
-                let nt = self.t.alt(branches);
-                self.wrap_capture(name, shape, false, vec![Sym::Nt(nt)])
-            }
             SyntaxShape::OneOf(variants) if variants.len() > 1 => {
                 let branches: Vec<_> = variants.iter().map(|v| self.shape(name, v)).collect();
                 self.t.one_or_alt(branches)
@@ -1325,12 +1295,10 @@ impl<'c> Lower<'_, 'c> {
         if is_sequence_shape(self.catalog, inner) {
             let raw = self.shape(None, inner);
             self.wrap_capture(name, inner, true, raw)
-        } else if extern_argv_command(inner).is_none()
-            && !matches!(
-                inner.strip_completion(),
-                SyntaxShape::SequenceBuiltin(_) | SyntaxShape::List(_)
-            )
-        {
+        } else if !matches!(
+            inner.strip_completion(),
+            SyntaxShape::SequenceBuiltin(_) | SyntaxShape::List(_)
+        ) {
             let lexeme = leaf_lexeme(self.catalog, inner, name);
             vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, inner, true)))]
         } else {
@@ -1358,7 +1326,6 @@ impl<'c> Lower<'_, 'c> {
             scope_keys: self.scope.to_vec(),
             inline: self.inline,
             instance,
-            is_ledger: matches!(completion, Some(Completion::Ledger(_))),
             table_column,
             part: self.c.part,
         });
@@ -1755,32 +1722,9 @@ impl<'g, 'i> Chart<'g, 'i> {
         Ok(())
     }
 
-    fn bound_text(&self, env: Env, name: &str) -> Option<&'i str> {
-        let b = self
-            .envs
-            .latest_first(env)
-            .find(|b| self.c.hole(b.hole).name.as_deref() == Some(name))?;
-        let range = b.start as usize..b.end as usize;
-        match self.input {
-            Input::Chars(s) => s.get(range),
-            Input::Words(ws) => ws.get(b.atom as usize).copied().flatten()?.get(range),
-        }
-    }
-
-    fn stops_for(&self, item: &Item) -> (&'g First, Option<Vec<&str>>) {
+    fn stops_for(&self, item: &Item) -> (&'g First, Vec<&'g str>) {
         let stop = &self.t.stops[&(item.prod, item.dot)];
-        let literals = stop
-            .toks
-            .iter()
-            .map(|(is_ref, tok)| {
-                if *is_ref {
-                    self.bound_text(item.env, tok)
-                } else {
-                    Some(tok.as_str())
-                }
-            })
-            .collect();
-        (stop, literals)
+        (stop, stop.toks.iter().map(String::as_str).collect())
     }
 
     fn structure(&self, at: usize) -> impl Iterator<Item = &'g str> + '_ {
@@ -1803,8 +1747,7 @@ impl<'g, 'i> Chart<'g, 'i> {
         if self.structure_at(at) {
             return Vec::new();
         }
-        let (stop, opt_literals) = self.stops_for(item);
-        let literals = opt_literals.as_deref().unwrap_or_default();
+        let (stop, literals) = self.stops_for(item);
         let steps: Vec<usize> = match self.input {
             Input::Chars(s) if !s[at..].is_empty() => s[at..]
                 .char_indices()
@@ -1817,8 +1760,7 @@ impl<'g, 'i> Chart<'g, 'i> {
         };
         let mut ends = Vec::new();
         for end in steps {
-            let may_end = opt_literals.is_none()
-                || end == self.len()
+            let may_end = end == self.len()
                 || (stop.mask & F_ANY) != 0
                 || match self.input {
                     Input::Chars(s) => {
@@ -1878,12 +1820,6 @@ impl<'g, 'i> Chart<'g, 'i> {
                 None,
                 self.input.match_lit(at, &self.c.flag(*f).spelling, true),
             ),
-            Term::BackRef(s) => {
-                let text = self
-                    .bound_text(item.env, s)
-                    .filter(|t| !matches!(self.input, Input::Chars(_)) || !t.is_empty());
-                one(None, text.and_then(|t| self.input.match_lit(at, t, false)))
-            }
             Term::Space => one(
                 None,
                 match self.input {
@@ -2039,16 +1975,12 @@ impl<'g, 'i> Chart<'g, 'i> {
         let expect = match term {
             Term::Lit(s) => fits(typed, s).then(|| Expect::Literal(s.clone())),
             Term::Flag(f) => fits(typed, &self.c.flag(*f).spelling).then_some(Expect::Flag(*f)),
-            Term::BackRef(s) => self
-                .bound_text(item.env, s)
-                .filter(|t| fits(typed, t))
-                .map(|t| Expect::Literal(t.to_owned())),
             Term::Hole(hole) => {
                 let admits = match &self.c.hole(*hole).lexeme {
                     Lexeme::Int => typed.is_empty() || typed == "-" || is_int(typed),
                     Lexeme::OneOf(ws) => ws.iter().any(|w| fits(typed, w)),
                     Lexeme::Free if self.t.mode == Granularity::Chars => {
-                        let literals = self.stops_for(item).1.unwrap_or_default();
+                        let literals = self.stops_for(item).1;
                         !typed.char_indices().skip(1).any(|(i, _)| {
                             literals.iter().any(|l| {
                                 typed[i..].starts_with(l)
@@ -2076,9 +2008,8 @@ impl<'g, 'i> Chart<'g, 'i> {
                     cursor.at,
                     cursor.at + after.find(|c: char| !is_ident(c)).unwrap_or(after.len()),
                 ];
-                if fk == Some(Granularity::Chars)
-                    && let Some(literals) = self.stops_for(item).1
-                {
+                if fk == Some(Granularity::Chars) {
+                    let literals = self.stops_for(item).1;
                     let next = after
                         .char_indices()
                         .map(|(i, _)| i)
@@ -2187,7 +2118,6 @@ impl<'g, 'i> Chart<'g, 'i> {
                                 Term::Lit(s) => (Read::Literal, Some(s.as_str())),
                                 Term::Flag(f) => (Read::Flag(*f), None),
                                 Term::Hole(h) => (Read::Hole(*h), None),
-                                Term::BackRef(_) => (Read::BackRef, None),
                                 Term::Space => (Read::Space, None),
                                 Term::Text => (Read::Text, None),
                                 Term::Quoted => (Read::Quoted, None),
@@ -2313,8 +2243,8 @@ impl<'g, 'i> Chart<'g, 'i> {
 mod tests {
     use super::*;
     use crate::test_support::{
-        TestCatalog, alt_shape, backref_el, el, grp_el, hole_el, list_shape, lit_el, opt_el,
-        opt_grp, prefix_fits, rest_hole, seq_shape, sp, spread_el, star_grp, str_hole, switch_el,
+        TestCatalog, alt_shape, el, grp_el, hole_el, list_shape, lit_el, opt_el, opt_grp,
+        prefix_fits, rest_hole, seq_shape, sp, spread_el, star_grp, str_hole, switch_el,
         table_shape, tref_el,
     };
     use nu_protocol::{ElementKind, Span, Spanned};
@@ -2398,13 +2328,12 @@ mod tests {
             opt_grp(vec![lit_el(":"), hole_el(Some("port"), SyntaxShape::Int)]),
         ]);
         let sed_s = seq_shape(vec![
-            lit_el("s"),
-            hole_el(Some("delim"), list_shape(&["/", "|", ":", "#"])),
+            lit_el("s/"),
             hole_el(None, text_shape.clone()),
-            backref_el("delim"),
+            lit_el("/"),
             opt_text(),
-            backref_el("delim"),
-            opt_text(),
+            lit_el("/"),
+            hole_el(Some("flags"), list_shape(&["g", "i", "p"])),
         ]);
         let url_s = seq_shape(vec![
             hole_el(Some("proto"), table_shape(TableRef::Const(Box::new(val)))),
@@ -2423,11 +2352,11 @@ mod tests {
             ),
             (
                 sed_s,
-                "s|a/b|c|g",
-                "s|a/b/c",
-                "s#a#b⌶",
-                &["\"#\"@5..5"][..],
-                &["delim=|"][..],
+                "s/a/b/g",
+                "s/a/b/x",
+                "s/a/b/⌶",
+                &["\"/\"@5..6", "flags@6..6"][..],
+                &["flags=g"][..],
             ),
             (
                 url_s,

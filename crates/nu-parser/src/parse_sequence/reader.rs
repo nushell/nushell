@@ -95,25 +95,6 @@ impl Reader<'_, '_> {
                 }))
             }
             b'"' | b'\'' | b'`' => self.parse_quoted_element(level)?,
-            b'$' => {
-                self.pos += 1;
-                let (name_start, name_end) = self.read_name();
-                if name_start == name_end {
-                    self.invalid(
-                        "Expected a hole name after `$`",
-                        "back-reference without a name",
-                        start,
-                        self.pos,
-                        "`$name` matches the text the earlier hole `name` matched",
-                    );
-                    return None;
-                }
-                self.reject_trailing_completer(
-                    "a `$name` back-reference",
-                    "attach `@source` to the original hole `name: TYPE@source` instead",
-                );
-                ElementKind::BackRef(self.spanned(name_start, name_end))
-            }
             b'.' if self.rest().starts_with(b"...") => self.parse_rest_hole(level)?,
             b'-' if self.rest().starts_with(b"--") && ends_word(self.peek_at(self.pos + 2)) => {
                 self.pos += 2;

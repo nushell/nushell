@@ -1443,11 +1443,11 @@ mod tests {
         assert_eq!(styles_at(&h, ext, 0, at..at + 1), [op]);
         assert_eq!(styles_at(&h, ext, 0, after..after + 6), [ty; 6]);
 
-        let alias = r#"type target = [(user: string "@")? host: string] | [$user]"#;
+        let alias = r#"type target = [(user: string "@")? host: string] | ["." local: string]"#;
         #[rustfmt::skip]
         assert_token_styles(&h, alias, &[
             ("\"@\"", "shape_string"), ("?", "shape_operator"),
-            ("|", "shape_pipe"), ("$user", "shape_literal"),
+            ("|", "shape_pipe"), ("\".\"", "shape_string"),
         ]);
         let user = alias.find("user: string").unwrap() + 6;
         assert_eq!(styles_at(&h, alias, 0, user..user + 6), [ty; 6]);

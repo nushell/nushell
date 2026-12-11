@@ -2411,8 +2411,7 @@ impl<'engine> CompletionEngine<'engine> {
                 }
             },
             Some(Completion::List(list)) => vec![Source::List(list)],
-            Some(Completion::Table(_) | Completion::Delegation(_) | Completion::Ledger(_))
-            | None => Vec::new(),
+            Some(Completion::Table(_) | Completion::Delegation(_)) | None => Vec::new(),
         };
 
         sources.extend(self.command_wide(sig, ws).map(Source::CommandWide));
