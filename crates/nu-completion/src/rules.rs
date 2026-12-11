@@ -223,11 +223,11 @@ fn push_group_rules(
     };
     if branches.len() < 2 && repeat != Repeat::OneOrMore {
         // A group of one branch that every line takes asks for what the branch writes:
-        // `(--reference: path)` is a flag the reading needs.
-        if demanded && !repeat.is_optional() {
-            for &at in branches.iter().copied().flatten() {
-                out.push(rule(RuleKind::AtLeastOne, vec![at]));
-            }
+        // `(--reference: path)` is a flag the reading needs, and `(--[no-]delete)` one of its
+        // two spellings.
+        let all: Vec<usize> = branches.iter().copied().flatten().copied().collect();
+        if demanded && !repeat.is_optional() && !all.is_empty() {
+            out.push(rule(RuleKind::AtLeastOne, all));
         }
         return;
     }

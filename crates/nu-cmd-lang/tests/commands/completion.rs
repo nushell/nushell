@@ -1369,6 +1369,16 @@ fn a_section_may_open_inside_another() {
 }
 
 #[test]
+fn a_group_of_one_negatable_flag_asks_for_either_spelling() {
+    let checked = strict_errors(
+        "extern --strict p [(--[no-]delete(-d))]",
+        &["p --delete", "p --no-delete", "p"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+}
+
+#[test]
 fn a_provider_s_value_inside_a_word_is_matched_from_its_start() {
     let shelf = Shelf::of(
         r#"def nets []: nothing -> table<name: string> { [] }
