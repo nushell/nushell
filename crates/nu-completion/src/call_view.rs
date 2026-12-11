@@ -422,13 +422,15 @@ impl Splicer<'_> {
             }
             let mut elems = Vec::new();
             self.elements(&branch.elements, desc, title, &mut elems);
+            // A branch that is one choice, `[(--a | --b)]`, is its alternatives; a group of one,
+            // `[(--x: T)]`, stays the group that makes its flag required.
             if elems.len() == 1
                 && matches!(
-                    elems[0].kind,
+                    &elems[0].kind,
                     SplicedKind::Group {
                         repeat: Repeat::Once,
-                        ..
-                    }
+                        body,
+                    } if body.branches.len() > 1
                 )
                 && let Some(SplicedElement {
                     kind: SplicedKind::Group { body, .. },

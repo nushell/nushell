@@ -1267,6 +1267,10 @@ fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
     assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.command_starts("t -v -c git ch⌶"), Some(3));
+
+    // A `--` where a command line begins is no part of it, after the options have ended too.
+    let shelf = Shelf::of("@options-first\nextern mosh [host: string, ...cmd: string@command]");
+    assert_eq!(shelf.command_starts("mosh host -- to⌶"), Some(3));
 }
 
 #[test]
@@ -1762,6 +1766,32 @@ fn a_flag_may_be_negated_by_any_prefix() {
     assert_eq!(
         Shelf::of(declarations).offered("bazel --no⌶"),
         ["--no-color", "--nohome_rc"]
+    );
+}
+
+#[test]
+fn a_group_of_one_in_a_spread_type_is_required() {
+    let checked = strict_errors(
+        "type target = [(--target: string)]
+        extern --strict build [...target, --verbose]",
+        &["build --verbose", "build --target x"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [1, 0], "{checked:#?}");
+}
+
+#[test]
+fn an_unknown_single_dash_name_is_reported_as_written() {
+    let checked = strict_errors(
+        "extern --strict find [-name: string, -print, -x]",
+        &["find -nope", "find -xq"],
+    );
+    assert_eq!(
+        checked,
+        [
+            vec!["The `find` command doesn't have flag `-nope`.".to_owned()],
+            vec!["The `find` command doesn't have flag `-q`.".to_owned()],
+        ]
     );
 }
 
