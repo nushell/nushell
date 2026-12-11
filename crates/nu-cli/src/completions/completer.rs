@@ -1440,7 +1440,9 @@ impl<'engine> CompletionEngine<'engine> {
     ) -> Vec<SemanticSuggestion> {
         let mut found = self.complete_query(query, asking);
         command_completions::fold_renames(&mut found, &StateWorkingSet::new(self.engine_state));
-        query.open_closures(&mut found, self.engine_state);
+        if self.stack.get_config(self.engine_state).completions.opening {
+            query.open_closures(&mut found, self.engine_state);
+        }
         found
     }
 

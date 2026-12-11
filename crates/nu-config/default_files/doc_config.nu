@@ -372,10 +372,10 @@ $env.config.completions.partial = true
 # typing "ls " and pressing Tab will partially complete the first matching letters.
 # If the directory also includes "faster", only "f" would be partially completed.
 
-# completions.opening (bool): Put in what the line can only go on with once a space
-# is typed, with the cursor where the writing goes on: the closure of `each `, the
-# `= ` of `let x `, the `in ` of `for x `, the parameters of `def foo `. Backspace
-# takes it back, and typing a `-` or what it starts with goes where it was.
+# completions.opening (bool): When the command or flag a completion puts in takes a
+# closure, open the closure after it, with the cursor where its body goes: `each {  }`,
+# or `{|k, v| }` when the command's examples name the parameters. Backspace takes the
+# braces back.
 # Default: true
 $env.config.completions.opening = true
 
