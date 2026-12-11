@@ -472,8 +472,11 @@ extern "iptables -m tcp" [--dport: int, --sport: int]
 
 A section opens wherever its flag is: alone, with `=value`, or inside a cluster of short flags
 (`pacman -Sy` opens `extern "pacman -S"`). A section may open inside another, by a flag the outer
-one declares: `extern "pacman -Q -o"` applies once `pacman -Q` has opened `-o`. The parent has to declare the flag; a section of an
-undeclared flag is an error (`RouteFlagNotDeclared`). When only the last value of a flag should
+one declares: `extern "pacman -Q -o"` applies once `pacman -Q` has opened `-o`. A subcommand's
+section opens for an `@global` flag written before the subcommand too: `cargo semver-checks -Z
+unstable-options check-release` opens `extern "cargo semver-checks check-release -Z
+unstable-options"`. The parent has to declare the flag; a section of an undeclared flag is an error
+(`RouteFlagNotDeclared`). When only the last value of a flag should
 keep its section open, see [`@last-wins`](#last-wins).
 
 ### More than one form: readings
