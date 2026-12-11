@@ -156,7 +156,14 @@ impl Scan {
                 push(Kind::Name, whole);
                 continue;
             }
-            if let Some(opt) = said.filter(|w| options && starts_option(view, w)) {
+            // A value a positional lists is that positional where it goes, unless a flag is
+            // spelled so: `-extra` of `term: string@["-extra"]` is no `-e xtra`.
+            if let Some(opt) = said.filter(|w| {
+                options
+                    && starts_option(view, w)
+                    && (view.option(w).is_some()
+                        || !positional.is_some_and(|&p| spells_positional(view, catalog, p, w)))
+            }) {
                 if let Some((parts, pend)) = spelled(view, catalog, opt) {
                     owed = pend.map(owe);
                     parts.into_iter().for_each(|(k, sub)| push(k, sub));
@@ -181,11 +188,7 @@ impl Scan {
                     }
                     continue;
                 }
-                if !typing
-                    && opt.starts_with('-')
-                    && !is_negative_number(opt)
-                    && !positional.is_some_and(|&p| spells_positional(view, catalog, p, opt))
-                {
+                if !typing && !is_signed_number(opt) {
                     if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, catalog, p, opt)) {
                         tail = Some(slot);
                         push(Kind::Tail { slot }, whole);
@@ -332,10 +335,10 @@ fn leads_options(view: &CallView, c: char) -> bool {
     c == '-' || (!c.is_alphanumeric() && spellings(view).any(|sp| sp.starts_with(c)))
 }
 
-/// Whether `word` begins as a negative number does (`-10`, `-1e5`, a slice `-3:-1`), which is a
-/// value where the command spells no option so: no option's name begins with a digit.
-fn is_negative_number(word: &str) -> bool {
-    word.strip_prefix('-')
+/// Whether `word` begins as a signed number does (`-10`, `+5`, `-1e5`, a slice `-3:-1`), which
+/// is a value where the command spells no option so: no option's name begins with a digit.
+fn is_signed_number(word: &str) -> bool {
+    word.strip_prefix(['-', '+'])
         .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
 }
 
