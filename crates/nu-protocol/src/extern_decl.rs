@@ -515,6 +515,9 @@ pub struct ExternReading {
     pub rules: Vec<ExternRule>,
     pub last_wins: Vec<Spanned<String>>,
     pub complete: Option<CommandWideCompleter>,
+    /// The flags of this reading that may follow the command's subcommands: `@global`.
+    #[serde(default)]
+    pub global: GlobalFlags,
 }
 
 impl ExternReading {
@@ -528,6 +531,13 @@ impl ExternReading {
 
     pub fn flags(&self) -> Vec<&FlagSpec> {
         self.flags_with(&mut Spreads::none())
+    }
+
+    /// The flags of this reading its `@global` marks, found through `spreads`.
+    pub fn global_flags_with<'a>(&'a self, spreads: &mut Spreads<'_, 'a>) -> Vec<&'a FlagSpec> {
+        let mut flags = self.flags_with(spreads);
+        flags.retain(|flag| self.global.matches_flag(flag));
+        flags
     }
 
     /// Whether the reading declares a positional named `name` (`command` of `[command?: string]`).
@@ -591,7 +601,6 @@ pub struct ExternDecl {
     pub aliases: Vec<Spanned<String>>,
     pub expand: Option<Spanned<DeclId>>,
     pub prefix: bool,
-    pub global: GlobalFlags,
     pub no_terminator: bool,
     pub bundle: bool,
     /// Whether the first positional ends the options, so that the words after it are the
@@ -618,7 +627,6 @@ impl ExternDecl {
             self.expand = other.expand;
         }
         self.prefix |= other.prefix;
-        self.global.merge(other.global);
         self.no_terminator |= other.no_terminator;
         self.bundle |= other.bundle;
         self.options_first |= other.options_first;
@@ -627,6 +635,11 @@ impl ExternDecl {
 
     pub fn flags(&self) -> impl Iterator<Item = &FlagSpec> {
         self.readings.iter().flat_map(ExternReading::flags)
+    }
+
+    /// Whether a reading marks flags `@global`, which its subcommands then take.
+    pub fn has_global(&self) -> bool {
+        self.readings.iter().any(|reading| reading.global.is_any())
     }
 
     pub fn flag(&self, spelling: &str) -> Option<&FlagSpec> {
