@@ -509,7 +509,7 @@ pub fn parse_full_signature(
                     span: expr_span,
                     ..
                 } => {
-                    decl.input_output_types = input_output_types;
+                    Arc::make_mut(decl).input_output_types = input_output_types;
                     expr_span.end = Span::concat(&spans[input_output_types_pos..]).end;
                 }
                 _ => {}

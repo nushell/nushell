@@ -24,6 +24,7 @@ use nu_protocol::{
     RoutePart, Sequence, Signature, Span, Spanned, Spreads, SyntaxShape, TypeAliasId,
     engine::StateWorkingSet,
 };
+use std::sync::Arc;
 
 /// Where an element is written, which decides what a bare word means.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,7 +82,7 @@ pub(crate) fn word_shape(working_set: &StateWorkingSet, shape: &SyntaxShape) -> 
 pub(crate) fn parse_extern_signature(
     working_set: &mut StateWorkingSet,
     span: Span,
-) -> Box<ExternDecl> {
+) -> Arc<ExternDecl> {
     let mut reader = Reader::new(working_set, span);
     let sequence = reader.parse_sequence(None, Level::Extern);
     if sequence.branches.len() > 1 {
@@ -104,7 +105,7 @@ pub(crate) fn parse_extern_signature(
     let errors = check_extern_positionals(working_set, &body, true);
     report_unique_errors(working_set, errors);
 
-    Box::new(ExternDecl::new(String::new(), vec![], body))
+    Arc::new(ExternDecl::new(String::new(), vec![], body))
 }
 
 /// Validate top-level positional ordering (`RequiredAfterOptional` and named extern holes),
