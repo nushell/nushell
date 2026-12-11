@@ -220,7 +220,9 @@ impl Checker<'_, '_> {
                         self.value(view, shape, None, value, span, errors);
                     }
                 }
-                Kind::Positional { slot: None } => {
+                // A reading that declares no positionals says nothing of them, as an extern on
+                // `main` doesn't: the program takes what follows.
+                Kind::Positional { slot: None } if !view.positionals.is_empty() => {
                     errors.push(ParseError::ExtraPositional(view.route.join(" "), span));
                 }
                 Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => {
