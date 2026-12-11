@@ -637,6 +637,43 @@ impl ExternDecl {
         self.readings.iter().flat_map(ExternReading::flags)
     }
 
+    /// The externs this one hands words to: the commands its `@(argv-of …)` sources and
+    /// `list<CMD>` types name, which may be another module's.
+    pub fn handed_to(&self) -> Vec<String> {
+        fn named(shape: &SyntaxShape, out: &mut Vec<String>) {
+            match shape {
+                SyntaxShape::ExternArgv(name) => out.push(name.clone()),
+                SyntaxShape::WithCompletion(inner, completion) => {
+                    if let Completion::Delegation(Delegation::ArgvOf { command, .. }) =
+                        &completion.item
+                    {
+                        out.push(command.item.clone());
+                    }
+                    named(inner, out);
+                }
+                SyntaxShape::List(inner) => named(inner, out),
+                SyntaxShape::OneOf(shapes) => shapes.iter().for_each(|shape| named(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for element in self.readings.iter().flat_map(|reading| &reading.elements) {
+            element.visit_with(&mut Spreads::none(), &mut |element| match &element.kind {
+                ElementKind::Hole(hole) => named(&hole.shape, &mut out),
+                ElementKind::Flag(flag) => {
+                    if let FlagValue::Value(shape) | FlagValue::Variadic(shape) = &flag.value {
+                        named(&shape.item, &mut out);
+                    }
+                    flag.holes().for_each(|hole| named(&hole.shape, &mut out));
+                }
+                _ => {}
+            });
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Whether a reading marks flags `@global`, which its subcommands then take.
     pub fn has_global(&self) -> bool {
         self.readings.iter().any(|reading| reading.global.is_any())
