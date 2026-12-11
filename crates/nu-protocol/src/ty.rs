@@ -308,21 +308,9 @@ impl Type {
         }
     }
 
-    /// View this type as a table if it is a `Table` or `List<Record>`.
-    pub fn tabled(&self) -> Option<CollectionColumns<Type>> {
-        match self {
-            Type::Table(cols) => Some(cols.clone()),
-            Type::List(inner) => match inner.as_ref() {
-                Type::Record(cols) => Some(cols.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// Return a copy of this type with the leaf at `path` inserted/updated to `value`.
-    ///
-    /// Used by static pipeline typing for `insert`, `update`, and `upsert`.
+    /// This type with the column at `path` set to `value`, as `insert`, `update` and `upsert`
+    /// give it. `None` when that isn't known: when the path goes through a column whose type is
+    /// no record, table or list of records.
     pub fn with_cell_path(&self, path: &[PathMember], value: Type) -> Option<Type> {
         let Some((first, rest)) = path.split_first() else {
             return Some(value);
@@ -330,27 +318,20 @@ impl Type {
         let PathMember::String { val, .. } = first else {
             return None;
         };
-        let patch = |cols: &CollectionColumns<Type>| -> CollectionColumns<Type> {
+        let patch = |cols: &CollectionColumns<Type>| {
             let mut out: Vec<(String, Type)> = cols.iter().cloned().collect();
-            if let Some((_, existing)) = out.iter_mut().find(|(name, _)| name == val) {
-                *existing = existing
-                    .with_cell_path(rest, value.clone())
-                    .unwrap_or_else(|| value.clone());
-            } else {
-                let leaf = if rest.is_empty() {
-                    value.clone()
-                } else {
-                    Type::record()
-                        .with_cell_path(rest, value.clone())
-                        .unwrap_or_else(|| value.clone())
-                };
-                out.push((val.clone(), leaf));
+            match out.iter_mut().find(|(name, _)| name == val) {
+                Some((_, existing)) => *existing = existing.with_cell_path(rest, value.clone())?,
+                None => {
+                    let column = Type::record().with_cell_path(rest, value.clone())?;
+                    out.push((val.clone(), column));
+                }
             }
-            CollectionColumns::from(out)
+            Some(CollectionColumns::from(out))
         };
         match self {
-            Type::Record(cols) => Some(Type::Record(patch(cols))),
-            Type::Table(cols) => Some(Type::Table(patch(cols))),
+            Type::Record(cols) => patch(cols).map(Type::Record),
+            Type::Table(cols) => patch(cols).map(Type::Table),
             Type::List(inner) => inner.with_cell_path(path, value).map(Type::list),
             _ => None,
         }
@@ -537,6 +518,51 @@ where
 mod tests {
     use super::*;
     use strum::IntoEnumIterator;
+
+    mod with_cell_path {
+        use super::*;
+        use crate::{ast::PathMember, casing::Casing};
+
+        fn path(names: &[&str]) -> Vec<PathMember> {
+            names
+                .iter()
+                .map(|name| PathMember::test_string(*name, false, Casing::Sensitive))
+                .collect()
+        }
+
+        fn record(columns: &[(&str, Type)]) -> Type {
+            Type::Record(
+                columns
+                    .iter()
+                    .map(|(n, t)| ((*n).into(), t.clone()))
+                    .collect(),
+            )
+        }
+
+        #[test]
+        fn sets_a_nested_column() {
+            let ty = record(&[("a", record(&[("c", Type::Int)]))]);
+            let set = ty.with_cell_path(&path(&["a", "b"]), Type::String);
+            let a = record(&[("c", Type::Int), ("b", Type::String)]);
+            assert_eq!(set, Some(record(&[("a", a)])));
+        }
+
+        #[test]
+        fn adds_the_records_a_new_path_goes_through() {
+            let set = Type::list(record(&[])).with_cell_path(&path(&["a", "b"]), Type::Int);
+            let a = record(&[("b", Type::Int)]);
+            assert_eq!(set, Some(Type::list(record(&[("a", a)]))));
+        }
+
+        #[test]
+        fn knows_nothing_through_a_column_that_is_no_record() {
+            let either = Type::one_of([record(&[("c", Type::Int)]), Type::Nothing]);
+            for column in [Type::Any, either] {
+                let ty = record(&[("a", column)]);
+                assert_eq!(ty.with_cell_path(&path(&["a", "b"]), Type::String), None);
+            }
+        }
+    }
 
     mod subtype_relation {
         use super::*;
