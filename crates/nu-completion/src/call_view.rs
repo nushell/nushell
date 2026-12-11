@@ -101,6 +101,10 @@ impl OptionArity {
     pub fn expects_operand(self) -> bool {
         matches!(self, Self::One | Self::Words(_) | Self::UntilOption)
     }
+    /// Whether the option must be given a value.
+    pub fn needs_value(self) -> bool {
+        matches!(self, Self::One | Self::Words(_) | Self::UntilOption)
+    }
 }
 
 /// One option slot in a [`CallView`].
@@ -530,6 +534,8 @@ pub struct CallView {
     pub description: String,
     /// True if the route itself has `RoutePart::Terminator` (`"git checkout --"`).
     pub route_after_terminator: bool,
+    /// Whether the reading is declared `extern --strict`, which a call is checked against.
+    pub strict: bool,
 }
 
 impl CallView {
@@ -552,6 +558,7 @@ impl CallView {
             has_command_wide: false,
             description: String::new(),
             route_after_terminator: false,
+            strict: false,
         };
         view.absorb_globals(globals, global_rules);
         view
@@ -576,6 +583,7 @@ impl CallView {
         .map(|body| {
             let mut view = Self::from_spliced_body(catalog, route, decl, reading, &body);
             view.absorb_globals(globals, global_rules);
+            view.map_reading_rules(reading);
             view
         })
         .collect()
@@ -606,6 +614,7 @@ impl CallView {
             has_command_wide: reading.complete.is_some(),
             description,
             route_after_terminator: false,
+            strict: reading.strict,
         };
         let mut after_terminator = false;
         for part in &decl.route {
@@ -630,15 +639,20 @@ impl CallView {
         );
         view.push_rests(catalog, &rests_before, false);
         view.push_rests(catalog, &rests_after, true);
-        view.rules = reading
-            .rules
-            .iter()
-            .filter_map(|r| view.map_extern_rule(r))
-            .collect();
         view.body_rules(body)
             .into_iter()
             .for_each(|rule| view.push_unique_rule(rule));
         view
+    }
+
+    /// Add the rules `reading` declares (`@at-most-one`, `@requires`), once every option they may
+    /// name is in the view: the reading's own, and those it inherits or opens.
+    fn map_reading_rules(&mut self, reading: &ExternReading) {
+        for rule in &reading.rules {
+            if let Some(rule) = self.map_extern_rule(rule) {
+                self.push_unique_rule(rule);
+            }
+        }
     }
 
     /// Collect all options marked global on `(decl, reading)` together with their rules.
@@ -650,13 +664,14 @@ impl CallView {
         if !decl.global.is_any() {
             return (Vec::new(), Vec::new());
         }
-        let temp = Self::from_spliced_body(
+        let mut temp = Self::from_spliced_body(
             catalog,
             &[],
             decl,
             reading,
             &splice_elements(catalog, &reading.elements),
         );
+        temp.map_reading_rules(reading);
         let (mut kept, mut map) = (Vec::new(), vec![None; temp.options.len()]);
         for (i, opt) in temp.options.into_iter().enumerate() {
             let neg = opt.negated_of.and_then(|base| map[base]);
@@ -671,7 +686,20 @@ impl CallView {
                 });
             }
         }
-        (kept, remap_rules(&temp.rules, &map))
+        // How global options go together holds below too, but what the reading needs written
+        // is its own call's: a group it needs exactly one of is one a subcommand may give one of.
+        let rules = remap_rules(&temp.rules, &map)
+            .into_iter()
+            .filter_map(|mut rule| match rule.kind {
+                RuleKind::AtLeastOne => None,
+                RuleKind::ExactlyOne => {
+                    rule.kind = RuleKind::AtMostOne;
+                    Some(rule)
+                }
+                _ => Some(rule),
+            })
+            .collect();
+        (kept, rules)
     }
 
     fn push_unique_rule(&mut self, cand: RuleView) {
@@ -1027,6 +1055,7 @@ impl CallView {
                 .iter()
                 .for_each(|k| push_key(&mut out.join_keys, Some(k)));
             out.rules.extend(remap_rules(&sec.rules, &moved));
+            out.map_reading_rules(reading);
         }
         out
     }

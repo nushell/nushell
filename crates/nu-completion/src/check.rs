@@ -1,0 +1,385 @@
+//! Checking a call against its declarations, as `extern --strict` asks.
+//!
+//! A call is routed as completion and highlighting route it, so the three read it alike: the
+//! options written before a subcommand are read by the command they follow (`jj -R repo log`),
+//! `@global` options and opened flag sections apply where they do on the prompt, and the
+//! subcommand the call reaches is checked by whichever of its readings fits it best. A value is
+//! checked by the grammar that completes it: a structured word must read as its sequence, and
+//! each of its holes as the values that hole offers.
+
+use crate::{
+    call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape},
+    earley::{Compiled, Input, Lexeme, Read, Work, leaf_lexeme},
+    router::{
+        Atom, Declarations, Route, Routed, SyntaxOnlyCatalog, extern_argv_command, route,
+        tail_delegation,
+    },
+    scan::{Event, Kind},
+};
+use nu_protocol::{ParseError, Span, SyntaxShape, did_you_mean};
+
+/// The most a call's structured values may take to read, as highlighting allows.
+const BUDGET: Work = crate::highlight::BUDGET;
+
+/// Whether a word is left for the program even by `extern --strict`: `--help` reaches every
+/// command, a flag spelled at run time (`-$x`, `--(expr)`) can't be checked when parsing, and
+/// `-10` (as in `git log -10`) is a count rather than a cluster of short flags.
+pub fn forwarded(word: &[u8]) -> bool {
+    match word {
+        [b'-', b'-', b'$' | b'(', ..] | [b'-', b'$' | b'(', ..] => true,
+        [b'-', b'-', flag @ ..] => flag
+            .split(|byte| *byte == b'=')
+            .next()
+            .is_some_and(|name| name == b"help"),
+        [b'-', count @ ..] => {
+            !count.is_empty()
+                && (count.iter().all(u8::is_ascii_digit)
+                    || (count[0].is_ascii_digit()
+                        && str::from_utf8(word).is_ok_and(|s| s.parse::<f64>().is_ok())))
+        }
+        _ => false,
+    }
+}
+
+/// The errors of the call of `atoms` (its head first, spans of the working set), when the
+/// command it reaches is declared `extern --strict`.
+pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> {
+    // Most families declare nothing strict, and a call of one isn't routed at all.
+    let strict = |head: &str| {
+        (catalog.family(head).iter()).any(|decl| decl.readings.iter().any(|r| r.strict))
+    };
+    if !atoms.first().and_then(|a| a.text).is_some_and(strict) {
+        return Vec::new();
+    }
+    let help = (atoms.iter().filter_map(|a| a.text))
+        .any(|word| word == "--help" || word.starts_with("--help="));
+    // The words left for the program are read as words the line doesn't spell.
+    let mut line: Vec<Atom<'_>> = (atoms.iter())
+        .map(|a| Atom {
+            text: a.text.filter(|word| !forwarded(word.as_bytes())),
+            ..a.clone()
+        })
+        .collect();
+    let end = line.last().map_or(0, |a| a.span.end);
+    line.push(Atom::bare("", end..end));
+    let hole = atoms.len();
+    let words: Vec<Option<&str>> = line.iter().map(|a| a.text).collect();
+    let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
+    let syntax = SyntaxOnlyCatalog(catalog);
+    match route(&syntax, &line, &words, &spreads, 0, hole, false) {
+        Routed::Call(route) if route.readings.iter().any(|r| r.view.strict) => {
+            let mut checker = Checker {
+                catalog: &syntax,
+                atoms: &line,
+                help,
+                work: BUDGET,
+            };
+            checker.route(&route, hole)
+        }
+        // A command line the call runs again and again (`find -exec … ;`) is that command's to
+        // check; the call is checked up to where it ends, and again after it.
+        Routed::Again { sub_start, end } => {
+            let mut errors = check(catalog, &atoms[..end]);
+            let again: Vec<Atom<'_>> = (atoms[..sub_start].iter())
+                .chain(&atoms[end + 1..])
+                .cloned()
+                .collect();
+            let after = atoms[end].span.end;
+            errors.extend(
+                check(catalog, &again)
+                    .into_iter()
+                    .filter(|error| error.span().start >= after),
+            );
+            errors
+        }
+        _ => Vec::new(),
+    }
+}
+
+struct Checker<'c, 'a> {
+    catalog: &'c SyntaxOnlyCatalog<'c>,
+    atoms: &'c [Atom<'a>],
+    /// Whether `--help` is given, which asks for no more than itself.
+    help: bool,
+    work: Work,
+}
+
+impl Checker<'_, '_> {
+    fn route(&mut self, route: &Route<'_>, hole: usize) -> Vec<ParseError> {
+        let mut errors = Vec::new();
+        // An option written before a subcommand counts toward the rules of the one reached.
+        let mut given = Vec::new();
+        for (view, scan, range) in &route.leading {
+            let events: Vec<&Event> = (scan.events.iter())
+                .filter(|e| range.contains(&e.atom))
+                .collect();
+            let mut written = Vec::new();
+            self.events(view, &events, &mut written, &mut errors);
+            given.extend(written.into_iter().map(|slot| &view.options[slot].leading));
+        }
+        let head = self.atoms[0].span.start;
+        let name_end = (route.route_words.last())
+            .map_or(self.atoms[0].span.end, |&at| self.atoms[at].span.end);
+        let name = Span::new(head, name_end.max(head));
+        let mut best: Option<Vec<ParseError>> = None;
+        for reading in route.readings.iter().filter(|r| r.view.strict) {
+            let view = &reading.view;
+            let events: Vec<&Event> = (reading.scan.events.iter())
+                .filter(|e| e.atom < hole)
+                .collect();
+            let mut written: Vec<usize> = given.iter().filter_map(|g| view.option(g)).collect();
+            let mut found = Vec::new();
+            self.events(view, &events, &mut written, &mut found);
+            // The value the call ends owing is what the empty word past its end is read as.
+            let owed = (reading.scan.of_atom(hole))
+                .find_map(|e| match e.kind {
+                    Kind::Operand { slot } | Kind::Body { slot } => Some(slot),
+                    _ => None,
+                })
+                .or(reading.scan.pending);
+            if let Some(slot) = owed
+                && view.options[slot].arity.needs_value()
+                && !given_values(view, &events, slot)
+            {
+                let at = (events.iter().rev())
+                    .find(|e| e.kind == Kind::Option { slot })
+                    .map_or(name, |e| self.span(e.atom));
+                found.push(ParseError::MissingFlagParam(
+                    view.options[slot].name.clone(),
+                    at,
+                ));
+            }
+            if !self.help {
+                self.obligations(view, &events, &written, name, &mut found);
+            }
+            if found.is_empty() {
+                return errors;
+            }
+            if best.as_ref().is_none_or(|prev| found.len() < prev.len()) {
+                best = Some(found);
+            }
+        }
+        errors.extend(best.unwrap_or_default());
+        errors
+    }
+
+    /// The errors of `events` of a call read by `view`, adding the options they write.
+    fn events(
+        &mut self,
+        view: &CallView,
+        events: &[&Event],
+        written: &mut Vec<usize>,
+        errors: &mut Vec<ParseError>,
+    ) {
+        for ev in events {
+            let atom = &self.atoms[ev.atom];
+            let span = self.span(ev.atom);
+            match ev.kind {
+                Kind::Unknown => {
+                    if let Some(word) = atom.text {
+                        errors.push(unknown_flag(view, word, span));
+                    }
+                }
+                Kind::Option { slot } => {
+                    if !self.help
+                        && let Some((_, other)) = view.blocked_by(written, slot)
+                    {
+                        errors.push(ParseError::LabeledError(
+                            "Incompatible flags".into(),
+                            format!(
+                                "`{}` cannot be used with `{other}`",
+                                view.options[slot].name
+                            ),
+                            span,
+                        ));
+                    }
+                    written.push(slot);
+                }
+                Kind::Attached { slot } if !view.options[slot].is_glued() => {
+                    if let Some(shape) = view.options[slot].value_shape()
+                        && let Some(value) = atom.text.and_then(|w| w.get(ev.sub.clone()))
+                        && !value.starts_with(['$', '('])
+                    {
+                        let at = Span::new(
+                            (span.start + ev.sub.start).min(span.end),
+                            (span.start + ev.sub.end).min(span.end),
+                        );
+                        self.value(view, shape, None, value, at, errors);
+                    }
+                }
+                Kind::Operand { slot } => {
+                    if let Some(shape) = view.options[slot].value_shape()
+                        && let Some(value) = atom.text
+                    {
+                        self.value(view, shape, None, value, span, errors);
+                    }
+                }
+                Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => {
+                    let pos = &view.positionals[slot];
+                    if let PosShape::Single(shape) = &pos.shape
+                        && tail_delegation(self.catalog, shape).is_none()
+                        && let Some(value) = atom.text
+                    {
+                        self.value(view, shape, Some(&pos.name), value, span, errors);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The positionals and flags `view` needs that the call doesn't give.
+    fn obligations(
+        &self,
+        view: &CallView,
+        events: &[&Event],
+        written: &[usize],
+        name: Span,
+        errors: &mut Vec<ParseError>,
+    ) {
+        // A spread may give any of them.
+        if !self.atoms.iter().any(|a| a.spread) {
+            for (slot, pos) in view.positionals.iter().enumerate() {
+                if pos.kind == PosKind::Required
+                    && !events
+                        .iter()
+                        .any(|e| e.kind == Kind::Positional { slot: Some(slot) })
+                {
+                    errors.push(ParseError::MissingPositional(
+                        pos.name.clone(),
+                        name,
+                        format!("missing required positional `{}`", pos.name),
+                    ));
+                }
+            }
+        }
+        for (kind, group) in view.standing(written).missing {
+            errors.push(ParseError::LabeledError(
+                "Missing required flag".into(),
+                format!("needs one of {} ({kind})", group.join(" | ")),
+                name,
+            ));
+        }
+    }
+
+    /// The errors of `value`, given where `shape` is read: a structured word must read as its
+    /// sequence, and each hole of it, as a value of that hole.
+    fn value(
+        &mut self,
+        view: &CallView,
+        shape: &SyntaxShape,
+        name: Option<&str>,
+        value: &str,
+        span: Span,
+        errors: &mut Vec<ParseError>,
+    ) {
+        if extern_argv_command(shape).is_some() || !is_sequence_shape(self.catalog, shape) {
+            return leaf(self.catalog, shape, name, value, span, errors);
+        }
+        let compiled = Compiled::chars(self.catalog, shape, name, &view.join_keys);
+        // A word too long to read here is the program's to judge.
+        let Ok(derivation) = compiled.derive(Input::Chars(value), &mut self.work) else {
+            return;
+        };
+        if !derivation.complete {
+            errors.push(ParseError::LabeledError(
+                "Invalid argument value".into(),
+                format!("doesn't read as `{}`", name.unwrap_or("its type")),
+                span,
+            ));
+            return;
+        }
+        for piece in &derivation.pieces {
+            if let Read::Hole(id) = piece.read
+                && let Some(text) = value.get(piece.range.clone())
+            {
+                let hole = compiled.hole(id);
+                let at = Span::new(
+                    (span.start + piece.range.start).min(span.end),
+                    (span.start + piece.range.end).min(span.end),
+                );
+                leaf(
+                    self.catalog,
+                    &hole.shape,
+                    hole.name.as_deref(),
+                    text,
+                    at,
+                    errors,
+                );
+            }
+        }
+    }
+
+    fn span(&self, atom: usize) -> Span {
+        let range = &self.atoms[atom].span;
+        Span::new(range.start, range.end)
+    }
+}
+
+/// Whether the option the call ends on, which reads values up to the next option, has one.
+fn given_values(view: &CallView, events: &[&Event], slot: usize) -> bool {
+    view.options[slot].arity == OptionArity::UntilOption
+        && (events.iter().rev())
+            .take_while(|e| e.kind != Kind::Option { slot })
+            .any(|e| e.kind == Kind::Operand { slot })
+}
+
+/// The errors of a value whose `shape` is no sequence: one of the words it offers, when they are
+/// all it can be, or a number or boolean as it's typed.
+fn leaf(
+    catalog: &dyn Declarations,
+    shape: &SyntaxShape,
+    name: Option<&str>,
+    value: &str,
+    span: Span,
+    errors: &mut Vec<ParseError>,
+) {
+    match leaf_lexeme(catalog, shape, name) {
+        Lexeme::OneOf(words) if !words.iter().any(|w| w == value) => {
+            errors.push(ParseError::LabeledError(
+                "Invalid argument value".into(),
+                format!("expected one of: {}", words.join(", ")),
+                span,
+            ));
+        }
+        Lexeme::Int if value.parse::<i64>().is_err() => {
+            errors.push(ParseError::Expected("int", span));
+        }
+        Lexeme::Free
+            if matches!(
+                crate::call_view::shape_and_completion(catalog, shape).0,
+                SyntaxShape::Float | SyntaxShape::Number
+            ) && value.parse::<f64>().is_err() =>
+        {
+            errors.push(ParseError::Expected("number", span));
+        }
+        _ => {}
+    }
+}
+
+fn unknown_flag(view: &CallView, word: &str, span: Span) -> ParseError {
+    let command = view.route.join(" ");
+    let default_help = || "Use `--help` to see available flags".to_owned();
+    if let Some(rest) = word.strip_prefix("--") {
+        let flag = rest.split_once('=').map_or(rest, |(name, _)| name);
+        let longs = (view.options.iter()).filter_map(|o| o.leading.strip_prefix("--"));
+        let suggestion = did_you_mean(longs, flag)
+            .map_or_else(default_help, |name| format!("Did you mean: `--{name}`?"));
+        return ParseError::UnknownFlag(command, flag.to_owned(), span, suggestion);
+    }
+    let mut bad = word.to_owned();
+    if let Some(rest) = word.strip_prefix('-') {
+        for ch in rest.chars() {
+            let letter = format!("-{ch}");
+            match view.option(&letter) {
+                Some(idx) if view.options[idx].arity != OptionArity::Switch => break,
+                Some(_) => continue,
+                None => {
+                    bad = letter;
+                    break;
+                }
+            }
+        }
+    }
+    ParseError::UnknownFlag(command, bad, span, default_help())
+}

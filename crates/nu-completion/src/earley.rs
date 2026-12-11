@@ -1246,21 +1246,7 @@ impl<'c> Lower<'_, 'c> {
                 self.t.one_or_alt(branches)
             }
             _ => {
-                let (base, completion) = shape_and_completion(self.catalog, shape);
-                let lexeme = match (&completion, &base) {
-                    (Some(Completion::List(words)), _) => Lexeme::OneOf(list_words(words)),
-                    (Some(Completion::Table(src)), _) if let TableRef::Const(val) = &src.table => {
-                        const_table_lexeme(
-                            val,
-                            src.column.as_ref().map(|c| c.item.as_str()),
-                            name,
-                            &src.fixed,
-                        )
-                    }
-                    (_, SyntaxShape::Int) => Lexeme::Int,
-                    (_, SyntaxShape::Boolean) => Lexeme::OneOf(vec!["true".into(), "false".into()]),
-                    _ => Lexeme::Free,
-                };
+                let lexeme = leaf_lexeme(self.catalog, shape, name);
                 vec![Sym::T(Term::Hole(self.hole_id(name, lexeme, shape, false)))]
             }
         }
@@ -1291,6 +1277,31 @@ impl<'c> Lower<'_, 'c> {
             part: self.c.part,
         });
         id
+    }
+}
+
+/// What a value of `shape`, which is no sequence, reads as: the words it offers when they are
+/// all it can be (a list, a constant table, a boolean), a number, or any text. `name` is the
+/// hole's, which a table without a column named is read by.
+pub(crate) fn leaf_lexeme(
+    catalog: &dyn Declarations,
+    shape: &SyntaxShape,
+    name: Option<&str>,
+) -> Lexeme {
+    let (base, completion) = shape_and_completion(catalog, shape);
+    match (completion, base) {
+        (Some(Completion::List(words)), _) => Lexeme::OneOf(list_words(words)),
+        (Some(Completion::Table(src)), _) if let TableRef::Const(val) = &src.table => {
+            const_table_lexeme(
+                val,
+                src.column.as_ref().map(|c| c.item.as_str()),
+                name,
+                &src.fixed,
+            )
+        }
+        (_, SyntaxShape::Int) => Lexeme::Int,
+        (_, SyntaxShape::Boolean) => Lexeme::OneOf(vec!["true".into(), "false".into()]),
+        _ => Lexeme::Free,
     }
 }
 
