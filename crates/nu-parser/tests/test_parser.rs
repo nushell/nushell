@@ -5881,3 +5881,21 @@ fn oneof_else_and_match_bodies_type_check_pipeline_input() {
         );
     }
 }
+
+/// Right before the `(` of an interpolation, the cursor is in the subexpression, however long the
+/// text before it is.
+#[test]
+fn path_at_takes_the_later_of_two_touching_expressions() {
+    for source in [r#"$"ab($x)""#, r#"$"abcdefgh($x)""#] {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let block = parse(&mut working_set, None, source.as_bytes(), true);
+        let at = source.find('(').expect("the source has a subexpression");
+        let path = nu_protocol::ast::path_at(&block, &working_set, at);
+        assert!(
+            path.iter()
+                .any(|(_, expr)| matches!(expr.expr, Expr::Subexpression(_))),
+            "{source}: {path:?}"
+        );
+    }
+}
