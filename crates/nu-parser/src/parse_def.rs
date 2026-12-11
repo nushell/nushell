@@ -1233,6 +1233,7 @@ const EXTERN_ATTRIBUTES: &[&str] = &[
     "global",
     "expand",
     "bundle",
+    "options-first",
     "at-most-one",
     "last-wins",
     "requires",
@@ -1312,6 +1313,10 @@ fn apply_extern_attributes(
             },
             "bundle" => {
                 decl.bundle = true;
+                Ok(())
+            }
+            "options-first" => {
+                decl.options_first = true;
                 Ok(())
             }
             "expand" => strings(working_set, &value).and_then(|names| match names.as_slice() {

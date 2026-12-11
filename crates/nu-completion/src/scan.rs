@@ -250,6 +250,8 @@ impl Scan {
                 }
                 None => push(Kind::Positional { slot: None }, whole),
             }
+            // `@options-first`: the words after the first positional are its arguments.
+            options &= !view.options_first;
         }
         Self {
             from,
