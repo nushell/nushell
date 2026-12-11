@@ -669,13 +669,13 @@ impl CallView {
         }
     }
 
-    /// Collect all options marked global on `(decl, reading)` together with their rules.
+    /// Collect the options `reading` of `decl` marks global together with their rules.
     pub fn global_options_of(
         catalog: &dyn Declarations,
         decl: &ExternDecl,
         reading: &ExternReading,
     ) -> (Vec<OptionView>, Vec<RuleView>) {
-        if !decl.global.is_any() {
+        if !reading.global.is_any() {
             return (Vec::new(), Vec::new());
         }
         let mut temp = Self::from_spliced_body(
@@ -691,7 +691,7 @@ impl CallView {
             let neg = opt.negated_of.and_then(|base| map[base]);
             if opt
                 .negated_of
-                .map_or_else(|| decl.global.matches_flag(&opt.flag), |_| neg.is_some())
+                .map_or_else(|| reading.global.matches_flag(&opt.flag), |_| neg.is_some())
             {
                 map[i] = Some(kept.len());
                 kept.push(OptionView {
@@ -1705,7 +1705,7 @@ mod tests {
             &["kubectl"],
             vec![switch_el("--verbose", Some('v'))],
         );
-        parent.global = GlobalFlags::All;
+        parent.readings[0].global = GlobalFlags::All;
         let (globals, rules) = CallView::global_options_of(&cat, &parent, &parent.readings[0]);
         let child = extern_decl(
             "kubectl version",

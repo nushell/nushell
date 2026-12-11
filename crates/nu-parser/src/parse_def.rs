@@ -1297,17 +1297,16 @@ fn apply_extern_attributes(
                 decl.no_terminator = true;
                 Ok(())
             }
-            "global" => match &value {
-                Value::Bool { val: true, .. } => {
-                    decl.global.merge(GlobalFlags::All);
+            // What a reading's `@global` marks are its own flags, not another reading's.
+            "global" => match (&value, decl.readings.first_mut()) {
+                (_, None) | (Value::Bool { val: false, .. }, _) => Ok(()),
+                (Value::Bool { val: true, .. }, Some(reading)) => {
+                    reading.global.merge(GlobalFlags::All);
                     Ok(())
                 }
-                Value::Bool { val: false, .. } => Ok(()),
-                _ => strings(working_set, &value).and_then(|flags| {
-                    if let Some(reading) = decl.readings.first() {
-                        check_declared_flags(working_set, reading, &flags)?;
-                    }
-                    decl.global.merge(GlobalFlags::Flags(flags));
+                (_, Some(reading)) => strings(working_set, &value).and_then(|flags| {
+                    check_declared_flags(working_set, reading, &flags)?;
+                    reading.global.merge(GlobalFlags::Flags(flags));
                     Ok(())
                 }),
             },
@@ -1444,17 +1443,19 @@ fn canonical_declared_flags(
     let ancestors: Vec<&ExternDecl> = (1..words.len())
         .filter_map(|len| working_set.find_decl(words[..len].join(" ").as_bytes()))
         .filter_map(|id| working_set.get_decl(id).as_extern())
-        .filter(|ancestor| ancestor.global.is_any())
+        .filter(|ancestor| ancestor.has_global())
         .collect();
     flags
         .iter()
         .map(|flag| {
             let inherited = || {
-                ancestors.iter().find_map(|ancestor| {
-                    (ancestor.readings.iter())
-                        .filter_map(|r| r.flag_with(&flag.item, &mut Spreads::new(&resolve)))
-                        .find(|spec| ancestor.global.matches_flag(spec))
-                })
+                (ancestors.iter())
+                    .flat_map(|ancestor| &ancestor.readings)
+                    .filter_map(|r| {
+                        r.flag_with(&flag.item, &mut Spreads::new(&resolve))
+                            .filter(|spec| r.global.matches_flag(spec))
+                    })
+                    .next()
             };
             reading
                 .flag_with(&flag.item, &mut Spreads::new(&resolve))

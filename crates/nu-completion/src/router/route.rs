@@ -371,8 +371,8 @@ pub(crate) fn route<'w>(
             for (d, r) in node
                 .decls
                 .iter()
-                .filter(|d| d.global.is_any())
                 .flat_map(|d| d.readings.iter().map(move |r| (d, r)))
+                .filter(|(_, r)| r.global.is_any())
             {
                 let (go, gr) = CallView::global_options_of(catalog, d, r);
                 append_globals(&mut next_opts, &mut next_rules, go, gr);
