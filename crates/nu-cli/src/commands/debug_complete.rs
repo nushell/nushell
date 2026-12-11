@@ -138,13 +138,10 @@ as given, with the `reason` and the position `at` in the returned list."
         };
         let cursor = line.floor_char_boundary(cursor.min(line.len()));
         // The completion modules the line names, as the prompt has them loaded.
+        let on_demand = OnDemand::of_session(engine_state);
+        on_demand.read_now(engine_state, &stack.get_config(engine_state));
         let base = Arc::new(engine_state.clone());
-        let loaded = with_modules(
-            Some(&OnDemand::of_session(engine_state)),
-            &base,
-            &line,
-            Wait::Yes,
-        );
+        let loaded = with_modules(Some(&on_demand), &base, &line, Wait::Yes);
         let engine_state = &*loaded;
 
         let cache = CACHE.get_or_init(CompletionCache::default);

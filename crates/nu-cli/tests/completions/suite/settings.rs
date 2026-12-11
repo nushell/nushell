@@ -54,3 +54,35 @@ fn what_is_set_in_the_session_holds() {
         .at("zz-⌶")
         .offers_nothing();
 }
+
+/// The modules of `completions.modules` are loaded for the line `debug complete` is given, in a
+/// script as at the prompt: a module that adds a subcommand to another's command, and one of a
+/// program that is named as a command of the shell.
+#[test]
+fn the_modules_set_in_a_script_complete_its_lines() {
+    let shell = Shell::new();
+    shell.write(
+        "modules/tool-completions.nu",
+        "export extern tool [--fast]\n",
+    );
+    shell.write(
+        "modules/tool-extra.nu",
+        "export extern \"tool extra\" [--more]\n",
+    );
+    shell.write(
+        "modules/find/find-completions.nu",
+        "export extern find [--name: string]\n",
+    );
+    let modules = shell.here().join("modules");
+    let offered = |line: &str| -> Vec<String> {
+        let shown = shell.eval(&format!(
+            "$env.config.completions.modules = [r#'{}'#]
+             debug complete '{line}' | get shown.value | str join ' '",
+            modules.display()
+        ));
+        shown.split_whitespace().map(str::to_owned).collect()
+    };
+    assert_eq!(offered("tool ex"), ["extra"]);
+    assert!(offered("tool extra --").contains(&"--more".to_owned()));
+    assert_eq!(offered("^find --na"), ["--name"]);
+}
