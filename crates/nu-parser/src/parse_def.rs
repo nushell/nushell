@@ -1287,6 +1287,20 @@ fn apply_extern_attributes(
     for (name, value) in attributes {
         let span = value.span();
         let applied = match name.as_str() {
+            // A command's other names are nushell's aliases; `@alias` names a subcommand's.
+            "alias" if decl.route.len() < 2 => Err(ParseError::LabeledErrorWithHelp {
+                error: "`@alias` names other spellings of a subcommand".into(),
+                label: "this extern is a command".into(),
+                help: format!(
+                    "give the command another name with an alias: `export alias {} = {}`",
+                    strings(working_set, &value)
+                        .ok()
+                        .and_then(|names| names.first().map(|name| name.item.clone()))
+                        .unwrap_or_else(|| "other".into()),
+                    decl.name
+                ),
+                span,
+            }),
             "alias" => strings(working_set, &value).map(|names| decl.aliases.extend(names)),
             "prefix" | "no-terminator" | "bundle" | "options-first" => {
                 if let Some(reading) = decl.readings.first_mut() {

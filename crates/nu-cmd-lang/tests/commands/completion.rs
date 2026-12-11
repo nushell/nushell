@@ -706,6 +706,7 @@ fn parse_and_validation_invariants() {
         "@requires [--missing] [--ok]\nextern tool [--ok]",
         "@requires [--ok] [--missing]\nextern tool [--ok]",
         "@prefix\ndef tool [] {}",
+        "@alias [moor]\nextern moar []",
         "@refresh live --watch [a]\ndef p [] { [] }",
         "@refresh soon\ndef p [] { [] }",
         "@refresh once\nextern tool []",
