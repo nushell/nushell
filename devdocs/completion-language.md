@@ -687,8 +687,9 @@ extern "kubectl get" [resource?: string@[pods services]]
 
 Without `@global`, `kubectl get -` offers nothing, and in `kubectl get -n ` the `-n` is an unknown
 switch, so the resource list is offered. With it, `kubectl get -` offers `--namespace` and
-`kubectl get -n ` offers `default`, `kube-system`. Bare `@global` makes every flag global. A
-subcommand's own flag of the same spelling shadows the inherited one.
+`kubectl get -n ` offers `default`, `kube-system`. Bare `@global` makes every flag global, of the
+declaration it is written on: another reading's `--version` stays its own. A subcommand's own flag
+of the same spelling shadows the inherited one.
 
 ### `@prefix`
 

@@ -1080,10 +1080,12 @@ fn recolor_extern_attributes(decl: &ExternDecl, flattened: &mut [(Span, FlatShap
                 .iter()
                 .any(|rule| rule.span.contains_span(span))
                 || reading.last_wins.iter().any(|flag| flag.span == span)
-        }) || matches!(
-            &decl.global,
-            GlobalFlags::Flags(flags) if flags.iter().any(|flag| flag.span == span)
-        )
+        }) || reading.is_some_and(|reading| {
+            matches!(
+                &reading.global,
+                GlobalFlags::Flags(flags) if flags.iter().any(|flag| flag.span == span)
+            )
+        })
     };
     for (span, shape) in flattened {
         match shape {

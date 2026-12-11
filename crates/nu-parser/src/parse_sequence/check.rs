@@ -144,14 +144,16 @@ fn classify_decl_flag(
 ) -> Option<ParentFlagKind> {
     let resolve = |spread_id| sequence_of_type_alias(working_set, spread_id);
     if let Some(ext) = decl.as_extern() {
-        if only_global && !ext.global.is_any() {
+        if only_global && !ext.has_global() {
             return None;
         }
-        let specs = ext
-            .readings
-            .iter()
-            .flat_map(|reading| reading.flags_with(&mut Spreads::new(&resolve)))
-            .filter(|spec| !only_global || ext.global.matches_flag(spec));
+        let specs = ext.readings.iter().flat_map(|reading| {
+            let spreads = &mut Spreads::new(&resolve);
+            match only_global {
+                true => reading.global_flags_with(spreads),
+                false => reading.flags_with(spreads),
+            }
+        });
         return classify_flag_specs(specs, flag);
     }
     if only_global {

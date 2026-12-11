@@ -547,7 +547,7 @@ fn parse_and_validation_invariants() {
     ));
     let kube = extern_decl(&es, "kube");
     assert!(kube.prefix && kube.no_terminator && kube.bundle);
-    assert!(matches!(&kube.global, GlobalFlags::Flags(f) if f.len() == 2));
+    assert!(matches!(&kube.readings[0].global, GlobalFlags::Flags(f) if f.len() == 2));
     let kinds: Vec<_> = kube.readings[0].rules.iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [RuleKind::Requires, RuleKind::AtMostOne]);
     let ws = StateWorkingSet::new(&es);
@@ -1464,4 +1464,15 @@ fn a_literal_spelled_like_an_option_is_its_positional() {
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1], "{checked:#?}");
+}
+
+#[test]
+fn a_bare_global_marks_the_flags_of_its_own_reading() {
+    let shelf = Shelf::of(
+        r#"extern gc [--version]
+           @global
+           extern gc [--verbose]
+           extern "gc sub" [--x]"#,
+    );
+    assert_eq!(shelf.offered("gc sub --⌶"), ["--verbose", "--x"]);
 }
