@@ -953,7 +953,8 @@ fn parse_extern_inner(
                     reading.complete = attr_sig.complete;
                 }
 
-                written_decl = Some(decl.clone());
+                let decl = Arc::new(decl);
+                written_decl = Some(Arc::clone(&decl));
 
                 let block_id = body_expr.and_then(|x| x.as_block());
                 if block_id.is_some() && predecl.is_none() {
@@ -1004,7 +1005,7 @@ fn parse_extern_inner(
                         attr_sig.category.clone(),
                     );
                     let known = KnownExternal {
-                        decl: Arc::new(decl),
+                        decl,
                         projected_signature,
                         attributes: attribute_vals,
                         examples,
@@ -1022,7 +1023,8 @@ fn parse_extern_inner(
                         if let Some(existing) =
                             (cmd as &mut dyn Any).downcast_mut::<KnownExternal>()
                         {
-                            Arc::make_mut(&mut existing.decl).merge_reading(decl);
+                            Arc::make_mut(&mut existing.decl)
+                                .merge_reading(Arc::unwrap_or_clone(decl));
                             existing.attributes.extend(attribute_vals);
                             existing.examples.extend(examples);
                             existing.search_terms.extend(attr_sig.search_terms);
@@ -1084,7 +1086,7 @@ fn parse_extern_inner(
                 _ => None,
             });
         if let Some(stored) = target {
-            **stored = decl;
+            *stored = decl;
         }
     }
 
