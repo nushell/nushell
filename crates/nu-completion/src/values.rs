@@ -552,12 +552,19 @@ fn emit_parsed<'t>(
     }
 }
 
+/// The bindings that narrow what `cand` offers: not those of another item of a list, nor those of
+/// another place of a `type` the asked hole is written in (`kv ("&" kv)*`).
 fn in_cursor_instance(compiled: &Compiled, cand: &Candidate, bindings: &[Binding]) -> Vec<Binding> {
     let at = cand.replace.start;
+    let within = match cand.expect {
+        Expect::Hole(hole) => compiled.hole(hole).within.as_slice(),
+        _ => &[],
+    };
     let others: Vec<&Binding> = bindings
         .iter()
         .filter(|b| {
-            compiled.hole(b.hole).instance
+            let hole = compiled.hole(b.hole);
+            (hole.instance || hole.of_type.is_some_and(|id| within.contains(&id)))
                 && (b.atom != cand.atom || !(b.range.start..=b.range.end).contains(&at))
         })
         .collect();
