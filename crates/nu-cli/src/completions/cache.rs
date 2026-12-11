@@ -30,7 +30,7 @@ use nu_protocol::{
 use nu_utils::time::Instant;
 use reedline::History;
 use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
     num::NonZeroUsize,
@@ -98,7 +98,7 @@ impl CacheEnv {
         // Stack-local config changes do not bump the engine epoch.
         stack.config.is_some().hash(&mut hasher);
         if let Some(config) = &stack.config {
-            hash_config(config, &mut hasher);
+            hash_debug(config, &mut hasher);
         }
 
         Self(hasher.finish())
@@ -119,181 +119,6 @@ fn hash_debug<T: std::fmt::Debug, H: Hasher>(value: &T, hasher: &mut H) {
     use std::fmt::Write as _;
     let _ = write!(HashWriter(hasher), "{value:?}");
     hasher.write_u8(0xff);
-}
-
-fn hash_map_commutative<'a, K, V, H, FK, FV>(
-    map: &'a HashMap<K, V>,
-    hasher: &mut H,
-    mut hash_key: FK,
-    mut hash_val: FV,
-) where
-    H: Hasher,
-    FK: FnMut(&'a K, &mut DefaultHasher),
-    FV: FnMut(&'a V, &mut DefaultHasher),
-{
-    map.len().hash(hasher);
-    let (mut sum, mut xor) = (0u64, 0u64);
-    for (k, v) in map {
-        let mut entry = DefaultHasher::new();
-        hash_key(k, &mut entry);
-        hash_val(v, &mut entry);
-        let h = entry.finish();
-        sum = sum.wrapping_add(h);
-        xor ^= h;
-    }
-    sum.hash(hasher);
-    xor.hash(hasher);
-}
-
-/// Exhaustive zero-allocation hash of [`nu_protocol::Config`], hashing all 8 `HashMap` fields
-/// commutatively via `(len, sum, xor)` and all 4 `Closure` sites via [`Hash`].
-fn hash_config<H: Hasher>(config: &nu_protocol::Config, hasher: &mut H) {
-    macro_rules! feed {
-        (hash: $($v:expr),+ $(,)?) => { $( $v.hash(hasher); )+ };
-        (dbg: $($v:expr),+ $(,)?) => { $( hash_debug($v, hasher); )+ };
-        (map: $($m:expr),+ $(,)?) => {
-            $( hash_map_commutative($m, hasher, Hash::hash, Hash::hash); )+
-        };
-    }
-
-    let nu_protocol::Config {
-        filesize,
-        table,
-        ls,
-        clip,
-        color_config,
-        footer_mode,
-        float_precision,
-        recursion_limit,
-        use_ansi_coloring,
-        completions,
-        edit_mode,
-        show_hints,
-        hinter,
-        status_line,
-        history,
-        keybindings,
-        abbreviations,
-        menus,
-        hooks,
-        rm,
-        shell_integration,
-        buffer_editor,
-        show_banner,
-        bracketed_paste,
-        auto_pairs,
-        explore,
-        tui,
-        cursor_shape,
-        datetime_format,
-        error_style,
-        error_lines,
-        display_errors,
-        use_kitty_protocol,
-        highlight_resolved_externals,
-        auto_cd_implicit,
-        duration_max_unit,
-        max_last_result_size,
-        plugins,
-        plugin_gc,
-        prompt,
-    } = config;
-    let nu_protocol::CompletionConfig {
-        sort,
-        case_sensitive,
-        quick,
-        partial,
-        persistent_menus,
-        algorithm,
-        external,
-        use_ls_colors,
-        cache,
-        modules,
-        previewers,
-        opening,
-        examples,
-    } = completions;
-    let nu_protocol::ExternalCompleterConfig {
-        enable,
-        max_results,
-        completer,
-    } = external;
-    let nu_protocol::HinterConfig {
-        closure: hinter_closure,
-    } = hinter;
-    let nu_protocol::Hooks {
-        pre_prompt,
-        pre_execution,
-        env_change,
-        display_output,
-        command_not_found,
-    } = hooks;
-    let nu_protocol::PluginGcConfigs {
-        default: gc_default,
-        plugins: gc_plugins,
-    } = plugin_gc;
-    let nu_protocol::PromptConfig {
-        left,
-        right,
-        indicator,
-        vi_insert,
-        vi_normal,
-        vi_visual,
-        multiline,
-        render_right_on_last_line,
-        transient,
-    } = prompt;
-
-    feed!(dbg:
-        filesize, table, ls, clip, footer_mode, use_ansi_coloring, sort, algorithm, examples,
-        edit_mode, status_line, history, rm, shell_integration, show_banner, auto_pairs,
-        cursor_shape, datetime_format, error_style, display_errors, duration_max_unit,
-    );
-    feed!(hash:
-        float_precision, recursion_limit, case_sensitive, quick, partial, persistent_menus,
-        enable, max_results, completer, use_ls_colors, cache, modules, opening, show_hints,
-        hinter_closure, pre_prompt, pre_execution, display_output, command_not_found,
-        buffer_editor, bracketed_paste, error_lines, use_kitty_protocol,
-        highlight_resolved_externals, auto_cd_implicit, max_last_result_size.get(),
-        gc_default.enabled, gc_default.stop_after,
-        left, right, indicator, vi_insert, vi_normal, vi_visual, multiline,
-        render_right_on_last_line, transient.left, transient.right, transient.indicator,
-        transient.vi_insert, transient.vi_normal, transient.vi_visual, transient.multiline,
-    );
-    // 7 of the 8 HashMaps hash keys and values directly; plugin_gc.plugins hashes its fields below.
-    feed!(map: color_config, previewers, abbreviations, env_change, explore, tui, plugins);
-    hash_map_commutative(gc_plugins, hasher, Hash::hash, |cfg, h| {
-        cfg.enabled.hash(h);
-        cfg.stop_after.hash(h);
-    });
-
-    keybindings.len().hash(hasher);
-    for nu_protocol::ParsedKeybinding {
-        name,
-        modifier,
-        keycode,
-        event,
-        mode,
-    } in keybindings
-    {
-        feed!(hash: name, modifier, keycode, event, mode);
-    }
-    menus.len().hash(hasher);
-    for nu_protocol::ParsedMenu {
-        name,
-        marker,
-        only_buffer_difference,
-        input_mode,
-        output_mode,
-        style,
-        r#type,
-        source,
-    } in menus
-    {
-        feed!(hash:
-            name, marker, only_buffer_difference, input_mode, output_mode, style, r#type, source,
-        );
-    }
 }
 
 /// An entry of a directory.
@@ -863,22 +688,5 @@ mod tests {
         hcache.learn_usage_from(&history(&["cd", "ls", "pwd", "du"]), |_| false);
         let newest = hcache.usage().and_then(|u| u.mark().newest.clone());
         assert_eq!(newest.map(|(_, line)| line).as_deref(), Some("du"));
-
-        let digest = |cfg: &nu_protocol::Config| {
-            let mut h = DefaultHasher::new();
-            hash_config(cfg, &mut h);
-            h.finish()
-        };
-        let (mut a, mut b) = (
-            nu_protocol::Config::default(),
-            nu_protocol::Config::default(),
-        );
-        a.abbreviations
-            .extend([("g".into(), "git".into()), ("ll".into(), "ls -l".into())]);
-        b.abbreviations
-            .extend([("ll".into(), "ls -l".into()), ("g".into(), "git".into())]);
-        assert_eq!(digest(&a), digest(&b));
-        b.completions.case_sensitive = !a.completions.case_sensitive;
-        assert_ne!(digest(&a), digest(&b));
     }
 }
