@@ -232,6 +232,7 @@ impl OptionView {
             span: flag.span,
             quoted: false,
             short: None,
+            aliases: Vec::new(),
             negatable: None,
             optional: None,
             repeatable: flag.repeatable,
@@ -1134,6 +1135,7 @@ impl CallView {
             o.name == spelling
                 || ((glued_lead || !o.is_glued()) && o.leading == spelling)
                 || o.short.as_deref() == Some(spelling)
+                || o.flag.has_alias(spelling)
         })
     }
 

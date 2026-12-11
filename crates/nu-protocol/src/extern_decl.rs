@@ -269,6 +269,10 @@ pub struct FlagSpec {
     #[serde(default)]
     pub quoted: bool,
     pub short: Option<Spanned<char>>,
+    /// The flag's other spellings, written in its parentheses beside the short one:
+    /// `--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)`.
+    #[serde(default)]
+    pub aliases: Vec<Spanned<String>>,
     pub negatable: Option<Span>,
     /// How the value may be left out, and the marker that says so.
     pub optional: Option<Spanned<OptionalValue>>,
@@ -345,15 +349,23 @@ impl FlagSpec {
         Some(format!("--no-{name}"))
     }
 
-    /// All spellings naming this flag on a command line (`--track`, `--no-track`, `-t`).
+    /// All spellings naming this flag on a command line (`--track`, `--no-track`, `-t`, and its
+    /// [aliases](Self::aliases)).
     pub fn spellings(&self) -> Vec<String> {
         let leading = self.leading_text();
         let negation = self.negation(&leading);
         let short = self.short.as_ref().map(|s| format!("-{}", s.item));
+        let aliases = self.aliases.iter().map(|alias| alias.item.clone());
         std::iter::once(leading)
             .chain(negation)
             .chain(short)
+            .chain(aliases)
             .collect()
+    }
+
+    /// Whether `spelling` is one of the flag's [aliases](Self::aliases).
+    pub fn has_alias(&self, spelling: &str) -> bool {
+        self.aliases.iter().any(|alias| alias.item == spelling)
     }
 
     /// The spelling rules keep for this flag when a declaration names it `written`, if that names
@@ -371,7 +383,8 @@ impl FlagSpec {
         let short = self.short.as_ref().is_some_and(|short| {
             written.strip_prefix('-') == Some(short.item.encode_utf8(&mut [0; 4]))
         });
-        (short || written == leading || written == unglued(&leading)).then_some(leading)
+        (short || written == leading || written == unglued(&leading) || self.has_alias(written))
+            .then_some(leading)
     }
 
     /// Iterate over every [`Hole`] inside `self.spelling` and `FlagValue::Words`.

@@ -302,10 +302,12 @@ pub(crate) fn positionals_for(view: &CallView, after_term: bool) -> Vec<usize> {
 }
 
 pub fn spellings(view: &CallView) -> impl Iterator<Item = &str> + '_ {
-    view.options
-        .iter()
-        .flat_map(|opt| [Some(opt.leading.as_str()), opt.short.as_deref()])
-        .flatten()
+    view.options.iter().flat_map(|opt| {
+        [Some(opt.leading.as_str()), opt.short.as_deref()]
+            .into_iter()
+            .flatten()
+            .chain(opt.flag.aliases.iter().map(|alias| alias.item.as_str()))
+    })
 }
 
 fn leads_options(view: &CallView, c: char) -> bool {
