@@ -96,7 +96,7 @@ pub enum OptionArity {
     /// A value attached, or in the next word unless it is an option: `--bin?: T`.
     OptionalNext,
     /// A run of at least `least` words and at most `most`, or up to the next option when there
-    /// is no most: `--arg: [name: T, value: U]`, `--callers-of: [pattern: T, (depth: int)?]`,
+    /// is no most: `--arg: (name: T, value: U)`, `--callers-of: (pattern: T, depth?: int)`,
     /// `--out: ...T`, and `--out?: ...T`, which may have none.
     Words {
         least: usize,
@@ -194,9 +194,12 @@ impl OptionView {
                 OptionArity::Words {
                     least: match flag.optional {
                         Some(_) => 0,
-                        None => holes.iter().take_while(|h| !h.optional).count().max(1),
+                        None => (holes.iter())
+                            .take_while(|h| !h.optional && !h.rest)
+                            .count()
+                            .max(1),
                     },
-                    most: Some(holes.len().max(1)),
+                    most: (!holes.iter().any(|h| h.rest)).then_some(holes.len().max(1)),
                 },
                 false,
             ),
