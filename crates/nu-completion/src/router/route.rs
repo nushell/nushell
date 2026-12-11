@@ -173,6 +173,8 @@ pub(crate) struct Route<'w> {
     /// Whether a word stands where a subcommand goes that names none, which may be an alias
     /// `@expand` would read: only a run of its provider can tell what the call is.
     pub(crate) unexpanded: bool,
+    /// Whether the command reached has subcommands.
+    pub(crate) subcommands: bool,
 }
 
 pub(crate) struct RouteReading {
@@ -445,6 +447,7 @@ pub(crate) fn route<'w>(
             route_words,
             leading,
             unexpanded,
+            subcommands: !node.children.is_empty(),
         });
     }
 }
