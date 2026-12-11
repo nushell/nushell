@@ -612,9 +612,11 @@ pub(crate) fn check_declaration(
             let Some(columns) = table_columns(ws, &source.table) else {
                 continue;
             };
-            let offered = source.column.as_ref().map(|c| c.item.as_str());
+            // What a source offers joins nothing, and neither does what describes it: the `value`
+            // a source without a column offers, a constant record's among them, and `description`.
+            let offered = source.column.as_ref().map_or("value", |c| c.item.as_str());
             for (column, column_type) in &columns {
-                if Some(column.as_str()) == offered {
+                if column == offered || column == "description" {
                     continue;
                 }
                 let Some(hole) = declaration.hole(column) else {

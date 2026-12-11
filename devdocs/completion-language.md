@@ -65,7 +65,8 @@ At the prompt:
 
 The parts are the ones a `def` has: `--long(-s)` flags, typed positionals (`name: T`, `name?: T`,
 `...name: T`), and `@completer` after a type, which names a command, a list (`@[a b]`) or a
-constant (`@$names`). All of it means the same as before. A flag's parentheses may hold its other
+constant (`@$names`). All of it means the same as before, a default value too: `--jobs = 4`
+takes a value and `target = main` may be left out, as in a `def`. A flag's parentheses may hold its other
 spellings too, which mean the same flag: `--hotkey-file(--hf)`, `--screen-mode(-sm)` (Go's
 single-dash names), `--fixed-strings(-F -s --string-mode)`. The first one-letter `-s` is its short
 form, which joins clusters (`-vs`); an alias is offered where only it fits what is typed.
@@ -586,7 +587,8 @@ extern "kubectl logs" [
 | `kubectl logs web-1 -n ` | `default`: the pod already says which namespace |
 
 The flag `--namespace` and the hole `name` join the columns `namespace` and `name` by name (`-`
-and `_` count as the same). The holes of a word join wherever its `type` names them:
+and `_` count as the same). What a source offers and its `description` join nothing: a constant
+record's values don't narrow by a sibling named `value`. The holes of a word join wherever its `type` names them:
 `[session ":" window: string@windows.window]`, where `type session = [session: …]`, narrows the
 windows to the session written, as the same word written in one `type` does. A hole named otherwise (`pod: string@k8s-objects.name`) narrows
 nothing. A column whose type differs from the hole's is an error (`JoinTypeMismatch`).
