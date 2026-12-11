@@ -312,6 +312,8 @@ pub enum PosShape {
 pub struct PositionalView {
     pub name: String,
     pub kind: PosKind,
+    /// How many words a rest must be given: one for what a `( … )+` repeats.
+    pub least: usize,
     pub post_terminator: bool,
     pub description: Option<String>,
     /// For a tail of several holes ([`PosShape::Words`]), the description of each.
@@ -569,6 +571,13 @@ fn is_single_dash(s: &str) -> bool {
     s.starts_with('-') && !s.starts_with("--")
 }
 
+/// A rest hole of a body, gathered with the others into the view's one rest positional.
+struct Rest {
+    hole: Hole,
+    description: String,
+    least: usize,
+}
+
 /// A flat, ephemeral view of one reading of a command route for scanning, rule evaluation,
 /// completion, highlighting, and status-line help.
 #[derive(Debug, Clone)]
@@ -778,8 +787,8 @@ impl CallView {
         elements: &[SplicedElement],
         group: Option<Repeat>,
         after_terminator: &mut bool,
-        rests_before: &mut Vec<(Hole, String)>,
-        rests_after: &mut Vec<(Hole, String)>,
+        rests_before: &mut Vec<Rest>,
+        rests_after: &mut Vec<Rest>,
     ) {
         let optional = group.is_some_and(Repeat::is_optional);
         let repeated = group.is_some_and(Repeat::repeats);
@@ -795,13 +804,15 @@ impl CallView {
                     } else {
                         &mut *rests_before
                     };
-                    dst.push((
-                        Hole {
+                    dst.push(Rest {
+                        hole: Hole {
                             rest: true,
                             ..hole.clone()
                         },
-                        desc.to_owned(),
-                    ));
+                        description: desc.to_owned(),
+                        // What a `( … )+` repeats is given once at least.
+                        least: usize::from(group == Some(Repeat::OneOrMore)),
+                    });
                 }
                 SplicedKind::Hole(hole) => {
                     self.push_positional(catalog, hole, desc, optional, *after_terminator)
@@ -813,6 +824,7 @@ impl CallView {
                     } else {
                         PosKind::Required
                     },
+                    least: 0,
                     post_terminator: *after_terminator,
                     description: (!desc.is_empty()).then(|| desc.to_owned()),
                     hole_descriptions: Vec::new(),
@@ -963,6 +975,7 @@ impl CallView {
             } else {
                 PosKind::Required
             },
+            least: 0,
             post_terminator,
             description: (!desc.is_empty()).then(|| desc.to_owned()),
             hole_descriptions: Vec::new(),
@@ -971,13 +984,13 @@ impl CallView {
         });
     }
 
-    fn push_rests(
-        &mut self,
-        catalog: &dyn Declarations,
-        rests: &[(Hole, String)],
-        post_terminator: bool,
-    ) {
-        let Some((first, desc)) = rests.first() else {
+    fn push_rests(&mut self, catalog: &dyn Declarations, rests: &[Rest], post_terminator: bool) {
+        let Some(Rest {
+            hole: first,
+            description,
+            ..
+        }) = rests.first()
+        else {
             return;
         };
         let name = first
@@ -991,16 +1004,17 @@ impl CallView {
         self.positionals.push(PositionalView {
             name,
             kind: PosKind::Rest,
+            least: rests.iter().map(|rest| rest.least).max().unwrap_or(0),
             post_terminator,
-            description: (!desc.is_empty()).then(|| desc.clone()),
+            description: (!description.is_empty()).then(|| description.clone()),
             hole_descriptions: if is_words {
-                rests.iter().map(|(_, d)| d.clone()).collect()
+                rests.iter().map(|rest| rest.description.clone()).collect()
             } else {
                 Vec::new()
             },
             cwd: rests.len() == 1 && names_cwd(catalog, &first.shape),
             shape: if is_words {
-                PosShape::Words(rests.iter().map(|(h, _)| h.clone()).collect())
+                PosShape::Words(rests.iter().map(|rest| rest.hole.clone()).collect())
             } else {
                 PosShape::Single(first.shape.clone())
             },

@@ -379,10 +379,11 @@ impl Checker<'_, '_> {
         // A spread may give any of them.
         if !self.atoms.iter().any(|a| a.spread) {
             for (slot, pos) in view.positionals.iter().enumerate() {
-                if pos.kind == PosKind::Required
-                    && !events
-                        .iter()
-                        .any(|e| e.kind == Kind::Positional { slot: Some(slot) })
+                let needed = pos.kind == PosKind::Required || pos.least > 0;
+                if needed
+                    && !(events.iter()).any(|e| {
+                        matches!(e.kind, Kind::Positional { slot: Some(s) } | Kind::Tail { slot: s } if s == slot)
+                    })
                 {
                     errors.push(ParseError::MissingPositional(
                         pos.name.clone(),
