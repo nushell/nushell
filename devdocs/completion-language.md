@@ -298,6 +298,9 @@ Elements of a sequence are separated by spaces, commas or newlines. Inside a seq
 type name is a hole without a name (`[text "." ext: string]`). Its holes can't be optional
 (`name?:`) or rest (`...name:`): the parts that may be left out or repeated are groups, `( … )?`
 and `( … )*`. A `|` makes choices, in place as anywhere: `--indent: ["tabs" | "spaces=" n: int]`.
+At the top of an extern a parameter's type may be a choice of types, `--sort: ["asc"] | ["desc"]`;
+`--format: string@$FORMATS | string` offers the constant's values and takes any other word, under
+`--strict` too, where the constant alone would be a closed set.
 
 A word is read wherever its parts fit. A hole ends where a literal after it starts. A literal
 word such as `FS` is read only as a whole run of letters, or of digits: `["FS" code: int]` reads
