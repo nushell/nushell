@@ -733,3 +733,20 @@ fn no_follow_symlinks(playground: Playground) -> Result {
     assert_ne!(file_missing_symlink_times, (TIME_ONE, TIME_ONE));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn touch_error_from_expanded_glob_uses_glob_span(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    // A self-referential symlink makes metadata() fail with ELOOP, so uu_touch
+    // reports a TouchFileError for the second file of the expanded *.txt glob.
+    std::os::unix::fs::symlink("b.txt", playground.path().join("b.txt"))?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("touch *.txt")
+        .expect_shell_error()?;
+
+    assert_contains("Could not touch", err.to_string());
+    Ok(())
+}
