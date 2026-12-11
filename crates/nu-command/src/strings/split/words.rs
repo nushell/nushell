@@ -182,16 +182,12 @@ fn split_words(
 }
 
 /// Matches every character that is not a Unicode letter, number or apostrophe.
+/// `[^A-Za-z\']` and `[^[:alpha:]\']` would only keep ASCII letters.
 /// Compiled once because compiling a Unicode class costs about 200 µs.
 static NON_WORD_CHARS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}\']").expect("regular expression error"));
 
 fn split_words_helper(v: &Value, word_length: Option<usize>, span: Span, graphemes: bool) -> Value {
-    // There are some options here with this regex.
-    // [^A-Za-z\'] = do not match uppercase or lowercase letters or apostrophes
-    // [^[:alpha:]\'] = do not match any uppercase or lowercase letters or apostrophes
-    // [^\p{L}\'] = do not match any unicode uppercase or lowercase letters or apostrophes
-    // Let's go with the unicode one in hopes that it works on more than just ascii characters
     let v_span = v.span();
 
     match v {
