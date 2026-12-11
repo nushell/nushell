@@ -8,7 +8,7 @@ tells it, and a plain `extern` can only say so much: that `git checkout` takes a
 `--color=always`, or that `find -exec` runs a whole other command up to `;`.
 
 The completion language lets an `extern` say those things. It adds no keywords: it is a set of
-notations inside `extern [ … ]` and `type` declarations, plus nine attributes. Completion, syntax
+notations inside `extern [ … ]` and `type` declarations, plus ten attributes. Completion, syntax
 highlighting, the status line, `extern --strict` checks and the LSP all read the same declaration.
 A plain `extern` keeps working as it did.
 
@@ -329,10 +329,12 @@ A word is read wherever its parts fit. A hole ends where a literal after it star
 word such as `FS` is read only as a whole run of letters, or of digits: `["FS" code: int]` reads
 `FS0026`, and `"host"` doesn't begin `hostname`. A literal that mixes letters and digits (`0x`),
 or is one character (`P`, `_`), is read wherever it is written: `["0x" hex: text]` reads `0xff`,
-and `[verb: string@[copy paste] "_" name: string]` reads `copy_notes`. A literal after which no name can follow, as
-jj's postfix `-` (`main-`, the parents of `main`), may also be inside the hole before it where it
-joins two parts of a name: with `[rev: string ("-")* ("::")?]`, `sub-main::` is the revision
-`sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port never joins: in
+and `[verb: string@[copy paste] "_" name: string]` reads `copy_notes`. Where a literal of one
+alternative claims the start of a word that it then doesn't read, the others read it:
+`["//" package: string ":" name: string] | string` takes `//x`. A literal after which no name can
+follow, as jj's postfix `-` (`main-`, the parents of `main`), may also be inside the hole before
+it where it joins two parts of a name: with `[rev: string ("-")* ("::")?]`, `sub-main::` is the
+revision `sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port never joins: in
 `[host: string (":" port: int)?]`, `web:http` is no host.
 
 ### A part of a word nushell has no type for: `text`
