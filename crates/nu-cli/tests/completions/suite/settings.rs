@@ -86,3 +86,16 @@ fn the_modules_set_in_a_script_complete_its_lines() {
     assert!(offered("tool extra --").contains(&"--more".to_owned()));
     assert_eq!(offered("^find --na"), ["--name"]);
 }
+
+/// `debug complete` answers as a script does: it waits for a slow source rather than answering
+/// without it, as a prompt that keeps being typed at would.
+#[test]
+fn debug_complete_waits_for_a_slow_source() {
+    let shell = Shell::new();
+    let shown = shell.eval(
+        "def slow []: nothing -> table<value: string> { sleep 300ms; [a b] | wrap value }
+         extern foo [x: string@slow.value]
+         debug complete 'foo |' | get shown.value | str join ' '",
+    );
+    assert_eq!(shown, "a b");
+}
