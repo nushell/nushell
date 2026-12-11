@@ -935,8 +935,9 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 ### `extern --strict`
 
 `extern --strict` checks every call when it is parsed, against the same declaration completion
-reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), extra
-positionals, missing positionals, and broken group or attribute rules. As on `main`, `--help`, a
+reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), missing
+positionals, positionals beyond those a reading declares (one that declares none takes any, as an
+`extern` on `main` does), and broken group or attribute rules. As on `main`, `--help`, a
 flag spelled at run time and the items of a spread list pass unchecked, and a negative number
 (`-10`, `-1e5`) is a value, unless the command declares a flag spelled so (`ssh -4`).
 
