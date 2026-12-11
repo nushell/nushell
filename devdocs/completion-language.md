@@ -659,7 +659,7 @@ adds the eleven in this table, and these eleven are all of them. Nushell's own a
 | `@no-terminator` | `extern` | `--` does not end the options |
 | `@options-first` | `extern` | the first positional ends the options |
 | `@at-most-one [flags]` | `extern` | at most one of the flags may be given |
-| `@requires [when] [needs]` | `extern` | giving one of `when` requires one of `needs` |
+| `@requires [when] [needs]` | `extern` | giving one of `when` requires one of `needs`, flags or positionals |
 | `@last-wins [flags]` | `extern` | only the last value of the flag counts for opening sections |
 | `@refresh policy` | `def` (a provider) | when the provider's kept rows go stale |
 
@@ -793,6 +793,10 @@ extern curl [--cert(-E): path, --key: path, --insecure(-k), url?: string]
 `curl -` offers `--cert` and `--insecure`, with `--key` dimmed ("requires --cert"). Once `--cert`
 is on the line, `--key` is offered. With `extern --strict`, `curl --key k.pem https://example.com`
 is a parse error.
+
+A need may name a positional instead: `@requires [--edit-page] [command]` on
+`extern tldr [command?: string, --edit-page]` makes `tldr --edit-page` without a page a parse
+error under `--strict`.
 
 ### `@last-wins`
 
