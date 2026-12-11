@@ -693,7 +693,7 @@ adds the ten in this table, and these ten are all of them. Nushell's own attribu
 |---|---|---|
 | `@global` / `@global [flags]` | `extern` | the flags (all, or those listed) may also follow its subcommands |
 | `@prefix` | `extern` | a unique prefix stands for a long flag or a subcommand |
-| `@alias [names]` | `extern` | other names of the extern's last word |
+| `@alias [names]` | `extern` of a subcommand | other names of its last word; a command's other names are nushell aliases, `export alias moor = moar` |
 | `@expand provider` | `extern` | the first word may be a user alias that a provider expands |
 | `@bundle` | `extern` | the first word may pack option letters without a dash |
 | `@no-terminator` | `extern` | `--` does not end the options |
