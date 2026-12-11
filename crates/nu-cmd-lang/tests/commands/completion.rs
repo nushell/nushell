@@ -1356,6 +1356,19 @@ fn a_list_offers_the_values_its_items_have_not_given() {
 }
 
 #[test]
+fn a_section_may_open_inside_another() {
+    let declarations = r#"extern pac [--query(-Q), --sync(-S)]
+        extern "pac -Q" [--owns(-o): path, --info(-i)]
+        extern "pac -Q -o" [--quiet(-q)]"#;
+    let shelf = Shelf::of(declarations);
+    assert_eq!(
+        shelf.offered("pac -Q -o x --⌶"),
+        ["--info", "--quiet", "--sync"]
+    );
+    assert_eq!(shelf.offered("pac -Q --⌶"), ["--info", "--owns", "--sync"]);
+}
+
+#[test]
 fn a_provider_s_value_inside_a_word_is_matched_from_its_start() {
     let shelf = Shelf::of(
         r#"def nets []: nothing -> table<name: string> { [] }
