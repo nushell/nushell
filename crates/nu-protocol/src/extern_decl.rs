@@ -243,20 +243,14 @@ impl Hole {
     }
 }
 
-/// Builtin character-level holes inside a word (`ws`, `text`, `quoted`).
+/// A part of a word nushell has no type for: `text`, any characters up to what follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SequenceBuiltin {
-    Ws,
     Text,
-    Quoted,
 }
 
 impl SequenceBuiltin {
-    const ALL: [(Self, &'static str); 3] = [
-        (Self::Ws, "ws"),
-        (Self::Text, "text"),
-        (Self::Quoted, "quoted"),
-    ];
+    const ALL: [(Self, &'static str); 1] = [(Self::Text, "text")];
 
     pub fn from_name(name: &[u8]) -> Option<Self> {
         Self::ALL
