@@ -333,22 +333,6 @@ joins two parts of a name: with `[rev: string ("-")* ("::")?]`, `sub-main::` is 
 `sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port never joins: in
 `[host: string (":" port: int)?]`, `web:http` is no host.
 
-### Matching what came earlier: `$name`
-
-In `sed s:a/b:c:g` the character after `s` is the delimiter, and the same character has to come
-twice more. `$d` matches exactly the text the hole `d` matched:
-
-```nu
-type sed-subst = ["s" d: string@["/" ":" ","] from: text $d to: text $d (flags: string@[g i p])?]
-extern sed [-n, -E, --in-place(-i), script: sed-subst, ...files: path]
-```
-
-| Typed | Offered |
-|---|---|
-| `sed s` | `,`, `/`, `:` |
-| `sed s:usr` | `:`: the delimiter chosen, not `/` |
-| `sed s:usr:opt:` | `g`, `i`, `p` |
-
 ### Parts of words nushell has no type for: `text`, `ws`, `quoted`
 
 Inside a sequence, three more types read parts of a word:
@@ -361,15 +345,17 @@ Inside a sequence, three more types read parts of a word:
 
 Two `text` holes in a row are an error (`AdjacentText`): nothing says where the first one ends.
 
-### Lists, records and argument lists inside a word
+### Lists inside a word
 
-The container types read words too:
+`list<T>` reads comma-separated values, and an item's values leave out those given before it:
+`--state: list<string@[NEW ESTABLISHED]>` reads `NEW,ESTABLISHED`. Words of `key=value`, as `dd`
+takes them, are a sequence of choices, each key with its own type:
 
-| Type | Word | Example |
-|---|---|---|
-| `list<T>` | comma-separated values; an item's values leave out those given before it | `--state: list<string@[NEW ESTABLISHED]>` reads `NEW,ESTABLISHED` |
-| `record<k: T, …>` | `key=value`, or one per word as a rest | `extern dd [...ops: record<if: path, of: path, bs: string@[4k 1M]>]`: `dd if=a.txt bs=` offers `1M`, `4k` |
-| `list<CMD>`, where `CMD` is an extern | the arguments of `CMD`, comma-separated | `gcc "-Wl,<args>": list<ld>`: `gcc -Wl,--g` offers `ld`'s `--gc-sections` |
+```nu
+extern dd [...ops: ["if=" if: path | "of=" of: path | "bs=" bs: string@[4k 1M]]]
+```
+
+`dd if=a.txt bs=` offers `1M`, `4k`.
 
 ## The shape of the call
 
@@ -663,7 +649,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 |---|---|
 | `@command` | the rest of the words as a command line; on a flag, `nix shell --command hello -g x`, the rest of the call; attached, `flatpak run --command=bash`, the command's name alone |
 | `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
-| `@(argv-of CMD)` | the words as the arguments of the extern `CMD`, which may be another module's: it is looked for when completing, and its module is loaded with the one that names it (`delta` hands words to `git log`); `--split ","` splits one word into them, as `list<CMD>` does for an extern already declared |
+| `@(argv-of CMD)` | the words as the arguments of the extern `CMD`, which may be another module's: it is looked for when completing, and its module is loaded with the one that names it (`delta` hands words to `git log`); `--split ","` splits one word into them, as `gcc "-Wl,<args>": string@(argv-of ld --split ",")` reads `-Wl,--gc-sections` |
 | `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
 | `@remote`, `@(remote dest)` | a command line run on the host that the hole `dest` names (see below) |
 
@@ -671,26 +657,6 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 command-wide completer (`@complete`), that completer answers; the standard `ssh` asks the remote
 host. Without one, the line completes from what is declared for that host, and never offers local
 files.
-
-### Labels declared on the line: `@(labels …)`
-
-`qemu -netdev user,id=n0 -device e1000,netdev=n0` names a network backend and then refers to it.
-A label ledger offers back the names the line has declared:
-
-```nu
-extern qemu [
-  -netdev*: [kind: string@[user tap] ",id=" id: string@(labels netdevs --declare)]
-  -device*: [model: string@[e1000 virtio-net-pci] ",netdev=" netdev: string@(labels netdevs --consume)]
-]
-```
-
-| Typed | Offered |
-|---|---|
-| `qemu -netdev user,id=n0 -netdev tap,id=n1 -device e1000,netdev=` | `n0`, `n1` |
-| `… -device e1000,netdev=n0 -device e1000,netdev=` | `n1`: `n0` was used up |
-
-`--declare` records a label, `--consume` offers one not used yet and uses it, and a plain
-`@(labels NAME)` offers those not used yet without using them.
 
 ## Attributes
 
@@ -895,16 +861,14 @@ nothing else. A `type` takes what can be part of a sequence.
 | several words for a flag | `--arg: [a: T, b: U]` | yes | `ExternOnlySyntax` | yes |
 | values up to the next flag | `--ids: ...T` | yes | `ExternOnlySyntax` | yes |
 | sequence, literal | `[user: string "@" host: string]` | yes | `ExternOnlySyntax`; a named sequence `type` is accepted as `string`, without its completion | yes |
-| back-reference | `$d` | in sequences | no | yes |
 | `text`, `ws`, `quoted` | `[text "." ext: string]` | in sequences | unknown type | yes |
-| argument list of an extern | `list<ld>` | yes | unknown type | yes |
 | group | `( a \| b )`, `?`, `*`, `+` | yes | `ExternOnlySyntax` | yes |
 | spread | `...git-diff-flags` | yes | `...name` is a rest parameter, as always | yes |
 | `--` | `[…, --, ...paths: path]` | yes | `ExternOnlySyntax` | at the top of a spread `type`; in a sequence write `"--"` |
-| subcommand, section, route hole | `extern "git --bare init"`, `extern "cmd <x: T>"` | in the name | no | no |
+| subcommand, section | `extern "git --bare init"`, `extern "iptables -m state"` | in the name | no | no |
 | table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
 | built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
-| delegation, labels | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)`, `@(labels …)` | yes | not a constant (`argv-of` names an extern found when completing) | as for table sources |
+| delegation | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)` | yes | not a constant (`argv-of` names an extern found when completing) | as for table sources |
 | the nine `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
 | `@refresh` | `@refresh live` | error | yes, on a provider | no |
 | nushell's own attributes | `@example`, `@complete`, … | as before | as before | no |
@@ -918,16 +882,16 @@ not lent.
 ### Grammar
 
 ```text
-extern NAME [ ELEMENT … ]           NAME := "cmd sub… (FLAG VALUE?)… (<hole: T>)… (--)?"
+extern NAME [ ELEMENT … ]           NAME := "cmd sub… (FLAG VALUE?)…"
 type NAME = TYPE
 
 SEQUENCE := [ ELEMENT … ]           (elements separated by spaces, commas, or newlines)
 ELEMENT  := "literal" | name: TYPE | name?: TYPE | ...name: TYPE | TYPE
-          | ( ALT ) | ( ALT )? | ( ALT )* | ( ALT )+ | ...TYPENAME | $name | FLAG | --
+          | ( ALT ) | ( ALT )? | ( ALT )* | ( ALT )+ | ...TYPENAME | FLAG | --
 ALT      := ELEMENT … ( | ELEMENT … )*
 TYPE     := int | string | path | directory | glob | bool | any | …
           | text | ws | quoted | TYPENAME | SEQUENCE
-          | list<TYPE> | list<EXTERN> | record<k: TYPE, …> | TYPE@SOURCE | TYPE | TYPE
+          | list<TYPE> | TYPE@SOURCE | TYPE | TYPE
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
@@ -938,7 +902,6 @@ SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col(
           | command | remote
           | (command --until [..] --placeholder WORD --repeat --lazy)
           | (argv-of CMD --split S) | (script SH) | (remote HOLE)
-          | (labels NAME [--declare | --consume])
 ```
 
 `name?:`, `...name:` and `--` belong to the top of an `extern` body or of a `type` that is
@@ -968,8 +931,6 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
   A literal value in a section's name is offered as a value of its flag. A section can also be
   scoped to a sequence `type`: `extern "ff-output -f mp4" [-movflags: string]` applies inside the
   words a `ff-output` hole reads.
-- **Route holes.** `extern "git checkout <branch: string@git-refs.name>" [...]` applies its body
-  once a word in that place has been read.
 - **Ordering.** `@users` and `@signals` keep their own order. Sets of version numbers sort by
   version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`; sets of whole
   numbers by value, `2` before `10`.
@@ -1021,7 +982,7 @@ Each of these is a parse error of the declaration:
 | `RouteFlagNotDeclared` | `extern "git --bear init" […]` when `git` declares no `--bear` |
 | `UnboundProviderParameter` | `x: string@logs.line` where `def logs [pod: string]` and nothing binds `pod` |
 | `AdjacentText` | `type t = [a: text b: text]` |
-| `InvalidSequence` | malformed sequences: `[a?: string]`, a bare `--` in a `type`, a `$d` with no hole `d`, … |
+| `InvalidSequence` | malformed sequences: `[a?: string]`, a bare `--` in a sequence, a positional or `--` in an extern's name, … |
 
 ### Editor support
 
@@ -1254,7 +1215,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 
 | Crate | Owns |
 |---|---|
-| `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`, `Ledger`), the call-site `Slot<Flag>`, overlay indices (`extern_families`, type sections), `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
+| `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`), the call-site `Slot<Flag>`, overlay indices (`extern_families`, type sections), `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
 | `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, `check` (what `extern --strict` reports, routed as completion routes) and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
 | `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |

@@ -1081,7 +1081,6 @@ pub fn parse_value(
             | SyntaxShape::Sequence(_)
             | SyntaxShape::TypeRef(_)
             | SyntaxShape::SequenceBuiltin(_)
-            | SyntaxShape::ExternArgv(_)
             | SyntaxShape::GlobPattern
             | SyntaxShape::ExternalArgument => {}
 
@@ -1126,7 +1125,6 @@ pub fn parse_value(
         // We want to fix this discrepancy in the future.
         | SyntaxShape::String
         | SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_) | SyntaxShape::SequenceBuiltin(_)
-        | SyntaxShape::ExternArgv(_)
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
@@ -1136,8 +1134,7 @@ pub fn parse_value(
         SyntaxShape::Directory => parse_directory(working_set, span),
         SyntaxShape::GlobPattern => parse_glob_pattern(working_set, span),
         SyntaxShape::String | SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_)
-        | SyntaxShape::SequenceBuiltin(_)
-        | SyntaxShape::ExternArgv(_) => parse_string(working_set, span),
+        | SyntaxShape::SequenceBuiltin(_) => parse_string(working_set, span),
         SyntaxShape::Binary => parse_binary(working_set, span),
         SyntaxShape::Signature if bytes.starts_with(b"[") => parse_signature(working_set, span, false),
         SyntaxShape::ExternalSignature if bytes.starts_with(b"[") => parse_signature(working_set, span, true),

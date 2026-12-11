@@ -1035,14 +1035,6 @@ fn flatten_route(decl: &ExternDecl, span: Span) -> Vec<(Span, FlatShape)> {
                     parts.push(value.span, FlatShape::String);
                 }
             }
-            RoutePart::Hole { hole, span } => {
-                let mut inner = CompletionParts::new();
-                inner.hole(hole);
-                for piece in inner.covering(*span, FlatShape::Signature) {
-                    parts.push(piece.0, piece.1);
-                }
-            }
-            RoutePart::Terminator(span) => parts.push(*span, FlatShape::Flag),
         }
     }
     parts.covering(span, FlatShape::String)
@@ -1055,8 +1047,6 @@ fn is_route_of(decl: &ExternDecl, span: Span) -> bool {
             RoutePart::Word(word) => word.span.start,
             RoutePart::Type(name) => name.span.start,
             RoutePart::Flag { flag, .. } => flag.span.start,
-            RoutePart::Hole { span, .. } => span.start,
-            RoutePart::Terminator(span) => span.start,
         };
         span.start <= start && start < span.end
     })
@@ -1158,7 +1148,6 @@ impl CompletionParts {
                     self.push(repeat, FlatShape::Operator);
                 }
             }
-            ElementKind::BackRef(_) => self.push(element.span, FlatShape::Literal),
             ElementKind::Spread(spread) => {
                 if spread.span.end >= spread.span.start + 3 {
                     self.push(
@@ -1254,7 +1243,7 @@ impl CompletionParts {
             }
             Completion::Command(decl_id) => self.push(rest, FlatShape::InternalCall(*decl_id)),
             Completion::Builtin(_) => self.push(rest, FlatShape::Keyword),
-            Completion::List(_) | Completion::Delegation(_) | Completion::Ledger(_) => {
+            Completion::List(_) | Completion::Delegation(_) => {
                 if !completion.tokens.is_empty() {
                     for &(tok_span, kind) in &completion.tokens {
                         let shape = match kind {
@@ -1266,10 +1255,7 @@ impl CompletionParts {
                         };
                         self.push(tok_span, shape);
                     }
-                } else if matches!(
-                    completion.item,
-                    Completion::Delegation(_) | Completion::Ledger(_)
-                ) {
+                } else if matches!(completion.item, Completion::Delegation(_)) {
                     self.push(rest, FlatShape::Keyword);
                 }
             }

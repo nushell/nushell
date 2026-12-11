@@ -237,7 +237,6 @@ struct Declaration<'e> {
     providers: Vec<(DeclId, Span)>,
     /// The `type`s the declaration's holes name.
     aliases: Vec<TypeAliasId>,
-    back_refs: Vec<&'e Spanned<String>>,
     remotes: Vec<&'e Spanned<String>>,
     sequences: Vec<&'e [Element]>,
     expanded_spreads: HashSet<TypeAliasId>,
@@ -278,7 +277,6 @@ impl<'e> Declaration<'e> {
                             .push(non_sequence_spread_error(name, spread.span));
                     }
                 }
-                ElementKind::BackRef(name) => self.back_refs.push(name),
                 ElementKind::Spread(_) | ElementKind::Literal(_) | ElementKind::Terminator => {}
             }
         }
@@ -419,7 +417,7 @@ fn collect_sequence_spread_errors(
                             collect_shape_spread_errors(working_set, s, visiting, memo_ok, errors);
                     }
                 }
-                ElementKind::Literal(_) | ElementKind::BackRef(_) | ElementKind::Terminator => {}
+                ElementKind::Literal(_) | ElementKind::Terminator => {}
             }
         }
     }
@@ -573,7 +571,7 @@ fn is_text_hole(element: &Element) -> bool {
     )
 }
 
-/// Check one declaration as a whole: back-references and `(remote NAME)` name a hole, no two
+/// Check one declaration as a whole: `(remote NAME)` names a hole, no two
 /// `text` holes follow each other, a source's columns that join a hole agree with its type, and
 /// (for an `extern`, given its `route`) every parameter of a provider is bound by a hole or flag
 /// of the declaration or of its parent commands.
@@ -589,7 +587,7 @@ pub(crate) fn check_declaration(
         if route.is_some() {
             errors.extend(check_extern_positionals(ws, elements, false));
         }
-        for name in declaration.back_refs.iter().chain(&declaration.remotes) {
+        for name in &declaration.remotes {
             let has_hole = declaration
                 .holes
                 .iter()
@@ -643,13 +641,6 @@ pub(crate) fn check_declaration(
             let mut bound = ancestor_names(ws, route);
             let mut providers = Vec::new();
             declaration.harvest_bindings(&mut bound, &mut providers);
-            for part in route {
-                if let RoutePart::Hole { hole, .. } = part
-                    && let Some(key) = hole.join_key()
-                {
-                    bound.push(key.to_string());
-                }
-            }
             let mut reached = declaration.aliases.clone();
             let mut seen = HashSet::new();
             while let Some(id) = reached.pop() {
@@ -760,7 +751,6 @@ pub(crate) fn check_route_flags(working_set: &mut StateWorkingSet, route: &[Rout
                     }
                 }
             }
-            RoutePart::Hole { .. } | RoutePart::Terminator(_) => {}
         }
     }
     for (id, flag) in deferred {

@@ -138,9 +138,6 @@ pub enum SyntaxShape {
     /// A completion-language text builtin (`ws`, `text`, `quoted`).
     SequenceBuiltin(SequenceBuiltin),
 
-    /// An extern command name inside `list<CMD>` (`-Wl,<args>: list<ld>`).
-    ExternArgv(String),
-
     /// A shape annotated with a completion `@source` (`string@hosts`, `int@procs.pid`).
     WithCompletion(Box<SyntaxShape>, Box<AttachedCompletion>),
 }
@@ -198,8 +195,7 @@ impl SyntaxShape {
             SyntaxShape::VarWithOptType => Type::Any,
             SyntaxShape::Sequence(_)
             | SyntaxShape::TypeRef(_)
-            | SyntaxShape::SequenceBuiltin(_)
-            | SyntaxShape::ExternArgv(_) => Type::String,
+            | SyntaxShape::SequenceBuiltin(_) => Type::String,
             SyntaxShape::WithCompletion(inner, _) => inner.to_type(),
         }
     }
@@ -253,12 +249,11 @@ impl SyntaxShape {
     }
 
     /// Whether this shape uses completion-language syntax (a sequence, sequence builtin,
-    /// `TypeRef`, `ExternArgv`, or `@source`).
+    /// `TypeRef`, or `@source`).
     pub fn has_completion_syntax(&self) -> bool {
         if let Self::Sequence(_)
         | Self::TypeRef(_)
         | Self::SequenceBuiltin(_)
-        | Self::ExternArgv(_)
         | Self::WithCompletion(_, _) = self
         {
             return true;
@@ -343,7 +338,6 @@ impl Display for SyntaxShape {
             SyntaxShape::Sequence(_) => f.write_str("sequence"),
             SyntaxShape::TypeRef(id) => write!(f, "type#{}", id.get()),
             SyntaxShape::SequenceBuiltin(builtin) => write!(f, "{builtin}"),
-            SyntaxShape::ExternArgv(command) => f.write_str(command),
             SyntaxShape::WithCompletion(inner, _) => write!(f, "{inner}"),
         }
     }

@@ -221,7 +221,7 @@ fn element_at<'a>(element: &'a Element, at: usize, keys: &[String]) -> Option<(P
             })
         }
         ElementKind::Spread(spread) => Some((Part::Type(spread.item), spread.span)),
-        ElementKind::Literal(_) | ElementKind::BackRef(_) | ElementKind::Terminator => None,
+        ElementKind::Literal(_) | ElementKind::Terminator => None,
     }
 }
 
@@ -300,11 +300,6 @@ fn route_at<'a>(
             }
             RoutePart::Type(id) if id.span.contains(at) => {
                 return Some((Part::Type(id.item), id.span));
-            }
-            RoutePart::Hole { hole, .. } => {
-                if let Some(found) = hole_at(hole, at, &[]) {
-                    return Some(found);
-                }
             }
             _ => {}
         }

@@ -11,8 +11,8 @@ use crate::{
     call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape, words_are_inline},
     earley::{Compiled, Input, Read, Unfit, Work, unfit_leaf},
     router::{
-        Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation,
-        extern_argv_command, route, tail_delegation,
+        Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation, route,
+        tail_delegation,
     },
     scan::{Event, Kind},
 };
@@ -449,7 +449,7 @@ impl Checker<'_, '_> {
         span: Span,
         errors: &mut Vec<ParseError>,
     ) {
-        if extern_argv_command(shape).is_some() || !is_sequence_shape(self.catalog, shape) {
+        if !is_sequence_shape(self.catalog, shape) {
             return leaf(self.catalog, shape, name, value, span, errors);
         }
         let compiled = Compiled::chars(self.catalog, shape, name, &view.join_keys);

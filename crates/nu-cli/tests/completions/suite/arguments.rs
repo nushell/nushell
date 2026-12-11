@@ -59,25 +59,6 @@ fn after_two_dashes_no_word_is_a_flag(#[case] line: &str, #[case] offered: &[&st
         .offers(offered);
 }
 
-/// A route hole's body applies once a word is read in its place, after the options of the extern
-/// without it: a flag before the word doesn't cost the hole its place.
-#[rstest]
-#[case::right_after("box run alpine ⌶")]
-#[case::after_a_switch("box run --rm alpine ⌶")]
-#[case::after_a_value("box run --name web alpine ⌶")]
-fn a_route_hole_keeps_its_place_after_a_flag(#[case] line: &str) {
-    Shell::new()
-        .by_prefix()
-        .with_source(
-            "def shells [] { [sh bash] }
-             extern box []
-             extern \"box run\" [--rm, --name: string, image: string, ...args: string]
-             extern \"box run <image: string>\" [...command: string@shells]",
-        )
-        .at(line)
-        .offers(&["bash", "sh"]);
-}
-
 /// An alias that names a subcommand by another word (`alias "box sh" = box shell`) completes as
 /// the subcommand does: its flags and its values.
 #[rstest]

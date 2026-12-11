@@ -246,42 +246,12 @@ pub(crate) fn route<'w>(
     let (mut leading, mut route_words) = (Vec::new(), Vec::new());
 
     loop {
-        // A route hole's body (`extern "docker run <image: T>"`) applies once a word is read in
-        // its place, after whatever the extern without the hole takes there: its readings take
-        // that extern's options too, beside the inherited globals.
-        let has_hole =
-            |d: &ExternDecl| (d.route.iter()).any(|p| matches!(p, RoutePart::Hole { .. }));
-        let (mut hole_opts, mut hole_rules) = (Vec::new(), Vec::new());
-        if node.decls.iter().any(|d| has_hole(d)) {
-            for (d, r) in (node.decls.iter())
-                .filter(|d| !has_hole(d))
-                .flat_map(|d| d.readings.iter().map(move |r| (d, r)))
-            {
-                if let Some(view) = CallView::variants_of(catalog, &route_key, d, r, &[], &[])
-                    .into_iter()
-                    .next()
-                {
-                    append_globals(&mut hole_opts, &mut hole_rules, view.options, view.rules);
-                }
-            }
-            append_globals(
-                &mut hole_opts,
-                &mut hole_rules,
-                globals.clone(),
-                global_rules.clone(),
-            );
-        }
         let mut node_views: Vec<CallView> = node
             .decls
             .iter()
             .flat_map(|d| d.readings.iter().map(move |r| (d, r)))
             .flat_map(|(d, r)| {
-                let (opts, rules) = if has_hole(d) {
-                    (&hole_opts, &hole_rules)
-                } else {
-                    (&globals, &global_rules)
-                };
-                CallView::variants_of(catalog, &route_key, d, r, opts, rules)
+                CallView::variants_of(catalog, &route_key, d, r, &globals, &global_rules)
             })
             .collect();
         if node_views.is_empty() && (!node.sections.is_empty() || !node.children.is_empty()) {
@@ -714,10 +684,6 @@ pub(crate) fn route_label(decl: &ExternDecl) -> String {
                 value: Some(v),
             } => format!("{} {}", flag.item, v.item),
             RoutePart::Flag { flag, value: None } => flag.item.clone(),
-            RoutePart::Hole { hole: h, .. } => {
-                format!("<{}>", h.name.as_ref().map_or("_", |n| n.item.as_str()))
-            }
-            RoutePart::Terminator(_) => "--".to_owned(),
         })
         .collect::<Vec<_>>()
         .join(" ")

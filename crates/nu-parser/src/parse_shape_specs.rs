@@ -18,9 +18,8 @@ use crate::{
 };
 use nu_protocol::{
     AttachedCompletion, BuiltinTable, CollectionColumns, Completion, DeclId, Delegation, Element,
-    ElementKind, FixedColumn, Hole, IntoSpanned, Ledger, LedgerOp, ParseError, Sequence,
-    SequenceBuiltin, ShellError, SourceToken, Span, Spanned, SyntaxShape, TableRef, TableSource,
-    Type, TypeAliasId, Value,
+    ElementKind, FixedColumn, Hole, IntoSpanned, ParseError, Sequence, SequenceBuiltin, ShellError,
+    SourceToken, Span, Spanned, SyntaxShape, TableRef, TableSource, Type, TypeAliasId, Value,
     engine::{Command, StateWorkingSet, TypeUse},
     eval_const::eval_constant,
 };
@@ -195,9 +194,7 @@ fn resolve_shape_inner(
             res
         }
         SyntaxShape::WithCompletion(inner, _) => resolve_shape_inner(working_set, inner, seen),
-        SyntaxShape::Sequence(_) | SyntaxShape::SequenceBuiltin(_) | SyntaxShape::ExternArgv(_) => {
-            SyntaxShape::String
-        }
+        SyntaxShape::Sequence(_) | SyntaxShape::SequenceBuiltin(_) => SyntaxShape::String,
         SyntaxShape::List(inner) => {
             SyntaxShape::List(Box::new(resolve_shape_inner(working_set, inner, seen)))
         }
@@ -1101,9 +1098,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.pos = end;
                     return SyntaxShape::List(Box::new(SyntaxShape::Any));
                 }
-                let mut inner = self
-                    .parse_command_name(inner_end)
-                    .unwrap_or_else(|| self.parse_type(in_sequence).item);
+                let mut inner = self.parse_type(in_sequence).item;
                 self.skip_whitespace();
                 if self.pos < inner_end {
                     if self.peek() == Some(b',') {
@@ -1218,29 +1213,6 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         self.pos = end;
         fields.into()
-    }
-
-    /// Extern command name inside `list<…>` (`list<ld>`).
-    fn parse_command_name(&mut self, inner_end: usize) -> Option<SyntaxShape> {
-        let start = self.pos;
-        let (ns, ne) = self.read_name();
-        let src = self.src();
-        let name = &src[ns..ne];
-        let alone = src
-            .get(ne..inner_end)
-            .is_some_and(|rest| rest.iter().all(u8::is_ascii_whitespace));
-        if !(alone
-            && !name.is_empty()
-            && SequenceBuiltin::from_name(name).is_none()
-            && !BUILTIN_TYPE_NAMES.contains(&name)
-            && self.working_set.find_type_alias(name).is_none()
-            && self.working_set.find_type_predecls(name).next().is_none()
-            && self.working_set.find_decl(name).is_some())
-        {
-            self.pos = start;
-            return None;
-        }
-        Some(SyntaxShape::ExternArgv(self.text(ns, ne)))
     }
 
     // --- `@source` parsing ---
@@ -1493,7 +1465,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         words
     }
 
-    /// `(command …)`, `(argv-of …)`, `(script …)`, `(remote …)`, `(labels …)`.
+    /// `(command …)`, `(argv-of …)`, `(script …)`, `(remote …)`.
     fn parse_delegation(&mut self) -> Option<(Completion, SourceTokens)> {
         let open = self.pos;
         let (inner_end, end) = self.bracket_bounds(open);
@@ -1607,33 +1579,14 @@ impl<'a, 'b> Reader<'a, 'b> {
                     return None;
                 }
             },
-            "labels" => {
-                let Some((name, flags)) = args.split_first() else {
-                    self.invalid("`(labels …)` needs a ledger name", "", open, end, "");
-                    return None;
-                };
-                let op = match flags {
-                    [] => LedgerOp::Available,
-                    [f] if f.text == "--declare" => LedgerOp::Declare,
-                    [f] if f.text == "--consume" => LedgerOp::Consume,
-                    [f, ..] => {
-                        unexpected(self, f);
-                        return None;
-                    }
-                };
-                Completion::Ledger(Ledger {
-                    name: spanned(name),
-                    op,
-                })
-            }
             _ => {
                 self.working_set.error(ParseError::InvalidSequence(
                     format!("Unknown source `({} …)`", head.text),
                     head.span,
                     "not a source form".into(),
                     Some(
-                        "a parenthesized source is `(command …)`, `(argv-of …)`, `(script …)`, \
-                         `(remote …)` or `(labels …)`"
+                        "a parenthesized source is `(command …)`, `(argv-of …)`, `(script …)` or \
+                         `(remote …)`"
                             .into(),
                     ),
                 ));

@@ -179,7 +179,6 @@ pub enum ElementKind {
     Hole(Hole),
     Flag(Box<FlagSpec>),
     Group(Box<Group>),
-    BackRef(Spanned<String>),
     Spread(Spanned<TypeAliasId>),
     Terminator,
 }
@@ -667,12 +666,11 @@ impl ExternDecl {
         self.readings.iter().flat_map(ExternReading::flags)
     }
 
-    /// The externs this one hands words to: the commands its `@(argv-of …)` sources and
-    /// `list<CMD>` types name, which may be another module's.
+    /// The externs this one hands words to: the commands its `@(argv-of …)` sources name,
+    /// which may be another module's.
     pub fn handed_to(&self) -> Vec<String> {
         fn named(shape: &SyntaxShape, out: &mut Vec<String>) {
             match shape {
-                SyntaxShape::ExternArgv(name) => out.push(name.clone()),
                 SyntaxShape::WithCompletion(inner, completion) => {
                     if let Completion::Delegation(Delegation::ArgvOf { command, .. }) =
                         &completion.item
@@ -750,11 +748,6 @@ pub enum RoutePart {
         flag: Spanned<String>,
         value: Option<Spanned<String>>,
     },
-    Hole {
-        hole: Hole,
-        span: Span,
-    },
-    Terminator(Span),
 }
 
 /// Cache invalidation policy for completion providers (`@refresh`).
@@ -916,29 +909,4 @@ pub enum Delegation {
     Remote {
         destination: Option<Spanned<String>>,
     },
-}
-
-/// Label ledger (`@(labels NAME [--declare|--consume])`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Ledger {
-    pub name: Spanned<String>,
-    pub op: LedgerOp,
-}
-
-/// Operation performed by a [`Ledger`] hole.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum LedgerOp {
-    Available,
-    Declare,
-    Consume,
-}
-
-impl fmt::Display for LedgerOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Available => "available",
-            Self::Declare => "declare",
-            Self::Consume => "consume",
-        })
-    }
 }

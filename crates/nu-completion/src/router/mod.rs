@@ -24,8 +24,8 @@ use crate::{
     values::BoundVal,
 };
 use nu_protocol::{
-    BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, Ledger,
-    OptionalValue, RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
+    BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, OptionalValue,
+    RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
 };
 use std::{borrow::Cow, collections::BTreeSet, fmt, ops::Range, sync::Arc};
 
@@ -66,7 +66,6 @@ pub(crate) enum LeafDomain<'a> {
     },
     Table(&'a TableSource),
     Command(DeclId),
-    Ledger(&'a Ledger),
     Fallback {
         in_hole: bool,
     },
@@ -74,23 +73,10 @@ pub(crate) enum LeafDomain<'a> {
     Plain,
 }
 
-pub(crate) fn extern_argv_command(shape: &SyntaxShape) -> Option<&str> {
-    match shape.strip_completion() {
-        SyntaxShape::List(inner) if let SyntaxShape::ExternArgv(cmd) = inner.strip_completion() => {
-            Some(cmd)
-        }
-        SyntaxShape::ExternArgv(cmd) => Some(cmd),
-        _ => None,
-    }
-}
-
 pub(crate) fn split_argv_spec(
     catalog: &dyn Declarations,
     shape: &SyntaxShape,
 ) -> Option<(String, Option<String>)> {
-    if let Some(cmd) = extern_argv_command(shape) {
-        return Some((cmd.to_owned(), Some(",".to_owned())));
-    }
     match shape_and_completion(catalog, shape).1 {
         Some(Completion::Delegation(Delegation::ArgvOf { command, split })) => {
             Some((command.item.clone(), split.clone()))
@@ -174,7 +160,6 @@ pub(crate) fn leaf_domain<'a>(
             from_table: false,
         },
         Completion::Builtin(_) => LeafDomain::Fallback { in_hole: true },
-        Completion::Ledger(l) => LeafDomain::Ledger(l),
         Completion::Delegation(_) => LeafDomain::Delegation,
     }
 }
