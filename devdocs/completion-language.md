@@ -125,7 +125,8 @@ extern cc [-I*: directory, -o: path, -c, ...files: path]
 | `cc -o out -` | `-I`, `-c`: no second `-o` |
 
 A flag inside a repeated group, `( … )*` or `( … )+` (see [Groups](#groups-one-of-at-most-one-at-least-one)),
-can also come again.
+can also come again. With `extern --strict`, a flag given once that comes again is an error
+(`` `-o` is given already ``), under any of its spellings.
 
 ### A flag and its negation: `--[no-]track`
 
