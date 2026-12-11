@@ -81,3 +81,15 @@ def "delegate builds the record a completer returns" [] {
     assert equal ($record.delegate.paths | describe) closure
     assert equal ($record.delegate.commands | describe) closure
 }
+
+@test
+def "fetch of a module that is nowhere fails and writes nothing" [] {
+    let dir = mktemp --directory
+    let into = $dir | path join completions
+    let failed = try { fetch nothing --from http://127.0.0.1:9 --into $into; null } catch {|err| $err.msg }
+    let written = $into | path exists
+    rm --recursive $dir
+
+    assert equal $failed "no completion module named nothing"
+    assert equal $written false
+}
