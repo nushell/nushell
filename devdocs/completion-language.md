@@ -925,9 +925,9 @@ word, or deleting from it, costs a match, not a new scan.
 |---|---|
 | the programs on `PATH` | a `PATH` directory is modified |
 | the entries of a directory (up to 64 directories) | it is modified |
-| what a custom completer returned, for the same line before the word (up to `cache_size` answers) | 30 seconds have passed, or `PATH`, the working directory, the set of commands or the config changes |
+| what a custom completer returned, for the same line before the word (up to `cache.answers`, 100) | 30 seconds have passed, or `PATH`, the working directory, the set of commands or the config changes |
 | what a delegated line's `paths` and `commands` closures returned | about 30 seconds |
-| the rows of each provider (`@provider.column`) and of the pipelines value completions read (up to 256 sources and 250 000 cells) | its `@refresh` says, or as below |
+| the rows of each provider (`@provider.column`) and of the pipelines value completions read (up to `cache.sources`, 256, and `cache.cells`, 250 000) | its `@refresh` says, or as below |
 
 A custom completer is kept only when it declares none of `token`, `place` and `buffer`: one that
 is told what is typed can answer differently for each text. An `@interactive` completer is never
@@ -939,8 +939,9 @@ directory and the environment (all variables but `PWD`, `OLDPWD`, `CMD_DURATION_
 
 - a provider that reads files with `open`, `ls` or `glob` is kept until one of them changes (up
   to 64 files are watched; a file missing at the time counts, so creating it ends the rows);
-- one that runs an external program or a system command such as `ps` is kept for 2 seconds;
-- a run that failed is tried again after 2 seconds, whatever `@refresh` says.
+- one that runs an external program or a system command such as `ps` is kept for `cache.untraced`
+  (2 seconds);
+- a run that failed is tried again after `cache.untraced`, whatever `@refresh` says.
 
 Kept rows are offered at once. Stale rows are offered at once too, while a run fetches them again
 in the background. Rows that aren't there yet are waited for 100 ms; after that the menu opens
@@ -948,12 +949,31 @@ without them and fills in when the run ends. A newer keystroke stops a run nobod
 more, together with the programs it started. In the completion panel a suggestion that came from
 kept rows is marked with a dim `↻`.
 
-### Turning it off
+### Controlling it
 
-- `$env.config.completions.cache_size = 0` keeps nothing, of either kind: every request asks every
-  completer and runs every provider again, as `@refresh live`.
+Every bound is in one record, `$env.config.completions.cache`:
+
+| Field | Default | What |
+|---|---|---|
+| `answers` | 100 | custom completer answers kept; `0` keeps nothing, of any kind |
+| `sources` | 256 | sources whose rows are kept |
+| `cells` | 250 000 | cells of those rows, in all |
+| `untraced` | `2sec` | how long rows read from what can't be traced stay fresh |
+| `live` | `[]` | commands, by their first words (`kubectl`, `"docker ps"`), whose completions are never kept |
+
+`cache_size` is still read, as `cache.answers`.
+
+- `cache.answers = 0` keeps nothing, of either kind: every request asks every completer and runs
+  every provider again, as `@refresh live`.
+- `cache.live` turns it off for the commands it names: their providers run, and their completers
+  are asked, for every request, as `@refresh live` and `cache: false` would.
 - `@refresh live` turns it off for one provider.
 - A completer returns `{completions: $items, options: {cache: false}}` to be asked again each time.
+
+F5, the default `refresh_completions` binding, closes an open menu and opens the completion menu
+again with everything kept for it found out again: kept rows are marked invalidated, so they are
+offered while they are fetched again, and the kept completer answers are forgotten. Any menu
+without a `source` can be opened that way, with `{send: menu, name: <menu>, refresh: true}`.
 
 `debug complete` shows what is kept (its `kept` field) and whether each source was answered from
 it (`cached: hit` or `miss`).
@@ -971,14 +991,14 @@ Measured with `footprint` on macOS, in a release build, right after start:
 Completing every extern of `git`, `cargo`, `docker`, `npm`, `gh`, `kubectl`, `rustup` and `brew`
 (2 433 lines, each one completed after its command, after `--` and after `-`) adds 9 MB, and doing
 it all again adds 1 MB more, as the second pass is answered from what the first kept. With
-`cache_size = 0`, the same lines take twice as long (12 s instead of 6 s).
+`cache.answers = 0`, the same lines take twice as long (12 s instead of 6 s).
 
 What completion keeps is bounded:
 
 | What | Bound | Each entry |
 |---|---|---|
-| Provider and pipeline rows | 256 sources and 250 000 cells in all, least recently used dropped | at most 2 000 rows and 100 000 cells, each string cut to 200 characters and each record to 200 columns; a cell counts twice, as a value and as the word it is read as |
-| Custom completer answers | `cache_size` (100), each for 30 s at most | one answer, as the completer returned it |
+| Provider and pipeline rows | `cache.sources` (256) and `cache.cells` (250 000) in all, least recently used dropped | at most 2 000 rows and 100 000 cells, each string cut to 200 characters and each record to 200 columns; a cell counts twice, as a value and as the word it is read as |
+| Custom completer answers | `cache.answers` (100), each for 30 s at most | one answer, as the completer returned it |
 | Directory listings | 64 directories | every entry's name and whether it is a directory |
 | `PATH` listing | 1 | every file name in the `PATH` directories |
 | Built-in lists | hosts (30 s), processes (2 s), users and groups (5 min) | the list |
@@ -1017,7 +1037,8 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 ## Remaining gaps
 
 - **Reads of external programs are not traced.** A provider that runs `^git` or `^kubectl` is kept
-  for 2 seconds unless `@refresh` says otherwise. `@refresh --watch [...]` ties it to files.
+  for `cache.untraced` (2 seconds) unless `@refresh` says otherwise. `@refresh --watch [...]` ties
+  it to files.
 - **Nothing is fetched ahead.** A provider runs only when a request asks for it.
 - **Highlighting follows one reading.** It paints the first reading that fits, checked against
   syntax and constant tables only. `@expand` aliases are not painted, and a `script` or `remote`
@@ -1063,9 +1084,9 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | Highlighting work per call | 20 000 chart items | `nu_completion::highlight::BUDGET` |
 | Foreground wait, editor / script | 100 ms / 10 s | `tables::FOREGROUND`, `host::PATIENT_BUDGET` |
 | Longest provider run | 10 s | `tables::RUN_LIMIT` |
-| TTL of untraced, external and failed sources | 2 s | `tables::UNTRACED_TTL` |
+| TTL of untraced, external and failed sources | `cache.untraced` (2 s) | `CompletionCacheConfig::untraced` |
 | Provider workers | 4 (32 MiB stack), ending after a minute idle | `host::EVAL_WORKERS`, `completions::EVALUATION_STACK_SIZE`, `host::IDLE` |
-| Kept sources / cells | 256 / 250 000 (LRU) | `refresh::CAPACITY`, `refresh::CELLS` |
+| Kept sources / cells | `cache.sources` / `cache.cells` (256 / 250 000, LRU) | `TableCache::set_limits`, defaults `refresh::CAPACITY`, `refresh::CELLS` |
 | Traced file reads per run | 64 | `refresh::TRACED_READS` |
 | Entries of a watched directory | 2 048 | `refresh::DIRECTORY_ENTRIES` |
 | Streamed updates per editor request | 4, 50 ms slices | `completer::STREAMED`, `STREAM_SLICE` |
@@ -1075,7 +1096,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | Readings of mixed groups / per parse | 64 / 32 | `call_view::BODY_VARIANTS`, `earley::MAX_READINGS` |
 | Chart items / input length | 200 000 / 4 096 | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
 | Delegation depth | 8 | `router::MAX_DEPTH` |
-| Custom answers / directory listings | `cache_size` (100) / 64 | `cache::DEFAULT_CACHE_SIZE`, `cache::LISTINGS` |
+| Custom answers / directory listings | `cache.answers` (100) / 64 | `CompletionCacheConfig::answers`, `cache::LISTINGS` |
 
 ### Known engine gaps
 
