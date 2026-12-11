@@ -30,6 +30,9 @@ const TRACED_READS: usize = 64;
 /// How long after a change a file is too recent to tell another change of it by its stamp: the
 /// modification times of some file systems are this coarse (FAT keeps two seconds).
 const SETTLE: Duration = Duration::from_secs(2);
+/// The same for a time with a fraction of a second, which only a finer clock keeps: the clocks
+/// that date files tick in milliseconds (a kernel's coarse clock).
+const FINE_SETTLE: Duration = Duration::from_millis(100);
 
 /// Unique identifier of an active completion [`Request`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -154,10 +157,7 @@ fn look(path: &Path, deep: bool) -> Look {
     let Ok(metadata) = std::fs::metadata(path) else {
         return Look::Missing;
     };
-    let age = metadata
-        .modified()
-        .map(|at| SystemTime::now().duration_since(at));
-    if age.is_ok_and(|age| age.is_ok_and(|age| age < SETTLE)) {
+    if metadata.modified().ok().is_some_and(is_recent) {
         return Look::Recent;
     }
     let mut hasher = DefaultHasher::new();
@@ -186,6 +186,15 @@ fn look(path: &Path, deep: bool) -> Look {
         }
     }
     Look::Stamped(hasher.finish())
+}
+
+/// Whether a change at `at` is too recent for the clock that dated it to tell another one.
+fn is_recent(at: SystemTime) -> bool {
+    let fine = (at.duration_since(SystemTime::UNIX_EPOCH)).is_ok_and(|t| t.subsec_nanos() != 0);
+    let settle = if fine { FINE_SETTLE } else { SETTLE };
+    SystemTime::now()
+        .duration_since(at)
+        .is_ok_and(|age| age < settle)
 }
 
 fn stamp_into(metadata: &std::fs::Metadata, hasher: &mut DefaultHasher) {
@@ -1198,6 +1207,23 @@ mod tests {
         finish_once(&cache, keep, 2);
         assert_eq!(get(&cache, "kept"), Kept::Fresh(2));
         drop(script);
+    }
+
+    #[test]
+    fn a_change_is_too_recent_to_tell_for_as_long_as_its_clock_ticks() {
+        let now = SystemTime::now();
+        let whole = |t: SystemTime| {
+            let since = t
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("after the epoch");
+            SystemTime::UNIX_EPOCH + Duration::from_secs(since.as_secs())
+        };
+        // A whole second a second ago may be a coarse clock's, ticking once in two.
+        assert!(is_recent(whole(now) - Duration::from_secs(1)));
+        // A fraction of a second only a fine clock keeps.
+        let fine = whole(now) - Duration::from_millis(1500);
+        assert!(!is_recent(fine));
+        assert!(is_recent(now - Duration::from_millis(10)));
     }
 
     #[test]
