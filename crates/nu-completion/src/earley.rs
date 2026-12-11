@@ -879,7 +879,7 @@ impl<'c> Lower<'_, 'c> {
                 visit_spliced(branch, &mut |el| {
                     if let SplicedKind::Flag(f) = &el.kind
                         && matches!(f.value, FlagValue::Switch)
-                        && f.spellings().iter().any(|s| s == &flag.item)
+                        && f.canonical_spelling(&flag.item).is_some()
                     {
                         sw = true;
                     }
