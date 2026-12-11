@@ -1064,44 +1064,51 @@ impl SQLiteQueryBuilder {
     /// - requested output: `command`
     /// - rewritten projection: `command_line as command`
     ///
-    /// If a requested output name cannot be mapped unambiguously to the existing projection,
-    /// this returns `None` so callers can safely fall back to non-pushdown behavior.
-    ///
-    /// This method intentionally does not parse full SQL grammar; it relies on a small,
-    /// conservative parser that is sufficient for projections we generate internally.
+    /// Returns `None` if a requested name cannot be mapped unambiguously to an output
+    /// column, so callers can apply Nushell's cell-path rules to the query's rows.
     pub fn project_output_columns(&self, columns: &[String]) -> Option<Self> {
         if columns.is_empty() {
             return Some(self.clone());
         }
 
-        let new_select = if let Some(select) = &self.sql_select {
-            // Parse the current projection into `(output_name, full_expression)` pairs.
-            // We preserve the full expression so aliases and conversions stay intact.
-            let current = parse_sql_select_projection(select)?;
-            let mut projected = Vec::with_capacity(columns.len());
+        // Preparing the query provides its exact output names without reading rows.
+        let conn = open_sqlite_db(&self.db_path, Span::unknown()).ok()?;
+        let stmt = conn.prepare(&self.build_sql()).ok()?;
+        let output_names: Vec<_> = stmt.column_names().collect();
+        let expressions = self.sql_select.as_deref().map(split_select_expressions);
+        if expressions
+            .as_ref()
+            .is_some_and(|expressions| expressions.len() != output_names.len())
+        {
+            return None;
+        }
 
-            for requested in columns {
-                // Match by output column name (case-insensitive)
-                let expression = current.iter().find_map(|(output_name, expression)| {
-                    output_name
-                        .eq_ignore_ascii_case(requested)
-                        .then_some(expression)
-                })?;
-                projected.push(expression.clone());
+        let table = quote_sqlite_identifier(&self.table_name);
+        let mut projected = Vec::with_capacity(columns.len());
+        for requested in columns {
+            let index = output_names
+                .iter()
+                .position(|&name| name == requested.as_str())?;
+            if output_names[index + 1..].contains(&requested.as_str()) {
+                return None;
             }
 
-            projected.join(", ")
-        } else {
-            columns.join(", ")
-        };
+            projected.push(match &expressions {
+                Some(expressions) => expressions[index].clone(),
+                // Qualification prevents SQLite from treating a missing quoted name
+                // as a string literal if the schema changes before execution.
+                None => format!("{table}.{}", quote_sqlite_identifier(requested)),
+            });
+        }
 
-        Some(self.clone().with_select(new_select))
+        Some(self.clone().with_select(projected.join(", ")))
     }
 
     pub fn build_sql(&self) -> String {
         let distinct = if self.sql_distinct { "DISTINCT " } else { "" };
         let select = self.sql_select.as_deref().unwrap_or("*");
-        let mut sql = format!("SELECT {distinct}{select} FROM [{}]", self.table_name);
+        let table = quote_sqlite_identifier(&self.table_name);
+        let mut sql = format!("SELECT {distinct}{select} FROM {table}");
 
         if let Some(where_clause) = &self.sql_where {
             write!(sql, " WHERE {}", where_clause).expect("writing to a String is infallible");
@@ -1150,7 +1157,8 @@ impl SQLiteQueryBuilder {
 
     pub fn count(&self, call_span: Span) -> Result<i64, ShellError> {
         let conn = open_sqlite_db(&self.db_path, call_span)?;
-        let mut sql = format!("SELECT COUNT(*) FROM [{}]", self.table_name);
+        let table = quote_sqlite_identifier(&self.table_name);
+        let mut sql = format!("SELECT COUNT(*) FROM {table}");
         if let Some(where_clause) = &self.sql_where {
             write!(sql, " WHERE {}", where_clause).expect("writing to a String is infallible");
         }
@@ -1179,28 +1187,15 @@ impl SQLiteQueryBuilder {
     }
 }
 
-/// Parses a SELECT projection list into `(output_name, expression)` entries.
-///
-/// Input is the text after `SELECT` and before `FROM`, for example:
-/// `command_line as command, duration_ms as duration`.
-///
-/// The returned expression is preserved exactly so it can be re-used in a rewritten
-/// projection without dropping aliases.
-///
-/// Returns `None` for malformed/unsupported entries; callers should then skip pushdown.
-fn parse_sql_select_projection(select: &str) -> Option<Vec<(String, String)>> {
-    let projection = split_select_expressions(select)
-        .into_iter()
-        .map(|expr| parse_projection_expression(&expr))
-        .collect::<Option<Vec<_>>>()?;
-
-    (!projection.is_empty()).then_some(projection)
+/// Quotes one SQLite identifier, escaping each embedded double quote.
+fn quote_sqlite_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 /// Splits a SELECT projection list on top-level commas.
 ///
 /// We only split commas that are outside:
-/// - single/double quoted strings
+/// - quoted strings or identifiers delimited by single or double quotes
 /// - parenthesized expressions
 ///
 /// This is intentionally a lightweight splitter rather than a full SQL parser.
@@ -1248,89 +1243,6 @@ fn split_select_expressions(select: &str) -> Vec<String> {
     }
 
     expressions
-}
-
-/// Parses one projection expression into `(output_name, full_expression)`.
-///
-/// Supported forms include:
-/// - `source_col as alias`
-/// - `qualified.name`
-/// - `column`
-///
-/// If no explicit alias is present, the output name is derived from the last
-/// identifier segment (`foo.bar` -> `bar`).
-fn parse_projection_expression(expr: &str) -> Option<(String, String)> {
-    let trimmed = expr.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Some((_lhs, rhs)) = split_alias(trimmed) {
-        // Explicit alias wins and represents the user-visible output column name.
-        let alias = normalize_identifier(rhs.trim());
-        if alias.is_empty() {
-            return None;
-        }
-        return Some((alias, trimmed.to_string()));
-    }
-
-    let output_name = normalize_identifier(last_identifier_segment(trimmed));
-    if output_name.is_empty() {
-        return None;
-    }
-
-    Some((output_name, trimmed.to_string()))
-}
-
-/// Finds an `AS` alias split in a projection expression.
-///
-/// This intentionally requires whitespace around `AS` to avoid false positives in
-/// identifiers or function names containing `as` as a substring.
-///
-/// Returns `(lhs, rhs)` for `lhs AS rhs`.
-fn split_alias(expr: &str) -> Option<(&str, &str)> {
-    let bytes = expr.as_bytes();
-    for idx in 0..bytes.len().saturating_sub(2) {
-        if idx > 0
-            && bytes[idx - 1].is_ascii_whitespace()
-            && bytes[idx + 2].is_ascii_whitespace()
-            && bytes[idx].eq_ignore_ascii_case(&b'a')
-            && bytes[idx + 1].eq_ignore_ascii_case(&b's')
-        {
-            // Keep the original expression parts intact so rewritten SQL maintains
-            // the same semantics and formatting as much as possible.
-            let lhs = expr[..idx].trim_end();
-            let rhs = expr[idx + 2..].trim_start();
-            if !lhs.is_empty() && !rhs.is_empty() {
-                return Some((lhs, rhs));
-            }
-        }
-    }
-
-    None
-}
-
-fn last_identifier_segment(expr: &str) -> &str {
-    expr.rsplit('.').next().unwrap_or(expr)
-}
-
-/// Normalizes an identifier token for matching:
-/// - trims surrounding whitespace
-/// - removes a single layer of common SQL identifier wrappers (`"name"`, `` `name` ``, `[name]`)
-///
-/// The result is used only for name matching, not for SQL generation.
-fn normalize_identifier(identifier: &str) -> String {
-    let trimmed = identifier.trim();
-    if trimmed.len() >= 2 {
-        let first = trimmed.as_bytes()[0] as char;
-        let last = trimmed.as_bytes()[trimmed.len() - 1] as char;
-        let is_wrapped = matches!((first, last), ('"', '"') | ('`', '`') | ('[', ']'));
-        if is_wrapped {
-            return trimmed[1..trimmed.len() - 1].trim().to_string();
-        }
-    }
-
-    trimmed.to_string()
 }
 
 impl CustomValue for SQLiteQueryBuilder {
@@ -1495,7 +1407,7 @@ mod test {
         .with_limit(5);
         assert_eq!(
             table.build_sql(),
-            "SELECT col1 FROM [test] WHERE col2 = ? ORDER BY col1 LIMIT 5"
+            r#"SELECT col1 FROM "test" WHERE col2 = ? ORDER BY col1 LIMIT 5"#
         );
     }
 
@@ -1640,7 +1552,7 @@ mod test {
             Signals::empty(),
         )
         .with_select("col1, col2".to_string());
-        assert_eq!(table.build_sql(), "SELECT col1, col2 FROM [test]");
+        assert_eq!(table.build_sql(), r#"SELECT col1, col2 FROM "test""#);
     }
 
     #[test]
@@ -1651,7 +1563,7 @@ mod test {
             Signals::empty(),
         )
         .with_where("col = ?".to_string(), vec!["val".to_string()]);
-        assert_eq!(table.build_sql(), "SELECT * FROM [test] WHERE col = ?");
+        assert_eq!(table.build_sql(), r#"SELECT * FROM "test" WHERE col = ?"#);
     }
 
     #[test]
@@ -1662,7 +1574,10 @@ mod test {
             Signals::empty(),
         )
         .with_order_by("id DESC".to_string());
-        assert_eq!(table.build_sql(), "SELECT * FROM [test] ORDER BY id DESC");
+        assert_eq!(
+            table.build_sql(),
+            r#"SELECT * FROM "test" ORDER BY id DESC"#
+        );
     }
 
     #[test]
@@ -1673,7 +1588,7 @@ mod test {
             Signals::empty(),
         )
         .with_limit(10);
-        assert_eq!(table.build_sql(), "SELECT * FROM [test] LIMIT 10");
+        assert_eq!(table.build_sql(), r#"SELECT * FROM "test" LIMIT 10"#);
     }
 
     #[test]
@@ -1746,8 +1661,17 @@ mod test {
 
     #[test]
     fn sqlite_table_project_output_columns_preserves_aliases() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        Connection::open(db.path())
+            .unwrap()
+            .execute(
+                "CREATE TABLE history (start_timestamp, command_line, cwd, duration_ms, exit_status)",
+                [],
+            )
+            .unwrap();
+
         let table = SQLiteQueryBuilder::new(
-            PathBuf::from(":memory:"),
+            db.path().to_path_buf(),
             "history".to_string(),
             Signals::empty(),
         )
@@ -1762,14 +1686,20 @@ mod test {
 
         assert_eq!(
             projected.build_sql(),
-            "SELECT command_line as command, duration_ms as duration FROM [history]"
+            r#"SELECT command_line as command, duration_ms as duration FROM "history""#
         );
     }
 
     #[test]
     fn sqlite_table_project_output_columns_returns_none_for_missing_column() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        Connection::open(db.path())
+            .unwrap()
+            .execute("CREATE TABLE history (command_line)", [])
+            .unwrap();
+
         let table = SQLiteQueryBuilder::new(
-            PathBuf::from(":memory:"),
+            db.path().to_path_buf(),
             "history".to_string(),
             Signals::empty(),
         )
