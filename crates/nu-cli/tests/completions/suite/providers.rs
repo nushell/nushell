@@ -331,3 +331,19 @@ fn a_typed_value_is_the_users_to_write(#[case] line: &str, #[case] offers: &[&st
         .at(line)
         .offers(offers);
 }
+
+/// What completes a command answers beside its subcommands: `cargo ` lists the subcommands it
+/// declares and the ones its `@complete` finds.
+#[test]
+fn a_commands_completer_answers_beside_its_subcommands() {
+    Shell::new()
+        .by_prefix()
+        .with_source(
+            "def plugins [spans: list<string>] { [nextest] }
+             @complete plugins
+             extern carg [...args: string]
+             extern 'carg build' [--release]",
+        )
+        .at("carg ⌶")
+        .offers(&["build", "nextest"]);
+}

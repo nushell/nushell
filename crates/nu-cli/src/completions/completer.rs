@@ -1920,7 +1920,7 @@ impl<'engine> CompletionEngine<'engine> {
                     declared::suggestions_from_answer(&ans, context, decl.name(), hole)
             {
                 if !is_exec
-                    && slot == Slot::FlagName
+                    && (slot == Slot::FlagName || declared::leaves_fallback(&ans))
                     && let Some(wide) = self
                         .command_wide(&decl.signature(), context.working_set)
                         .filter(|w| !w.is_interactive())
