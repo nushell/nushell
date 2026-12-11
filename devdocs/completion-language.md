@@ -469,6 +469,14 @@ extern "git switch" [branch?: string@git-refs.name(kind: branch)]
 menu description; other columns are shown beside the value.
 
 A constant table works the same: `string@$kinds.name` for `const kinds = [[name description]; …]`.
+A constant record is the short way to write values and what each means:
+
+```nu
+const colors = {always: "Color the output", never: "Plain output", auto: "Color on a terminal"}
+extern grep [--color[=]: string@$colors]
+```
+
+The record stands for the table of its keys, in a `value` column, and their descriptions.
 
 ### Joins: a value elsewhere on the line narrows the rows
 
