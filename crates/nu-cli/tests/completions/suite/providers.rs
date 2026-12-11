@@ -309,3 +309,25 @@ fn a_record_constant_offers_its_keys_with_their_descriptions() {
         .at("tool --mode ⌶")
         .describes(&[("fast", "Quick and rough"), ("slow", "Careful")]);
 }
+
+/// A value of a type that names no source is the user's to write: nothing is offered for it,
+/// unless the command has a completer of its own, which is asked instead. One with no type offers
+/// files.
+#[rstest]
+#[case::a_string("tool --name ⌶", &[])]
+#[case::an_int("tool --count ⌶", &[])]
+#[case::untyped("tool ⌶", &["notes.txt"])]
+#[case::a_string_of_a_command_with_a_completer("whole --name ⌶", &["everything"])]
+fn a_typed_value_is_the_users_to_write(#[case] line: &str, #[case] offers: &[&str]) {
+    Shell::new()
+        .by_prefix()
+        .with_files(&["notes.txt"])
+        .with_source(
+            "def everything [] { [everything] }
+             extern tool [--name: string, --count: int, target?]
+             @complete everything
+             extern whole [--name: string]",
+        )
+        .at(line)
+        .offers(offers);
+}

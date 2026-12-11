@@ -1473,12 +1473,7 @@ pub fn format_shape_label(catalog: &dyn Declarations, shape: &SyntaxShape) -> St
             Completion::Delegation(Delegation::ArgvOf { command, .. }) => {
                 format!("argv({})", command.item)
             }
-            Completion::Table(src)
-                if let TableRef::Builtin(b) = &src.table
-                    && *b != BuiltinTable::None =>
-            {
-                b.name().to_owned()
-            }
+            Completion::Table(src) if let TableRef::Builtin(b) = &src.table => b.name().to_owned(),
             _ => format_shape_label(catalog, inner),
         },
         SyntaxShape::TypeRef(id) => catalog

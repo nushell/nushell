@@ -67,6 +67,12 @@ The parts are the ones a `def` has: `--long(-s)` flags, typed positionals (`name
 `...name: T`), and `@completer` after a type, which names a command, a list (`@[a b]`) or a
 constant (`@$names`). All of it means the same as before.
 
+A value's type says what is offered when it names no source: `path` and `glob` offer files,
+`directory` directories, and `bool` `true` and `false`. `string`, `int` and the other value types
+offer nothing: their values are the user's to make up, unless the extern has a completer of its
+own (`@complete`), which is then asked. A parameter with no type offers files, as it does in
+nushell today.
+
 A call to an `extern` runs the program with its words exactly as written, as `^git` would. A flag
 the extern does not declare is read as a switch, so a partial declaration still completes the
 positionals after it. `extern --strict` turns undeclared flags, missing values and extra
@@ -535,7 +541,6 @@ also declare `token`, `place` or `buffer`, which it then receives as any complet
 | `@processes` | process ids, described by their names |
 | `@env` | environment variable names |
 | `@cwd` | on a `directory` hole: the directory later paths and providers are relative to, as in `git -C repo add ` |
-| `@none` | nothing, not even files: a value the user makes up |
 
 ```nu
 extern kill [-s: string@signals, ...pids: int@processes]

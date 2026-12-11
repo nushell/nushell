@@ -12,7 +12,7 @@ use nu_protocol::{
 };
 use reedline::Suggestion;
 
-const BUILTIN_TABLES: [(BuiltinTable, &str); 8] = [
+const BUILTIN_TABLES: [(BuiltinTable, &str); 7] = [
     (BuiltinTable::Hosts, "known hosts"),
     (BuiltinTable::Users, "user names"),
     (BuiltinTable::Groups, "group names"),
@@ -23,7 +23,6 @@ const BUILTIN_TABLES: [(BuiltinTable, &str); 8] = [
     ),
     (BuiltinTable::Env, "environment variable names"),
     (BuiltinTable::Cwd, "entries of the working directory"),
-    (BuiltinTable::None, "nothing"),
 ];
 
 const BUILTIN_HOLES: [(&str, &str); 3] = [
