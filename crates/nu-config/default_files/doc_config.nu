@@ -396,24 +396,43 @@ $env.config.completions.examples = "folded"
 # Default: true
 $env.config.completions.use_ls_colors = true
 
-# completions.cache_size (int): How many answers of custom completers to remember.
+# completions.cache_size (int): How many answers of parameter completers to remember.
 # Completion remembers what is slow to find out, by what was asked and not by the text typed,
 # so typing more of a word, or deleting from it, ranks what is known again instead of finding it
 # out again:
 #   - the programs on PATH, until a directory of PATH is modified;
-#   - the entries of a directory, until it is modified;
-#   - what a parameter completer returned (`x: string@comp`), for the same text before the word.
-#     Only a completer that declares no `token`, `place` or `buffer` input is remembered, since
-#     one that is handed the word can answer differently for each, and an `@interactive` one is
-#     never remembered. An answer is reused for 30 seconds at most. A completer whose answer
-#     depends on state outside that key returns `{completions: $items, options: {cache: false}}`
-#     to be asked again on later prompts. Plugin dynamic completions are never remembered.
-# It is shared across prompts. Remembered completer answers are discarded when PATH, the working
-# directory, the set of commands, or `$env.config` changes. The setting is the number of them
-# kept: least-recently-used ones are dropped when the limit is reached.
+#   - the entries of a directory, until it is modified (64 directories);
+#   - what a parameter completer returned (`x: string@comp`), for the same text before the word,
+#     for 30 seconds at most. Only a completer that declares no `token`, `place` or `buffer`
+#     input is remembered, since one that is handed the word can answer differently for each,
+#     and an `@interactive` one is never remembered. A completer whose answer depends on state
+#     outside that key returns `{completions: $items, options: {cache: false}}`. Plugin dynamic
+#     completions are never remembered;
+#   - the rows of the providers that externs name (`@git-refs.name`) and of the pipelines whose
+#     data value completions read, for as long as their `@refresh` says: by default until a
+#     file they read changes. Up to 256 sources and 250 000 cells in all are kept, those used
+#     longest ago dropped first, and each source's rows are cut to 2 000 rows and 100 000 cells.
+# Remembered completer answers are discarded when PATH, the working directory, the set of
+# commands, or `$env.config` changes. The setting is the number of completer answers kept:
+# least-recently-used ones are dropped when the limit is reached.
 # 0: Remember nothing; every request finds everything out again.
 # Default: 100
 $env.config.completions.cache_size = 100
+
+# completions.previewers (record): What previews each kind of suggestion in place of the
+# shell's own preview, by the kind's name as `debug complete` gives it (`file`, `directory`,
+# `command`, `flag`, `value`, `variable`, `cell-path`), or for a command its kind of command
+# (`external`). Each is a closure given {value, display, kind, description, path, width}
+# (`path` absolute for a file or a directory) that returns text, a list of lines, or a value
+# to draw as a table; `null` leaves the shell's preview. A completer's own `preview` comes
+# first.
+# Default: {}
+$env.config.completions.previewers = {}
+
+# Example: preview files with bat
+# $env.config.completions.previewers = {
+#   file: {|item| bat --color=always --style=plain --line-range :200 $item.path }
+# }
 
 # --------------------
 # External Completions
@@ -430,183 +449,78 @@ $env.config.completions.external.enable = true
 # Default: 100
 $env.config.completions.external.max_results = 100
 
-# completions.external.completer (closure|record|null): Custom closure for argument
-# completions. Usually set to call a third-party completion system like Carapace.
+# completions.external.completer (closure|null): The completer for the arguments of a
+# command that declares none, usually a third-party completion system like Carapace. It is
+# a completer like a parameter's own (`x: string@comp`), and both are handed and return what
+# follows.
 #
-# A completer's input is overloaded on the parameters it declares: it is handed exactly the
-# fields it names, and nothing it did not ask for (order does not matter; an unrecognized name
-# receives nothing). The three it can ask for:
+# A completer is handed exactly the inputs it declares, by name, in any order:
 #   token: record    the token being completed, as {text, kind, span}
 #   place: record    where in the line that is: `cursor` (a byte offset) and `target`
 #                    ({start, end}, the range a suggestion replaces), plus the resolution
 #                    (`kind`, plus `flag`/`index`, and `shape`, the declared type, where a
-#                    value is completed). Read `target` rather than `token.span`:
-#                    they differ wherever a completion spans several tokens, such as a
-#                    multiword command head or a cell path. `arguments` is a record of the
-#                    other arguments of the call, those known before it runs, by the
-#                    parameter they bind: a positional by its name (the rest parameter as a
-#                    list), a flag by its long name (its short name if it has only that), as
-#                    `true` for a switch and else its value. A value is evaluated as a
-#                    constant where it can be, else it is its source text. The argument being
-#                    completed is not among them. `command` is the token list of the
-#                    command being completed -- the element the cursor is in, plus `""` for a
-#                    fresh empty argument slot. Unlike `buffer`, it is the command after a
-#                    pipe, inside a closure, or after a `;`, so `$place.command.0` is the
-#                    command name a completer like Carapace needs. `input` is what is
-#                    piped into that command: `{type}` (`nothing` where nothing is), and
-#                    for a table or record, `columns` as a table of `{name, type}`.
-#   buffer: string   the whole command line up to the cursor, across pipes and closures, for
-#                    completers that need more than the current token. `std/util structure`
-#                    turns it into a {text, kind, span} table. Prefer it over calling
-#                    `commandline` from inside a completer: `buffer` is always the line being
-#                    completed, whereas `commandline` reads editor state and can come back
-#                    empty depending on how completion was triggered (e.g. after a `;`).
-# `commandline complete --input` returns all three at once, for inspecting a completer.
-# A completer never sees text past the cursor.
+#                    value is completed). Read `target` rather than `token.span`: they differ
+#                    where a completion spans several tokens, such as a multiword command head
+#                    or a cell path. `arguments` holds the other arguments of the call that are
+#                    known before it runs, by the parameter they bind: a positional by its name
+#                    (the rest parameter as a list), a flag by its long name (its short name if
+#                    it has only that), as `true` for a switch and else its value. `command` is
+#                    the tokens of the command being completed, plus `""` for a fresh empty
+#                    argument, after a pipe, in a closure or after a `;` too, so
+#                    `$place.command.0` is the command's name. `input` is what is piped into
+#                    that command: `{type}`, and `columns` as a table of `{name, type}` for a
+#                    table or a record.
+#   buffer: string   the command line up to the cursor. Prefer it over `commandline`, which
+#                    reads the editor and can be empty depending on how completion started.
+# A completer never sees text past the cursor. `commandline complete --input` returns all
+# three inputs at once, for inspecting a completer.
 #
-# Returns a list of suggestions (a string, or a record of {value, description?, style?, preview?,
-# help?, span?, extra?, display_override?, append_whitespace?}) or a record of {options, completions}.
-# External/command-wide completers are not filtered by default, nor is a parameter completer
-# that asks for `token`: one that is told what is typed narrows its own list. Any other
-# parameter completer is filtered. This is the same for a `def` and an `extern`, as is every
-# other of the `options`. See `options.filter` and `options.cache` above. `display` is read as
-# `display_override`, as carapace writes it.
+# A completer returns a list of suggestions, each a string or a record of {value,
+# description?, style?, preview?, help?, span?, extra?, display_override?,
+# append_whitespace?} (`display` is read as `display_override`, as carapace writes it), or a
+# record of {completions, options?, message?}. `options` may set, for that answer:
+#   filter: bool                    narrow the list against the typed text. By default an
+#                                   external or command-wide completer's list is not narrowed,
+#                                   nor is that of a parameter completer that declares `token`;
+#                                   any other is.
+#   sort: bool                      sort the list, as `completions.sort` says.
+#   case_sensitive: bool            as `completions.case_sensitive`.
+#   completion_algorithm: string    as `completions.algorithm`.
+#   match_description: bool         match the typed text against descriptions too.
+#   cache: bool                     false: ask again on later prompts (see `cache_size`).
+# `message` says something of the line: why there is nothing to offer, or what was meant
+# instead. The completion panel shows it where a description would go, and in place of an
+# empty list. A completer that fails, or a delegated source that raises an error with
+# `error make {msg: "..."}`, says so the same way.
 #
-# A suggestion replaces the whole word at the cursor, the part after the cursor too: taking
-# `size` in `si|ze` makes `size`. Once taken, a space follows it if `append_whitespace` says so.
-# Left out, a space follows a value that finishes an argument, and none follows a directory or a
-# value ending in `/`, `@`, `=`, `:`, `.` or `,`, after which more is typed. A value that ends in
-# a space, as carapace's do, has the space taken off and given back as the one that follows it,
-# so that it is never doubled.
+# A suggestion replaces the whole word at the cursor, the part after the cursor too. Once
+# taken, a space follows it if `append_whitespace` says so. Left out, a space follows a value
+# that finishes an argument, and none follows a directory or a value ending in `/`, `@`, `=`,
+# `:`, `.` or `,`. A value that ends in a space, as carapace's do, has the space taken off and
+# given back as the one that follows it.
 #
-# A completer can say something of the line in a record {completions: [...], message: "..."}: why
-# it has nothing to offer, or what is wrong with what was typed and what was meant (a host
-# misspelt, a path given to ssh that scp would take). A completer that fails says so the same way,
-# and so does a delegated source (see `paths` below) that raises an error with
-# `error make {msg: "..."}`. The completion panel shows the message where a description would go,
-# and for an empty answer in place of the list; `debug complete` and `commandline complete`
-# report it too.
+# A completer can hand part of the line to the shell's own completion by returning
+# {delegate: {from: <int>}}: complete the line from byte offset `from` of `buffer` as a
+# command line of its own. `{|buffer| {delegate: {from: (($buffer | str index-of ' '
+# --utf-8-bytes) + 1)}}}` completes `run git ch` as `git ch`. Optional fields swap the
+# machine the line is for:
+#   paths: closure     {|dir| ...} returns the entry names in `dir` (directories end in `/`,
+#                      `dir` is `.` when none is typed) in place of the local filesystem.
+#   commands: closure  {|| ...} returns command names in place of those on PATH.
+#   inside: string     the quote (`'`, `"` or a backtick) that `from` is inside of, as in
+#                      `ssh host 'cat f`; names are then escaped for that string.
+#   path: bool         `from` starts one path of the other machine (`scp host:dir/f`).
+# What `paths` and `commands` return is kept for about 30 seconds. A `from` that is negative,
+# past the end of the line or inside a character declines, as `null` does. The same is built
+# in for sudo, doas, env, nice, nohup, time, timeout, watch, xargs and exec.
 #
-# What is wrong with the line is drawn in red where it is, once the cursor has left it: a word
-# from another language in a condition (`=`, `&&`, `<>`), a column the rows do not have, an operand
-# its operator cannot work on, each of a chain of comparisons. A command that only reads, as the
-# completions read data, is run in the background on what is piped into it, and what fails there
-# is marked too, before Enter: `ls | first 4kb`. While the cursor is on what is wrong, the status
-# line says what it is and what was meant: `crgo is no command: cargo?`.
-#
-# A row condition is completed by what comes next, however far it is chained: a column, the
-# operators its type has, the values it holds, then `and`, `or` and `xor`. A number takes the units
-# its column can have (`1` → `1kb`, `1mb`), and a date what it is usually compared with
-# (`(date now) - 1day`), with how many rows each lets through. What another language writes is
-# offered as what nushell writes: `= → ==`, `&& → and`, `1 kb → 1kb`.
-#
-# A record is completed by what says what its keys are: the records beside it in a list, the
-# record its parameter declares, what the value it is assigned to already holds, the rows flowing
-# in, and for `merge` the columns it merges with. A key takes its `: ` with it. A word the line
-# already gave a command, a column in `select name ⌶` or a flag, is not offered to it again.
-#
-# A history hint is only offered while it is still true: a path it names has to exist, and the
-# next word has to be one its completer still offers, so a deleted branch is not offered again.
-#
-# A setting of `$env.config` or an environment variable the shell documents is described by its
-# documentation.
-#
-# What was typed wrong is answered where it is typed: a misspelt name or flag is offered as the
-# one meant (`gti` → `git`, `--hepl` → `--help`), and a word that runs a command on into its
-# argument as the two with a space between (`cdcrates/` → `cd crates/`, `checkoutmain` →
-# `checkout main`). Letters that only occur scattered through a name are not offered beside a
-# name that reads as meant. Behind the cursor, the status line says what was meant:
-# `ls has no flag --hepl: --help?`.
-#
-# The completion panel is a small frame under the word being completed, one row for each
-# suggestion, its value coloured as the line will colour it once it is taken (from the
-# `shape_*` styles of `color_config`, and `LS_COLORS` for paths). Paths that are all in one
-# directory name it once, in the frame's top edge. A lone suggestion that is already what the
-# line holds is not shown. Nothing is selected until Tab or an arrow selects it; the description
-# of the selected suggestion goes on the hint line, after the status line.
-#
-# Tab takes a lone suggestion, types what several share (with `completions.quick` and
-# `completions.partial` on), and otherwise selects one without changing the line; Enter takes
-# it. A command that takes only a closure, such as `each`, opens one once taken: `each { | }`,
-# the cursor in its body, and `reduce {|it, acc| | }` names its parameters as its examples do.
-#
-# Selecting a suggestion pops its preview out of the frame to the right, and Alt+P unfolds and
-# hides previews. A long preview scrolls with Alt+Up and Alt+Down or the mouse wheel over it;
-# its top edge says how many rows are above. A command previews its examples; one that takes
-# nothing but what is piped into it, such as `first`, `length` or `str upcase`, previews what it
-# gives for the line before it, with its examples folded behind, when that line only reads (see
-# the data a completion reads, below). A directory previews its entries, a file its metadata and
-# its start (a json, toml, yaml, csv, tsv or nuon file as a table), and a variable or environment
-# variable its value.
-#
-# In the normal modes of vi and helix nothing is offered to insert. The panel shows instead what
-# the line gives through the command under the cursor, when it only reads, and the preview of
-# what is under the cursor folded behind it: a command's examples, the most like what is written
-# first, a path's contents, a variable's value. Alt+Up/Alt+Down and the wheel scroll it.
-#
-# A preview's help, the examples that go with what it previews, is a part of its own under a
-# rule that names it, folded until Alt+P unfolds it. Beside the list a preview runs as far down
-# as the list does, or as the screen has room for, so that opening one does not move the line.
-#
-# previewers (record): what previews each kind of suggestion in place of the shell's own preview,
-# by the kind's name as `debug complete` gives it (`file`, `directory`, `command`, `flag`,
-# `value`, `variable`, `cell-path`), or for a command its kind of command (`external`). Each is a
-# closure given {value, display, kind, description, path, width} (`path` absolute for a file or a
-# directory) that returns text, a list of lines, or a value to draw as a table; `null` leaves the
-# shell's preview. A completer's own `preview` comes first.
-#   $env.config.completions.previewers = {
-#     file: {|item| bat --color=always --style=plain --line-range :200 $item.path }
-#   }
-#
-# A suggestion record may carry fields of its own beside those: {value: main, updated: 2hr,
-# remote: origin}. The completion panel draws them as dim columns after the value, one column
-# for each name, in the order the names first appear in the list.
-#
-# The code of a `def` or `extern`'s `@example` attributes may hold `<placeholders>`; completing
-# with the cursor on one completes the argument it stands for, and replaces it whole.
-#   @example "Create and switch to a new branch" "git checkout -b <branch_name>"
-#   export extern "git checkout" [ ... ]
-#
-# A completer can also hand part of the line to the shell's own completion by returning
-# {delegate: {from: <int>}}: "complete the line from byte offset `from` as a command line of
-# its own". `from` is relative to the `buffer` the completer was given. The answer replaces the
-# bytes the user typed, as if that part of the line had been typed alone, so a command that runs
-# another command needs no more than this:
-#   {|buffer| {delegate: {from: (($buffer | str index-of ' ' --utf-8-bytes) + 1)}}}
-# which completes `run git ch<tab>` as `git ch`. Once such a rest of the arguments has begun,
-# a word like a flag is the delegated command's, not the wrapper's: `ssh host ls -<tab>` offers
-# what `ls` takes.
-# The delegated line is completed like any other: its first word names a program on PATH (a
-# Nushell command of the same name does not take its place), and its arguments go to this same
-# completer, or to files. Optional fields of the record swap the machine the line is for:
-#   paths: closure     {|dir| ...} returns the entry names in `dir` -- directories end in `/`,
-#                      and `dir` is `.` when none is typed -- in place of the local filesystem
-#                      for the paths in the delegated line.
-#   commands: closure  {|| ...} returns command names in place of those on PATH, for the
-#                      first word of the delegated line.
-# A line for another machine is not completed by this completer, nor by the files of this one.
-# What `paths` and `commands` return is kept for about 30 seconds, by the closure (with the
-# values it captured) and what it was called with, so typing on does not ask the machine again.
-# More fields say how `from` is read:
-#   inside: string     the quote (`'`, `"` or a backtick) of the string `from` is inside of, as in
-#                      `ssh host 'cat f`, where `from` is the byte after the quote. Names are then
-#                      inserted escaped for the other machine's shell and for that string.
-#   path: bool         `from` starts one path of the other machine (`scp host:dir/f`), not a
-#                      command line. `paths` lists its directories.
-# A `from` that is negative, past the end of the line, or inside a character declines, as
-# `null` does. Delegations nest (the delegated line can delegate again) up to a fixed depth.
-# The same wrapping is built in for sudo, doas, env, nice, nohup, time, timeout, watch, xargs
-# and exec: `sudo -u root git ch<tab>` completes `git ch` as its own line.
-#
-# A completer can ask for a list the shell holds itself by returning {builtin: <name>}, which
-# is narrowed and ranked as the shell's own lists are. The names are `users` and `groups` (the
-# people first, the system's accounts once the typed text starts like one), `owner` (`user:group`,
-# as `chown` takes it), `processes` (ids, found by name too), `process-names` and
-# `env-assignments` (`NAME=` for each variable):
+# A completer can ask for a list the shell holds itself by returning {builtin: <name>}:
+# `users`, `groups`, `owner` (`user:group`), `processes`, `process-names` and
+# `env-assignments` (`NAME=` for each variable).
 #   def "nu-complete groups" [] { {builtin: groups} }
 #   export extern "chgrp" [group: string@"nu-complete groups", ...files: path]
-# `use std/completions` provides `ssh-hosts`, an `ssh` extern that delegates its remote command
-# through ssh, and a `delegate` helper that builds the record.
+# `use std/completions` provides `ssh-hosts`, an `ssh` extern that delegates its remote
+# command through ssh, and a `delegate` helper that builds the record.
 # Default: null
 $env.config.completions.external.completer = null
 
@@ -633,6 +547,46 @@ $env.config.completions.external.completer = null
 # def line-tokens [buffer] {
 #   util structure $buffer  # -> [{text, kind, span}, ...]
 # }
+
+# ----------------------
+# How completion behaves
+# ----------------------
+# None of this is a setting. It says what completion does with the settings above.
+
+# The completion panel is a small frame under the word being completed, one row for each
+# suggestion, its value coloured as the line will colour it once it is taken (the `shape_*`
+# styles of `color_config`, and `LS_COLORS` for paths). Paths that are all in one directory name
+# it once, in the frame's top edge. Nothing is selected until Tab or an arrow selects it; the
+# description of the selected suggestion goes on the hint line, after the status line. A
+# suggestion record's own fields beside those above ({value: main, updated: 2hr}) are drawn as
+# dim columns after the value.
+
+# Tab takes a lone suggestion, types what several share (with `completions.quick` and
+# `completions.partial` on), and otherwise selects one without changing the line; Enter takes it.
+
+# Selecting a suggestion pops its preview out of the frame to the right, and Alt+P unfolds and
+# hides previews; Alt+Up, Alt+Down and the mouse wheel scroll a long one. A command previews its
+# examples, and one that takes only what is piped into it (`first`, `length`, `str upcase`) what
+# it gives for the line before it, when that line only reads. A directory previews its entries,
+# a file its metadata and its start, a variable its value. In the normal modes of vi and helix,
+# the panel shows what the line gives through the command under the cursor instead.
+
+# What was typed wrong is answered where it is typed: a misspelt name or flag is offered as the
+# one meant (`gti` → `git`, `--hepl` → `--help`), and a word that runs a command into its
+# argument as the two with a space between (`cdcrates/` → `cd crates/`). The status line says
+# what was meant: `ls has no flag --hepl: --help?`. Once the cursor has left it, what is wrong
+# with the line is drawn in red: a word from another language in a condition (`=`, `&&`), a
+# column the rows do not have, an operand its operator cannot work on.
+
+# A row condition is completed by what comes next: a column, the operators its type has, the
+# values it holds, then `and`, `or` and `xor`, with how many rows each lets through. A record
+# is completed by what says what its keys are: the records beside it, the record its parameter
+# declares, the rows flowing in. A word a command was already given is not offered to it again.
+# A history hint is only offered while it is still true: a path it names has to exist.
+
+# The code of a `def` or `extern`'s `@example` may hold `<placeholders>`; completing with the
+# cursor on one completes the argument it stands for, and replaces it whole.
+#   @example "Create and switch to a new branch" "git checkout -b <branch_name>"
 #
 # A `def`-based completer (attached with `@complete` or to a parameter with `@`) can carry
 # the `@interactive` attribute to run on the line-editor thread with the terminal to itself,
@@ -1233,7 +1187,7 @@ $env.config.abbreviations = {}
 #
 # A menu's `source` receives the same inputs as every completer, bound by the parameters it
 # declares, in place of the old `{|buffer, position|}` pair -- see
-# completions.external.completer above. A source that used to write
+# `completions.external.completer`. A source that used to write
 # `$buffer | split row ' ' | last` now declares `{|token|}` and reads `$token.text`, and one
 # that needs the whole line declares `{|buffer|}` the same way a completer does.
 # It returns what a completer returns, so one source can serve as either; the `options` of a
