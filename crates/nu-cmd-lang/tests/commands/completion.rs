@@ -1508,3 +1508,27 @@ fn a_flag_may_leave_out_its_values_or_its_last_words() {
     assert_eq!(shelf.offered("tp --out ⌶"), ["Html", "Lcov"]);
     assert_eq!(shelf.offered("tp --out Html --bin ⌶"), ["a", "b"]);
 }
+
+#[test]
+fn a_global_flag_before_a_subcommand_opens_its_section() {
+    let shelf = Shelf::of(
+        r#"@global [-Z]
+           extern sc [-Z: string@[unstable-options]]
+           extern "sc check" [--x]
+           extern "sc check -Z unstable-options" [--witness-hints]"#,
+    );
+    for line in [
+        "sc check -Z unstable-options --⌶",
+        "sc -Z unstable-options check --⌶",
+    ] {
+        assert!(
+            shelf.offered(line).contains(&"--witness-hints".to_owned()),
+            "{line}"
+        );
+    }
+    assert!(
+        !shelf
+            .offered("sc check --⌶")
+            .contains(&"--witness-hints".to_owned())
+    );
+}
