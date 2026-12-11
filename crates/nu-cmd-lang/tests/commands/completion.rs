@@ -3,8 +3,8 @@
 
 use miette::Diagnostic;
 use nu_completion::{
-    Answer, Asked, Atom, CallView, Catalog, Declarations, Deferred, Files, Freshness, Provided,
-    Router, Table, TypeDef, Verdict, World, highlight::BUDGET,
+    Answer, Asked, Atom, CallView, Catalog, Declarations, Deferred, Files, Freshness, Note,
+    Provided, Router, Table, TypeDef, Verdict, World, highlight::BUDGET,
 };
 use nu_parser::{FlatShape, WorkingSetCatalog, flatten_block, flatten_block_with_externs, parse};
 use nu_protocol::{
@@ -230,11 +230,6 @@ impl Shelf {
             world: &World::Local,
         };
         sorted_offers(router.answer(&atoms, hole, typed, &|t, c| c.starts_with(t)))
-    }
-
-    fn why(&self, line: &str) -> Vec<String> {
-        let (ans, text) = self.answer(line);
-        ans.lines(&text)
     }
 
     fn readings(&self, route: &str) -> Vec<CallView> {
@@ -940,11 +935,10 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         .collect();
     assert!(!srv.contains_key("--http") && !srv.contains_key("--once"));
     assert!(srv["--grpc"].is_some() && srv["--tls-cert"].is_some() && srv["--tls"].is_none());
-    assert!(
-        misc.why("srv --tls-cert x --⌶")
-            .iter()
-            .any(|l| l.contains("pending=requires"))
-    );
+    let (pending, _) = misc.answer("srv --tls-cert x --⌶");
+    assert!(pending.sections.iter().flat_map(|s| &s.notes).any(
+        |note| matches!(note, Note::MissingObligation(rule, _) if *rule == RuleKind::Requires)
+    ));
 }
 
 // 3. Declaration Flattening, Span Monotonicity & Syntax-Only `Role` / `BUDGET` Invariants
