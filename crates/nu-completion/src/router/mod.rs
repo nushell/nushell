@@ -72,7 +72,6 @@ pub(crate) enum LeafDomain<'a> {
         in_hole: bool,
     },
     Delegation,
-    Text,
     Plain,
 }
 
@@ -158,7 +157,6 @@ pub(crate) fn leaf_domain<'a>(
         Completion::Command(id) => LeafDomain::Command(*id),
         Completion::Table(src) => match &src.table {
             TableRef::Builtin(BuiltinTable::Cwd) => LeafDomain::Paths { dirs: true },
-            TableRef::Builtin(BuiltinTable::None) => LeafDomain::Text,
             TableRef::Builtin(table) => LeafDomain::System {
                 table: *table,
                 from_table: true,

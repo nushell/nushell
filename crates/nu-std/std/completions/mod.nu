@@ -87,48 +87,48 @@ export extern ssh [
     -6                                      # Use IPv6 addresses only
     -A                                      # Forward the authentication agent connection
     -a                                      # Do not forward the authentication agent connection
-    -B: string@none                         # Bind to the address of this interface
-    -b: string@none                         # Source address on the local machine
+    -B: string                         # Bind to the address of this interface
+    -b: string                         # Source address on the local machine
     -C                                      # Compress data
-    -c: string@none                         # Cipher specification
-    -D: string@none                         # Dynamic application-level port forwarding
+    -c: string                         # Cipher specification
+    -D: string                         # Dynamic application-level port forwarding
     -E: path                                # Append debug logs to this file
-    -e: string@none                         # Escape character
+    -e: string                         # Escape character
     -F: path                                # Use this per-user configuration file
     -f                                      # Go to the background before running the command
     -G                                      # Print the configuration and exit
     -g                                      # Allow remote hosts to connect to forwarded ports
-    -I: string@none                         # PKCS#11 shared library
+    -I: string                         # PKCS#11 shared library
     -i*: path                               # Identity file
     -J: list<ssh-target>                    # Connect through these jump hosts
     -K                                      # Enable GSSAPI authentication
     -k                                      # Disable GSSAPI credential forwarding
-    -L*: string@none                        # Local port forwarding
+    -L*: string                        # Local port forwarding
     -l: string@users                        # Login name
     -M                                      # Place the client in master mode
-    -m: string@none                         # MAC algorithms
+    -m: string                         # MAC algorithms
     -N                                      # Do not run a remote command
     -n                                      # Redirect stdin from /dev/null
     -O: string@[check forward cancel exit stop] # Control a running connection master
-    -o*: string@none                        # Option in the format of the configuration file
-    -P: string@none                         # Tag for the session
-    -p: int@none                            # Port to connect to
-    -Q: string@none                         # Query supported algorithms
+    -o*: string                        # Option in the format of the configuration file
+    -P: string                         # Tag for the session
+    -p: int                            # Port to connect to
+    -Q: string                         # Query supported algorithms
     -q                                      # Quiet mode
-    -R*: string@none                        # Remote port forwarding
+    -R*: string                        # Remote port forwarding
     -S: path                                # Control socket
     -s                                      # Request a subsystem
     -T                                      # Disable pseudo-terminal allocation
     -t                                      # Force pseudo-terminal allocation
     -V                                      # Show the version
     -v*                                     # Verbose mode
-    -W: string@none                         # Forward stdin and stdout to this host and port
-    -w: string@none                         # Tunnel device forwarding
+    -W: string                         # Forward stdin and stdout to this host and port
+    -w: string                         # Tunnel device forwarding
     -X                                      # Enable X11 forwarding
     -x                                      # Disable X11 forwarding
     -Y                                      # Enable trusted X11 forwarding
     -y                                      # Send logs to syslog
-    -Z: string@none                         # See ssh(1)
+    -Z: string                         # See ssh(1)
 ]
 
 # The hosts a destination may name, as ssh-hosts finds them.
