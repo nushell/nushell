@@ -2514,8 +2514,10 @@ impl<'engine> CompletionEngine<'engine> {
         }
     }
 
-    pub fn message(&self) -> Option<String> {
-        self.notice.take()
+    /// What the line editor says on its hint line beside the completions: why nothing matched
+    /// only when nothing is `offered`.
+    pub fn message(&self, offered: bool) -> Option<String> {
+        self.notice.take_beside(offered)
     }
 }
 

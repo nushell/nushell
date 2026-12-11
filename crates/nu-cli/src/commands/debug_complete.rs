@@ -148,7 +148,7 @@ as given, with the `reason` and the position `at` in the returned list."
             .traced(trace.clone())
             .with_usage(cache.usage());
         let shown = engine.fetch_completions_for_editor(&line, cursor);
-        let message = engine.message();
+        let message = engine.message(!shown.is_empty());
         let elapsed = started.elapsed();
         let declared = answer_line(engine_state, stack, &line, cursor).map_or_else(
             || Value::nothing(head),
