@@ -17,7 +17,7 @@ use crate::{
         CallView, OptionArity, PosKind, PosShape, RuleView, is_sequence_shape, words_are_inline,
     },
     earley::{Compiled, Cursor, Input},
-    scan::{Kind, Scan, argv_of_words_command, is_leader, spelling_of, starts_option},
+    scan::{Kind, Scan, argv_of_words_command, is_leader, is_leaders, spelling_of, starts_option},
     script::{Quoting, encode_for_quoting, quote_word},
     values::{Call, offer_parse_flags_and_literals},
 };
@@ -269,6 +269,14 @@ impl Router<'_> {
                 );
                 harvest_flag_values(cx, slot, whole, at, sections);
             }
+            // A word that a flag spelled as a leader and a name (`"--<opt: T>"`) reads is as much
+            // the start of any other option's name.
+            Some((Kind::Attached { slot }, _))
+                if view.options[slot].is_glued()
+                    && is_leaders(view, &view.options[slot].leading) =>
+            {
+                self.answer_options(cx, at, sections)
+            }
             Some((Kind::Attached { slot }, sub)) if view.options[slot].is_glued() => {
                 self.answer_glued(cx, slot, at, sections);
                 harvest_flag_values(cx, slot, sub, at, sections);
@@ -444,7 +452,15 @@ impl Router<'_> {
         let typed = typed_prefix(value, at.min(name_end));
         let replace = sub_range(&atoms[hole], 0..name_end);
 
-        let written = written_options(scan, hole);
+        let mut written = written_options(scan, hole);
+        // An option given before the subcommand, which the subcommand inherits, is given here too.
+        for (idx, opt) in view.options.iter().enumerate() {
+            if !written.contains(&idx)
+                && cx.inherited.values.iter().any(|v| v.key == opt.bind_key())
+            {
+                written.push(idx);
+            }
+        }
         let standing = view.standing(&written);
         let mut section = Section::new(
             view.route.clone(),
@@ -476,7 +492,8 @@ impl Router<'_> {
             if blocked_reason.is_none()
                 && opt.is_glued()
                 && !typed.is_empty()
-                && typed == opt.leading
+                && (typed == opt.leading
+                    || (is_leaders(view, &opt.leading) && typed.starts_with(opt.leading.as_str())))
             {
                 glued_at_leader.push(idx);
                 continue;
