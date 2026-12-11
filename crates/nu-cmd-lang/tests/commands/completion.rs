@@ -1435,3 +1435,20 @@ fn a_reading_whose_list_a_word_is_no_value_of_is_dropped() {
     assert_eq!(shelf.offered("t a ⌶"), ["x"]);
     assert_eq!(shelf.offered("t c ⌶"), ["y"]);
 }
+
+#[test]
+fn strict_reads_a_grammar_of_words_as_completion_does() {
+    let checked = strict_errors(
+        "type expr = [(-type: string@[f d] | -name: string)*]
+         extern --strict fd3 [...e: expr]
+         extern --strict jqx [--arg*: [name: string, value: int]]",
+        &[
+            "fd3 -type f -name x",
+            "fd3 -type q",
+            "jqx --arg a 1",
+            "jqx --arg a b",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0, 1], "{checked:#?}");
+}
