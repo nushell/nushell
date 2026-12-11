@@ -1290,3 +1290,19 @@ fn a_negative_number_is_a_value_unless_the_command_spells_a_flag_so() {
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1, 0, 0], "{checked:#?}");
 }
+
+#[test]
+fn a_group_of_one_asks_for_what_it_writes() {
+    let declarations = "extern --strict chown [--from: string, (--reference: path), ...files: path]
+        extern --strict chown [--from: string, owner: string, ...files: path]";
+    let checked = strict_errors(
+        declarations,
+        &["chown --reference a.txt f", "chown root f", "chown"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered("chown --from a -⌶"),
+        ["--reference"]
+    );
+}
