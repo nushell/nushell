@@ -11,10 +11,11 @@ use crate::{
     call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape, words_are_inline},
     earley::{Compiled, Input, Read, Unfit, Work, unfit_leaf},
     router::{
-        Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation, route,
-        tail_delegation,
+        Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation,
+        event_value_text, route, tail_delegation, unquoted_attached_range,
     },
     scan::{Event, Kind},
+    script::Quoting,
 };
 use nu_protocol::{ParseError, Span, SyntaxShape, did_you_mean};
 
@@ -278,16 +279,23 @@ impl Checker<'_, '_> {
                         self.read(&compiled, label, word, span, errors);
                     }
                 }
+                // The program gets a quoted value unquoted: `--var="env=prod"` gives `env=prod`.
                 Kind::Attached { slot } => {
                     if let Some(shape) = view.options[slot].value_shape()
-                        && let Some(value) = atom.text.and_then(|w| w.get(ev.sub.clone()))
+                        && let Some(value) = event_value_text(self.atoms, ev)
                         && !value.starts_with(['$', '('])
                     {
+                        let sub = match atom.text {
+                            Some(word) if atom.quoting == Quoting::Bare => {
+                                unquoted_attached_range(word, ev.sub.clone()).0
+                            }
+                            _ => ev.sub.clone(),
+                        };
                         let at = Span::new(
-                            (span.start + ev.sub.start).min(span.end),
-                            (span.start + ev.sub.end).min(span.end),
+                            (span.start + sub.start).min(span.end),
+                            (span.start + sub.end).min(span.end),
                         );
-                        self.value(view, shape, None, value, at, errors);
+                        self.value(view, shape, None, &value, at, errors);
                     }
                 }
                 Kind::Operand { slot } => {

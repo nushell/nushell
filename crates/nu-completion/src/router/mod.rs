@@ -1062,14 +1062,11 @@ pub(crate) fn attached_slice(word: &str, sub: Range<usize>) -> Option<&str> {
 }
 
 /// Extract decoded option operand or attached value text for a non-glued [`Event`].
-pub(crate) fn event_value_text<'a>(
-    atoms: &[Atom<'a>],
-    words: &[Option<&'a str>],
-    ev: &Event,
-) -> Option<Cow<'a, str>> {
+pub(crate) fn event_value_text<'a>(atoms: &[Atom<'a>], ev: &Event) -> Option<Cow<'a, str>> {
+    let word = atoms[ev.atom].text;
     match ev.kind {
         Kind::Attached { .. } if atoms[ev.atom].quoting == Quoting::Bare => {
-            let word = words[ev.atom]?;
+            let word = word?;
             let (inner, quoting) = unquoted_attached_range(word, ev.sub.clone());
             let slice = word.get(inner)?;
             Some(match quoting {
@@ -1077,10 +1074,8 @@ pub(crate) fn event_value_text<'a>(
                 _ => Cow::Borrowed(slice),
             })
         }
-        Kind::Attached { .. } => words[ev.atom]
-            .and_then(|w| w.get(ev.sub.clone()))
-            .map(Cow::Borrowed),
-        _ => words[ev.atom].map(Cow::Borrowed),
+        Kind::Attached { .. } => word.and_then(|w| w.get(ev.sub.clone())).map(Cow::Borrowed),
+        _ => word.map(Cow::Borrowed),
     }
 }
 
