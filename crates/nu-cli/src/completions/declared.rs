@@ -209,7 +209,11 @@ impl<'a> NuCatalog<'a> {
             .ok()?
             .into_std_path_buf();
         let named = named
-            .map(|d| nu_path::expand_path_with(d, &cwd, true))
+            .map(|d| {
+                nu_path::expand_path_with(d, &cwd, true)
+                    .components()
+                    .collect::<PathBuf>()
+            })
             .filter(|d| d.is_dir());
         Some(named.unwrap_or(cwd))
     }
@@ -1028,7 +1032,10 @@ fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
         return ask(paths, &target);
     };
     let mut stack = target.stack.clone();
-    let pwd = nu_path::expand_path_with(dir, base, true);
+    // As `cd bin/` would, without the separator Tab leaves after a directory's name.
+    let pwd: PathBuf = nu_path::expand_path_with(dir, base, true)
+        .components()
+        .collect();
     stack.add_env_var(
         "PWD".into(),
         Value::string(pwd.to_string_lossy(), Span::unknown()),
