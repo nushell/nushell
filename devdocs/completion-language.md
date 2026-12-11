@@ -65,7 +65,10 @@ At the prompt:
 
 The parts are the ones a `def` has: `--long(-s)` flags, typed positionals (`name: T`, `name?: T`,
 `...name: T`), and `@completer` after a type, which names a command, a list (`@[a b]`) or a
-constant (`@$names`). All of it means the same as before.
+constant (`@$names`). All of it means the same as before. A flag's parentheses may hold its other
+spellings too, which mean the same flag: `--hotkey-file(--hf)`, `--screen-mode(-sm)` (Go's
+single-dash names), `--fixed-strings(-F -s --string-mode)`. The first one-letter `-s` is its short
+form, which joins clusters (`-vs`); an alias is offered where only it fits what is typed.
 
 A value's type says what is offered when it names no source: `path` and `glob` offer files,
 `directory` directories, and `bool` `true` and `false`. `string`, `int` and the other value types
@@ -630,7 +633,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 |---|---|
 | `@command` | the rest of the words as a command line; on a flag, `nix shell --command hello -g x`, the rest of the call; attached, `flatpak run --command=bash`, the command's name alone |
 | `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
-| `@(argv-of CMD)` | the words as the arguments of the extern `CMD`; `--split ","` splits one word into them, as `list<CMD>` does |
+| `@(argv-of CMD)` | the words as the arguments of the extern `CMD`, which may be another module's: it is looked for when completing, and its module is loaded with the one that names it (`delta` hands words to `git log`); `--split ","` splits one word into them, as `list<CMD>` does for an extern already declared |
 | `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
 | `@remote`, `@(remote dest)` | a command line run on the host that the hole `dest` names (see below) |
 
@@ -862,6 +865,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | Construct | Example | `extern` | `def` | `type` |
 |---|---|---|---|---|
 | `--long(-s)`, `--long`, `-s` | `--force(-f)` | yes | yes | yes |
+| other spellings | `--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)` | yes | an error | yes |
 | positional, optional, rest | `name: T`, `name?: T`, `...name: T` | yes | yes | only `name: T` or a bare `T`; `name?:` and `...name:` are errors |
 | list, command or constant source | `@[a b]`, `@git-branches`, `@$names` | yes | yes | yes, and a `def` parameter typed with the alias gets it |
 | single-dash long flag | `-name: string` | yes | `ExternOnlySyntax` | yes |
@@ -884,7 +888,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | subcommand, section, route hole | `extern "git --bare init"`, `extern "cmd <x: T>"` | in the name | no | no |
 | table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
 | built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
-| delegation, labels | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)`, `@(labels …)` | yes | unknown command or not a constant | as for table sources |
+| delegation, labels | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)`, `@(labels …)` | yes | not a constant (`argv-of` names an extern found when completing) | as for table sources |
 | the ten `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
 | `@refresh` | `@refresh live` | error | yes, on a provider | no |
 | nushell's own attributes | `@example`, `@complete`, … | as before | as before | no |
@@ -909,10 +913,10 @@ TYPE     := int | string | path | directory | glob | bool | any | …
           | text | ws | quoted | TYPENAME | SEQUENCE
           | list<TYPE> | list<EXTERN> | record<k: TYPE, …> | TYPE@SOURCE
 FLAG     := SPELLING MARKERS (: VALUE)?
-SPELLING := --long(-s) | --long | -s | -long | +x | /X | --[no-]long
+SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[no-]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
 MARKERS  := ([=] | ?)? *?
-VALUE    := TYPE | ...TYPE | [name: TYPE, …]
+VALUE    := TYPE | ...TYPE | [name: TYPE, …, (name: TYPE)?]
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd
           | command | remote
