@@ -560,6 +560,15 @@ extern grep [--color[=]: string@$colors]
 
 The record stands for the table of its keys, in a `value` column, and their descriptions.
 
+A constant or a provider may answer as a completer does, its values under `completions` and how
+they are offered under `options`. `case_sensitive: false` lets `--strict` take any case of a
+value, as rclone takes `--log-level info` for `INFO`:
+
+```nu
+const LEVELS = {options: {case_sensitive: false}, completions: {INFO: "Information", DEBUG: "Everything"}}
+extern --strict rclone [--log-level: string@$LEVELS]
+```
+
 The rows are ranked as the menu ranks any values, except version numbers, which keep their order.
 A provider whose order means something (most likely first, as `gh config set prompt` lists
 `enabled` before `disabled`) answers as a completer does, with the rows under `completions` and
