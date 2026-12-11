@@ -8,7 +8,7 @@ use super::{
 use crate::{
     call_view::{
         CallView, OptionArity, OptionView, PosKind, PosShape, RuleView, SplicedKind,
-        is_sequence_shape, shape_and_completion, splice_elements, visit_spliced,
+        is_sequence_shape, list_words, shape_and_completion, splice_elements, visit_spliced,
     },
     earley::{Compiled, Input},
     scan::{Event, Kind, Scan, cluster_mentions_option, positionals_for},
@@ -792,6 +792,13 @@ pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'
             let c = Compiled::chars(catalog, shape, slot_name, &view.join_keys);
             return (!c.parse(Input::Chars(text), None).is_ok_and(|p| p.complete))
                 .then_some("unreadable-value");
+        }
+        // A word no value of a list is: a list is all a value may be, but for a union's.
+        if let (base, Some(Completion::List(words))) = shape_and_completion(catalog, shape)
+            && !matches!(base, SyntaxShape::OneOf(_))
+            && !list_words(words).iter().any(|w| w == text)
+        {
+            return Some("unknown-value");
         }
         if let Some(Completion::Table(src)) = shape_and_completion(catalog, shape).1
             && !fits_table_source(

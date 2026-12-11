@@ -928,7 +928,7 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 - **Readings.** Every `extern` of one name in the same block or module is a reading; a nested
   block's shadows them. A group that mixes flags and positionals splits into readings too (at most
   64). A reading the line contradicts (a flag it lacks, a sequence it can't match, a broken rule,
-  a value a closed table doesn't hold) is dropped; the offers of the rest are merged. When none is
+  a value a closed list or table doesn't hold) is dropped; the offers of the rest are merged. When none is
   left, all of them answer.
 - **Sections.** `extern "cmd --flag"`, `extern "cmd --mode fast"` and `extern "cmd --mode=fast"`
   open when the flag (with that value) is on the line, including inside a cluster of short flags.
