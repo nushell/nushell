@@ -628,6 +628,8 @@ fn raw_option_val<'w>(words: &[Option<&'w str>], ev: &Event, target: usize) -> O
     }
 }
 
+/// The directory the call's words before the hole name last, by a flag or a positional of
+/// `directory@cwd`, or else the one it `inherited`.
 pub(crate) fn call_cwd<'a>(
     view: &CallView,
     words: &[Option<&'a str>],
@@ -635,25 +637,14 @@ pub(crate) fn call_cwd<'a>(
     hole: usize,
     inherited: Option<&'a str>,
 ) -> Option<&'a str> {
-    view.options
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, opt)| opt.cwd)
-        .and_then(|(idx, _)| {
-            scan.events
-                .iter()
-                .rev()
-                .filter(|ev| ev.atom != hole)
-                .find_map(|ev| raw_option_val(words, ev, idx))
-        })
-        .or_else(|| {
-            view.positionals
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, pos)| pos.cwd)
-                .and_then(|(idx, _)| bound_positional_value(words, scan, idx, hole))
+    (scan.events.iter().rev())
+        .filter(|ev| ev.atom != hole)
+        .find_map(|ev| match ev.kind {
+            Kind::Operand { slot } | Kind::Attached { slot } if view.options[slot].cwd => {
+                raw_option_val(words, ev, slot)
+            }
+            Kind::Positional { slot: Some(slot) } if view.positionals[slot].cwd => words[ev.atom],
+            _ => None,
         })
         .or(inherited)
 }
