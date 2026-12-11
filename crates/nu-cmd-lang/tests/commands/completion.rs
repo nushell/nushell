@@ -1274,3 +1274,19 @@ fn numbers_a_provider_gives_are_offered_by_value() {
     assert!(section.ordered);
     assert_eq!(values, ["1", "2", "10", "11"]);
 }
+
+#[test]
+fn a_negative_number_is_a_value_unless_the_command_spells_a_flag_so() {
+    let checked = strict_errors(
+        "extern --strict ssh [(-4 | -6)?, -v, host: string, ...command: string]
+         extern --strict calc [-e: string, n: number]",
+        &[
+            "ssh -4 web uptime",
+            "ssh -4 -6 web",
+            "ssh web tail -10",
+            "calc -1e5",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0, 0], "{checked:#?}");
+}
