@@ -536,27 +536,37 @@ impl ScopeFrame {
 #[derive(Debug, Clone)]
 pub enum ExternIndexKey {
     /// Indexed by the first whitespace-delimited word of the bound command name (so `use ps.nu as
-    /// myps` indexes under `b"myps"`).
+    /// myps` indexes under `b"myps"`), or of the program it declares.
     Family(Vec<u8>),
     /// A section scoped to a `type` alias (`extern "ff-output -f mp4"`).
     TypeSection(TypeAliasId),
 }
 
 impl ExternIndexKey {
-    /// Compute the index key for `decl` bound under `bound_name`, or `None` if `decl` is not a
-    /// `KnownExternal`.
-    pub fn of(bound_name: &[u8], decl: &dyn Command) -> Option<Self> {
-        let ext = decl.as_extern()?;
+    /// The keys `decl`, bound under `bound_name`, is indexed by, none if `decl` is not a
+    /// `KnownExternal`: the first word of the name it is bound under, and the program it declares
+    /// where that is another word. So a module `use`d without `*` (`find-completions find`)
+    /// completes `^find`, and `find` stays the command it was. A module's `main` declares the
+    /// command it is bound as.
+    pub fn of(bound_name: &[u8], decl: &dyn Command) -> Vec<Self> {
+        let Some(ext) = decl.as_extern() else {
+            return Vec::new();
+        };
         match ext.route.first() {
-            Some(RoutePart::Type(alias)) => Some(Self::TypeSection(alias.item)),
-            Some(RoutePart::Word(_)) => {
+            Some(RoutePart::Type(alias)) => vec![Self::TypeSection(alias.item)],
+            Some(RoutePart::Word(program)) => {
                 let head = bound_name
                     .split(|b| b.is_ascii_whitespace())
                     .find(|word| !word.is_empty())
                     .unwrap_or(bound_name);
-                Some(Self::Family(head.to_vec()))
+                let program = program.item.as_bytes();
+                let mut keys = vec![Self::Family(head.to_vec())];
+                if program != head && program != b"main" {
+                    keys.push(Self::Family(program.to_vec()));
+                }
+                keys
             }
-            _ => None,
+            _ => Vec::new(),
         }
     }
 }
