@@ -59,6 +59,8 @@ pub struct RuleView {
     pub kind: RuleKind,
     pub group: Vec<usize>,
     pub needs: Vec<usize>,
+    /// For [`RuleKind::Requires`], the positionals one of which the group asks for.
+    pub needs_positionals: Vec<usize>,
     pub label: Option<String>,
 }
 
@@ -78,6 +80,7 @@ impl RuleView {
             kind,
             group,
             needs,
+            needs_positionals: Vec::new(),
             label,
         })
     }
@@ -972,6 +975,20 @@ impl CallView {
             out
         };
         let label = (!rule.label.is_empty()).then(|| rule.label.clone());
+        // A need that names a positional is the positional's, not an option's.
+        let needs_positionals: Vec<usize> = (rule.needs.iter())
+            .filter_map(|name| (self.positionals.iter()).position(|p| p.name == *name))
+            .collect();
+        if rule.kind == RuleKind::Requires && !needs_positionals.is_empty() {
+            let group = map_names(&rule.group);
+            return (!group.is_empty()).then(|| RuleView {
+                kind: rule.kind,
+                group,
+                needs: map_names(&rule.needs),
+                needs_positionals,
+                label,
+            });
+        }
         RuleView::validated(
             rule.kind,
             map_names(&rule.group),

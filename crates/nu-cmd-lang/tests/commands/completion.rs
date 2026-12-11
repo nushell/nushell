@@ -1306,3 +1306,22 @@ fn a_group_of_one_asks_for_what_it_writes() {
         ["--reference"]
     );
 }
+
+#[test]
+fn a_flag_may_require_a_positional() {
+    let checked = strict_errors(
+        "@requires [--edit-page] [command]
+         extern --strict tldr [command?: string, --edit-page, --update]",
+        &[
+            "tldr --edit-page tar",
+            "tldr --edit-page",
+            "tldr --update",
+            "tldr tar",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0, 0], "{checked:#?}");
+    let (_, errs) =
+        parse_source("@requires [--edit-page] [cmd]\nextern tldr [command?: string, --edit-page]");
+    assert!(!errs.is_empty(), "a need that names no flag or positional");
+}

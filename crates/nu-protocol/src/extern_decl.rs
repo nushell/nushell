@@ -495,7 +495,8 @@ impl fmt::Display for RuleKind {
 pub struct ExternRule {
     pub kind: RuleKind,
     pub group: Vec<String>,
-    /// For [`RuleKind::Requires`], the flags one of which the group asks for; empty otherwise.
+    /// For [`RuleKind::Requires`], the flags one of which the group asks for, or the names of
+    /// positionals (`@requires [--edit-page] [command]`); empty otherwise.
     pub needs: Vec<String>,
     /// The attribute as written (`@at-most-one [--a --b]`).
     pub label: String,
@@ -527,6 +528,20 @@ impl ExternReading {
 
     pub fn flags(&self) -> Vec<&FlagSpec> {
         self.flags_with(&mut Spreads::none())
+    }
+
+    /// Whether the reading declares a positional named `name` (`command` of `[command?: string]`).
+    pub fn declares_positional(&self, name: &str) -> bool {
+        fn within(elements: &[Element], name: &str) -> bool {
+            elements.iter().any(|element| match &element.kind {
+                ElementKind::Hole(hole) => hole.name.as_ref().is_some_and(|n| n.item == name),
+                ElementKind::Group(group) => {
+                    (group.body.branches.iter()).any(|branch| within(&branch.elements, name))
+                }
+                _ => false,
+            })
+        }
+        within(&self.elements, name)
     }
 
     pub fn flags_with<'a>(&'a self, spreads: &mut Spreads<'_, 'a>) -> Vec<&'a FlagSpec> {
