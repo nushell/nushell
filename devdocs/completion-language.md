@@ -159,6 +159,28 @@ At the prompt, `grep --color=` offers `always`, `auto`, `never`, and `grep --c` 
 and its attached forms (`--color=always`, …). The highlighter paints `always` as the flag's value
 in the second line and as an ordinary argument in the third.
 
+### A value that may be left out: `--bin?: T`
+
+`cargo build --bin` builds every binary and `cargo build --bin demo` only `demo`; `git branch
+--merged` lists the branches merged into `HEAD` and `git branch --merged main` those merged into
+`main`. The value may be left out, and when it is given it is attached or the next word, unless
+that word is an option. clap calls this `num_args(0..=1)` and argparse `nargs='?'`. A `?` after
+the spelling says so:
+
+```nu
+extern "cargo build" [--bin?: string@cargo-bins, --release, --jobs(-j): int]
+```
+
+| Line | How it reads |
+|---|---|
+| `cargo build --bin` | `--bin` with no value |
+| `cargo build --bin demo --release` | `--bin` with the value `demo` |
+| `cargo build --bin --release` | `--bin` with no value: `--release` is an option |
+| `cargo build --bin=demo` | `--bin` with the value `demo` |
+
+`cargo build --bin ` offers the binaries, and `cargo build --bin -` the options. A flag spelled
+`-?` is a flag named `?`.
+
 ### A value glued to the flag: `-I<dir>: T`
 
 Some options take their value in the same word, as `cc -Isrc -O2` does. A `<name>` in the
@@ -270,7 +292,15 @@ place: `extern ssh [destination: [(user: string "@")? host: string@hosts], …]`
 Elements of a sequence are separated by spaces, commas or newlines. Inside a sequence, a bare
 type name is a hole without a name (`[text "." ext: string]`). Its holes can't be optional
 (`name?:`) or rest (`...name:`): the parts that may be left out or repeated are groups, `( … )?`
-and `( … )*`.
+and `( … )*`. A `|` makes choices, in place as anywhere: `--indent: ["tabs" | "spaces=" n: int]`.
+
+A word is read wherever its parts fit. A hole ends where a literal after it starts. A literal
+word such as `FS` is read only as a whole run of letters, or of digits: `["FS" code: int]` reads
+`FS0026`, and `"host"` doesn't begin `hostname`. A literal after which no name can follow, as
+jj's postfix `-` (`main-`, the parents of `main`), may also be inside the hole before it where it
+joins two parts of a name: with `[rev: string ("-")* ("::")?]`, `sub-main::` is the revision
+`sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port never joins: in
+`[host: string (":" port: int)?]`, `web:http` is no host.
 
 ### Matching what came earlier: `$name`
 
@@ -484,6 +514,11 @@ extern grep [--color[=]: string@$colors]
 
 The record stands for the table of its keys, in a `value` column, and their descriptions.
 
+The rows are ranked as the menu ranks any values, except version numbers, which keep their order.
+A provider whose order means something (most likely first, as `gh config set prompt` lists
+`enabled` before `disabled`) answers as a completer does, with the rows under `completions` and
+`options: {sort: false}`; a `.column` of that answer keeps its order too.
+
 ### Joins: a value elsewhere on the line narrows the rows
 
 When a provider has a column named like another hole or flag of the call, the value written there
@@ -602,7 +637,7 @@ extern qemu [
 ## Attributes
 
 Attributes are written on the lines above a declaration, like `@example`. The completion language
-adds the ten in this table, and these ten are all of them. Nushell's own attributes (`@example`,
+adds the eleven in this table, and these eleven are all of them. Nushell's own attributes (`@example`,
 `@search-terms`, `@category`, `@complete`, `@complete external`, `@deprecated`, `@interactive` and
 `@structured`) are unchanged. `help attr` lists every attribute.
 
@@ -614,14 +649,17 @@ adds the ten in this table, and these ten are all of them. Nushell's own attribu
 | `@expand provider` | `extern` | the first word may be a user alias that a provider expands |
 | `@bundle` | `extern` | the first word may pack option letters without a dash |
 | `@no-terminator` | `extern` | `--` does not end the options |
+| `@options-first` | `extern` | the first positional ends the options |
 | `@at-most-one [flags]` | `extern` | at most one of the flags may be given |
 | `@requires [when] [needs]` | `extern` | giving one of `when` requires one of `needs` |
 | `@last-wins [flags]` | `extern` | only the last value of the flag counts for opening sections |
 | `@refresh policy` | `def` (a provider) | when the provider's kept rows go stale |
 
-The nine `extern` attributes on a `def` are an error ("only applies to an `extern`"), and so is
+The ten `extern` attributes on a `def` are an error ("only applies to an `extern`"), and so is
 `@refresh` on an `extern` ("only applies to a `def`"). An attribute that names a flag must name
-one the extern declares.
+one the extern declares, or one that reaches it from an `@global` extern it is a subcommand of:
+`@at-most-one [--sso-session --profile]` on `extern "aws sso login"`, where `aws` declares
+`--profile` with `@global`.
 
 ### `@global`
 
@@ -707,6 +745,22 @@ extern tool [--verbose, ...args: string]
 
 Without the attribute, `tool -- --` offers nothing; with it, `--verbose`.
 
+### `@options-first`
+
+`python script.py --port 80` gives `--port` to the script: python reads its own options only up to
+the script, and every word after it is the script's. getopt reads options so when its option
+string starts with `+`, and ssh, env, sudo, docker run and the script interpreters all do:
+
+```nu
+@options-first
+extern python3 [-c: string, -m: string, -u, script?: path, ...args: string]
+```
+
+Without the attribute, `python3 script.py -` offers `-c`, `-m` and `-u`, and with `--strict`,
+`python3 script.py --port 80` is an error (no flag `--port`). With it, the words after `script.py`
+are its arguments: nothing of python's is offered, and the line is fine. A rest that is a command
+line (`@command`) ends the options without the attribute, as `sudo` shows.
+
 ### `@at-most-one`
 
 A `( a | b )?` group covers flags written side by side. `@at-most-one` is for sets that overlap:
@@ -783,6 +837,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | `+x`, `/X` | `+ls`, `/MIR` | yes | `ExternOnlySyntax` | yes |
 | negatable flag | `--[no-]track` | yes | `ExternOnlySyntax` | yes |
 | value only when attached | `--color[=]: T` | yes | `ExternOnlySyntax` | yes |
+| value that may be left out | `--bin?: T` | yes | `ExternOnlySyntax` | yes |
 | repeatable flag | `-I*: directory` | yes | `ExternOnlySyntax` | yes |
 | glued value | `-I<dir>: directory` | yes | `ExternOnlySyntax` | yes |
 | quoted spelling with a typed part | `"-c:<s: T>": U` | yes | `ExternOnlySyntax` | yes |
@@ -799,7 +854,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
 | built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
 | delegation, labels | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)`, `@(labels …)` | yes | unknown command or not a constant | as for table sources |
-| the nine `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
+| the ten `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
 | `@refresh` | `@refresh live` | error | yes, on a provider | no |
 | nushell's own attributes | `@example`, `@complete`, … | as before | as before | no |
 
@@ -825,10 +880,10 @@ TYPE     := int | string | path | directory | glob | bool | any | …
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s) | --long | -s | -long | +x | /X | --[no-]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
-MARKERS  := [=]? *?
+MARKERS  := ([=] | ?)? *?
 VALUE    := TYPE | ...TYPE | [name: TYPE, …]
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
-          | hosts | users | groups | signals | processes | env | cwd | none
+          | hosts | users | groups | signals | processes | env | cwd
           | command | remote
           | (command --until [..] --placeholder WORD --repeat --lazy)
           | (argv-of CMD --split S) | (script SH) | (remote HOLE)
@@ -870,6 +925,14 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), extra
 positionals, missing positionals, and broken group or attribute rules. As on `main`, a count like
 `-10`, a flag spelled at run time and the items of a spread list pass unchecked.
+
+The call is routed as completion routes it. Options written before a subcommand are checked as the
+options of the command they follow, so `jj -R repo log -r @` is the `jj log` it runs, and an
+`@global` option written there counts toward the rules of the subcommand. A value is checked by
+the grammar that completes it: one of a list or a constant table or record, a number where an
+`int` goes, and a sequence (`8080:public`) that must read as its `type`, each hole of it as the
+values that hole offers. The subcommand the call reaches decides whether it is checked: it must be
+declared `--strict`.
 
 ### Declaration errors
 
@@ -1118,8 +1181,8 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 |---|---|
 | `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`, `Ledger`), the call-site `Slot<Flag>`, overlay indices (`extern_families`, type sections), `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
-| `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight` and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
-| `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
+| `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, `check` (what `extern --strict` reports, routed as completion routes) and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
+| `nu-cmd-lang` | `attr refresh`, and the ten `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
 | `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `on_demand.rs` (`OnDemand`, the modules loaded as lines name them), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
 | `nu-lsp` | Hover, go-to-definition and semantic tokens for declarations, and file completion through `nu-cli`. |
 | `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate`, `fetch` and the `ssh` extern. |
