@@ -100,9 +100,7 @@ fn classify_flag_specs<'a>(
     for spec in specs {
         if spec.canonical_spelling(flag).is_some() {
             found = true;
-            let is_negated = spec.negatable.is_some()
-                && flag.starts_with("--no-")
-                && spec.leading_text() != flag;
+            let is_negated = spec.negated().as_deref() == Some(flag);
             if !is_negated && !matches!(spec.value, FlagValue::Switch) {
                 takes_value = true;
             }

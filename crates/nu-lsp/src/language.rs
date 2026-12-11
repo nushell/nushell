@@ -530,7 +530,7 @@ fn hover_flag(flag: &FlagSpec, description: &str) -> String {
     }
     let notes: Vec<&str> = [
         (
-            flag.negatable.is_some(),
+            flag.negation.is_some(),
             "negatable: the last of the pair wins",
         ),
         (

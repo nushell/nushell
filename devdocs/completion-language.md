@@ -140,7 +140,8 @@ extern "git branch" [--[no-]track, --force(-f), name?: string]
 | `git branch --track --` | `--force`, `--no-track`: it may still override `--track` |
 
 `help "git branch"` lists both flags. The pair is one flag: a rule that names `--track` covers
-`--no-track` too.
+`--no-track` too. The brackets hold what negates it, as the program spells that: Bazel's
+`--[no]home_rc` is `--home_rc` and `--nohome_rc`.
 
 ### A value that must be attached: `--color[=]: T`
 
@@ -913,7 +914,7 @@ TYPE     := int | string | path | directory | glob | bool | any | …
           | text | ws | quoted | TYPENAME | SEQUENCE
           | list<TYPE> | list<EXTERN> | record<k: TYPE, …> | TYPE@SOURCE | TYPE | TYPE
 FLAG     := SPELLING MARKERS (: VALUE)?
-SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[no-]long
+SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
 MARKERS  := ([=] | ?)? *?
 VALUE    := TYPE | ...TYPE | [name: TYPE, …, (name: TYPE)?]

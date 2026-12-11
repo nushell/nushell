@@ -136,7 +136,7 @@ impl CallView {
                         continue;
                     };
                     written.push(at);
-                    if flag.negatable.is_some()
+                    if let Some(prefix) = &flag.negation
                         && let Some(negation) = self.negated_idx(at)
                     {
                         written.push(negation);
@@ -145,7 +145,7 @@ impl CallView {
                             group: vec![at, negation],
                             needs: Vec::new(),
                             needs_positionals: Vec::new(),
-                            label: Some(format!("--[no-]{}", flag.name())),
+                            label: Some(format!("--[{}]{}", prefix.item, flag.name())),
                         });
                     }
                 }
@@ -317,7 +317,10 @@ mod tests {
     fn negatable(long: &str) -> Element {
         let mut element = flag(long);
         if let ElementKind::Flag(flag) = &mut element.kind {
-            flag.negatable = Some(Span::unknown());
+            flag.negation = Some(nu_protocol::Spanned {
+                item: "no-".into(),
+                span: Span::unknown(),
+            });
         }
         element
     }

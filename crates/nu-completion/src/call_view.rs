@@ -233,7 +233,7 @@ impl OptionView {
             quoted: false,
             short: None,
             aliases: Vec::new(),
-            negatable: None,
+            negation: None,
             optional: None,
             repeatable: flag.repeatable,
             value: FlagValue::Switch,
@@ -941,13 +941,9 @@ impl CallView {
         group_title: Option<String>,
         base_at: usize,
     ) {
-        let Some(stripped) = flag
-            .negatable
-            .and(self.options[base_at].leading.strip_prefix("--"))
-        else {
+        let Some(neg_name) = flag.negated() else {
             return;
         };
-        let neg_name = format!("--no-{stripped}");
         if self.option_any(&neg_name).is_none() {
             self.options.push(OptionView::negated_switch(
                 flag,

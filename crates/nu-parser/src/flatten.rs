@@ -1194,7 +1194,7 @@ impl CompletionParts {
             }
         }
         for marker in [
-            flag.negatable,
+            flag.negation.as_ref().map(|n| n.span),
             flag.optional.map(|o| o.span),
             flag.repeatable,
         ]
