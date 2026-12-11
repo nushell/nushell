@@ -524,8 +524,9 @@ offers `auto` and `max` and takes any word, where `int | string@[auto max]` take
 ### Tables: `@provider.column`
 
 A command whose output is a table can serve several holes at once, each with a column. Written
-with a `.column`, it is a *provider*: it is run once, its rows are kept (see
-[Caching](#caching)), and each hole takes the values of its column:
+with a `.column`, or declared to answer with a table or with `@refresh`, it is a *provider*: it is
+run once, its rows are kept (see [Caching](#caching)), and each hole takes the values of its
+column, the one named like the hole or `value` where none is written:
 
 ```nu
 def git-refs []: nothing -> table<name: string, kind: string, description: string> {
