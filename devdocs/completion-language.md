@@ -919,6 +919,9 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
   a value written later narrows what is offered now (joins, readings, rules).
 - **Undeclared flags.** Outside `--strict`, a flag the extern does not declare is read as a
   switch, so later positionals and files still complete.
+- **Positionals after a rest.** A positional declared after a rest takes the last words, as `cp`'s
+  destination does: `[(...inputs: path)+, output: string@archives]` reads `ouch a b out.zip`, and
+  completes the last word typed as the output.
 - **Words that fit nowhere.** Where a word before the cursor is no value its hole takes (`b` of
   `-perm: string@[a]`), and nothing else then reaches the cursor, the words are read again with it
   taken as its hole's, so what follows still completes. `--strict` rejects the word.

@@ -570,6 +570,16 @@ fn is_single_dash(s: &str) -> bool {
     s.starts_with('-') && !s.starts_with("--")
 }
 
+/// What reading a body's elements gathers beside the positionals it pushes in place.
+#[derive(Default)]
+struct Collected {
+    after_terminator: bool,
+    rests_before: Vec<Rest>,
+    rests_after: Vec<Rest>,
+    /// The positionals after the rest before `--`, which take the last of its words.
+    tails: Vec<PositionalView>,
+}
+
 /// A rest hole of a body, gathered with the others into the view's one rest positional.
 struct Rest {
     hole: Hole,
@@ -678,18 +688,11 @@ impl CallView {
             strict: reading.strict,
             declares_positionals: names_positionals(body),
         };
-        let mut after_terminator = false;
-        let (mut rests_before, mut rests_after) = (Vec::new(), Vec::new());
-        view.collect_elements(
-            catalog,
-            body,
-            None,
-            &mut after_terminator,
-            &mut rests_before,
-            &mut rests_after,
-        );
-        view.push_rests(catalog, &rests_before, false);
-        view.push_rests(catalog, &rests_after, true);
+        let mut collected = Collected::default();
+        view.collect_elements(catalog, body, None, &mut collected);
+        view.push_rests(catalog, &collected.rests_before, false);
+        view.positionals.extend(collected.tails);
+        view.push_rests(catalog, &collected.rests_after, true);
         view.body_rules(body)
             .into_iter()
             .for_each(|rule| view.push_unique_rule(rule));
@@ -772,9 +775,7 @@ impl CallView {
         catalog: &dyn Declarations,
         elements: &[SplicedElement],
         group: Option<Repeat>,
-        after_terminator: &mut bool,
-        rests_before: &mut Vec<Rest>,
-        rests_after: &mut Vec<Rest>,
+        collected: &mut Collected,
     ) {
         let optional = group.is_some_and(Repeat::is_optional);
         let repeated = group.is_some_and(Repeat::repeats);
@@ -785,10 +786,10 @@ impl CallView {
                     _ = self.push_flag(catalog, f, desc, el.group_title.as_deref(), repeated)
                 }
                 SplicedKind::Hole(hole) if hole.rest || repeated => {
-                    let dst = if *after_terminator {
-                        &mut *rests_after
+                    let dst = if collected.after_terminator {
+                        &mut collected.rests_after
                     } else {
-                        &mut *rests_before
+                        &mut collected.rests_before
                     };
                     dst.push(Rest {
                         hole: Hole {
@@ -800,8 +801,17 @@ impl CallView {
                         least: usize::from(group == Some(Repeat::OneOrMore)),
                     });
                 }
+                // A positional after a rest takes the last words, as `cp`'s destination does.
+                SplicedKind::Hole(hole)
+                    if !collected.after_terminator && !collected.rests_before.is_empty() =>
+                {
+                    let tail = self.positional(catalog, hole, desc, optional, false);
+                    collected.tails.push(tail);
+                }
                 SplicedKind::Hole(hole) => {
-                    self.push_positional(catalog, hole, desc, optional, *after_terminator)
+                    let positional =
+                        self.positional(catalog, hole, desc, optional, collected.after_terminator);
+                    self.positionals.push(positional);
                 }
                 SplicedKind::Literal(word) => self.positionals.push(PositionalView {
                     name: word.clone(),
@@ -811,7 +821,7 @@ impl CallView {
                         PosKind::Required
                     },
                     least: 0,
-                    post_terminator: *after_terminator,
+                    post_terminator: collected.after_terminator,
                     description: (!desc.is_empty()).then(|| desc.to_owned()),
                     hole_descriptions: Vec::new(),
                     cwd: false,
@@ -825,17 +835,10 @@ impl CallView {
                         )
                     });
                     for branch in &body.branches {
-                        self.collect_elements(
-                            catalog,
-                            branch,
-                            Some(eff),
-                            after_terminator,
-                            rests_before,
-                            rests_after,
-                        );
+                        self.collect_elements(catalog, branch, Some(eff), collected);
                     }
                 }
-                SplicedKind::Terminator => *after_terminator = true,
+                SplicedKind::Terminator => collected.after_terminator = true,
             }
         }
     }
@@ -937,19 +940,20 @@ impl CallView {
         }
     }
 
-    fn push_positional(
-        &mut self,
+    /// The positional `hole` reads, named as it is, or by its place.
+    fn positional(
+        &self,
         catalog: &dyn Declarations,
         hole: &Hole,
         desc: &str,
         optional: bool,
         post_terminator: bool,
-    ) {
+    ) -> PositionalView {
         let name = hole.name.as_ref().map_or_else(
             || format!("arg{}", self.positionals.len()),
             |n| n.item.clone(),
         );
-        self.positionals.push(PositionalView {
+        PositionalView {
             name,
             kind: if hole.optional || optional {
                 PosKind::Optional
@@ -962,7 +966,7 @@ impl CallView {
             hole_descriptions: Vec::new(),
             cwd: names_cwd(catalog, &hole.shape),
             shape: PosShape::Single(hole.shape.clone()),
-        });
+        }
     }
 
     fn push_rests(&mut self, catalog: &dyn Declarations, rests: &[Rest], post_terminator: bool) {
