@@ -803,7 +803,7 @@ pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'
             {
                 if let (Some(shape), Some(text)) = (
                     view.options[slot].value_shape(),
-                    event_value_text(call.atoms, words, ev),
+                    event_value_text(call.atoms, ev),
                 ) && let Some(r) =
                     check_shape(shape, None, &view.options[slot].bind_key(), &text)
                 {

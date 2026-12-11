@@ -386,7 +386,7 @@ fn collect_scan_bindings(
                 }
             }
             Kind::Operand { slot } | Kind::Attached { slot } => {
-                let Some(text) = event_value_text(atoms, words, ev) else {
+                let Some(text) = event_value_text(atoms, ev) else {
                     continue;
                 };
                 let opt = &view.options[slot];

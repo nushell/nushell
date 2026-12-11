@@ -1639,6 +1639,20 @@ fn strict_reads_a_glued_value_as_its_flag_spelling() {
 }
 
 #[test]
+fn strict_reads_a_quoted_attached_value_as_the_program_gets_it() {
+    let checked = strict_errors(
+        r#"extern --strict tf [-var*: [k: string@[env region] "=" v: text], --target: string@[a b]]"#,
+        &[
+            r#"tf -var="env=prod" --target="a""#,
+            r#"tf -var="zone=1""#,
+            "tf --target='c'",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 1], "{checked:#?}");
+}
+
+#[test]
 fn a_section_names_a_glued_flag_without_its_equals_sign() {
     let shelf = Shelf::of(
         r#"extern gcc2 [-std=<std>: string@[c11 c17], --y]

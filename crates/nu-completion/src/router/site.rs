@@ -151,7 +151,7 @@ impl Call<'_, '_> {
     fn arguments(&self) -> Vec<Given> {
         let view = self.view;
         let superseded = superseded_switches(view, self.scan);
-        let said = |ev: &Event| match event_value_text(self.atoms, self.words, ev) {
+        let said = |ev: &Event| match event_value_text(self.atoms, ev) {
             Some(text) => Said::Text(text.into_owned()),
             None => Said::Code(self.atoms[ev.atom].span.clone()),
         };
