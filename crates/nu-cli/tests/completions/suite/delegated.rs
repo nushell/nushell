@@ -220,3 +220,23 @@ fn a_line_handed_back_anywhere_keeps_the_laws() {
         },
     );
 }
+
+/// A script written in one word, as `bash -c` takes it, is completed as the command line it is,
+/// whether the word is a rest's, a flag's value or a positional.
+#[rstest]
+#[case::a_rest("rest 'pick ⌶")]
+#[case::a_flag_value("flagged -c 'pick ⌶")]
+#[case::a_positional("single 'pick ⌶")]
+fn a_script_in_one_word_is_completed_as_a_command_line(#[case] line: &str) {
+    Shell::new()
+        .by_prefix()
+        .with_source(
+            "def names [] { [one two] }
+             extern pick [...words: string@names]
+             extern rest [...args: string@(script sh)]
+             extern flagged [-c: string@(script sh)]
+             extern single [script: string@(script sh)]",
+        )
+        .at(line)
+        .offers(&["one", "two"]);
+}

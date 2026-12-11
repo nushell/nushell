@@ -12,9 +12,10 @@ use crate::{
     },
     router::{
         Asked, Atom, Catalog, CommandBody, Deferred, Files, Freshness, Inherited, LeafDomain, Note,
-        Part, Router, Section, Verdict, Witness, World, base_domain, call_cwd, command_delegation,
-        event_value_text, leaf_domain, provider_name, provider_narrows, push_grouped_offer,
-        push_offer, split_argv_spec, split_subword_argv, sub_range, unescape_double_quoted,
+        Part, Router, Section, TailDelegation, Verdict, Witness, World, base_domain, call_cwd,
+        command_delegation, event_value_text, leaf_domain, provider_name, provider_narrows,
+        push_grouped_offer, push_offer, split_argv_spec, split_subword_argv, sub_range,
+        tail_delegation, unescape_double_quoted,
     },
     scan::{Kind, Scan},
     script::Quoting,
@@ -1035,6 +1036,26 @@ impl Router<'_> {
                     fits: cx.fits,
                     depth: cx.depth,
                 },
+                sections,
+            );
+        }
+
+        // A script in a word of its own (`bash -c 'git checkout `) is completed as the command
+        // line it is, as the words of a rest are.
+        if q.hole_lexeme.is_none()
+            && q.range.start == 0
+            && let Some(TailDelegation::Script { remote_dest: None }) =
+                tail_delegation(self.catalog, q.shape)
+        {
+            return self.answer_script(
+                q.owner_key.to_vec(),
+                self.world,
+                cx.atoms,
+                cx.hole,
+                cx.hole,
+                q.typed.len(),
+                cx.fits,
+                cx.depth,
                 sections,
             );
         }
