@@ -361,10 +361,10 @@ pub(crate) fn cluster_mentions_option(view: &CallView, word: &str, opt_idx: usiz
             .any(|i| i == opt_idx)
 }
 
+/// The words that end the command line an option takes as its value: none, for one that runs to
+/// the end of the call (`--command: string@command`).
 fn option_until(view: &CallView, catalog: &dyn Declarations, slot: usize) -> Option<Vec<String>> {
-    command_delegation(catalog, view.options.get(slot)?.value_shape()?)
-        .filter(|c| !c.until.is_empty())
-        .map(|c| c.until)
+    command_delegation(catalog, view.options.get(slot)?.value_shape()?).map(|c| c.until)
 }
 
 fn chars_viable(compiled: &Compiled, s: &str) -> bool {
