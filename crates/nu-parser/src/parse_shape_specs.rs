@@ -1321,7 +1321,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 .clone()
                 .map(|val| (var_id, val))
         });
-        let Some((var_id, value)) = binding else {
+        let Some((var_id, value)) = binding.map(|(id, value)| (id, record_as_table(value))) else {
             self.invalid(
                 "Not a constant",
                 "a table source must be known when the declaration is parsed",
@@ -1790,12 +1790,32 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
     }
 }
 
+/// A constant record of values and what each means (`{always: "…", never: "…"}`), read as the
+/// table of `value` and `description` it stands for. Any other value is itself.
+fn record_as_table(value: Value) -> Value {
+    let span = value.span();
+    let Value::Record { val, .. } = value else {
+        return value;
+    };
+    let rows = val
+        .into_owned()
+        .into_iter()
+        .map(|(key, description)| {
+            let mut row = nu_protocol::Record::new();
+            row.push("value", Value::string(key, span));
+            row.push("description", description);
+            Value::record(row, span)
+        })
+        .collect();
+    Value::list(rows, span)
+}
+
 /// The table `@name` names in `working_set`: a `$const` table, a provider, or a builtin table.
 pub fn table_named(working_set: &StateWorkingSet, name: &str) -> Option<TableRef> {
     if name.starts_with('$') {
         let var_id = working_set.find_variable(name.as_bytes())?;
         let value = working_set.get_constant(var_id).ok()?;
-        return Some(TableRef::Const(Box::new(value.clone())));
+        return Some(TableRef::Const(Box::new(record_as_table(value.clone()))));
     }
     match working_set.find_decl(name.as_bytes()) {
         Some(decl_id) => Some(TableRef::Provider(decl_id)),

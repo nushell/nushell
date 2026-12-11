@@ -295,3 +295,17 @@ fn what_was_read_is_named_after_the_command() {
     );
     assert_eq!(why, "offered 2");
 }
+
+/// A constant record is a table of values and what each means: `{fast: "…"}` is short for
+/// `[[value description]; [fast "…"]]`.
+#[test]
+fn a_record_constant_offers_its_keys_with_their_descriptions() {
+    Shell::new()
+        .by_prefix()
+        .with_source(
+            "const MODES = {fast: 'Quick and rough', slow: 'Careful'}
+             extern tool [--mode: string@$MODES, --level: string@$MODES.value]",
+        )
+        .at("tool --mode ⌶")
+        .describes(&[("fast", "Quick and rough"), ("slow", "Careful")]);
+}
