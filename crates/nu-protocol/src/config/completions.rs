@@ -207,22 +207,28 @@ impl UpdateFromValue for CompletionCacheConfig {
                     Ok(_) => errors.invalid_value(path, "a non-negative duration", val),
                     Err(_) => errors.type_mismatch(path, Type::Duration, val),
                 },
-                "live" => match val.as_list() {
-                    Ok(names) => match names.iter().find(|n| n.as_str().is_err()) {
-                        Some(name) => errors.type_mismatch(path, Type::String, name),
-                        None => {
-                            self.live = names
-                                .iter()
-                                .filter_map(|n| n.as_str().ok())
-                                .map(String::from)
-                                .collect();
-                        }
-                    },
-                    Err(_) => errors.type_mismatch(path, Type::list(Type::String), val),
-                },
+                "live" => update_strings(&mut self.live, val, path, errors),
                 _ => errors.unknown_option(path, val),
             }
         }
+    }
+}
+
+/// `strings` set from a list of strings, or an error at `path` for anything else.
+fn update_strings<'a>(
+    strings: &mut Vec<String>,
+    value: &'a Value,
+    path: &mut ConfigPath<'a>,
+    errors: &mut ConfigErrors,
+) {
+    let read = value.as_list().and_then(|list| {
+        list.iter()
+            .map(|item| item.as_str().map(String::from))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    match read {
+        Ok(read) => *strings = read,
+        Err(_) => errors.type_mismatch(path, Type::list(Type::String), value),
     }
 }
 
@@ -239,6 +245,9 @@ pub struct CompletionConfig {
     pub use_ls_colors: bool,
     /// What completion keeps from one request to the next.
     pub cache: CompletionCacheConfig,
+    /// The directories of completion modules that are loaded the first time a line names one of
+    /// their commands, besides `completions` in the data directory.
+    pub modules: Vec<String>,
     /// What previews each kind of suggestion in place of the shell's own preview, by the name of
     /// the kind (`file`, `directory`, `command`, ...): a closure given the suggestion.
     pub previewers: HashMap<String, Closure>,
@@ -261,6 +270,7 @@ impl Default for CompletionConfig {
             external: ExternalCompleterConfig::default(),
             use_ls_colors: true,
             cache: CompletionCacheConfig::default(),
+            modules: Vec::new(),
             previewers: HashMap::new(),
             opening: true,
             examples: ExamplesMode::default(),
@@ -296,6 +306,7 @@ impl UpdateFromValue for CompletionConfig {
                 "cache" => self.cache.update(val, path, errors),
                 // What `cache.answers` was called before it had company.
                 "cache_size" => self.cache.answers.update(val, path, errors),
+                "modules" => update_strings(&mut self.modules, val, path, errors),
                 "previewers" => {
                     let Value::Record { val: kinds, .. } = val else {
                         errors.type_mismatch(path, Type::record(), val);

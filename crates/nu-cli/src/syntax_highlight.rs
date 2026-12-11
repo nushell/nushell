@@ -4,6 +4,7 @@
 //! the parse are cut into [`Segment`]s that cover the line exactly, each naming the [`Slot`] whose
 //! `$env.config.color_config` style paints it.
 
+use crate::completions::on_demand::{OnDemand, Wait, with_modules};
 use log::trace;
 use nu_ansi_term::Style;
 use nu_color_config::{get_matching_brackets_style, get_shape_color};
@@ -651,6 +652,8 @@ pub struct NuHighlighter {
     cache: LineParseCache,
     /// The `PATH` programs are found on, read once per prompt.
     path: OnceLock<Option<String>>,
+    /// Where the completion modules come from that a line is read with once it names them.
+    on_demand: Option<Arc<OnDemand>>,
 }
 
 impl NuHighlighter {
@@ -660,7 +663,15 @@ impl NuHighlighter {
             stack,
             cache: LineParseCache::default(),
             path: OnceLock::new(),
+            on_demand: None,
         }
+    }
+
+    /// Read each line with the completion modules it names, from `on_demand`, once they land.
+    #[must_use]
+    pub(crate) fn loading_on_demand(mut self, on_demand: Arc<OnDemand>) -> Self {
+        self.on_demand = Some(on_demand);
+        self
     }
 
     /// The `PATH` programs are found on, read the first time a program is looked for.
@@ -674,17 +685,21 @@ impl NuHighlighter {
         self.cache.clone()
     }
 
-    fn parsed_line(&self, line: &str) -> ParsedHighlight {
-        self.cache.parsed(&self.engine_state, line)
+    /// The engine state `line` is read with, and its parse.
+    fn parsed_line(&self, line: &str) -> (Arc<EngineState>, ParsedHighlight) {
+        let engine_state =
+            with_modules(self.on_demand.as_ref(), &self.engine_state, line, Wait::No);
+        let parsed = self.cache.parsed(&engine_state, line);
+        (engine_state, parsed)
     }
 }
 
 impl Highlighter for NuHighlighter {
     fn highlight(&self, line: &str, cursor: usize) -> StyledText {
-        let parsed = self.parsed_line(line);
+        let (engine_state, parsed) = self.parsed_line(line);
         let cursor = Cursor::Editing(cursor);
         style_parsed(
-            &self.engine_state,
+            &engine_state,
             &self.stack,
             line,
             cursor,
@@ -696,7 +711,7 @@ impl Highlighter for NuHighlighter {
     }
 
     fn should_expand_abbr(&self, line: &str, cursor: usize, context: AbbrExpandContext) -> bool {
-        let parsed = self.parsed_line(line);
+        let (_, parsed) = self.parsed_line(line);
         let global_cursor = cursor + parsed.global_span_offset;
         !parsed.shapes.iter().any(|(span, shape)| {
             span.contains(global_cursor)

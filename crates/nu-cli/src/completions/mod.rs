@@ -16,6 +16,7 @@ mod dotnu_completions;
 mod examples;
 pub(crate) mod host;
 mod language;
+pub(crate) mod on_demand;
 mod operator_completions;
 pub(crate) mod preview;
 pub mod quote;

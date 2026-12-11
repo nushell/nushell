@@ -325,6 +325,25 @@ fn worker_parity_path_executables_parse_cache_and_producer_order() {
     }
 }
 
+/// A module in a directory of completion modules is loaded once a line names its command, and
+/// completes it, while the engine state the completer was given is left as it was.
+#[test]
+fn a_module_on_demand_completes_its_command_once_named() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("tool-completions.nu"),
+        "export extern tool [--fast, --slow]\n",
+    )
+    .unwrap();
+    let on_demand = Arc::new(OnDemand::default());
+    on_demand.index_now(&[dir.path()]);
+    let engine = test_engine();
+    let mut completer =
+        NuCompleter::new(Arc::clone(&engine), Arc::new(Stack::new())).loading_on_demand(on_demand);
+    assert_eq!(values(&mut completer, "tool --"), ["--fast", "--slow"]);
+    assert!(engine.find_decl(b"tool", &[]).is_none());
+}
+
 /// A command that `completions.cache.live` names, by its first words, has no answer kept, and
 /// the refresh a menu opens with forgets the answers kept of the others.
 #[test]
