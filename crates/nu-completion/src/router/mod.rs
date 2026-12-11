@@ -39,7 +39,6 @@ pub(crate) struct CmdDelegation {
     pub(crate) until: Vec<String>,
     pub(crate) placeholder: Option<String>,
     pub(crate) repeat: bool,
-    pub(crate) lazy: bool,
 }
 
 /// Normalized word-stream tail delegation extracted from a [`SyntaxShape`].
@@ -95,12 +94,10 @@ pub(crate) fn tail_delegation(
             until,
             placeholder,
             repeat,
-            lazy,
         }) => Some(TailDelegation::Command(CmdDelegation {
             until: until.clone(),
             placeholder: placeholder.clone(),
             repeat: *repeat,
-            lazy: *lazy,
         })),
         Completion::Delegation(Delegation::Remote { destination }) => {
             Some(TailDelegation::Script {

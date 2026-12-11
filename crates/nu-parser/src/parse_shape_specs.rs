@@ -1336,7 +1336,6 @@ impl<'a, 'b> Reader<'a, 'b> {
                     return Some(Completion::Delegation(Delegation::Command {
                         until: vec![],
                         repeat: false,
-                        lazy: false,
                         placeholder: None,
                     }));
                 }
@@ -1506,8 +1505,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         };
         let completion = match head.text.as_str() {
             "command" => {
-                let (mut until, mut repeat, mut lazy, mut placeholder) =
-                    (vec![], false, false, None);
+                let (mut until, mut repeat, mut placeholder) = (vec![], false, None);
                 let mut iter = args.iter();
                 while let Some(w) = iter.next() {
                     match w.text.as_str() {
@@ -1525,14 +1523,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                             None => unexpected(self, w),
                         },
                         "--repeat" => repeat = true,
-                        "--lazy" => lazy = true,
                         _ => unexpected(self, w),
                     }
                 }
                 Completion::Delegation(Delegation::Command {
                     until,
                     repeat,
-                    lazy,
                     placeholder,
                 })
             }
