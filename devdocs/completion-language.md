@@ -344,7 +344,10 @@ revision `sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port n
 
 Inside a sequence, `text` reads one or more characters, up to the literal that follows it. Before
 a final part, it runs to the *last* such literal: in `[text "." ext: string]`, `my.song.mp3` reads
-`ext` as `mp3`. Whitespace or quotes inside a word are literals like any other, `(" ")*` or
+`ext` as `mp3`. Where the rest of the word doesn't read from the first literal, text reads on past
+it: `[text (" " string@$KEYWORDS.value(value: limit) " " n: int)?]` reads `size > 1 limit 5` and
+`size > 1`. A hole of any other type ends at the first: `[host: string (":" port: int)?]` doesn't
+read `web:http`. Whitespace or quotes inside a word are literals like any other, `(" ")*` or
 `"'" text "'"`.
 
 Two `text` holes in a row are an error (`AdjacentText`): nothing says where the first one ends.

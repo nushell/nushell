@@ -913,7 +913,8 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         ("pod ru --⌶", &["--rm"]),
         ("cli -H ⌶", &["local-item"]),
         ("kvcmd -o my.clip.⌶", &["mp4", "webm"]),
-        ("kvcmd -p a:b:⌶", &[]),
+        // Text runs to the last literal before a final part, `:` as `.` above.
+        ("kvcmd -p a:b:⌶", &["22", "80"]),
         ("myssh nobody⌶", &[":", "@"]),
         ("git switch ⌶", &["feature", "main"]),
         ("git switch main ⌶", &["HEAD", "v1.0"]),
@@ -1906,6 +1907,32 @@ fn an_alternative_that_claims_a_word_and_fails_leaves_it_to_the_others() {
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
+}
+
+#[test]
+fn text_reads_on_to_where_the_rest_of_the_word_reads() {
+    let declarations = r#"const K = {options: {case_sensitive: false}, completions: {limit: ""}}
+        extern --strict q [
+            query: [text (" " string@$K.value(value: limit) " " n: int)?]
+            --to: [host: string (":" port: int)?]
+        ]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "q 'size > 1 LIMIT 5'",
+            "q 'size > 1'",
+            "q 'size limit x'",
+            "q x --to web:22",
+            "q x --to web:http",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    // Without the `limit` part, all of `size limit x` is the text.
+    assert_eq!(counts, [0, 0, 0, 0, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered_parsed("q 'size > 1 li⌶"),
+        ["limit"]
+    );
 }
 
 #[test]
