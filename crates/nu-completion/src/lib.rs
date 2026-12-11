@@ -20,8 +20,8 @@ pub(crate) mod test_support;
 mod values;
 
 pub use call_view::{
-    CallView, FormPart, OptionArity, OptionView, PosKind, PosShape, PositionalView, RuleKind,
-    RuleView, Terminator, spread_group_title, word_form,
+    CallView, FormPart, OptionArity, OptionView, PosKind, PosShape, PositionalView, RuleView,
+    Terminator, spread_group_title, word_form,
 };
 pub use earley::{
     Binding, Candidate, Compiled, CompiledFlag, CompiledHole, Cursor, Derivation, Expect, FlagId,

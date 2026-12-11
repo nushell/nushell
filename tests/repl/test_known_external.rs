@@ -195,3 +195,38 @@ fn known_external_arg_internally_quoted_options() -> TestResult {
         "--option=test",
     )
 }
+
+/// A group asks for one of its flags only when every line writes one: not when a branch has no
+/// flag, nor inside a group that a line may leave out or take another branch of.
+#[test]
+fn known_external_group_asks_only_what_every_line_writes() -> TestResult {
+    run_test_contains(
+        "extern --strict echo [(--exclude: string | file: string)+]; echo hi",
+        "hi",
+    )?;
+    run_test_contains(
+        "extern --strict echo [((--a | --b) --x | --c)]; echo --c",
+        "--c",
+    )?;
+    run_test_contains(
+        "extern --strict echo [((--a | --b) --x)?, file: string]; echo hi",
+        "hi",
+    )?;
+    fail_test(
+        "extern --strict echo [((--a | --b) --x)?, file: string]; echo --a --b --x hi",
+        "Incompatible flags",
+    )
+}
+
+/// `--no-x` is one of the choices of a group that holds `--[no-]x`.
+#[test]
+fn known_external_group_counts_a_negation() -> TestResult {
+    run_test_contains(
+        "extern --strict echo [(--[no-]color | --plain)]; echo --no-color",
+        "--no-color",
+    )?;
+    fail_test(
+        "extern --strict echo [(--[no-]color | --plain)]; echo --no-color --plain",
+        "Incompatible flags",
+    )
+}

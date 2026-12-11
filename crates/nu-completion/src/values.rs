@@ -4,8 +4,8 @@
 
 use crate::{
     call_view::{
-        CallView, OptionView, PosShape, PositionalView, RuleKind, is_sequence_shape,
-        shape_and_completion, shape_is_inline, words_are_inline,
+        CallView, OptionView, PosShape, PositionalView, is_sequence_shape, shape_and_completion,
+        shape_is_inline, words_are_inline,
     },
     earley::{
         Binding, Candidate, Compiled, Cursor, Expect, Granularity, HoleId, Input, Lexeme, Parse,
@@ -22,7 +22,7 @@ use crate::{
 };
 use nu_protocol::{
     BuiltinTable, Completion, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, LedgerOp,
-    SyntaxShape, TableRef,
+    RuleKind, SyntaxShape, TableRef,
 };
 use std::{cmp::Ordering, collections::BTreeSet, ops::Range, sync::Arc};
 
@@ -1509,9 +1509,7 @@ mod tests {
             seq_shape, sp, spread_el, star_grp, switch_el, table_shape,
         },
     };
-    use nu_protocol::{
-        ExternRule, ExternRuleKind, GlobalFlags, RoutePart, RuleSource, Signature, Span,
-    };
+    use nu_protocol::{ExternRule, GlobalFlags, RoutePart, RuleKind, Signature, Span};
 
     #[test]
     fn natural_version_cmp_orders_numeric_runs_and_satisfies_strict_total_order_axioms() {
@@ -1724,21 +1722,18 @@ mod tests {
         );
         sub.readings[0].rules = vec![
             ExternRule {
-                kind: ExternRuleKind::AtMostOne(vec![
-                    "--json".into(),
-                    "--yaml".into(),
-                    "--tag".into(),
-                ]),
+                kind: RuleKind::AtMostOne,
+                group: vec!["--json".into(), "--yaml".into(), "--tag".into()],
+                needs: Vec::new(),
                 label: "@at-most-one".into(),
-                source: RuleSource::Body,
+                span: Span::unknown(),
             },
             ExternRule {
-                kind: ExternRuleKind::Requires {
-                    when: vec!["--pretty".into()],
-                    needs: vec!["-j".into()],
-                },
+                kind: RuleKind::Requires,
+                group: vec!["--pretty".into()],
+                needs: vec!["-j".into()],
                 label: "@requires".into(),
-                source: RuleSource::Body,
+                span: Span::unknown(),
             },
         ];
         catalog.push_decl("app", parent);

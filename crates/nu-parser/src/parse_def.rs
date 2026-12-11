@@ -22,8 +22,8 @@ use crate::{
 use itertools::Itertools;
 use nu_protocol::{
     Category, CommandWideCompleter, CustomExample, DeclId, ExternDecl, ExternReading, ExternRule,
-    ExternRuleKind, FromValue, GlobalFlags, ParseError, PositionalArg, RefreshPolicy, RuleSource,
-    Signature, Span, Spanned, Spreads, SyntaxShape, Type, Value,
+    FromValue, GlobalFlags, ParseError, PositionalArg, RefreshPolicy, RuleKind, Signature, Span,
+    Spanned, Spreads, SyntaxShape, Type, Value,
     ast::{Argument, AttributeBlock, Call, Expr, Expression, Pipeline},
     category_from_string,
     engine::Command,
@@ -934,17 +934,6 @@ fn parse_extern_inner(
                     .partition(|(name, _)| EXTERN_ATTRIBUTES.contains(&name.as_str()));
                 decl.route = parse_route(working_set, name_expr.span);
                 apply_extern_attributes(working_set, extern_attributes, &mut decl);
-                let route_snapshot = decl.route.clone();
-                if let Some(reading) = decl.readings.first_mut() {
-                    reading.precompute_with(
-                        &route_snapshot,
-                        |span| {
-                            String::from_utf8_lossy(working_set.get_span_contents(span))
-                                .into_owned()
-                        },
-                        |spread_id| sequence_of_type_alias(working_set, spread_id),
-                    );
-                }
                 check_route_flags(working_set, &decl.route);
                 if let Some(reading) = decl.readings.first() {
                     check_declaration(working_set, &reading.elements, Some(&decl.route));
@@ -1341,9 +1330,11 @@ fn apply_extern_attributes(
                     let canonical = canonical_declared_flags(working_set, reading, &flags)?;
                     let label = format!("@at-most-one [{}]", join_items(&flags));
                     reading.rules.push(ExternRule {
-                        kind: ExternRuleKind::AtMostOne(canonical),
+                        kind: RuleKind::AtMostOne,
+                        group: canonical,
+                        needs: Vec::new(),
                         label,
-                        source: RuleSource::Attribute(span),
+                        span,
                     });
                 }
                 Ok(())
@@ -1376,11 +1367,11 @@ fn apply_extern_attributes(
                                         join_items(&needs_flags)
                                     );
                                     reading.rules.push(ExternRule {
-                                        kind: ExternRuleKind::Requires { when, needs },
+                                        kind: RuleKind::Requires,
+                                        group: when,
+                                        needs,
                                         label,
-                                        source: RuleSource::Attribute(
-                                            when_val.span().merge(needs_val.span()),
-                                        ),
+                                        span: when_val.span().merge(needs_val.span()),
                                     });
                                 }
                                 Ok(())

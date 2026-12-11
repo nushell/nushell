@@ -9,8 +9,9 @@
 use crate::{
     call_view::{
         SplicedElement, SplicedKind, SplicedSeq, is_sequence_shape,
-        is_union_source_alias_in_catalog, is_word_level_shape, list_words, shape_and_completion,
-        shape_is_inline, shape_join_keys_with, splice_elements, splice_sequence, visit_spliced,
+        is_union_source_alias_in_catalog, is_word_level_shape, join_keys_of, list_words,
+        shape_and_completion, shape_is_inline, shape_join_keys_with, splice_elements,
+        splice_sequence, visit_spliced,
     },
     router::{Declarations, TypeDef, command_delegation, extern_argv_command},
     table::Table,
@@ -899,7 +900,8 @@ impl<'c> Lower<'_, 'c> {
             };
             for reading in &section.readings {
                 let spliced_sec = splice_elements(self.catalog, &reading.elements);
-                let mut sec = self.with_scope(&reading.join_keys, false);
+                let keys = join_keys_of(self.catalog, &section.route, &spliced_sec);
+                let mut sec = self.with_scope(&keys, false);
                 let mut items = vec![base_item.clone()];
                 items.extend(spliced_sec.iter().map(|el| sec.spliced_element(el)));
                 let alt_nt = sec.t.alt(items);

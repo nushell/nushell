@@ -18,15 +18,15 @@ pub(crate) use describe::{body_range, last_terminated, placeholder_due, push_bod
 pub(crate) use route::{Route, Routed, call_cwd, route, ruled_out};
 
 use crate::{
-    call_view::{FormPart, RuleKind, list_words, shape_and_completion},
+    call_view::{FormPart, list_words, shape_and_completion},
     scan::{Event, Kind},
     script::{Quoting, ScriptWord, decoded_offset_in_script_word, split_simple_command},
     table::Table,
     values::BoundVal,
 };
 use nu_protocol::{
-    BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, Ledger, Signature,
-    SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
+    BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, Ledger, RuleKind,
+    Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
 };
 use std::{borrow::Cow, collections::BTreeSet, fmt, ops::Range, sync::Arc};
 
