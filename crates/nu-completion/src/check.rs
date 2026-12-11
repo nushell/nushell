@@ -337,7 +337,7 @@ impl Checker<'_, '_> {
             words_are_inline(holes),
         );
         // Words too many to read here are the program's to judge.
-        let Ok(derivation) = compiled.derive(Input::Words(&words), &mut self.work) else {
+        let Ok(derivation) = compiled.derive_whole(Input::Words(&words), &mut self.work) else {
             return;
         };
         if !derivation.complete {
@@ -472,7 +472,7 @@ impl Checker<'_, '_> {
         errors: &mut Vec<ParseError>,
     ) {
         // A word too long to read here is the program's to judge.
-        let Ok(derivation) = compiled.derive(Input::Chars(value), &mut self.work) else {
+        let Ok(derivation) = compiled.derive_whole(Input::Chars(value), &mut self.work) else {
             return;
         };
         if !derivation.complete {

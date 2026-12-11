@@ -609,28 +609,41 @@ impl Compiled {
         input: Input<'_>,
         work: &mut Work,
     ) -> Result<Derivation, Overflow> {
-        let table = &self.tables[sub.index()];
-        let mut read = |claims| {
-            let mut done = 0;
-            let chart = self
-                .run_chart(table, input, None, work.0, false, claims)
-                .inspect(|chart| done = chart.items);
-            // A parse that overflows has done all it was let to, and one more.
-            work.spend(if chart.is_ok() { done } else { work.0 });
-            chart.map(|chart| chart.derivation())
-        };
-        let derivation = read(true)?;
-        // As in a parse: an alternative that claims the start of a word and doesn't read it
-        // leaves the word to the others.
+        self.derive_claimed(sub, input, work, true)
+    }
+
+    /// How `input`, a whole word or the words of a whole call, is read: as [`Self::derive`]
+    /// reads it, or where that isn't complete, with no literal claiming the start of a part. A
+    /// word being typed may yet read as the alternative that claims it; a whole one that
+    /// doesn't is left to the others (`["//" p: string ":" t: string] | string` of `//x`).
+    pub fn derive_whole(&self, input: Input<'_>, work: &mut Work) -> Result<Derivation, Overflow> {
+        let derivation = self.derive_claimed(SubId(0), input, work, true)?;
         if derivation.complete {
             return Ok(derivation);
         }
-        let unclaimed = read(false)?;
+        let unclaimed = self.derive_claimed(SubId(0), input, work, false)?;
         Ok(if unclaimed.complete {
             unclaimed
         } else {
             derivation
         })
+    }
+
+    fn derive_claimed(
+        &self,
+        sub: SubId,
+        input: Input<'_>,
+        work: &mut Work,
+        claims: bool,
+    ) -> Result<Derivation, Overflow> {
+        let table = &self.tables[sub.index()];
+        let mut done = 0;
+        let chart = self
+            .run_chart(table, input, None, work.0, false, claims)
+            .inspect(|chart| done = chart.items);
+        // A parse that overflows has done all it was let to, and one more.
+        work.spend(if chart.is_ok() { done } else { work.0 });
+        Ok(chart?.derivation())
     }
 
     /// The chart of `input`, of no more items than `room` and [`MAX_ITEMS`].
