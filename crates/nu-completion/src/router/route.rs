@@ -517,6 +517,14 @@ fn child_available(
             .any(|grand| child_available(grand, parent_depth, words, hole, ancestors))
 }
 
+/// Whether `name` is the same flag in `view` as in `other`: one `view` inherits from it.
+fn same_flag(view: &CallView, other: &CallView, name: &str) -> bool {
+    fn flag<'v>(v: &'v CallView, name: &str) -> Option<&'v nu_protocol::FlagSpec> {
+        v.option_any(name).map(|slot| &v.options[slot].flag)
+    }
+    flag(view, name).is_some_and(|spec| flag(other, name) == Some(spec))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_sections_with_leading(
     reading: &CallView,
@@ -549,10 +557,14 @@ fn open_sections_with_leading(
                             && flag_satisfied_on(
                                 &view, reading, &scan, words, hole, &flag.item, want,
                             );
+                        // A flag written before the subcommand counts where the subcommand
+                        // reads it as the same flag: an `@global` one it inherits.
                         on_current
                             || leading
                                 .iter()
-                                .filter(|(lv, _, _)| lv.route.len() >= word_depth)
+                                .filter(|(lv, _, _)| {
+                                    lv.route.len() >= word_depth || same_flag(&view, lv, &flag.item)
+                                })
                                 .any(|(lv, ls, _)| {
                                     flag_satisfied_on(lv, lv, ls, words, hole, &flag.item, want)
                                 })
