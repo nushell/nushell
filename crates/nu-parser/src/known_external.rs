@@ -247,6 +247,8 @@ pub(crate) fn project_extern_signature(
             "All other arguments to the command.",
         );
     }
+    // Every extern keeps its projection, and the flags it gathers one by one leave room to spare.
+    signature.named.shrink_to_fit();
 
     signature
 }
