@@ -963,6 +963,17 @@ impl<'a, 'b> Reader<'a, 'b> {
             _ => {}
         }
         if let Some(id) = self.working_set.find_type_alias(&name) {
+            if crate::parse_sequence::type_has_parameters(self.working_set, id) {
+                self.working_set.error(ParseError::InvalidSequence(
+                    "A list of parameters as a type".into(),
+                    span,
+                    "its `name?:`, `...name:` or `--` go at the top of an extern".into(),
+                    Some(
+                        "spread it there, `extern x [...name]`, rather than typing a word with it"
+                            .into(),
+                    ),
+                ));
+            }
             let shape = &self.working_set.get_type_alias(id).shape;
             return if in_sequence || shape.has_completion_syntax() {
                 SyntaxShape::TypeRef(id)
@@ -1593,7 +1604,7 @@ pub(crate) fn parse_type_alias_rhs(
         let branch_start = reader.pos;
         let branch = if reader.peek() == Some(b'[') {
             single_unbracketed = None;
-            let mut inner = reader.parse_bracketed();
+            let mut inner = reader.parse_type_body();
             reader.reject_trailing_completer(
                 "a bracketed sequence",
                 "attach `@source` to the typed holes inside `[ … ]` instead",

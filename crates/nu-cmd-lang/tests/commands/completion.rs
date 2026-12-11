@@ -664,7 +664,7 @@ fn parse_and_validation_invariants() {
                 "extern x [y: string@(nope)]",
                 "extern x [-I<dir>]",
                 "extern x [-I<a><b>: string]",
-                "type seq = [(...files: path)]",
+                "extern tool [arg: [(...files: path)]]",
                 "extern tool [arg: [...files: path]]",
             ],
         ),
@@ -1626,4 +1626,56 @@ fn a_flag_may_have_other_spellings() {
     assert_eq!(shelf.offered("lz -sm ⌶"), ["full", "half"]);
     assert_eq!(shelf.offered("lz --string⌶"), ["--string-mode"]);
     assert_eq!(shelf.offered("lz --fix⌶"), ["--fixed-strings"]);
+}
+
+#[test]
+fn a_literal_that_is_no_word_is_read_wherever_it_is_written() {
+    let checked = strict_errors(
+        r#"const BASES = {size: "Size", name: "Name"}
+           extern --strict sq [
+               --embed: ["0x" hex: string | id: int], --within: [("P" | "p") body: text],
+               -s: [f: string@$BASES ("_")?], --host: [("host" ":")? name: string]
+           ]"#,
+        &[
+            "sq --embed 0xa0000d --embed 10",
+            "sq --within PT10H",
+            "sq -s size_",
+            "sq --host host:a --host hostname",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 0], "{checked:#?}");
+}
+
+#[test]
+fn a_type_may_list_an_externs_parameters_for_a_spread() {
+    let declarations = r#"type cliff-args = [--unreleased(-u), ...range: string@[v1..v2 v2..v3]]
+        extern --strict "gitc cliff" [...cliff-args]
+        extern --strict gitc-cliff [...cliff-args]"#;
+    let checked = strict_errors(
+        declarations,
+        &["gitc cliff -u v1..v2 v2..v3", "gitc-cliff -u bogus"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
+    assert_eq!(
+        Shelf::of(declarations).offered("gitc-cliff ⌶"),
+        ["v1..v2", "v2..v3"]
+    );
+    let (_, errors) = parse_source(
+        "type args = [--x, ...rest: string]
+         extern bad [--r: args]",
+    );
+    assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
+}
+
+#[test]
+fn a_rest_repeated_once_or_more_needs_a_word() {
+    let checked = strict_errors(
+        "extern --strict rargs [-e, (...cmd: string@command)+]
+         extern --strict grex [(...inputs: string)+]",
+        &["rargs -e", "rargs -e jq -r .foo", "grex", "grex a b"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [1, 0, 1, 0], "{checked:#?}");
 }

@@ -315,7 +315,9 @@ At the top of an extern a parameter's type may be a choice of types, `--sort: ["
 
 A word is read wherever its parts fit. A hole ends where a literal after it starts. A literal
 word such as `FS` is read only as a whole run of letters, or of digits: `["FS" code: int]` reads
-`FS0026`, and `"host"` doesn't begin `hostname`. A literal after which no name can follow, as
+`FS0026`, and `"host"` doesn't begin `hostname`. A literal that mixes letters and digits (`0x`),
+or is one character (`P`, `_`), is read wherever it is written: `["0x" hex: text]` reads `0xff`,
+and `[verb: string@[copy paste] "_" name: string]` reads `copy_notes`. A literal after which no name can follow, as
 jj's postfix `-` (`main-`, the parents of `main`), may also be inside the hole before it where it
 joins two parts of a name: with `[rev: string ("-")* ("::")?]`, `sub-main::` is the revision
 `sub-main`, and `main-` is `main` and a `-`. A `:` followed by a port never joins: in
@@ -388,7 +390,7 @@ with `--create`), and so is `tar -f a.tar` ("needs one of --create | --extract |
 |---|---|---|
 | `( a \| b )` | exactly one | `tar (-c \| -x \| -t)` |
 | `( a \| b )?` | at most one | `git log (--oneline \| --format: string)?` |
-| `( a \| b )+` | at least one, and they may repeat | `git clean (--force(-f) \| --dry-run(-n) \| --interactive(-i))+` |
+| `( a \| b )+` | at least one, and they may repeat; a rest in it, `(...inputs: path)+`, needs one word | `git clean (--force(-f) \| --dry-run(-n) \| --interactive(-i))+` |
 | `( a \| b )*` | any number, the last one wins | `rm (--force(-f) \| --interactive(-i))*` |
 | `( a )` | `a` is required | `chown (--reference: path) ...files: path`, one reading of `chown` |
 
@@ -426,6 +428,10 @@ flags sit under a heading: the first line of the `type`'s comment ("Diff output 
 name in words ("git diff flags"). A flag the extern declares itself wins over a spread flag of the
 same spelling. Types may spread other types, and two that share a third (`...a ...b`, both
 spreading `...base`) spread it once.
+
+A spread `type` may hold positionals too, optional and rest ones and a `--`, as an extern body
+does: `type rsync-args = [...sources: path, destination: string]` is then spread by each extern
+that reads them, and is no word's type (writing it after `name:` is an error).
 
 In a `def`, `...name` is a rest parameter, as it always was; there is no spread.
 
@@ -866,7 +872,7 @@ nothing else. A `type` takes what can be part of a sequence.
 |---|---|---|---|---|
 | `--long(-s)`, `--long`, `-s` | `--force(-f)` | yes | yes | yes |
 | other spellings | `--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)` | yes | an error | yes |
-| positional, optional, rest | `name: T`, `name?: T`, `...name: T` | yes | yes | only `name: T` or a bare `T`; `name?:` and `...name:` are errors |
+| positional, optional, rest | `name: T`, `name?: T`, `...name: T` | yes | yes | all at the top of a spread `type`; in a word's sequence only `name: T` or a bare `T` |
 | list, command or constant source | `@[a b]`, `@git-branches`, `@$names` | yes | yes | yes, and a `def` parameter typed with the alias gets it |
 | single-dash long flag | `-name: string` | yes | `ExternOnlySyntax` | yes |
 | `+x`, `/X` | `+ls`, `/MIR` | yes | `ExternOnlySyntax` | yes |
@@ -884,7 +890,7 @@ nothing else. A `type` takes what can be part of a sequence.
 | argument list of an extern | `list<ld>` | yes | unknown type | yes |
 | group | `( a \| b )`, `?`, `*`, `+` | yes | `ExternOnlySyntax` | yes |
 | spread | `...git-diff-flags` | yes | `...name` is a rest parameter, as always | yes |
-| `--` | `[…, --, ...paths: path]` | yes | `ExternOnlySyntax` | error; write `"--"` |
+| `--` | `[…, --, ...paths: path]` | yes | `ExternOnlySyntax` | at the top of a spread `type`; in a sequence write `"--"` |
 | subcommand, section, route hole | `extern "git --bare init"`, `extern "cmd <x: T>"` | in the name | no | no |
 | table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
 | built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
@@ -925,8 +931,8 @@ SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col(
           | (labels NAME [--declare | --consume])
 ```
 
-`name?:`, `...name:` and `--` belong to the top of an `extern` body (`...name:` also inside its
-groups). Sequence `type`s may refer to each other before they are declared, so they can be
+`name?:`, `...name:` and `--` belong to the top of an `extern` body or of a `type` that is
+spread into one (`...name:` also inside their groups). Sequence `type`s may refer to each other before they are declared, so they can be
 mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared before use.
 
 ### Reading the call
