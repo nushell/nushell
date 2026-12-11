@@ -11,8 +11,8 @@ use crate::{
     call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape, words_are_inline},
     earley::{Compiled, Input, Lexeme, Read, Work, leaf_lexeme},
     router::{
-        Atom, Declarations, Route, Routed, SyntaxOnlyCatalog, extern_argv_command, route,
-        tail_delegation,
+        Atom, Declarations, MAX_DEPTH, Route, Routed, SyntaxOnlyCatalog, TailDelegation,
+        extern_argv_command, route, tail_delegation,
     },
     scan::{Event, Kind},
 };
@@ -44,6 +44,15 @@ pub fn forwarded(word: &[u8]) -> bool {
 /// The errors of the call of `atoms` (its head first, spans of the working set), when the
 /// command it reaches is declared `extern --strict`.
 pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> {
+    check_at(catalog, atoms, 0)
+}
+
+/// [`check`], of a call `depth` calls in: the arguments one hands to another command are checked
+/// as that command's call, no deeper than routing goes.
+fn check_at(catalog: &dyn Declarations, atoms: &[Atom<'_>], depth: usize) -> Vec<ParseError> {
+    if depth >= MAX_DEPTH {
+        return Vec::new();
+    }
     // Most families declare nothing strict, and a call of one isn't routed at all.
     let strict = |head: &str| {
         (catalog.family(head).iter()).any(|decl| decl.readings.iter().any(|r| r.strict))
@@ -77,20 +86,21 @@ pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> 
                 left: &left,
                 help,
                 work: BUDGET,
+                depth,
             };
             checker.route(&route, hole)
         }
         // A command line the call runs again and again (`find -exec … ;`) is that command's to
         // check; the call is checked up to where it ends, and again after it.
         Routed::Again { sub_start, end } => {
-            let mut errors = check(catalog, &atoms[..end]);
+            let mut errors = check_at(catalog, &atoms[..end], depth);
             let again: Vec<Atom<'_>> = (atoms[..sub_start].iter())
                 .chain(&atoms[end + 1..])
                 .cloned()
                 .collect();
             let after = atoms[end].span.end;
             errors.extend(
-                check(catalog, &again)
+                check_at(catalog, &again, depth)
                     .into_iter()
                     .filter(|error| error.span().start >= after),
             );
@@ -108,6 +118,8 @@ struct Checker<'c, 'a> {
     /// Whether `--help` is given, which asks for no more than itself.
     help: bool,
     work: Work,
+    /// How many calls in this one is.
+    depth: usize,
 }
 
 impl Checker<'_, '_> {
@@ -120,7 +132,7 @@ impl Checker<'_, '_> {
                 .filter(|e| range.contains(&e.atom))
                 .collect();
             let mut written = Vec::new();
-            self.events(view, &events, &mut written, &mut errors);
+            self.events(view, &events, false, &mut written, &mut errors);
             given.extend(written.into_iter().map(|slot| &view.options[slot].leading));
         }
         let head = self.atoms[0].span.start;
@@ -135,7 +147,7 @@ impl Checker<'_, '_> {
                 .collect();
             let mut written: Vec<usize> = given.iter().filter_map(|g| view.option(g)).collect();
             let mut found = Vec::new();
-            self.events(view, &events, &mut written, &mut found);
+            self.events(view, &events, route.subcommands, &mut written, &mut found);
             // The value the call ends owing is what the empty word past its end is read as.
             let owed = (reading.scan.of_atom(hole))
                 .find_map(|e| match e.kind {
@@ -168,14 +180,19 @@ impl Checker<'_, '_> {
         errors
     }
 
-    /// The errors of `events` of a call read by `view`, adding the options they write.
+    /// The errors of `events` of a call read by `view`, of a command that has `subcommands` or
+    /// not, adding the options they write.
     fn events(
         &mut self,
         view: &CallView,
         events: &[&Event],
+        subcommands: bool,
         written: &mut Vec<usize>,
         errors: &mut Vec<ParseError>,
     ) {
+        // Where a command takes subcommands and no positionals, the first word that names none is
+        // an unknown one; the words after it are its own.
+        let mut unknown_subcommand = subcommands && view.positionals.is_empty();
         for (at, ev) in events.iter().enumerate() {
             let atom = &self.atoms[ev.atom];
             let span = self.span(ev.atom);
@@ -196,6 +213,15 @@ impl Checker<'_, '_> {
                     if let Some(run) = run(ev.kind) {
                         let name = view.positionals[slot].name.clone();
                         self.words(view, holes, &name, &run, errors);
+                    }
+                }
+                Kind::Tail { slot }
+                    if let PosShape::Single(shape) = &view.positionals[slot].shape
+                        && let Some(TailDelegation::ArgvWords(command)) =
+                            tail_delegation(self.catalog, shape) =>
+                {
+                    if let Some(run) = run(ev.kind) {
+                        self.argv(&command, &run, errors);
                     }
                 }
                 Kind::Operand { slot } if let Some(holes) = view.options[slot].word_holes() => {
@@ -247,6 +273,14 @@ impl Checker<'_, '_> {
                 // `main` doesn't: the program takes what follows.
                 Kind::Positional { slot: None } if !view.positionals.is_empty() => {
                     errors.push(ParseError::ExtraPositional(view.route.join(" "), span));
+                }
+                Kind::Positional { slot: None } if unknown_subcommand => {
+                    unknown_subcommand = false;
+                    errors.push(ParseError::LabeledError(
+                        "Unknown subcommand".into(),
+                        format!("`{}` has no subcommand of this name", view.route.join(" ")),
+                        span,
+                    ));
                 }
                 Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => {
                     let pos = &view.positionals[slot];
@@ -305,6 +339,20 @@ impl Checker<'_, '_> {
                 self.value(view, &hole.shape, hole.name.as_deref(), text, span, errors);
             }
         }
+    }
+
+    /// The errors of the words of `run`, the arguments a rest hands to the extern `command`
+    /// (`@(argv-of cargo)`): they are checked as its call is, when it is declared strict.
+    fn argv(&mut self, command: &str, run: &[usize], errors: &mut Vec<ParseError>) {
+        let Some(&first) = run.first() else {
+            return;
+        };
+        let at = self.atoms[first].span.start;
+        let atoms: Vec<Atom<'_>> = (command.split(' '))
+            .map(|word| Atom::bare(word, at..at))
+            .chain(run.iter().map(|&atom| self.atoms[atom].clone()))
+            .collect();
+        errors.extend(check_at(self.catalog.0, &atoms, self.depth + 1));
     }
 
     /// The positionals and flags `view` needs that the call doesn't give.
