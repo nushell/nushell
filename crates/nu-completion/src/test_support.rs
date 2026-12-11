@@ -169,7 +169,7 @@ pub(crate) fn flag_el(
         quoted: false,
         short: short.map(sp),
         negatable: None,
-        optional_attached: None,
+        optional: None,
         repeatable: repeatable.then(Span::unknown),
         value,
     })))

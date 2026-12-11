@@ -24,8 +24,8 @@ use crate::{
     values::BoundVal,
 };
 use nu_protocol::{
-    BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, Ledger, RuleKind,
-    Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
+    BuiltinCompletion, BuiltinTable, Completion, DeclId, Delegation, ExternDecl, Ledger,
+    OptionalValue, RuleKind, Signature, SyntaxShape, TableRef, TableSource, TypeAliasId, Value,
 };
 use std::{borrow::Cow, collections::BTreeSet, fmt, ops::Range, sync::Arc};
 
@@ -767,7 +767,8 @@ pub enum ActiveSlot {
         spelling: String,
         shape: String,
         description: Option<String>,
-        optional_attached: bool,
+        /// How the value may be left out.
+        optional: Option<OptionalValue>,
     },
     Positional(SlotSummary),
     /// A word with a grammar of its own, or a tail of words: what may come next at the cursor,

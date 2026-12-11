@@ -562,7 +562,7 @@ fn describe_reading(
                     spelling: opt.name.clone(),
                     shape,
                     description: opt.description.clone(),
-                    optional_attached: opt.flag.optional_attached.is_some(),
+                    optional: opt.flag.optional.map(|o| o.item),
                 }
             };
             (active, remaining_from(None))
