@@ -557,11 +557,16 @@ fn open_sections_with_leading(
     (view, opened)
 }
 
-pub(crate) fn resolve_route<R>(
+/// Routes the call of `atoms` at `base` and hands the route to `f`. A call that another one hands
+/// its words to (`env -C dir make`) is in the directory that one names, `cwd`, unless its own
+/// route names another.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_route<'a, R>(
     catalog: &dyn Catalog,
-    atoms: &[Atom<'_>],
+    atoms: &[Atom<'a>],
     base: usize,
     hole: usize,
+    cwd: Option<&'a str>,
     depth: usize,
     expand: bool,
     f: &mut impl for<'w> FnMut(&[Atom<'w>], &[Option<&'w str>], Route<'w>, usize, usize) -> R,
@@ -584,6 +589,7 @@ pub(crate) fn resolve_route<R>(
                 &again,
                 0,
                 hole - (end + 1) + (sub_start - base),
+                cwd,
                 depth + 1,
                 expand,
                 f,
@@ -609,12 +615,16 @@ pub(crate) fn resolve_route<R>(
                 &expanded,
                 base,
                 hole + expansion.len() - 1,
+                cwd,
                 depth + 1,
                 expand,
                 f,
             )
         }
-        Routed::Call(route) => Some(f(atoms, &words, route, hole, depth)),
+        Routed::Call(mut route) => {
+            route.root_cwd = route.root_cwd.or(cwd);
+            Some(f(atoms, &words, route, hole, depth))
+        }
     }
 }
 
@@ -759,7 +769,7 @@ pub(crate) fn is_written(call: &Call<'_, '_>, typed_in_hole: usize) -> bool {
 pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'static str> {
     let (view, words, scan, hole) = (call.view, call.words, call.scan, call.hole);
     let given = std::cell::OnceCell::new();
-    let cwd = call_cwd(view, words, scan, hole, call.inherited.cwd);
+    let cwd = call.cwd();
     let check_shape = |shape: &SyntaxShape, slot_name: Option<&str>, bind_key: &str, text: &str| {
         if is_sequence_shape(catalog, shape) {
             let c = Compiled::chars(catalog, shape, slot_name, &view.join_keys);
