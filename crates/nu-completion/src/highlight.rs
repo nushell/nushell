@@ -348,8 +348,10 @@ impl Painter<'_> {
         }
         if let Some(h) = hole {
             match &h.lexeme {
-                Lexeme::Int => return self.paint(paint_span, Role::Value(Value::Int)),
-                Lexeme::OneOf(ws) if ws.iter().all(|w| w == "true" || w == "false") => {
+                Lexeme::Number { .. } => return self.paint(paint_span, Role::Value(Value::Int)),
+                Lexeme::OneOf { words, .. }
+                    if words.iter().all(|w| w == "true" || w == "false") =>
+                {
                     return self.paint(paint_span, Role::Value(Value::Bool));
                 }
                 _ => {}

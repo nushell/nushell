@@ -9,6 +9,7 @@ use crate::{
     },
     earley::{
         Binding, Candidate, Compiled, Cursor, Expect, Granularity, HoleId, Input, Lexeme, Parse,
+        begins,
     },
     router::{
         Asked, Atom, Catalog, CommandBody, Deferred, Files, Freshness, Inherited, LeafDomain, Note,
@@ -697,7 +698,8 @@ struct SlotQuery<'a> {
 impl SlotQuery<'_> {
     fn fits(&self, cx: &Call<'_, '_>, candidate: &str) -> bool {
         if self.in_word {
-            candidate.starts_with(self.typed)
+            let folds = matches!(self.hole_lexeme, Some(Lexeme::OneOf { folds: true, .. }));
+            begins(candidate, self.typed, folds)
         } else {
             cx.fits_typed(self.typed, candidate)
         }
@@ -1052,12 +1054,12 @@ impl Router<'_> {
                 section.verdict = Verdict::Opaque(reason.into());
             }
             LeafDomain::Any if !is_hole => section.verdict = path_verdict(false),
-            _ if let Some(Lexeme::OneOf(ws)) = q.hole_lexeme => {
+            _ if let Some(Lexeme::OneOf { words, .. }) = q.hole_lexeme => {
                 offer_words(
                     cx,
                     &mut section,
                     &q,
-                    ws.iter().map(|w| (w.as_str(), None)),
+                    words.iter().map(|w| (w.as_str(), None)),
                     false,
                 );
             }
