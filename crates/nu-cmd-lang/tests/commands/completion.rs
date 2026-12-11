@@ -1532,3 +1532,34 @@ fn a_global_flag_before_a_subcommand_opens_its_section() {
             .contains(&"--witness-hints".to_owned())
     );
 }
+
+#[test]
+fn strict_reports_a_word_that_names_no_subcommand() {
+    let checked = strict_errors(
+        r#"extern --strict pa [--v]
+           extern --strict "pa diff" [first?: string]
+           extern --strict lone [--v]"#,
+        &[
+            "pa diff a",
+            "pa unexpected more words",
+            "pa diff a b",
+            "lone any words",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 1, 0], "{checked:#?}");
+}
+
+#[test]
+fn strict_checks_the_words_a_rest_hands_to_another_extern() {
+    let checked = strict_errors(
+        "extern --strict cg [--release, --bin: string@[app]]
+         extern --strict zig [--zig-only, ...args: string@(argv-of cg)]",
+        &[
+            "zig --zig-only --release --bin app",
+            "zig --release --bin nope",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
+}
