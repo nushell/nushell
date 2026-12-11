@@ -964,15 +964,15 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 ### `extern --strict`
 
 `extern --strict` checks every call when it is parsed, against the same declaration completion
-reads: unknown flags, missing values, a value not in a fixed list (`--color=sometimes`), missing
+reads: unknown flags (`-x`, or `+x` where the command declares flags spelled so), missing values, a value not in a fixed list (`--color=sometimes`), missing
 positionals, positionals beyond those a reading declares, and broken group or attribute rules. A
 declaration that names no positional says nothing of them and takes any, as an `extern` on `main`
 does; one that names any, in any of the readings its groups split into, takes no others, so
 `ruff rule --all E501` is an error of `extern "ruff rule" [(--all | rule: string)]`. A `--` alone
 names the place of none: `extern --strict "shards install" [--frozen, --]` takes no positional. As on `main`, `--help`, a
 flag spelled at run time and the items of a spread list pass unchecked, and a word that begins as
-a negative number does (`-10`, `-1e5`, a slice `-3:-1`) is a value, unless the command declares a
-flag spelled so (`ssh -4`).
+a signed number does (`-10`, `+5`, `-1e5`, a slice `-3:-1`) is a value, unless the command
+declares a flag spelled so (`ssh -4`).
 
 The call is routed as completion routes it. Options written before a subcommand are checked as the
 options of the command they follow, so `jj -R repo log -r @` is the `jj log` it runs, and an
