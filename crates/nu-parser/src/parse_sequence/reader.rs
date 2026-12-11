@@ -592,6 +592,42 @@ impl Reader<'_, '_> {
         Some(flag)
     }
 
+    /// The spellings written in a flag's parentheses between `start` and `end`, apart by spaces
+    /// or commas: the first one-letter `-s` is its short form, and the others are aliases
+    /// (`--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)`).
+    fn parse_flag_aliases(&mut self, flag: &mut FlagSpec, start: usize, end: usize) {
+        let mut at = start;
+        while at < end {
+            let byte = self.src()[at];
+            if byte.is_ascii_whitespace() || byte == b',' {
+                at += 1;
+                continue;
+            }
+            let from = at;
+            while at < end && !self.src()[at].is_ascii_whitespace() && self.src()[at] != b',' {
+                at += 1;
+            }
+            let word = &self.src()[from..at];
+            let short = short_flag_char(word).filter(|_| flag.short.is_none());
+            if let Some(ch) = short {
+                flag.short = Some(Spanned {
+                    item: ch,
+                    span: self.span(from + 1, at),
+                });
+            } else if word.len() > 1 && matches!(word[0], b'-' | b'+' | b'/') {
+                flag.aliases.push(self.spanned(from, at));
+            } else {
+                self.invalid(
+                    "Expected a spelling of the flag in `( )`",
+                    "",
+                    from,
+                    at,
+                    "a flag's other spellings are written `--long(-s --alias)`",
+                );
+            }
+        }
+    }
+
     /// Read the parts and markers of a flag spelling between `start` and `end`, with the
     /// indices of the holes written without a type.
     fn parse_spelling(&mut self, start: usize, end: usize) -> Option<(FlagSpec, Vec<usize>)> {
@@ -600,6 +636,7 @@ impl Reader<'_, '_> {
             span: self.span(start, end),
             quoted: false,
             short: None,
+            aliases: vec![],
             negatable: None,
             optional: None,
             repeatable: None,
@@ -675,21 +712,7 @@ impl Reader<'_, '_> {
                         return None;
                     };
                     flush(self, &mut flag, &mut text, text_start, at);
-                    match short_flag_char(&self.src()[at + 1..close]) {
-                        Some(ch) => {
-                            flag.short = Some(Spanned {
-                                item: ch,
-                                span: self.span(at + 2, close),
-                            });
-                        }
-                        None => self.invalid(
-                            "Expected a short flag in `( )`",
-                            "",
-                            at,
-                            close + 1,
-                            "a long flag's short form is written `--long(-s)`",
-                        ),
-                    }
+                    self.parse_flag_aliases(&mut flag, at + 1, close);
                     at = close + 1;
                 }
                 b'*' => {
