@@ -1353,7 +1353,10 @@ impl<'a, 'b> Reader<'a, 'b> {
                 || BuiltinTable::from_name(&name).is_none()
         });
         let table = if let Some(decl_id) = provider {
-            if plain {
+            // A command is asked as a completer is, unless it is a provider, whose rows are kept:
+            // one that says when they go stale (`@refresh`) or answers with a table, of which a
+            // hole without a column reads the one named like it, or `value`.
+            if plain && !is_provider(self.working_set, decl_id) {
                 return Some(Completion::Command(decl_id));
             }
             TableRef::Provider(decl_id)
@@ -1803,6 +1806,17 @@ fn record_as_table(value: Value) -> Value {
         })
         .collect();
     Value::list(rows, span)
+}
+
+/// Whether the command `decl_id` is a provider: it says when its rows go stale (`@refresh`), or
+/// answers with a table.
+fn is_provider(working_set: &StateWorkingSet, decl_id: DeclId) -> bool {
+    let decl = working_set.get_decl(decl_id);
+    decl.refresh_policy().is_some()
+        || (decl.signature().input_output_types.iter()).any(|(_, output)| {
+            matches!(output, Type::Table(_))
+                || matches!(output, Type::List(item) if matches!(**item, Type::Record(_)))
+        })
 }
 
 /// The table `@name` names in `working_set`: a `$const` table, a provider, or a builtin table.
