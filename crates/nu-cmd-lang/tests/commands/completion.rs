@@ -1065,3 +1065,68 @@ fn declaration_flattening_highlighting_roles_and_budget() {
     assert_eq!(highlighted(10), Some(true));
     assert_eq!(highlighted(100_000), None);
 }
+
+/// What `extern --strict` reports of each call, each call parsed after the declarations.
+fn strict_errors(declarations: &str, calls: &[&str]) -> Vec<Vec<String>> {
+    let engine_state = parse_ok(declarations);
+    calls
+        .iter()
+        .map(|call| {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = parse(&mut working_set, None, call.as_bytes(), false);
+            working_set
+                .parse_errors
+                .iter()
+                .map(|err| err.to_string())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn strict_calls_are_routed_and_read_as_completion_reads_them() {
+    // Options before a subcommand are the options of the command they follow, and `@global` ones
+    // count toward the subcommand's rules.
+    let routed = strict_errors(
+        "@global [--repository --profile]
+         extern --strict jj [--repository(-R): string, --profile: string, --no-pager]
+         @at-most-one [--profile --at-op]
+         extern --strict \"jj log\" [-r*: string, --limit(-n): int, --at-op: string, --instances: ...string]",
+        &[
+            "jj -R repo log -r @",
+            "jj -R repo --no-pager log -n 3",
+            "jj -R repo log --bogus",
+            "jj -R repo log -n many",
+            "jj --profile p log --at-op o",
+            "jj log --instances a b",
+            "jj log --instances",
+        ],
+    );
+    let counts: Vec<usize> = routed.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1, 1, 1, 0, 1], "{routed:#?}");
+
+    // A value is checked by the grammar that completes it.
+    let values = strict_errors(
+        "const FMT = {pdf: \"PDF document\", svg: \"SVG graphic\"}
+         type port-vis = [port: int \":\" visibility: string@[public private org]]
+         extern --strict render [--format: string@$FMT, ...ports: port-vis]",
+        &[
+            "render --format pdf 8080:public 3000:org",
+            "render --format docx",
+            "render 8080:bogus",
+            "render http:public",
+        ],
+    );
+    let counts: Vec<usize> = values.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 1, 1], "{values:#?}");
+
+    // A root reading's required group is its own, not its subcommands'.
+    let readings = strict_errors(
+        "@global
+         extern --strict tool [--account: string]
+         extern --strict tool [(--help(-h) | --version(-v))]
+         extern --strict \"tool sub\" []",
+        &["tool sub", "tool --account a sub", "tool --version"],
+    );
+    assert!(readings.iter().all(Vec::is_empty), "{readings:#?}");
+}

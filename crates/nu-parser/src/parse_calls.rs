@@ -132,26 +132,6 @@ fn parse_unknown_arg(
     crate::parser::parse_value(working_set, span, &shape, None)
 }
 
-/// Whether `extern --strict` still forwards a flag its signature doesn't declare. `--help`
-/// reaches every command, a flag spelled at run time (`-$x`, `--(expr)`) can't be checked when
-/// parsing, and `-10` (as in `git log -10`) is a count rather than a cluster of short flags.
-fn strict_extern_forwards(word: &[u8]) -> bool {
-    match word {
-        [b'-', b'-', b'$' | b'(', ..] | [b'-', b'$' | b'(', ..] => true,
-        [b'-', b'-', flag @ ..] => flag
-            .split(|byte| *byte == b'=')
-            .next()
-            .is_some_and(|name| name == b"help"),
-        [b'-', count @ ..] => {
-            !count.is_empty()
-                && (count.iter().all(u8::is_ascii_digit)
-                    || (count[0].is_ascii_digit()
-                        && str::from_utf8(word).is_ok_and(|s| s.parse::<f64>().is_ok())))
-        }
-        _ => false,
-    }
-}
-
 fn parse_external_string(working_set: &mut StateWorkingSet, span: Span) -> Expression {
     let contents = working_set.get_span_contents(span);
 
@@ -1539,10 +1519,10 @@ pub fn parse_internal_call(
 
     // Commands that pass unknown arguments through (extern, def --wrapped, exec, etc.) forward
     // a flag the signature doesn't declare to the program instead of reporting it.
-    // `extern --strict` reports it, except for the words `strict_extern_forwards` accepts.
+    // `extern --strict` reports it, except for the words it leaves for the program.
     let forwards_unknown_flag = |word: &[u8]| {
         signature.allows_unknown_args
-            && (!signature.rejects_unknown_flags || strict_extern_forwards(word))
+            && (!signature.rejects_unknown_flags || nu_completion::check::forwarded(word))
     };
 
     while spans_idx < spans.len() {
@@ -2116,8 +2096,8 @@ pub fn parse_internal_call(
     }
 }
 
-/// Parse a `KnownExternal` call purely verbatim (exactly like `^cmd`), validating against its
-/// [`ExternDecl`] via `nu_completion::Scan` only when declared with `--strict`.
+/// Parse a `KnownExternal` call purely verbatim (exactly like `^cmd`), checking it against its
+/// family's declarations when the command it reaches is declared with `--strict`.
 fn parse_known_external_call(
     working_set: &mut StateWorkingSet,
     mut call: Call,
@@ -2136,11 +2116,15 @@ fn parse_known_external_call(
         }
     }
 
-    let decl = working_set.get_decl(call.decl_id).as_extern_arc();
-    if let Some(decl) = decl
-        && decl.readings.iter().any(|reading| reading.strict)
-    {
-        validate_strict_extern_call(working_set, &decl, &call);
+    let errors = {
+        let atoms = crate::cursor::native_words(working_set, &call, 0);
+        nu_completion::check(
+            &crate::parse_sequence::WorkingSetCatalog(working_set),
+            &atoms,
+        )
+    };
+    for error in errors {
+        working_set.error(error);
     }
 
     deprecation
@@ -2154,316 +2138,6 @@ fn parse_known_external_call(
         call: Box::new(call),
         output,
         call_kind: CallKind::Valid,
-    }
-}
-
-/// Validate a `KnownExternal` call declared with `extern --strict` using `nu_completion::Scan`
-/// over all readings of `decl` (including inherited `@global` flags and opened flag sections).
-fn validate_strict_extern_call(
-    working_set: &mut StateWorkingSet,
-    decl: &nu_protocol::ExternDecl,
-    call: &Call,
-) {
-    use nu_completion::{CallView, Declarations, Kind, OptionView, PosShape, RuleView, Scan};
-    use nu_protocol::RoutePart;
-
-    fn words_of(route: &[RoutePart]) -> impl Iterator<Item = &str> {
-        route.iter().filter_map(|p| match p {
-            RoutePart::Word(w) => Some(w.item.as_str()),
-            _ => None,
-        })
-    }
-    let route_words: Vec<String> = words_of(&decl.route).map(str::to_owned).collect();
-    if route_words.is_empty() {
-        return;
-    }
-
-    // Extract static argument words & spans from the parsed external args.
-    let mut owned_words: Vec<Option<String>> = Vec::with_capacity(call.arguments.len());
-    let mut spreads: Vec<bool> = Vec::with_capacity(call.arguments.len());
-    let mut spans: Vec<Span> = Vec::with_capacity(call.arguments.len());
-    let mut saw_help = false;
-
-    for arg in &call.arguments {
-        match arg {
-            Argument::Spread(expr) => {
-                owned_words.push(None);
-                spreads.push(true);
-                spans.push(expr.span);
-            }
-            Argument::Unknown(expr) | Argument::Positional(expr) => {
-                let raw = working_set.get_span_contents(expr.span);
-                if strict_extern_forwards(raw) {
-                    if raw == b"--help" || raw.starts_with(b"--help=") {
-                        saw_help = true;
-                    }
-                    owned_words.push(None);
-                    spreads.push(false);
-                    spans.push(expr.span);
-                    continue;
-                }
-                let word = match &expr.expr {
-                    Expr::String(s)
-                    | Expr::RawString(s)
-                    | Expr::GlobPattern(s, _)
-                    | Expr::Filepath(s, _)
-                    | Expr::Directory(s, _) => Some(s.clone()),
-                    Expr::Int(i) => Some(i.to_string()),
-                    Expr::Float(f) => Some(f.to_string()),
-                    Expr::Bool(b) => Some(b.to_string()),
-                    _ => None,
-                };
-                owned_words.push(word);
-                spreads.push(false);
-                spans.push(expr.span);
-            }
-            Argument::Named(_) => {}
-        }
-    }
-
-    let word_refs: Vec<Option<&str>> = owned_words.iter().map(Option::as_deref).collect();
-
-    let errors = {
-        let catalog = crate::parse_sequence::WorkingSetCatalog(working_set);
-        let family = catalog.family(&route_words[0]);
-        // Gather `@global` flags from ancestor routes (`route_words[..k]`, k < route_words.len()).
-        let mut globals: Vec<OptionView> = Vec::new();
-        let mut global_rules: Vec<RuleView> = Vec::new();
-        if route_words.len() > 1 {
-            for ancestor in &family {
-                if ancestor.is_section() || !ancestor.global.is_any() {
-                    continue;
-                }
-                let ancestor_words: Vec<&str> = words_of(&ancestor.route).collect();
-                if ancestor_words.len() < route_words.len()
-                    && route_words
-                        .iter()
-                        .zip(&ancestor_words)
-                        .all(|(a, b)| a.as_str() == *b)
-                {
-                    for reading in &ancestor.readings {
-                        let (g_opts, g_rules) =
-                            CallView::global_options_of(&catalog, ancestor, reading);
-                        for opt in g_opts {
-                            if !globals.iter().any(|g| g.leading == opt.leading) {
-                                globals.push(opt);
-                            }
-                        }
-                        global_rules.extend(g_rules);
-                    }
-                }
-            }
-        }
-        // Gather flag-keyed section declarations scoped directly to this route.
-        let sections: Vec<std::sync::Arc<nu_protocol::ExternDecl>> = family
-            .iter()
-            .filter(|c| {
-                c.is_section() && words_of(&c.route).eq(route_words.iter().map(String::as_str))
-            })
-            .cloned()
-            .collect();
-        // Validate against every reading variant; if any reading passes with zero errors,
-        // accept the call, otherwise report the errors of the closest reading.
-        let mut best_errors: Option<Vec<ParseError>> = None;
-        'readings: for reading in &decl.readings {
-            for base_view in CallView::variants_of(
-                &catalog,
-                &route_words,
-                decl,
-                reading,
-                &globals,
-                &global_rules,
-            ) {
-                let (view, _) = nu_completion::router::open_sections(
-                    &base_view,
-                    &sections,
-                    &catalog,
-                    &word_refs,
-                    &spreads,
-                    0,
-                    usize::MAX,
-                );
-                let scan = Scan::of(&view, &catalog, &word_refs, &spreads, 0, usize::MAX);
-                let mut errs = Vec::new();
-                let mut written: Vec<usize> = Vec::new();
-                let mut last_opt_span: Option<Span> = None;
-                for ev in &scan.events {
-                    let span = spans[ev.atom];
-                    match ev.kind {
-                        Kind::Unknown => {
-                            if let Some(word) = word_refs[ev.atom] {
-                                errs.push(unknown_flag_error(&decl.name, &view, word, span));
-                            }
-                        }
-                        Kind::Option { slot } => {
-                            last_opt_span = Some(span);
-                            if !saw_help && let Some((_, other)) = view.blocked_by(&written, slot) {
-                                errs.push(ParseError::LabeledError(
-                                    "Incompatible flags".into(),
-                                    format!(
-                                        "`{}` cannot be used with `{other}`",
-                                        view.options[slot].name
-                                    ),
-                                    span,
-                                ));
-                            }
-                            written.push(slot);
-                        }
-                        Kind::Attached { slot } if !view.options[slot].is_glued() => {
-                            if let Some(shape) = view.options[slot].value_shape()
-                                && let Some(val) =
-                                    word_refs[ev.atom].and_then(|w| w.get(ev.sub.clone()))
-                                && !val.starts_with(['$', '('])
-                            {
-                                let val_span = Span::new(
-                                    (span.start + ev.sub.start).min(span.end),
-                                    (span.start + ev.sub.end).min(span.end),
-                                );
-                                check_strict_shape(&catalog, shape, val, val_span, &mut errs);
-                            }
-                        }
-                        Kind::Operand { slot } => {
-                            if let Some(shape) = view.options[slot].value_shape()
-                                && let Some(val) = word_refs[ev.atom]
-                            {
-                                check_strict_shape(&catalog, shape, val, span, &mut errs);
-                            }
-                        }
-                        Kind::Positional { slot: Some(slot) } => {
-                            if let PosShape::Single(shape) = &view.positionals[slot].shape
-                                && let Some(val) = word_refs[ev.atom]
-                            {
-                                check_strict_shape(&catalog, shape, val, span, &mut errs);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(slot) = scan.pending {
-                    errs.push(ParseError::MissingFlagParam(
-                        view.options[slot].name.clone(),
-                        last_opt_span.unwrap_or(call.head),
-                    ));
-                }
-                if !saw_help && !spreads.iter().any(|&s| s) {
-                    for (idx, pos) in view.positionals.iter().enumerate() {
-                        if pos.kind == nu_completion::PosKind::Required
-                            && !scan
-                                .events
-                                .iter()
-                                .any(|e| e.kind == Kind::Positional { slot: Some(idx) })
-                        {
-                            errs.push(ParseError::MissingPositional(
-                                pos.name.clone(),
-                                call.head,
-                                format!("missing required positional `{}`", pos.name),
-                            ));
-                        }
-                    }
-                }
-                if !saw_help {
-                    let standing = view.standing(&written);
-                    for (kind, group) in standing.missing {
-                        errs.push(ParseError::LabeledError(
-                            "Missing required flag".into(),
-                            format!("needs one of {} ({kind})", group.join(" | ")),
-                            call.head,
-                        ));
-                    }
-                }
-                if errs.is_empty() {
-                    best_errors = Some(Vec::new());
-                    break 'readings;
-                }
-                if best_errors
-                    .as_ref()
-                    .is_none_or(|prev| errs.len() < prev.len())
-                {
-                    best_errors = Some(errs);
-                }
-            }
-        }
-        best_errors.unwrap_or_default()
-    };
-
-    for err in errors {
-        working_set.error(err);
-    }
-}
-
-fn unknown_flag_error(
-    command: &str,
-    view: &nu_completion::CallView,
-    word: &str,
-    span: Span,
-) -> ParseError {
-    let default_help = || "Use `--help` to see available flags".to_owned();
-    if let Some(rest) = word.strip_prefix("--") {
-        let flag = rest.split_once('=').map_or(rest, |(name, _)| name);
-        let longs = view
-            .options
-            .iter()
-            .filter_map(|o| o.leading.strip_prefix("--"));
-        let suggestion = did_you_mean(longs, flag)
-            .map_or_else(default_help, |name| format!("Did you mean: `--{name}`?"));
-        return ParseError::UnknownFlag(command.to_owned(), flag.to_owned(), span, suggestion);
-    }
-    let mut bad = word.to_owned();
-    if let Some(rest) = word.strip_prefix('-') {
-        for ch in rest.chars() {
-            let cand = format!("-{ch}");
-            match view.option(&cand) {
-                Some(idx) if view.options[idx].arity != nu_completion::OptionArity::Switch => break,
-                Some(_) => continue,
-                None => {
-                    bad = cand;
-                    break;
-                }
-            }
-        }
-    }
-    ParseError::UnknownFlag(command.to_owned(), bad, span, default_help())
-}
-
-fn check_strict_shape(
-    catalog: &dyn nu_completion::Declarations,
-    shape: &SyntaxShape,
-    val: &str,
-    span: Span,
-    errs: &mut Vec<ParseError>,
-) {
-    use nu_completion::call_view::{list_words, shape_and_completion};
-    use nu_protocol::Completion;
-
-    let (base, completion) = shape_and_completion(catalog, shape);
-    if let Some(Completion::List(words)) = completion {
-        let allowed = list_words(words);
-        if !allowed.is_empty() && !allowed.iter().any(|w| w == val) {
-            errs.push(ParseError::LabeledError(
-                "Invalid argument value".into(),
-                format!("expected one of: {}", allowed.join(", ")),
-                span,
-            ));
-            return;
-        }
-    }
-    match base {
-        SyntaxShape::Int => {
-            if val.parse::<i64>().is_err() {
-                errs.push(ParseError::Expected("int", span));
-            }
-        }
-        SyntaxShape::Float | SyntaxShape::Number => {
-            if val.parse::<f64>().is_err() {
-                errs.push(ParseError::Expected("number", span));
-            }
-        }
-        SyntaxShape::Boolean => {
-            if !matches!(val, "true" | "false") {
-                errs.push(ParseError::Expected("bool", span));
-            }
-        }
-        _ => {}
     }
 }
 

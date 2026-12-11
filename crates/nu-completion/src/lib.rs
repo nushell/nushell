@@ -7,6 +7,7 @@
 //! `nu-parser`, `nu-cli`, and `nu-lsp` share one source of truth over `nu-protocol` data.
 
 pub mod call_view;
+pub mod check;
 pub mod earley;
 pub mod highlight;
 pub mod refresh;
@@ -23,6 +24,7 @@ pub use call_view::{
     CallView, FormPart, OptionArity, OptionView, PosKind, PosShape, PositionalView, RuleView,
     Terminator, spread_group_title, word_form,
 };
+pub use check::check;
 pub use earley::{
     Binding, Candidate, Compiled, CompiledFlag, CompiledHole, Cursor, Derivation, Expect, FlagId,
     Granularity, HoleId, Input, Lexeme, Overflow, Parse, Piece, Read, Reading, SubId, Work,
