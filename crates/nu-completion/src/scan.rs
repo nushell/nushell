@@ -203,7 +203,11 @@ impl Scan {
                     }
                     continue;
                 }
-                if !typing && opt.starts_with('-') && !is_negative_number(opt) {
+                if !typing
+                    && opt.starts_with('-')
+                    && !is_negative_number(opt)
+                    && !positional.is_some_and(|&p| spells_positional(view, p, opt))
+                {
                     if let Some(&slot) = positional.filter(|&&p| starts_argv_tail(view, catalog, p, opt)) {
                         tail = Some(slot);
                         push(Kind::Tail { slot }, whole);
@@ -318,6 +322,12 @@ fn is_negative_number(word: &str) -> bool {
     word.strip_prefix('-').is_some_and(|number| {
         number.starts_with(|c: char| c.is_ascii_digit()) && number.parse::<f64>().is_ok()
     })
+}
+
+/// Whether `word` is what positional `slot` is spelled as (`"--listen=-"`): a literal is itself
+/// where it goes, however much it looks like an option.
+fn spells_positional(view: &CallView, slot: usize, word: &str) -> bool {
+    matches!(&view.positionals[slot].shape, PosShape::Literal(literal) if literal == word)
 }
 
 /// Whether `word` is made only of option leaders, as `--` is: a flag spelled as them and a name
