@@ -119,7 +119,7 @@ pub fn parse_import_pattern<'a>(
         }
 
         match &tail_expr.expr {
-            Expr::String(name) => {
+            Expr::String(name) | Expr::RawString(name) => {
                 let span = tail_expr.span;
                 if name == "*" {
                     import_pattern
