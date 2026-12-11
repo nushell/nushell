@@ -679,6 +679,15 @@ fn terminal_taken_marks_once_per_interactive_completion_and_zero_otherwise() {
     assert!(ok.suggestions().iter().any(|s| s.value == "picked"));
     assert_eq!(marks.load(Relaxed), 1);
 
+    // While another line is answered, what the last one was given stands for that line, so the
+    // editor does not take its shared prefix as one of this line's.
+    match completer.complete("cmd-regular r", 13) {
+        CompletionResult::Stale { origin, .. } => {
+            assert!(origin.matches("cmd-ok p", 8) && !origin.matches("cmd-regular r", 13));
+        }
+        other => panic!("{other:?}"),
+    }
+
     assert!(completer.complete("cmd-err p", 9).suggestions().is_empty());
     assert_eq!(marks.load(Relaxed), 2);
 

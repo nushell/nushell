@@ -2536,7 +2536,8 @@ pub struct NuCompleter {
     /// editor sleeps instead of asking on a timer.
     wake: Option<Wake>,
     worker: Option<Worker>,
-    shown: Option<Suggestions>,
+    /// The suggestions the editor was last given as final, and the line they were made for.
+    shown: Option<(CompletionOrigin, Suggestions)>,
     ready: Option<Answered>,
     picked: Option<(CompletionQuery, Suggestions)>,
     include_blocked: bool,
@@ -2849,7 +2850,7 @@ impl ReedlineCompleter for NuCompleter {
                 self.ready = Some((query, items.clone(), true));
                 return CompletionResult::stale_or_pending(items, origin);
             }
-            self.shown = Some(items.clone());
+            self.shown = Some((origin, items.clone()));
             return CompletionResult::fresh(items);
         }
 
@@ -2861,7 +2862,7 @@ impl ReedlineCompleter for NuCompleter {
                 .answer_once(&query, RequestKind::Editor)
                 .items;
             self.picked = (!items.is_empty()).then(|| (query, items.clone()));
-            self.shown = Some(items.clone());
+            self.shown = Some((origin, items.clone()));
             return CompletionResult::fresh(items);
         }
 
@@ -2889,7 +2890,14 @@ impl ReedlineCompleter for NuCompleter {
                 self.worker = None;
             }
         }
-        CompletionResult::stale_or_pending(self.shown.clone().unwrap_or_default(), origin)
+        // What was shown stands for the line it was made for, which the editor compares with
+        // the line on screen before it takes anything from it.
+        match &self.shown {
+            Some((made_for, items)) => {
+                CompletionResult::stale_or_pending(items.clone(), made_for.clone())
+            }
+            None => CompletionResult::Pending,
+        }
     }
 
     fn poll_completion(&mut self) -> CompletionStatus {
