@@ -882,10 +882,14 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
     );
 
     // Each value of a flag that may come again keeps its section open; a later value of one
-    // given once overrides the earlier.
-    for (repeats, keeps_state) in [("*", true), ("", false)] {
+    // given once, or that a `( … )*` group repeats, overrides the earlier.
+    for (flag, keeps_state) in [
+        ("--match(-m)*: string", true),
+        ("--match(-m): string", false),
+        ("(--match(-m): string)*", false),
+    ] {
         let ipt = Shelf::of(&format!(
-            "extern iptables [--match(-m){repeats}: string]\n\
+            "extern iptables [{flag}]\n\
              extern \"iptables -m state\" [--state: string]\n\
              extern \"iptables -m comment\" [--comment: string]"
         ));
@@ -1865,6 +1869,23 @@ fn a_positional_after_a_rest_takes_the_last_words() {
         Shelf::of(declarations).offered("ouch a.txt b.txt o⌶"),
         ["out.tar.gz", "out.zip"]
     );
+}
+
+#[test]
+fn an_alternative_that_claims_a_word_and_fails_leaves_it_to_the_others() {
+    let checked = strict_errors(
+        r#"type target = ["//" package: string ":" name: string] | string
+        const UNITS = {options: {case_sensitive: false}, completions: {KiB: "", MiB: ""}}
+        extern --strict bz [target: target, --size: [n: int unit: string@$UNITS]]"#,
+        &[
+            "bz //app:main",
+            "bz //x",
+            "bz x --size 4kib",
+            "bz x --size 4kb",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
 }
 
 #[test]
