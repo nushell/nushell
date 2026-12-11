@@ -53,10 +53,19 @@ pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> 
     }
     let help = (atoms.iter().filter_map(|a| a.text))
         .any(|word| word == "--help" || word.starts_with("--help="));
-    // The words left for the program are read as words the line doesn't spell.
+    // The words left for the program aren't reported. A number (`-10`, `-1e5`) is read as a
+    // word the line doesn't spell, which a positional may take; a flag (`--help`, `-$x`) as any
+    // undeclared option is, a switch that keeps the places of the words after it.
+    let left: Vec<bool> = (atoms.iter())
+        .map(|a| a.text.is_some_and(|word| forwarded(word.as_bytes())))
+        .chain([false])
+        .collect();
+    let number = |word: &str| {
+        forwarded(word.as_bytes()) && word[1..].starts_with(|c: char| c.is_ascii_digit())
+    };
     let mut line: Vec<Atom<'_>> = (atoms.iter())
         .map(|a| Atom {
-            text: a.text.filter(|word| !forwarded(word.as_bytes())),
+            text: a.text.filter(|word| !number(word)),
             ..a.clone()
         })
         .collect();
@@ -67,10 +76,13 @@ pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> 
     let spreads: Vec<bool> = line.iter().map(|a| a.spread).collect();
     let syntax = SyntaxOnlyCatalog(catalog);
     match route(&syntax, &line, &words, &spreads, 0, hole, false) {
-        Routed::Call(route) if route.readings.iter().any(|r| r.view.strict) => {
+        Routed::Call(route)
+            if !route.unexpanded && route.readings.iter().any(|r| r.view.strict) =>
+        {
             let mut checker = Checker {
                 catalog: &syntax,
                 atoms: &line,
+                left: &left,
                 help,
                 work: BUDGET,
             };
@@ -99,6 +111,8 @@ pub fn check(catalog: &dyn Declarations, atoms: &[Atom<'_>]) -> Vec<ParseError> 
 struct Checker<'c, 'a> {
     catalog: &'c SyntaxOnlyCatalog<'c>,
     atoms: &'c [Atom<'a>],
+    /// Which of the words are left for the program: see [`forwarded`].
+    left: &'c [bool],
     /// Whether `--help` is given, which asks for no more than itself.
     help: bool,
     work: Work,
@@ -175,7 +189,7 @@ impl Checker<'_, '_> {
             let atom = &self.atoms[ev.atom];
             let span = self.span(ev.atom);
             match ev.kind {
-                Kind::Unknown => {
+                Kind::Unknown if !self.left[ev.atom] => {
                     if let Some(word) = atom.text {
                         errors.push(unknown_flag(view, word, span));
                     }
@@ -213,6 +227,9 @@ impl Checker<'_, '_> {
                     {
                         self.value(view, shape, None, value, span, errors);
                     }
+                }
+                Kind::Positional { slot: None } => {
+                    errors.push(ParseError::ExtraPositional(view.route.join(" "), span));
                 }
                 Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => {
                     let pos = &view.positionals[slot];

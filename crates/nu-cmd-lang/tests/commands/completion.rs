@@ -1211,3 +1211,17 @@ fn flags_named_by_a_provider_and_inherited_ones_complete_beside_the_others() {
     assert_eq!(shelf.offered("mask deploy --v⌶"), ["--verbose"]);
     assert_eq!(shelf.offered("jj -R repo log -⌶"), ["-r"]);
 }
+
+#[test]
+fn strict_calls_report_extra_positionals_unless_an_alias_may_expand_them() {
+    let checked = strict_errors(
+        "extern --strict tool [file: string]
+         def aliases []: nothing -> table<name: string, expansion: string> { [] }
+         @expand aliases
+         extern --strict vcs [--version]
+         extern --strict \"vcs log\" [-n: int]",
+        &["tool a", "tool a b", "vcs log -n 3", "vcs co -b x"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0, 0], "{checked:#?}");
+}

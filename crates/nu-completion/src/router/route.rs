@@ -170,6 +170,9 @@ pub(crate) struct Route<'w> {
     pub(crate) ancestors: Given,
     pub(crate) route_words: Vec<usize>,
     pub(crate) leading: Vec<(CallView, Scan, Range<usize>)>,
+    /// Whether a word stands where a subcommand goes that names none, which may be an alias
+    /// `@expand` would read: only a run of its provider can tell what the call is.
+    pub(crate) unexpanded: bool,
 }
 
 pub(crate) struct RouteReading {
@@ -426,6 +429,10 @@ pub(crate) fn route<'w>(
             .collect();
         let mut keyed = Vec::new();
         node.collect_keyed_sections(&route_key, &mut keyed);
+        let unexpanded = node.expand.is_some()
+            && !node_claims_hole
+            && max_reach < hole
+            && words[max_reach].is_some_and(|w| node.match_child(w).is_none());
         return Routed::Call(Route {
             route_key,
             node_claims_hole,
@@ -437,6 +444,7 @@ pub(crate) fn route<'w>(
             ancestors,
             route_words,
             leading,
+            unexpanded,
         });
     }
 }
