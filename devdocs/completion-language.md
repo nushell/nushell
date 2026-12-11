@@ -960,7 +960,8 @@ options of the command they follow, so `jj -R repo log -r @` is the `jj log` it 
 `@global` option written there counts toward the rules of the subcommand. A value is checked by
 the grammar that completes it: one of a list or a constant table or record, a number where an
 `int` goes, and a sequence (`8080:public`) that must read as its `type`, each hole of it as the
-values that hole offers. The subcommand the call reaches decides whether it is checked: it must be
+values that hole offers. Words a grammar of their own reads, `find`'s expression or `--arg name
+value`, are read as it too: `find . -type q` is an error where `-type` takes `f`, `d` and the rest. The subcommand the call reaches decides whether it is checked: it must be
 declared `--strict`. A word where a subcommand goes that names none may be an `@expand` alias,
 which only a run of its provider can read, so such a call isn't checked.
 

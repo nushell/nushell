@@ -8,7 +8,7 @@
 //! each of its holes as the values that hole offers.
 
 use crate::{
-    call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape},
+    call_view::{CallView, OptionArity, PosKind, PosShape, is_sequence_shape, words_are_inline},
     earley::{Compiled, Input, Lexeme, Read, Work, leaf_lexeme},
     router::{
         Atom, Declarations, Route, Routed, SyntaxOnlyCatalog, extern_argv_command, route,
@@ -177,10 +177,34 @@ impl Checker<'_, '_> {
         written: &mut Vec<usize>,
         errors: &mut Vec<ParseError>,
     ) {
-        for ev in events {
+        for (at, ev) in events.iter().enumerate() {
             let atom = &self.atoms[ev.atom];
             let span = self.span(ev.atom);
+            // The words a grammar of their own reads (`find`'s expression, `--arg name value`)
+            // are checked together, from the first of them.
+            let run = |kind: Kind| -> Option<Vec<usize>> {
+                (at == 0 || events[at - 1].kind != kind).then(|| {
+                    (events[at..].iter())
+                        .take_while(|e| e.kind == kind)
+                        .map(|e| e.atom)
+                        .collect()
+                })
+            };
             match ev.kind {
+                Kind::Tail { slot }
+                    if let PosShape::Words(holes) = &view.positionals[slot].shape =>
+                {
+                    if let Some(run) = run(ev.kind) {
+                        let name = view.positionals[slot].name.clone();
+                        self.words(view, holes, &name, &run, errors);
+                    }
+                }
+                Kind::Operand { slot } if let Some(holes) = view.options[slot].word_holes() => {
+                    if let Some(run) = run(ev.kind) {
+                        let name = view.options[slot].name.clone();
+                        self.words(view, holes, &name, &run, errors);
+                    }
+                }
                 Kind::Unknown if !self.left[ev.atom] => {
                     if let Some(word) = atom.text {
                         errors.push(unknown_flag(view, word, span));
@@ -239,6 +263,51 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// The errors of the words of `run`, which `holes` read as a grammar of their own: they must
+    /// read as it, and each word a hole takes as a value of that hole.
+    fn words(
+        &mut self,
+        view: &CallView,
+        holes: &[nu_protocol::Hole],
+        name: &str,
+        run: &[usize],
+        errors: &mut Vec<ParseError>,
+    ) {
+        let (Some(&first), Some(&last)) = (run.first(), run.last()) else {
+            return;
+        };
+        let words: Vec<Option<&str>> = run.iter().map(|&a| self.atoms[a].text).collect();
+        let compiled = Compiled::for_words(
+            self.catalog,
+            holes,
+            &view.join_keys,
+            words_are_inline(holes),
+        );
+        // Words too many to read here are the program's to judge.
+        let Ok(derivation) = compiled.derive(Input::Words(&words), &mut self.work) else {
+            return;
+        };
+        if !derivation.complete {
+            errors.push(ParseError::LabeledError(
+                "Invalid arguments".into(),
+                format!("these words don't read as `{name}`"),
+                Span::new(self.atoms[first].span.start, self.atoms[last].span.end),
+            ));
+            return;
+        }
+        for piece in &derivation.pieces {
+            if let Read::Hole(id) = piece.read
+                && piece.range.len() == 1
+                && let Some(&atom) = run.get(piece.range.start)
+                && let Some(text) = self.atoms[atom].text
+            {
+                let hole = compiled.hole(id);
+                let span = self.span(atom);
+                self.value(view, &hole.shape, hole.name.as_deref(), text, span, errors);
+            }
+        }
+    }
+
     /// The positionals and flags `view` needs that the call doesn't give.
     fn obligations(
         &self,
@@ -289,9 +358,13 @@ impl Checker<'_, '_> {
             }
         }
         for (kind, group) in view.standing(written).missing {
+            let label = match group.as_slice() {
+                [flag] => format!("needs `{flag}`"),
+                _ => format!("needs one of {} ({kind})", group.join(" | ")),
+            };
             errors.push(ParseError::LabeledError(
                 "Missing required flag".into(),
-                format!("needs one of {} ({kind})", group.join(" | ")),
+                label,
                 name,
             ));
         }
@@ -317,9 +390,13 @@ impl Checker<'_, '_> {
             return;
         };
         if !derivation.complete {
+            let form = crate::call_view::format_shape_label(self.catalog, shape);
             errors.push(ParseError::LabeledError(
                 "Invalid argument value".into(),
-                format!("doesn't read as `{}`", name.unwrap_or("its type")),
+                match name {
+                    Some(name) => format!("doesn't read as `{name}`: {form}"),
+                    None => format!("doesn't read as {form}"),
+                },
                 span,
             ));
             return;
