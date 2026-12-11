@@ -842,4 +842,27 @@ impl nu_completion::Declarations for WorkingSetCatalog<'_> {
             .filter_map(|decl_id| self.0.get_decl(decl_id).as_extern_arc())
             .collect()
     }
+
+    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        let prefix = format!("{} ", head.trim_start_matches('^'));
+        let words = |name: &str| name.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let (mut seen, mut out) = (HashSet::new(), Vec::new());
+        self.0.traverse_commands(|name, id| {
+            if !name.starts_with(prefix.as_bytes()) || !seen.insert(name.to_vec()) {
+                return;
+            }
+            // Only an alias that names a command and gives it nothing is another name of it.
+            let Some(alias) = self.0.get_decl(id).as_alias() else {
+                return;
+            };
+            let nu_protocol::ast::Expr::Call(call) = &alias.wrapped_call.expr else {
+                return;
+            };
+            if call.arguments.is_empty() {
+                let target = self.0.get_decl(call.decl_id).name();
+                out.push((words(&String::from_utf8_lossy(name)), words(target)));
+            }
+        });
+        out
+    }
 }

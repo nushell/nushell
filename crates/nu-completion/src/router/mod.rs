@@ -238,6 +238,12 @@ pub trait Declarations {
     fn type_sections(&self, _id: TypeAliasId) -> Vec<Arc<ExternDecl>> {
         Vec::new()
     }
+
+    /// The aliases named under `head` (`alias "git co" = git checkout`), each as the words of its
+    /// name and of the command it stands for, so that a call names that command by them.
+    fn aliases(&self, _head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        Vec::new()
+    }
 }
 
 /// The declarations, and what only a running shell knows beside them: the rows its providers
@@ -821,6 +827,9 @@ impl Declarations for SyntaxOnlyCatalog<'_> {
     }
     fn type_sections(&self, id: TypeAliasId) -> Vec<Arc<ExternDecl>> {
         self.0.type_sections(id)
+    }
+    fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        self.0.aliases(head)
     }
 }
 

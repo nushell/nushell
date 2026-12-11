@@ -77,3 +77,24 @@ fn a_route_hole_keeps_its_place_after_a_flag(#[case] line: &str) {
         .at(line)
         .offers(&["bash", "sh"]);
 }
+
+/// An alias that names a subcommand by another word (`alias "box sh" = box shell`) completes as
+/// the subcommand does: its flags and its values.
+#[rstest]
+#[case::its_flags("box sh --⌶", &["--force", "--quiet"])]
+#[case::its_values("box sh -f ⌶", &["dev", "main"])]
+#[case::by_its_own_name("box shell -f ⌶", &["dev", "main"])]
+fn an_alias_of_a_subcommand_completes_as_the_subcommand(
+    #[case] line: &str,
+    #[case] offers: &[&str],
+) {
+    Shell::new()
+        .by_prefix()
+        .with_source(
+            "extern box []
+             extern \"box shell\" [--force(-f), --quiet, image: string@[main dev]]
+             alias \"box sh\" = box shell",
+        )
+        .at(line)
+        .offers(offers);
+}
