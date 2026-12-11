@@ -88,8 +88,8 @@ macro_rules! extern_attrs {
 
 extern_attrs! {
     pub struct AttrAlias = "attr alias" {
-        desc: "Attribute giving an extern's last word other names.",
-        extra: "`@alias [neww]` on `extern \"tmux new-window\"` lets `tmux neww` complete like `tmux new-window`.",
+        desc: "Attribute giving a subcommand's word other names.",
+        extra: "`@alias [neww]` on `extern \"tmux new-window\"` lets `tmux neww` complete like `tmux new-window`. A command's other names are aliases: `export alias moor = moar`.",
         body: req("names", SyntaxShape::List(Box::new(SyntaxShape::String)), Type::list(Type::String), "Other names of the command's last word."),
         examples: [("Declare a short name for a subcommand.", "@alias [neww]\nextern \"tmux new-window\" [-d, -n: string]")],
     }
