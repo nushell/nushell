@@ -1002,7 +1002,7 @@ What completion keeps is bounded:
 | Directory listings | 64 directories | every entry's name and whether it is a directory |
 | `PATH` listing | 1 | every file name in the `PATH` directories |
 | Built-in lists | hosts (30 s), processes (2 s), users and groups (5 min) | the list |
-| Examples index | 1, rebuilt when commands change | the `@example`s of every command, and the tldr pages on disk |
+| Examples index | 1, rebuilt when commands change | the examples of every command, `@example`s included |
 | History usage index | 1 | how often and how lately each command, argument and directory was used |
 | Background threads | up to 4 that run providers, each ending once idle for a minute, plus one each for completion, the status line preview and history hints | a 32 MiB stack each, reserved address space of which only the pages used are resident |
 

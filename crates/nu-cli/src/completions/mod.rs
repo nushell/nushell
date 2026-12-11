@@ -25,7 +25,6 @@ mod sources;
 mod system;
 pub(crate) mod tables;
 mod taking;
-mod tldr;
 mod trace;
 mod usage;
 

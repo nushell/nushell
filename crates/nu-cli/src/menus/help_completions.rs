@@ -146,7 +146,8 @@ impl Completer for NuHelpCompleter {
     }
 }
 
-/// Fuzzy example + `tldr` completer backing `help_menu` when configured with `layout: "panel"`.
+/// Fuzzy completer of the examples of every command, backing `help_menu` when configured with
+/// `layout: "panel"`.
 pub struct NuExampleCompleter {
     engine_state: Arc<EngineState>,
     index: OnceLock<Arc<ExampleIndex>>,

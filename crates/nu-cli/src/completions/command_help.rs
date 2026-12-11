@@ -2,24 +2,20 @@
 //! is its usage and the first line of what it is for. That leaves, in order, its examples (with
 //! the result as a table where one is known), the rest of its description, and extra prose.
 //!
-//! An external with no `extern` of its own, and a command without examples of its own, take
-//! theirs from a tldr page on disk.
-//!
 //! The help for a place in a command, [`at`], is what a flag or an argument folds under its own
 //! preview: the examples of the command that use it.
 
 use super::{
     HelpAt, HelpFor, Slot,
     preview::{Preview, after_first_line, draw, example_summary, quiet, wrap},
-    tldr,
 };
 use crate::syntax_highlight::highlight_syntax;
 use nu_ansi_term::Style;
 use nu_parser::cursor;
 use nu_protocol::{
-    CustomExample, DeclId, Flag, ShellError, Signature, Type, Value,
+    DeclId, Flag, ShellError, Signature, Type, Value,
     ast::{Expr, Traverse},
-    engine::{CommandType, EngineState, Stack, StateWorkingSet},
+    engine::{EngineState, Stack, StateWorkingSet},
 };
 use reedline::StyledText;
 use std::ops::{ControlFlow, Range};
@@ -38,17 +34,6 @@ struct Sample {
     code: String,
     result: Option<Value>,
     about: Vec<String>,
-}
-
-impl From<CustomExample> for Sample {
-    fn from(ex: CustomExample) -> Self {
-        Self {
-            description: ex.description,
-            code: ex.example,
-            result: ex.result,
-            about: ex.about.unwrap_or_default(),
-        }
-    }
 }
 
 /// Accumulates spaced visual blocks and tracks row ranges of clickable examples.
@@ -117,29 +102,15 @@ pub(super) fn command(
     typed: &Typed,
 ) -> Result<(Preview, RowMap), ShellError> {
     let decl = engine_state.get_decl(decl_id);
-    let mut examples = samples(engine_state, stack, decl_id);
+    let mut examples = samples(engine_state, decl_id);
     rank(engine_state, &mut examples, decl.name(), typed);
     layout(
         engine_state,
         stack,
         width,
-        "",
         examples,
         &prose(decl.description(), decl.extra_description()),
     )
-}
-
-pub(super) fn external(
-    engine_state: &EngineState,
-    stack: &Stack,
-    name: &str,
-    width: usize,
-) -> Result<(Preview, RowMap), ShellError> {
-    let Some(page) = tldr::page_in(name, engine_state, stack) else {
-        return Ok(Default::default());
-    };
-    let exs = page.examples.into_iter().map(Sample::from).collect();
-    layout(engine_state, stack, width, &page.summary, exs, "")
 }
 
 fn rank<S: std::borrow::Borrow<Sample>>(
@@ -193,11 +164,10 @@ fn shape_of(engine_state: &EngineState, text: &str) -> Option<&'static str> {
     )
 }
 
-fn samples(engine_state: &EngineState, stack: &Stack, decl_id: DeclId) -> Vec<Sample> {
+fn samples(engine_state: &EngineState, decl_id: DeclId) -> Vec<Sample> {
     let decl = engine_state.get_decl(decl_id);
     let mut about = decl.examples_about().into_iter();
-    let mut out: Vec<Sample> = decl
-        .examples()
+    decl.examples()
         .into_iter()
         .map(|ex| Sample {
             about: about.next().unwrap_or_default(),
@@ -209,17 +179,7 @@ fn samples(engine_state: &EngineState, stack: &Stack, decl_id: DeclId) -> Vec<Sa
             code: ex.example.to_owned(),
             result: ex.result,
         })
-        .collect();
-    if out.is_empty()
-        && matches!(
-            decl.command_type(),
-            CommandType::External | CommandType::Custom | CommandType::Alias
-        )
-        && let Some(page) = tldr::page_in(decl.name(), engine_state, stack)
-    {
-        out = page.examples.into_iter().map(Sample::from).collect();
-    }
-    out
+        .collect()
 }
 
 pub(super) fn at(
@@ -235,21 +195,12 @@ pub(super) fn at(
         HelpFor::Decl(id) => {
             let d = engine_state.get_decl(*id);
             (
-                samples(engine_state, stack, *id),
+                samples(engine_state, *id),
                 Some(d.signature()),
                 d.name().to_owned(),
             )
         }
-        HelpFor::External(name) => {
-            let exs = tldr::page_in(name, engine_state, stack)
-                .map(|p| p.examples)
-                .unwrap_or_default();
-            (
-                exs.into_iter().map(Sample::from).collect(),
-                None,
-                name.clone(),
-            )
-        }
+        HelpFor::External(name) => (Vec::new(), None, name.clone()),
     };
     let find_flag = |n: &str| sig.as_ref().and_then(|s| flag_named(s, n));
     let subject = match &at.slot {
@@ -446,15 +397,11 @@ fn layout(
     engine_state: &EngineState,
     stack: &Stack,
     width: usize,
-    blurb: &str,
     examples: Vec<Sample>,
     prose_text: &str,
 ) -> Result<(Preview, RowMap), ShellError> {
     let dim = quiet(engine_state, stack);
     let (mut top, mut rest) = (BlockList::default(), BlockList::default());
-    if !blurb.is_empty() {
-        top.push(wrap(blurb, width, Some(dim)), None);
-    }
     let mut hidden = 0;
     for (i, sample) in examples.iter().enumerate() {
         let block = render_sample(engine_state, stack, width, dim, sample)?;
