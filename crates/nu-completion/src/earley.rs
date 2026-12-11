@@ -136,6 +136,8 @@ pub struct CompiledHole {
     pub instance: bool,
     pub is_ledger: bool,
     pub table_column: Option<String>,
+    /// The part of the form this hole was compiled in (see [`Compiled::part`]).
+    pub part: Option<u32>,
 }
 
 impl CompiledHole {
@@ -154,6 +156,8 @@ pub struct CompiledFlag {
     pub value: Option<HoleId>,
     pub description: Option<String>,
     pub group_title: Option<String>,
+    /// The part of the form this flag was compiled in (see [`Compiled::part`]).
+    pub part: Option<u32>,
 }
 
 /// A parse gave up: the input or the chart grew past its bounds.
@@ -348,7 +352,9 @@ struct TableProds {
     mode: Granularity,
     prods: Vec<Prod>,
     by_lhs: Vec<Vec<u32>>,
-    type_nts: HashMap<TypeAliasId, u32>,
+    /// The rules of each `type`, by the part of the form they were compiled in, so that a `type`
+    /// written in two parts (`[git-rev ".." git-rev]`) is two parts to a parse.
+    type_nts: HashMap<(Option<u32>, TypeAliasId), u32>,
     start: u32,
     stops: HashMap<(u32, u16), First>,
     leading_literal: Option<String>,
@@ -403,6 +409,14 @@ pub struct Compiled {
     holes: Vec<CompiledHole>,
     flags: Vec<CompiledFlag>,
     tables: Vec<TableProds>,
+    /// The part of the form being compiled: which hole of the outermost sequence, or of a call's
+    /// tail, the holes and flags compiled now belong to. Parts are numbered as
+    /// [`word_form`](crate::call_view::word_form) numbers the holes of a form.
+    part: Option<u32>,
+    /// The parts numbered so far.
+    parts: u32,
+    /// Whether what is compiled now is a second reading of parts already numbered.
+    renumbering: bool,
 }
 
 impl Compiled {
@@ -459,11 +473,13 @@ impl Compiled {
             holes
                 .iter()
                 .flat_map(|h| {
-                    if h.rest {
-                        l.rest_hole(h)
-                    } else {
-                        l.word_hole(h.name.as_ref().map(|n| n.item.as_str()), &h.shape)
-                    }
+                    l.part(|l| {
+                        if h.rest {
+                            l.rest_hole(h)
+                        } else {
+                            l.word_hole(h.name.as_ref().map(|n| n.item.as_str()), &h.shape)
+                        }
+                    })
                 })
                 .collect()
         })
@@ -506,6 +522,10 @@ impl Compiled {
     pub fn flag(&self, id: FlagId) -> &CompiledFlag {
         &self.flags[id.index()]
     }
+    /// The flag whose value `hole` is, if it is one's.
+    pub fn flag_of_value(&self, hole: HoleId) -> Option<&CompiledFlag> {
+        self.flags.iter().find(|f| f.value == Some(hole))
+    }
     pub fn sub_leading_literal(&self, id: SubId) -> Option<&str> {
         self.tables[id.index()].leading_literal.as_deref()
     }
@@ -519,7 +539,8 @@ impl Compiled {
             .and_then(|f| f.description.as_deref())
     }
 
-    fn add_flag(&mut self, flag: CompiledFlag) -> FlagId {
+    fn add_flag(&mut self, mut flag: CompiledFlag) -> FlagId {
+        flag.part = self.part;
         if let Some(i) = self
             .flags
             .iter()
@@ -730,6 +751,19 @@ struct Lower<'a, 'c> {
 }
 
 impl<'c> Lower<'_, 'c> {
+    /// Lower a part of the form: a hole of the outermost sequence, or of a call's tail. What
+    /// is compiled inside it belongs to it, and a part inside a part is not one of its own.
+    fn part<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+        if self.c.part.is_some() || self.c.renumbering {
+            return lower(self);
+        }
+        self.c.part = Some(self.c.parts);
+        self.c.parts += 1;
+        let lowered = lower(self);
+        self.c.part = None;
+        lowered
+    }
+
     fn with_scope<'s>(&'s mut self, scope: &'s [String], inline: bool) -> Lower<'s, 'c> {
         Lower {
             c: self.c,
@@ -805,11 +839,12 @@ impl<'c> Lower<'_, 'c> {
     }
 
     fn type_alias(&mut self, id: TypeAliasId) -> u32 {
-        if let Some(&nt) = self.t.type_nts.get(&id) {
+        let key = (self.c.part, id);
+        if let Some(&nt) = self.t.type_nts.get(&key) {
             return nt;
         }
         let nt = self.t.nt();
-        self.t.type_nts.insert(id, nt);
+        self.t.type_nts.insert(key, nt);
         let Some(TypeDef { shape, .. }) = self.catalog.resolve_type(id) else {
             return nt;
         };
@@ -829,7 +864,9 @@ impl<'c> Lower<'_, 'c> {
             let base_rhs = sub.spliced_elements(branch);
             sub.t.prod(nt, base_rhs, None);
             if !sections.is_empty() {
+                let renumbering = std::mem::replace(&mut sub.c.renumbering, true);
                 sub.add_section_variants(nt, branch, &sections);
+                sub.c.renumbering = renumbering;
             }
         }
         nt
@@ -873,6 +910,7 @@ impl<'c> Lower<'_, 'c> {
                 value: None,
                 description: None,
                 group_title: None,
+                part: None,
             });
             let is_switch = value.is_none() && {
                 let mut sw = false;
@@ -945,6 +983,8 @@ impl<'c> Lower<'_, 'c> {
                 && plain_text(&elements[i])
                 && matches!(&elements[i + 1].kind, SplicedKind::Literal(s) if s == ".")
             {
+                // The `text` hole is a part of the form, though nothing is compiled for it.
+                self.part(|_| ());
                 let stem_nt = self.t.nt();
                 self.t.prod(
                     stem_nt,
@@ -966,18 +1006,18 @@ impl<'c> Lower<'_, 'c> {
         match &el.kind {
             SplicedKind::Literal(t) if t.is_empty() => Vec::new(),
             SplicedKind::Literal(t) => vec![Sym::T(Term::Lit(t.clone()))],
-            SplicedKind::Hole(h) if h.rest => self.rest_hole(h),
-            SplicedKind::Hole(h) => {
+            SplicedKind::Hole(h) if h.rest => self.part(|l| l.rest_hole(h)),
+            SplicedKind::Hole(h) => self.part(|l| {
                 let name = h.name.as_ref().map(|n| n.item.as_str());
-                if self.t.mode == Granularity::Words
-                    && is_sequence_shape(self.catalog, &h.shape)
-                    && !is_word_level_shape(self.catalog, &h.shape)
+                if l.t.mode == Granularity::Words
+                    && is_sequence_shape(l.catalog, &h.shape)
+                    && !is_word_level_shape(l.catalog, &h.shape)
                 {
-                    self.word_hole(name, &h.shape)
+                    l.word_hole(name, &h.shape)
                 } else {
-                    self.shape(name, &h.shape)
+                    l.shape(name, &h.shape)
                 }
-            }
+            }),
             SplicedKind::Flag(f) => self.seq_flag(f, &el.description, el.group_title.as_deref()),
             SplicedKind::Group { repeat, body } => {
                 let inner = self.spliced_seq(body);
@@ -1026,6 +1066,7 @@ impl<'c> Lower<'_, 'c> {
                     value: value_hole,
                     description: description.clone(),
                     group_title: group_title.clone(),
+                    part: None,
                 });
                 let mut separate = vec![Sym::T(Term::Flag(fid))];
                 separate.extend(val_tail.iter().cloned());
@@ -1082,6 +1123,19 @@ impl<'c> Lower<'_, 'c> {
                 }
             }
         }
+        if flag.is_glued()
+            && let Some(value) = value_hole
+        {
+            // Nothing matches this flag by its spelling, which has a part of its own, but its
+            // value is said to be its value.
+            self.c.add_flag(CompiledFlag {
+                spelling: flag.text(),
+                value: Some(value),
+                description: description.clone(),
+                group_title: group_title.clone(),
+                part: None,
+            });
+        }
         let mut head = if flag.is_glued() && self.t.mode == Granularity::Words {
             let sub = self.compile_sub(self.inline, |l| l.spelling(flag));
             let hid = self.hole_id(None, Lexeme::Seq(sub), &SyntaxShape::String, false);
@@ -1098,6 +1152,7 @@ impl<'c> Lower<'_, 'c> {
                         value: value_hole,
                         description: description.clone(),
                         group_title: group_title.clone(),
+                        part: None,
                     });
                     vec![Sym::T(Term::Flag(fid))]
                 })
@@ -1233,6 +1288,7 @@ impl<'c> Lower<'_, 'c> {
             instance,
             is_ledger: matches!(completion, Some(Completion::Ledger(_))),
             table_column,
+            part: self.c.part,
         });
         id
     }
