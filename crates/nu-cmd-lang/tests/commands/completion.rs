@@ -1506,6 +1506,14 @@ fn a_value_spelled_like_an_option_is_its_positional() {
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 1], "{checked:#?}");
+    // It is no short flag with a value glued to it either.
+    let checked = strict_errors(
+        r#"@options-first
+           extern --strict lfe [-e*: string, term: string@["-extra"], ...args: string]"#,
+        &["lfe -extra --raw 1", "lfe -e x -extra --raw"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0], "{checked:#?}");
 }
 
 #[test]
@@ -1995,16 +2003,24 @@ fn a_group_of_one_in_a_spread_type_is_required() {
 }
 
 #[test]
-fn an_unknown_single_dash_name_is_reported_as_written() {
+fn an_unknown_option_is_reported_as_written() {
     let checked = strict_errors(
-        "extern --strict find [-name: string, -print, -x]",
-        &["find -nope", "find -xq"],
+        "extern --strict find [-name: string, -print, -x]
+         extern --strict erlc [+warn_all, ...files: path]",
+        &[
+            "find -nope",
+            "find -xq",
+            "erlc +bogus a.erl",
+            "erlc +5 a.erl",
+        ],
     );
     assert_eq!(
         checked,
         [
             vec!["The `find` command doesn't have flag `-nope`.".to_owned()],
             vec!["The `find` command doesn't have flag `-q`.".to_owned()],
+            vec!["The `erlc` command doesn't have flag `+bogus`.".to_owned()],
+            vec![],
         ]
     );
 }
