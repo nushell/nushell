@@ -144,9 +144,6 @@ pub struct Call {
     pub decl_id: DeclId,
     pub head: Span,
     pub arguments: Vec<Argument>,
-    /// Span of a `--` end-of-options marker if one was parsed in this call.
-    #[serde(default)]
-    pub end_of_options: Option<Span>,
     /// this field is used by the parser to pass additional command-specific information
     pub parser_info: HashMap<String, Expression>,
 }
@@ -157,7 +154,6 @@ impl Call {
             decl_id: DeclId::new(0),
             head,
             arguments: vec![],
-            end_of_options: None,
             parser_info: HashMap::new(),
         }
     }

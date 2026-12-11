@@ -754,8 +754,6 @@ pub fn eval_constant(
         | Expr::AssignmentPattern(_) // and by assignments
         | Expr::ImportPattern(_)
         | Expr::Signature(_)
-        | Expr::ExternSignature(_)
-        | Expr::TypeAlias(_)
         | Expr::Operator(_)
         | Expr::Garbage => Err(ShellError::NotAConstant { span: expr_span }),
     }
