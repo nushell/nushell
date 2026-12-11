@@ -1117,6 +1117,9 @@ fn converter_for_content_type(content_type: &mime::Mime) -> Option<String> {
         "markdown" => "md",
         "vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
         "vnd.oasis.opendocument.spreadsheet" => "ods",
+        // Vendor aliases, whose subtype is not the extension nushell registers.
+        "vnd.msgpack" => "msgpack",
+        "vnd.yaml" => "yaml",
         _ => subtype,
     };
 
@@ -1878,6 +1881,9 @@ mod test {
             ("application/atom+xml", Some("xml")),
             ("application/json", Some("json")),
             ("application/x-yaml", Some("yaml")),
+            ("application/vnd.yaml", Some("yaml")),
+            ("application/x-msgpack", Some("msgpack")),
+            ("application/vnd.msgpack", Some("msgpack")),
             ("text/csv", Some("csv")),
         ] {
             let content_type = mime::Mime::from_str(content_type).expect("valid content type");
