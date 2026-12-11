@@ -1026,6 +1026,14 @@ Measured with `footprint` on macOS, in a release build, right after start:
 | 73 completion modules of nu_scripts | 38 MB | 36–39 MB |
 | 91 modules, 2 916 externs | 79 MB | — |
 
+Loading on demand, with the same 73 modules and the same config, measured in one sitting:
+
+| Session | Footprint |
+|---|---|
+| the 73 modules `use`d at startup | 45 MB |
+| the 73 modules as `completions.modules`, right after start | 13 MB |
+| the same, once `git`, `cargo` and `docker` were completed and run | 27 MB |
+
 Completing every extern of `git`, `cargo`, `docker`, `npm`, `gh`, `kubectl`, `rustup` and `brew`
 (2 433 lines, each one completed after its command, after `--` and after `-`) adds 9 MB, and doing
 it all again adds 1 MB more, as the second pass is answered from what the first kept. With
