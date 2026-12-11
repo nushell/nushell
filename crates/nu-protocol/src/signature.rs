@@ -1,7 +1,7 @@
 use crate::{
     BlockId, CompareTypes, DeclId, Delegation, DeprecationEntry, Example, FromValue, IntoValue,
-    Ledger, PipelineData, RefreshPolicy, ShellError, Span, SyntaxShape, TableRef, TableSource,
-    Type, TypeSet, Value, VarId,
+    PipelineData, RefreshPolicy, ShellError, Span, SyntaxShape, TableRef, TableSource, Type,
+    TypeSet, Value, VarId,
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
@@ -267,9 +267,6 @@ pub enum Completion {
     /// A value that is itself a command line, a remote world or shell code: `@command`,
     /// `@(argv-of ld --split ",")`. Written in an `extern` or a `type`.
     Delegation(Delegation),
-    /// Labels declared and consumed elsewhere on the line: `@(labels streams)`. Written in an
-    /// `extern` or a `type`.
-    Ledger(Ledger),
 }
 
 impl Completion {
@@ -334,9 +331,6 @@ impl Completion {
                 },
                 span,
             ),
-            Completion::Ledger(ledger) => {
-                Value::string(format!("<labels {}>", ledger.name.item), span)
-            }
             Completion::List(list) => match list {
                 NuCow::Borrowed(list) => list
                     .iter()
