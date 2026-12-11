@@ -32,7 +32,7 @@ impl Command for PathExpand {
             ])
             .switch(
                 "strict",
-                "Throw an error if the path could not be expanded.",
+                "Throw an error if the path could not be expanded. Has no effect with --no-symlink.",
                 Some('s'),
             )
             .switch("no-symlink", "Do not resolve symbolic links.", Some('n'))
@@ -143,38 +143,29 @@ impl Command for PathExpand {
 }
 
 fn expand(path: &Path, span: Span, args: &Arguments) -> Value {
-    if args.not_follow_symlink {
-        // Expansion without following symlinks performs no filesystem lookups
-        // beyond tilde expansion, so it cannot fail for a path that simply
-        // does not exist; `--strict` therefore has nothing to gate on here.
-        Value::string(
-            expand_path_with(path, &args.cwd, true).to_string_lossy(),
-            span,
-        )
-    } else if args.strict {
+    // Without following symlinks the expansion is lexical, so a missing path is not an error
+    // and `--strict` has no effect.
+    if !args.not_follow_symlink {
         match canonicalize_with(path, &args.cwd) {
-            Ok(p) => Value::string(p.to_string_lossy(), span),
-            Err(_) => Value::error(could_not_expand_error(span), span),
-        }
-    } else {
-        canonicalize_with(path, &args.cwd)
-            .map(|p| Value::string(p.to_string_lossy(), span))
-            .unwrap_or_else(|_| {
-                Value::string(
-                    expand_path_with(path, &args.cwd, true).to_string_lossy(),
+            Ok(p) => return Value::string(p.to_string_lossy(), span),
+            Err(_) if args.strict => {
+                return Value::error(
+                    ShellError::Generic(GenericError::new(
+                        "Could not expand path",
+                        "could not be expanded (path might not exist, non-final \
+                                component is not a directory, or other cause)",
+                        span,
+                    )),
                     span,
-                )
-            })
+                );
+            }
+            Err(_) => {}
+        }
     }
-}
-
-fn could_not_expand_error(span: Span) -> ShellError {
-    ShellError::Generic(GenericError::new(
-        "Could not expand path",
-        "could not be expanded (path might not exist, non-final \
-                component is not a directory, or other cause)",
+    Value::string(
+        expand_path_with(path, &args.cwd, true).to_string_lossy(),
         span,
-    ))
+    )
 }
 
 #[cfg(test)]
