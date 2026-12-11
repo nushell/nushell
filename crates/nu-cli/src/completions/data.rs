@@ -188,13 +188,14 @@ pub(crate) fn bounded(data: PipelineData) -> Result<Given, ShellError> {
         data => (data.into_value(span)?, false),
     };
     let given = rows(&value).len();
-    let value = clip(value, &mut { CELLS });
+    let mut budget = CELLS;
+    let value = clip(value, &mut budget);
     let left_out = match given - rows(&value).len() {
         _ if unread => LeftOut::Unread,
         0 => LeftOut::Nothing,
         more => LeftOut::Rows(more),
     };
-    Ok(Given::new(value, left_out))
+    Ok(Given::new(value, left_out, CELLS - budget))
 }
 
 fn clip(value: Value, budget: &mut usize) -> Value {

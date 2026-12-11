@@ -16,6 +16,7 @@
 use super::host;
 use nu_completion::{
     FileRead, FileReads, Freshness, Kept, RequestKind, SourceKey, Stop, Table, TableCache, Ticket,
+    Weigh,
 };
 use nu_protocol::{
     Category, DeclId, RefreshPolicy, Value,
@@ -55,6 +56,8 @@ pub(crate) type TableRequest = nu_completion::Request<SourceRows>;
 pub(crate) struct Given {
     pub value: Arc<Value>,
     pub left_out: LeftOut,
+    /// The cells of the value, as [`data::bounded`] counts them.
+    cells: usize,
     table: OnceLock<Option<Arc<Table>>>,
 }
 
@@ -69,10 +72,11 @@ pub(crate) enum LeftOut {
 }
 
 impl Given {
-    pub(crate) fn new(value: Value, left_out: LeftOut) -> Self {
+    pub(crate) fn new(value: Value, left_out: LeftOut, cells: usize) -> Self {
         Self {
             value: Arc::new(value),
             left_out,
+            cells,
             table: OnceLock::new(),
         }
     }
@@ -104,6 +108,13 @@ impl Given {
             )),
             LeftOut::Unread => Some(format!("{name}: the first {kept} rows are offered")),
         }
+    }
+}
+
+/// What is kept weighs its cells twice: once as the value, once more as its table of words.
+impl Weigh for Given {
+    fn cells(&self) -> usize {
+        2 * self.cells
     }
 }
 
@@ -660,6 +671,7 @@ mod tests {
                             Some(Ok(Arc::new(Given::new(
                                 Value::test_int(idx),
                                 LeftOut::Nothing,
+                                1,
                             ))))
                         }
                     },
