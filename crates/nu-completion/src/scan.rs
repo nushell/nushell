@@ -3,8 +3,8 @@
 //! Option spellings are inferred from the view's options: exact spelling, glued spellings
 //! (`-I<dir>`, `+<toolchain>`, `"-c:<stream>"`), unique `--prefix` (`@prefix`), and one-letter
 //! clusters (`-xvf`); `--long=value` attaches a value. Options and positionals intermix, `--` ends
-//! options unless `@no-terminator`, a command tail stops them unless `--lazy`, and `@bundle` reads
-//! a first word of option letters (`tar xvf`).
+//! options unless `@no-terminator`, a command tail stops them, and `@bundle` reads a first word of
+//! option letters (`tar xvf`).
 
 use crate::{
     call_view::{
@@ -81,26 +81,7 @@ impl Scan {
             let mut push = |kind, sub: Range<usize>| events.push(Event { atom, sub, kind });
 
             if let Some(slot) = tail {
-                let lazy = matches!(
-                    rest_shape(view, slot),
-                    Some(PosShape::Single(s)) if command_delegation(catalog, s).is_some_and(|c| c.lazy)
-                );
-                if lazy && let Some((opt, given)) = owed {
-                    // Where the command has begun, an option reads no more than the words it
-                    // must have up to some most.
-                    let arity = view.options[opt].arity;
-                    let bounded = !matches!(arity, OptionArity::Words { most: None, .. });
-                    owed = (bounded && arity.takes_more(given + 1)).then_some((opt, given + 1));
-                    push(Kind::Operand { slot: opt }, whole);
-                } else if let Some((parts, pend)) = said
-                    .filter(|w| lazy && !typing && starts_option(view, w))
-                    .and_then(|w| spelled(view, catalog, w))
-                {
-                    owed = pend.map(owe);
-                    parts.into_iter().for_each(|(k, sub)| push(k, sub));
-                } else {
-                    push(Kind::Tail { slot }, whole);
-                }
+                push(Kind::Tail { slot }, whole);
                 continue;
             }
             if unproved || spreads.get(atom).copied().unwrap_or(false) {

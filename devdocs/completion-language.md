@@ -658,7 +658,7 @@ extern find [...start: path, -name: string, -print, -exec: string@(command --unt
 | Source | Reads |
 |---|---|
 | `@command` | the rest of the words as a command line; on a flag, the name of a command, `bat --pager less` or attached, `flatpak run --command=bash`, and with `...`, the rest of the call as a command line, `nix shell --command: ...string@command` reads `nix shell --command hello -g x` |
-| `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). `--lazy`: complete the command only once it has a word. |
+| `@(command --until [";" "+"])` | a command line up to one of the words. `--repeat`: several command lines, one after the other, as `tmux a ; b` takes. `--placeholder WORD`: a word that stands for an argument (`{}`, `@@`). |
 | `@(argv-of CMD)` | the words as the arguments of the extern `CMD`, which may be another module's: it is looked for when completing, and its module is loaded with the one that names it (`delta` hands words to `git log`); `--split ","` splits one word into them, as `gcc "-Wl,<args>": string@(argv-of ld --split ",")` reads `-Wl,--gc-sections` |
 | `@(script sh)` | the word, or the words of a rest, as one POSIX shell command, quotes included: `bash -c 'git checkout ` completes `git checkout` |
 | `@remote`, `@(remote dest)` | a command line run on the host that the hole `dest` names (see below) |
@@ -910,7 +910,7 @@ VALUE    := TYPE | ...TYPE | ( PARAMETER … )   PARAMETER := name: TYPE | name?
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd
           | command | remote
-          | (command --until [..] --placeholder WORD --repeat --lazy)
+          | (command --until [..] --placeholder WORD --repeat)
           | (argv-of CMD --split S) | (script SH) | (remote HOLE)
 ```
 
