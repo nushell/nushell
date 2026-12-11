@@ -1604,3 +1604,26 @@ fn options_first_offers_no_options_once_its_positional_is_given() {
     assert_eq!(shelf.offered("gron --⌶"), ["--stream", "--ungron"]);
     assert!(shelf.offered("gron data.json -⌶").is_empty());
 }
+
+#[test]
+fn a_flag_may_have_other_spellings() {
+    let declarations = "extern --strict lz [
+            --screen-mode(-sm): string@[half full], --limit(-l --lim): int,
+            --fixed-strings(-F -s --string-mode), --verbose(-v)
+        ]";
+    let checked = strict_errors(
+        declarations,
+        &[
+            "lz -sm half --lim 3",
+            "lz -s -F --string-mode -vs",
+            "lz -sm quarter",
+            "lz --strings",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("lz -sm ⌶"), ["full", "half"]);
+    assert_eq!(shelf.offered("lz --string⌶"), ["--string-mode"]);
+    assert_eq!(shelf.offered("lz --fix⌶"), ["--fixed-strings"]);
+}

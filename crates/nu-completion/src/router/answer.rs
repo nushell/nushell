@@ -521,7 +521,11 @@ impl Router<'_> {
             } else {
                 [Some(opt.leading.as_str()), opt.short.as_deref()]
             };
-            let fitting = spellings.into_iter().flatten().filter(|s| {
+            // An alias (`--hf` of `--hotkey-file(--hf)`) is offered where only it fits.
+            let aliases = (opt.flag.aliases.iter())
+                .map(|alias| alias.item.as_str())
+                .filter(|_| typed.len() > 1);
+            let fitting = spellings.into_iter().flatten().chain(aliases).filter(|s| {
                 if typed.starts_with("--") {
                     s.starts_with("--") && fits(typed, s)
                 } else {

@@ -168,6 +168,7 @@ pub(crate) fn flag_el(
         span: Span::unknown(),
         quoted: false,
         short: short.map(sp),
+        aliases: Vec::new(),
         negatable: None,
         optional: None,
         repeatable: repeatable.then(Span::unknown),
