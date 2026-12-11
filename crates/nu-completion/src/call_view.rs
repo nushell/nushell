@@ -96,8 +96,13 @@ pub enum OptionArity {
     OptionalAttached,
     /// A value attached, or in the next word unless it is an option: `--bin?: T`.
     OptionalNext,
-    Words(usize),
-    UntilOption,
+    /// A run of at least `least` words and at most `most`, or up to the next option when there
+    /// is no most: `--arg: [name: T, value: U]`, `--callers-of: [pattern: T, (depth: int)?]`,
+    /// `--out: ...T`, and `--out?: ...T`, which may have none.
+    Words {
+        least: usize,
+        most: Option<usize>,
+    },
 }
 
 impl OptionArity {
@@ -106,14 +111,35 @@ impl OptionArity {
     }
     /// Whether the option reads the next word as its value, when it isn't attached.
     pub fn expects_operand(self) -> bool {
-        matches!(
-            self,
-            Self::One | Self::OptionalNext | Self::Words(_) | Self::UntilOption
-        )
+        matches!(self, Self::One | Self::OptionalNext | Self::Words { .. })
+    }
+    /// How many words of value the option must be given, when it isn't attached.
+    pub fn least(self) -> usize {
+        match self {
+            Self::One => 1,
+            Self::Words { least, .. } => least,
+            _ => 0,
+        }
     }
     /// Whether the option must be given a value.
     pub fn needs_value(self) -> bool {
-        matches!(self, Self::One | Self::Words(_) | Self::UntilOption)
+        self.least() > 0
+    }
+    /// Whether the option reads another word as its value after the `given` ones.
+    pub fn takes_more(self, given: usize) -> bool {
+        match self {
+            Self::Words { most, .. } => most.is_none_or(|most| given < most),
+            _ => given == 0,
+        }
+    }
+    /// Whether a word that starts an option ends the option's value after the `given` words: one
+    /// it may leave out, and a run up to the next option.
+    pub fn ends_at_option(self, given: usize) -> bool {
+        match self {
+            Self::OptionalNext => true,
+            Self::Words { least, most } => most.is_none() || given >= least,
+            _ => false,
+        }
     }
 }
 
@@ -158,8 +184,23 @@ impl OptionView {
                 },
                 names_cwd(catalog, &ty.item),
             ),
-            FlagValue::Variadic(_) => (OptionArity::UntilOption, false),
-            FlagValue::Words(holes) => (OptionArity::Words(holes.len().max(1)), false),
+            FlagValue::Variadic(_) => (
+                OptionArity::Words {
+                    least: usize::from(flag.optional.is_none()),
+                    most: None,
+                },
+                false,
+            ),
+            FlagValue::Words(holes) => (
+                OptionArity::Words {
+                    least: match flag.optional {
+                        Some(_) => 0,
+                        None => holes.iter().take_while(|h| !h.optional).count().max(1),
+                    },
+                    most: Some(holes.len().max(1)),
+                },
+                false,
+            ),
         };
         Self {
             name,

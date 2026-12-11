@@ -824,20 +824,54 @@ impl Reader<'_, '_> {
         let mut holes = vec![];
         for branch in body.branches {
             for element in branch.elements {
-                match element.kind {
-                    ElementKind::Hole(hole)
-                        if hole.name.is_some() && !hole.rest && !hole.optional =>
-                    {
-                        holes.push(hole);
+                let (start, end) = (
+                    element.span.start.saturating_sub(self.base),
+                    element.span.end.saturating_sub(self.base),
+                );
+                // A word that may be left out, `(depth: int)?`, comes after those that may not.
+                let (hole, optional) = match element.kind {
+                    ElementKind::Hole(hole) => (Some(hole), false),
+                    ElementKind::Group(group) if group.repeat == Repeat::Optional => {
+                        match group.body.branches.as_slice() {
+                            [only] => match only.elements.as_slice() {
+                                [
+                                    Element {
+                                        kind: ElementKind::Hole(hole),
+                                        ..
+                                    },
+                                ] => (Some(hole.clone()), true),
+                                _ => (None, true),
+                            },
+                            _ => (None, true),
+                        }
                     }
-                    _ => self.invalid(
-                        "Expected a named hole in a flag's words",
-                        "",
-                        element.span.start.saturating_sub(self.base),
-                        element.span.end.saturating_sub(self.base),
-                        "each word of `--arg: [name: T, value: U]` is a named hole",
-                    ),
+                    _ => (None, false),
+                };
+                match hole {
+                    Some(hole) if hole.name.is_none() || hole.rest || hole.optional => {}
+                    Some(_) if !optional && holes.last().is_some_and(|h: &Hole| h.optional) => {
+                        self.invalid(
+                            "A word a flag must have after one it may leave out",
+                            "",
+                            start,
+                            end,
+                            "the words a flag may leave out come last: `[pattern: T, (depth: int)?]`",
+                        );
+                        continue;
+                    }
+                    Some(hole) => {
+                        holes.push(Hole { optional, ..hole });
+                        continue;
+                    }
+                    None => {}
                 }
+                self.invalid(
+                    "Expected a named hole in a flag's words",
+                    "",
+                    start,
+                    end,
+                    "each word of `--arg: [name: T, value: U]` is a named hole, or `(name: T)?`",
+                );
             }
         }
         if holes.is_empty() {

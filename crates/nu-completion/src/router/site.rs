@@ -169,11 +169,7 @@ impl Call<'_, '_> {
                     if !view.options[slot].is_glued() =>
                 {
                     let option = &view.options[slot];
-                    let several = !option.once
-                        || matches!(
-                            option.arity,
-                            OptionArity::Words(_) | OptionArity::UntilOption
-                        );
+                    let several = !option.once || matches!(option.arity, OptionArity::Words { .. });
                     (option.bind_key(), bound_of(said(ev), several))
                 }
                 Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => {

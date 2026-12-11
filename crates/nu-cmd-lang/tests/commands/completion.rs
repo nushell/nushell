@@ -1483,3 +1483,28 @@ fn a_command_attached_to_its_flag_completes_as_a_command_name() {
     assert_eq!(shelf.command_starts("fp --command=ba⌶"), Some(1));
     assert_eq!(shelf.offered("fp --command=bash ⌶"), ["org.app"]);
 }
+
+#[test]
+fn a_flag_may_leave_out_its_values_or_its_last_words() {
+    let declarations = "extern --strict tp [
+            --out?: ...string@[Html Lcov], --bin: string@[a b],
+            --callers-of: [pattern: string, (depth: int)?], file?: path
+        ]";
+    let checked = strict_errors(
+        declarations,
+        &[
+            "tp --out",
+            "tp --out Html Lcov --bin a",
+            "tp --out --bin a",
+            "tp --callers-of x",
+            "tp --callers-of x 3",
+            "tp --callers-of x --bin a",
+            "tp --callers-of",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 0, 0, 0, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("tp --out ⌶"), ["Html", "Lcov"]);
+    assert_eq!(shelf.offered("tp --out Html --bin ⌶"), ["a", "b"]);
+}

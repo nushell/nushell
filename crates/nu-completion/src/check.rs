@@ -144,7 +144,6 @@ impl Checker<'_, '_> {
                 })
                 .or(reading.scan.pending);
             if let Some(slot) = owed
-                && view.options[slot].arity.needs_value()
                 && !given_values(view, &events, slot)
             {
                 let at = (events.iter().rev())
@@ -428,15 +427,19 @@ impl Checker<'_, '_> {
     }
 }
 
-/// Whether the option the call ends on has its value already: a command line it was given, or one
-/// of the values it reads up to the next option.
+/// Whether the option the call ends on has the value it needs: a command line it was given, or as
+/// many of its words as it must have.
 fn given_values(view: &CallView, events: &[&Event], slot: usize) -> bool {
-    let until_option = view.options[slot].arity == OptionArity::UntilOption;
-    (events.iter().rev())
+    let given: Vec<Kind> = (events.iter().rev())
         .take_while(|e| e.kind != Kind::Option { slot })
-        .any(|e| {
-            e.kind == Kind::Body { slot } || (until_option && e.kind == Kind::Operand { slot })
-        })
+        .map(|e| e.kind)
+        .collect();
+    given.contains(&Kind::Body { slot })
+        || given
+            .iter()
+            .filter(|&&k| k == Kind::Operand { slot })
+            .count()
+            >= view.options[slot].arity.least()
 }
 
 /// The errors of a value whose `shape` is no sequence: one of the words it offers, when they are
