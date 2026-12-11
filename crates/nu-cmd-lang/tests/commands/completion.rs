@@ -1839,6 +1839,20 @@ fn a_default_value_reads_as_in_a_signature() {
 }
 
 #[test]
+fn a_provider_named_without_a_column_keeps_its_rows() {
+    let shelf = Shelf::of(
+        "@refresh 5min
+        def bins [] { [[value]; [a] [b]] }
+        def targets []: nothing -> table<name: string> { [] }
+        extern t [--bin: string@bins, target?: string@targets]",
+    )
+    .table("bins", &["value"], &[&["app"], &["cli"]])
+    .table("targets", &["name"], &[&["x86"], &["arm"]]);
+    assert_eq!(shelf.offered("t --bin ⌶"), ["app", "cli"]);
+    assert_eq!(shelf.offered("t ⌶"), ["arm", "x86"]);
+}
+
+#[test]
 fn a_flag_may_be_negated_by_any_prefix() {
     let declarations = "extern --strict bazel [--[no]home_rc, --[no-]color]";
     let checked = strict_errors(
