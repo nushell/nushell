@@ -288,7 +288,9 @@ pub struct FlagSpec {
     /// `--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)`.
     #[serde(default)]
     pub aliases: Vec<Spanned<String>>,
-    pub negatable: Option<Span>,
+    /// What negates the flag, written in brackets after its dashes: `no-` of `--[no-]track`, `no`
+    /// of `--[no]home_rc`, as Bazel spells it.
+    pub negation: Option<Spanned<String>>,
     /// How the value may be left out, and the marker that says so.
     pub optional: Option<Spanned<OptionalValue>>,
     pub repeatable: Option<Span>,
@@ -356,19 +358,18 @@ impl FlagSpec {
             .to_string()
     }
 
-    /// The negation `--no-x` of a `--[no-]x` flag whose leading text is `leading`.
-    fn negation(&self, leading: &str) -> Option<String> {
-        let name = leading
-            .strip_prefix("--")
-            .filter(|_| self.negatable.is_some())?;
-        Some(format!("--no-{name}"))
+    /// The negation of a negatable flag: `--no-track` of `--[no-]track`.
+    pub fn negated(&self) -> Option<String> {
+        let prefix = &self.negation.as_ref()?.item;
+        let name = self.leading_text().strip_prefix("--")?.to_owned();
+        Some(format!("--{prefix}{name}"))
     }
 
     /// All spellings naming this flag on a command line (`--track`, `--no-track`, `-t`, and its
     /// [aliases](Self::aliases)).
     pub fn spellings(&self) -> Vec<String> {
         let leading = self.leading_text();
-        let negation = self.negation(&leading);
+        let negation = self.negated();
         let short = self.short.as_ref().map(|s| format!("-{}", s.item));
         let aliases = self.aliases.iter().map(|alias| alias.item.clone());
         std::iter::once(leading)
@@ -389,10 +390,7 @@ impl FlagSpec {
     /// the negation of `--[no-]x`.
     pub fn canonical_spelling(&self, written: &str) -> Option<String> {
         let leading = self.leading_text();
-        if self
-            .negation(&leading)
-            .is_some_and(|negation| negation == written)
-        {
+        if self.negated().is_some_and(|negation| negation == written) {
             return Some(written.to_owned());
         }
         let short = self.short.as_ref().is_some_and(|short| {
