@@ -1405,3 +1405,23 @@ fn a_provider_s_value_inside_a_word_is_matched_from_its_start() {
     assert_eq!(shelf.offered("dk --n back⌶"), ["backend"]);
     assert!(shelf.offered("dk --n backend:⌶").is_empty());
 }
+
+#[test]
+fn a_parameter_of_an_extern_may_be_of_either_of_two_types() {
+    let declarations = r#"const FORMATS = {json: "JSON", yaml: "YAML"}
+        extern --strict conv [--format: string@$FORMATS | string, --sort: ["asc"] | ["desc"], file?: path]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "conv --format json",
+            "conv --format toml",
+            "conv --sort desc a.txt",
+            "conv --sort up",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("conv --format ⌶"), ["json", "yaml"]);
+    assert_eq!(shelf.offered("conv --sort ⌶"), ["asc", "desc"]);
+}
