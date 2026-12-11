@@ -132,6 +132,13 @@ extern_attrs! {
         examples: [("Keep only the last `-m` section open.", "@last-wins [-m]\nextern iptables [--match(-m)*: string]")],
     }
 
+    pub struct AttrOptionsFirst = "attr options-first" {
+        desc: "Attribute saying that an extern's first positional ends its options.",
+        extra: "`python script.py --port 80` gives `--port` to the script, not to python: the words after the first positional are the arguments of what it names. getopt reads options so with `+` or `POSIXLY_CORRECT`, as ssh, env, sudo and the script interpreters do.",
+        body: switch,
+        examples: [("Leave the words after the script to the script.", "@options-first\nextern python3 [-c: string, -m: string, script?: path, ...args: string]")],
+    }
+
     pub struct AttrNoTerminator = "attr no-terminator" {
         desc: "Attribute saying that `--` does not end an extern's options.",
         extra: "Most programs read every word after `--` as an operand. A program that doesn't is declared with `@no-terminator`, so completion keeps offering its options after `--`.",

@@ -1159,3 +1159,18 @@ fn an_optional_value_is_the_next_word_unless_it_is_an_option() {
     let (_, errs) = parse_source("def f [--bin?: string] {}");
     assert!(has_error(&errs, "extern_only_syntax"), "{errs:#?}");
 }
+
+#[test]
+fn options_first_leaves_the_words_after_the_first_positional_to_it() {
+    let declarations = "@options-first
+        extern --strict python3 [-c: string, -u, script?: path, ...args: string]";
+    let checked = strict_errors(
+        declarations,
+        &["python3 -u script.py --port 80", "python3 --port 80"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("python3 -⌶"), ["-c", "-u"]);
+    assert!(shelf.offered("python3 script.py -⌶").is_empty());
+}
