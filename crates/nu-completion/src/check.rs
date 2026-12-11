@@ -244,7 +244,15 @@ impl Checker<'_, '_> {
                     }
                 }
                 Kind::Option { slot } => {
-                    if !self.help
+                    // A flag declared without `*`, and repeated by no `( … )*`, is given once.
+                    let option = &view.options[slot];
+                    if !self.help && option.once && !option.overrides && written.contains(&slot) {
+                        errors.push(ParseError::LabeledError(
+                            "Repeated flag".into(),
+                            format!("`{}` is given already", option.name),
+                            span,
+                        ));
+                    } else if !self.help
                         && let Some((_, other)) = view.blocked_by(written, slot)
                     {
                         errors.push(ParseError::LabeledError(

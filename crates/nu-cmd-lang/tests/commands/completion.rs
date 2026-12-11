@@ -1679,13 +1679,17 @@ fn a_flag_may_have_other_spellings() {
         declarations,
         &[
             "lz -sm half --lim 3",
-            "lz -s -F --string-mode -vs",
+            "lz -s -v",
+            "lz --string-mode",
+            "lz -vF",
             "lz -sm quarter",
             "lz --strings",
+            "lz -s --fixed-strings",
         ],
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
-    assert_eq!(counts, [0, 0, 1, 1], "{checked:#?}");
+    // Every spelling is the one flag: given twice, it's repeated.
+    assert_eq!(counts, [0, 0, 0, 0, 1, 1, 1], "{checked:#?}");
     let shelf = Shelf::of(declarations);
     assert_eq!(shelf.offered("lz -sm ⌶"), ["full", "half"]);
     assert_eq!(shelf.offered("lz --string⌶"), ["--string-mode"]);
@@ -1697,8 +1701,8 @@ fn a_literal_that_is_no_word_is_read_wherever_it_is_written() {
     let checked = strict_errors(
         r#"const BASES = {size: "Size", name: "Name"}
            extern --strict sq [
-               --embed: ["0x" hex: string | id: int], --within: [("P" | "p") body: text],
-               -s: [f: string@$BASES ("_")?], --host: [("host" ":")? name: string]
+               --embed*: ["0x" hex: string | id: int], --within: [("P" | "p") body: text],
+               -s: [f: string@$BASES ("_")?], --host*: [("host" ":")? name: string]
            ]"#,
         &[
             "sq --embed 0xa0000d --embed 10",
