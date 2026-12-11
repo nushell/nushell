@@ -2,8 +2,8 @@
 //! - [`patiently`] / [`budget`]: script vs. interactive foreground wait budgets;
 //! - [`kickoff`] / [`record_kickoff`]: non-blocking source discovery so all cold or invalidated
 //!   sources dispatch at `t = 0` before a single shared barrier;
-//! - [`EvalPool`] / [`spawn_eval`]: bounded persistent 32 MiB worker pool replacing per-miss OS
-//!   thread spawning;
+//! - [`EvalPool`] / [`spawn_eval`]: bounded pool of 32 MiB workers replacing per-miss OS thread
+//!   spawning, each of which ends once it has been idle for [`IDLE`];
 //! - [`stopped_by`]: an engine whose evaluation ends, with the programs it started, when its run
 //!   is stopped, so that no run keeps a worker of the pool for good;
 //! - [`LatestSlot`]: persistent single-worker latest-wins coalescing runner for per-keystroke UI
@@ -35,6 +35,9 @@ const PATIENT_BUDGET: Duration = Duration::from_secs(10);
 
 /// Maximum concurrent evaluation workers kept in the global [`EvalPool`].
 const EVAL_WORKERS: usize = 4;
+/// How long a worker of an [`EvalPool`] waits for a task before it ends, giving back what its
+/// stack and its thread's allocator caches hold.
+const IDLE: Duration = Duration::from_secs(60);
 
 type BgTask = Box<dyn FnOnce() + Send>;
 
@@ -136,8 +139,8 @@ struct PoolState {
     idle: usize,
 }
 
-/// Bounded persistent pool of 32 MiB-stack worker threads, spawned lazily up to `limit` only when
-/// queued tasks exceed idle workers.
+/// Bounded pool of 32 MiB-stack worker threads, spawned lazily up to `limit` only when queued
+/// tasks exceed idle workers, each ending once it has waited [`IDLE`] for a task.
 pub(crate) struct EvalPool {
     name: &'static str,
     limit: usize,
@@ -183,8 +186,15 @@ impl EvalPool {
                     state = lock(mutex);
                 } else {
                     state.idle += 1;
-                    state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+                    let waited;
+                    (state, waited) = cvar
+                        .wait_timeout(state, IDLE)
+                        .unwrap_or_else(PoisonError::into_inner);
                     state.idle -= 1;
+                    if waited.timed_out() && state.queue.is_empty() {
+                        state.spawned -= 1;
+                        return;
+                    }
                 }
             }
         });
