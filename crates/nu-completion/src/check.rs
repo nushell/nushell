@@ -250,7 +250,19 @@ impl Checker<'_, '_> {
                     }
                     written.push(slot);
                 }
-                Kind::Attached { slot } if !view.options[slot].is_glued() => {
+                // A word a glued flag reads (`-O2` of `-O<level>`) is read as its spelling.
+                Kind::Attached { slot } if view.options[slot].is_glued() => {
+                    if let Some(word) = atom.text
+                        && !word.starts_with(['$', '('])
+                    {
+                        let flag = &view.options[slot].flag;
+                        let compiled =
+                            Compiled::for_glued(self.catalog, flag, &view.join_keys, true);
+                        let label = format!("doesn't read as `{}`", flag.text());
+                        self.read(&compiled, label, word, span, errors);
+                    }
+                }
+                Kind::Attached { slot } => {
                     if let Some(shape) = view.options[slot].value_shape()
                         && let Some(value) = atom.text.and_then(|w| w.get(ev.sub.clone()))
                         && !value.starts_with(['$', '('])
@@ -432,18 +444,32 @@ impl Checker<'_, '_> {
             return leaf(self.catalog, shape, name, value, span, errors);
         }
         let compiled = Compiled::chars(self.catalog, shape, name, &view.join_keys);
+        let form = crate::call_view::format_shape_label(self.catalog, shape);
+        let label = match name {
+            Some(name) => format!("doesn't read as `{name}`: {form}"),
+            None => format!("doesn't read as {form}"),
+        };
+        self.read(&compiled, label, value, span, errors);
+    }
+
+    /// The errors of `value`, a word at `span` that `compiled` reads: it must read as it, said by
+    /// `label` where it doesn't, and each of its holes as the values that hole offers.
+    fn read(
+        &mut self,
+        compiled: &Compiled,
+        label: String,
+        value: &str,
+        span: Span,
+        errors: &mut Vec<ParseError>,
+    ) {
         // A word too long to read here is the program's to judge.
         let Ok(derivation) = compiled.derive(Input::Chars(value), &mut self.work) else {
             return;
         };
         if !derivation.complete {
-            let form = crate::call_view::format_shape_label(self.catalog, shape);
             errors.push(ParseError::LabeledError(
                 "Invalid argument value".into(),
-                match name {
-                    Some(name) => format!("doesn't read as `{name}`: {form}"),
-                    None => format!("doesn't read as {form}"),
-                },
+                label,
                 span,
             ));
             return;

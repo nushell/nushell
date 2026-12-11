@@ -1140,8 +1140,13 @@ impl CallView {
     pub fn option(&self, spelling: &str) -> Option<usize> {
         self.find_option(spelling, false)
     }
+    /// The option a declaration names `spelling` (a rule, a section): as it is spelled, or a glued
+    /// one without the `=` that glues its value (`-std` of `-std=<std>`).
     pub fn option_any(&self, spelling: &str) -> Option<usize> {
-        self.find_option(spelling, true)
+        self.find_option(spelling, true).or_else(|| {
+            (self.options.iter())
+                .position(|o| o.is_glued() && o.flag.canonical_spelling(spelling).is_some())
+        })
     }
     pub fn is_bare_empty(&self) -> bool {
         self.options.is_empty() && self.positionals.is_empty()
