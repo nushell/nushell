@@ -482,7 +482,8 @@ pub(crate) fn filter_table_rows<'t>(
     for join_key in scope_keys
         .iter()
         .map(String::as_str)
-        .filter(|&k| Some(k) != own && k != column && rows.column(k).is_some())
+        .filter(|&k| Some(k) != own && k != column && k != "description")
+        .filter(|&k| rows.column(k).is_some())
     {
         let values = values_for_join(reading, join_key);
         if !values.is_empty() {
