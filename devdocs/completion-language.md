@@ -168,6 +168,10 @@ extern cc [-I<dir>: directory, -O<level>: string@[0 1 2 3 s fast], -o: path, ...
 | `cc -Iinc` | `include/`, replacing only `inc` |
 | `cc -O` | `0`, `1`, `2`, `3`, `fast`, `s` |
 
+The spelling may end in `=` or `:` before the value, as `--color=<when: string>` does. Where a
+declaration names the flag, in an attribute (`@at-most-one [--color --plain]`, `@global
+[--color]`) or a section (`extern "ls --color always"`), it may leave the `=` out.
+
 ### A named part inside the flag: `"-c:<stream: T>": U`
 
 `ffmpeg` spells some options with a part of their own, `-c:v libx264` (the codec of the video
@@ -322,7 +326,8 @@ extern tar [
 | `tar -x -` | `--file`, `--verbose`; `--create` and `--list` are shown dimmed, "conflicts with --extract" |
 
 With `extern --strict tar […]`, `tar -c -x -f a.tar` is a parse error (`--extract` cannot be used
-with `--create`), and so is `tar -f a.tar` (one of the three is missing).
+with `--create`), and so is `tar -f a.tar` ("needs one of --create | --extract | --list
+(exactly-one)").
 
 | Group | Means | Example |
 |---|---|---|
@@ -332,9 +337,20 @@ with `--create`), and so is `tar -f a.tar` (one of the three is missing).
 | `( a \| b )*` | any number, the last one wins | `rm (--force(-f) \| --interactive(-i))*` |
 
 A choice can hold several flags, `((--a --b) | --c)?`: `--a` and `--b` go together and neither
-goes with `--c`. A group that mixes flags and positionals, as `(--from-file(-f): path | filter:
-string)` does for `jq`, is read as two forms of the command instead (see
-[Readings](#more-than-one-form-readings)).
+goes with `--c`. `--[no-]x` is a choice of either spelling: `(--[no-]color | --plain)` takes
+`--no-color` or `--plain`, not both.
+
+A group asks only for what every line that takes it has to write:
+
+| Body | What it asks |
+|---|---|
+| `(--exclude: string \| file: string)+` | nothing of `--exclude`: a line can take the group by giving a file |
+| `((--a \| --b) --x \| --c)` | at most one of `--a` and `--b`, since a line can take `--c` instead |
+| `((--a \| --b) --x)?` | at most one of `--a` and `--b`, since a line can leave the group out |
+| `((--a \| --b))+` | at least one of them, and both may be given, since the outer group repeats |
+
+A group that mixes flags and positionals, as `(--from-file(-f): path | filter: string)` does
+for `jq`, is read as two forms of the command (see [Readings](#more-than-one-form-readings)).
 
 ### Sharing flags between commands: `...type`
 
@@ -895,10 +911,10 @@ word, or deleting from it, costs a match, not a new scan.
 | What is kept | Until |
 |---|---|
 | the programs on `PATH` | a `PATH` directory is modified |
-| the entries of a directory (up to 64 directories) <!-- TODO(memory) --> | it is modified |
+| the entries of a directory (up to 64 directories) | it is modified |
 | what a custom completer returned, for the same line before the word (up to `cache_size` answers) | 30 seconds have passed, or `PATH`, the working directory, the set of commands or the config changes |
 | what a delegated line's `paths` and `commands` closures returned | about 30 seconds |
-| the rows of each provider (`@provider.column`) and of the pipelines value completions read (up to 256 sources) <!-- TODO(memory) --> | its `@refresh` says, or as below |
+| the rows of each provider (`@provider.column`) and of the pipelines value completions read (up to 256 sources and 250 000 cells) | its `@refresh` says, or as below |
 
 A custom completer is kept only when it declares none of `token`, `place` and `buffer`: one that
 is told what is typed can answer differently for each text. An `@interactive` completer is never
@@ -931,19 +947,34 @@ it (`cached: hit` or `miss`).
 
 ## Memory
 
-How much memory completion keeps, at most, with the defaults. <!-- TODO(memory): measured
-numbers for a typical session and for the worst case go in the last column. -->
+Measured with `footprint` on macOS, in a release build, right after start:
 
-| What | Bound | Each entry | Measured |
-|---|---|---|---|
-| Provider and pipeline rows | 256 sources, least recently used dropped <!-- TODO(memory) --> | at most 2 000 rows and 100 000 values, each string cut to 200 characters, records to 200 columns <!-- TODO(memory) --> | <!-- TODO(memory) --> |
-| Custom completer answers | `cache_size` (100) | one answer, as the completer returned it <!-- TODO(memory) --> | <!-- TODO(memory) --> |
-| Directory listings | 64 directories <!-- TODO(memory) --> | every entry's name and whether it is a directory | <!-- TODO(memory) --> |
-| `PATH` listing | 1 | every file name in the `PATH` directories | <!-- TODO(memory) --> |
-| Built-in lists | hosts (30 s), processes (2 s), users and groups (5 min) | the list | <!-- TODO(memory) --> |
-| Examples index | 1, rebuilt when commands change | the `@example`s of every command, and the tldr pages on disk | <!-- TODO(memory) --> |
-| History usage index | 1 | how often and how lately each command, argument and directory was used | <!-- TODO(memory) --> |
-| Background threads | up to 4 that run providers, plus one each for completion, the status line preview and history hints | a 32 MiB stack each, reserved address space of which only the pages used are resident <!-- TODO(memory) --> | <!-- TODO(memory) --> |
+| Session | This stack | `nu` 0.116.2 |
+|---|---|---|
+| `nu -n` | 5 MB | 5 MB |
+| 73 completion modules of nu_scripts | 38 MB | 36–39 MB |
+| 91 modules, 2 916 externs | 79 MB | — |
+
+Completing every extern of `git`, `cargo`, `docker`, `npm`, `gh`, `kubectl`, `rustup` and `brew`
+(2 433 lines, each one completed after its command, after `--` and after `-`) adds 9 MB, and doing
+it all again adds 1 MB more, as the second pass is answered from what the first kept. With
+`cache_size = 0`, the same lines take twice as long (12 s instead of 6 s).
+
+What completion keeps is bounded:
+
+| What | Bound | Each entry |
+|---|---|---|
+| Provider and pipeline rows | 256 sources and 250 000 cells in all, least recently used dropped | at most 2 000 rows and 100 000 cells, each string cut to 200 characters and each record to 200 columns; a cell counts twice, as a value and as the word it is read as |
+| Custom completer answers | `cache_size` (100), each for 30 s at most | one answer, as the completer returned it |
+| Directory listings | 64 directories | every entry's name and whether it is a directory |
+| `PATH` listing | 1 | every file name in the `PATH` directories |
+| Built-in lists | hosts (30 s), processes (2 s), users and groups (5 min) | the list |
+| Examples index | 1, rebuilt when commands change | the `@example`s of every command, and the tldr pages on disk |
+| History usage index | 1 | how often and how lately each command, argument and directory was used |
+| Background threads | up to 4 that run providers, each ending once idle for a minute, plus one each for completion, the status line preview and history hints | a 32 MiB stack each, reserved address space of which only the pages used are resident |
+
+Each extern is kept once: the command it declares and the call that declared it share one copy
+of its declaration.
 
 The work limits below bound time and transient memory per request; nothing they size is kept:
 
@@ -1020,18 +1051,18 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | Foreground wait, editor / script | 100 ms / 10 s | `tables::FOREGROUND`, `host::PATIENT_BUDGET` |
 | Longest provider run | 10 s | `tables::RUN_LIMIT` |
 | TTL of untraced, external and failed sources | 2 s | `tables::UNTRACED_TTL` |
-| Provider workers | 4 (32 MiB stack) | `host::EVAL_WORKERS`, `completions::EVALUATION_STACK_SIZE` |
-| Kept sources <!-- TODO(memory) --> | 256 (LRU) | `refresh::CAPACITY` |
+| Provider workers | 4 (32 MiB stack), ending after a minute idle | `host::EVAL_WORKERS`, `completions::EVALUATION_STACK_SIZE`, `host::IDLE` |
+| Kept sources / cells | 256 / 250 000 (LRU) | `refresh::CAPACITY`, `refresh::CELLS` |
 | Traced file reads per run | 64 | `refresh::TRACED_READS` |
 | Entries of a watched directory | 2 048 | `refresh::DIRECTORY_ENTRIES` |
 | Streamed updates per editor request | 4, 50 ms slices | `completer::STREAMED`, `STREAM_SLICE` |
-| Rows / values of a kept source <!-- TODO(memory) --> | 2 000 / 100 000 | `data::ROWS`, `data::CELLS` |
-| Rows of a table in `nu-completion` | 4 096 | `table::MAX_ROWS` |
+| Rows / values of a kept source | 2 000 / 100 000 | `data::ROWS`, `data::CELLS` |
+| Rows / cells of a table in `nu-completion` | 4 096 / 100 000 | `table::MAX_ROWS`, `table::MAX_CELLS` |
 | Spreads followed / spliced elements | 4 096 / 4 096 | `Spreads::BUDGET`, `call_view::MAX_SPLICED_ELEMENTS` |
 | Readings of mixed groups / per parse | 64 / 32 | `call_view::BODY_VARIANTS`, `earley::MAX_READINGS` |
 | Chart items / input length | 200 000 / 4 096 | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
 | Delegation depth | 8 | `router::MAX_DEPTH` |
-| Custom answers / directory listings <!-- TODO(memory) --> | `cache_size` (100) / 64 | `cache::DEFAULT_CACHE_SIZE`, `cache::LISTINGS` |
+| Custom answers / directory listings | `cache_size` (100) / 64 | `cache::DEFAULT_CACHE_SIZE`, `cache::LISTINGS` |
 
 ### Known engine gaps
 
