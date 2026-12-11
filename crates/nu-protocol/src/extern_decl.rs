@@ -186,6 +186,29 @@ pub enum Repeat {
     OneOrMore,
 }
 
+impl Repeat {
+    /// The cardinality of a group a line may leave out when `optional`, and may take more than
+    /// once when `repeats`.
+    pub fn of(optional: bool, repeats: bool) -> Self {
+        match (optional, repeats) {
+            (false, false) => Self::Once,
+            (true, false) => Self::Optional,
+            (true, true) => Self::ZeroOrMore,
+            (false, true) => Self::OneOrMore,
+        }
+    }
+
+    /// Whether a line may leave the group out (`?`, `*`).
+    pub fn is_optional(self) -> bool {
+        matches!(self, Self::Optional | Self::ZeroOrMore)
+    }
+
+    /// Whether a line may take the group more than once (`*`, `+`).
+    pub fn repeats(self) -> bool {
+        matches!(self, Self::ZeroOrMore | Self::OneOrMore)
+    }
+}
+
 /// A typed positional parameter or sub-word sequence hole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hole {
@@ -357,18 +380,6 @@ impl FlagSpec {
             _ => None,
         }
     }
-
-    /// Visit every [`Hole`] and direct value [`SyntaxShape`] carried by this flag.
-    pub fn visit_shapes<'a>(
-        &'a self,
-        mut on_hole: impl FnMut(&'a Hole),
-        mut on_shape: impl FnMut(&'a SyntaxShape),
-    ) {
-        self.holes().for_each(&mut on_hole);
-        if let Some(shape) = self.direct_shape() {
-            on_shape(shape);
-        }
-    }
 }
 
 /// Piece of a [`FlagSpec`] spelling.
@@ -425,35 +436,53 @@ impl GlobalFlags {
     }
 }
 
-/// Precomputed flag constraint on an [`ExternReading`].
+/// What a presence rule asks of the flags in its group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum RuleKind {
+    /// At least one of the group is written.
+    AtLeastOne,
+    /// At most one of the group is written.
+    AtMostOne,
+    /// Exactly one of the group is written.
+    ExactlyOne,
+    /// Any of the group may be written, and the last one written wins.
+    Overrides,
+    /// When one of the group is written, so is one of the rule's `needs`.
+    Requires,
+}
+
+impl RuleKind {
+    /// The name messages give the rule (`at-most-one`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AtLeastOne => "at-least-one",
+            Self::AtMostOne => "at-most-one",
+            Self::ExactlyOne => "exactly-one",
+            Self::Overrides => "overrides",
+            Self::Requires => "requires",
+        }
+    }
+}
+
+impl fmt::Display for RuleKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A rule an attribute declares on an [`ExternReading`] (`@at-most-one`, `@requires`), over the
+/// flags' [canonical spellings](FlagSpec::canonical_spelling). The rules the shape of a body
+/// implies are read where a call is checked, from the body as its spreads expand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternRule {
-    pub kind: ExternRuleKind,
+    pub kind: RuleKind,
+    pub group: Vec<String>,
+    /// For [`RuleKind::Requires`], the flags one of which the group asks for; empty otherwise.
+    pub needs: Vec<String>,
+    /// The attribute as written (`@at-most-one [--a --b]`).
     pub label: String,
-    pub source: RuleSource,
-}
-
-/// Where an [`ExternRule`] comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RuleSource {
-    /// Read from the shape of the body (`--[no-]x`, a group's alternatives), and read again
-    /// whenever the types the body spreads change.
-    Body,
-    /// Declared by an attribute written at this span.
-    Attribute(Span),
-}
-
-/// Constraint kind among canonical flag spellings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExternRuleKind {
-    AtMostOne(Vec<String>),
-    AtLeastOne(Vec<String>),
-    ExactlyOne(Vec<String>),
-    Overrides(Vec<String>),
-    Requires {
-        when: Vec<String>,
-        needs: Vec<String>,
-    },
+    /// Where the attribute is written.
+    pub span: Span,
 }
 
 /// One symmetric reading of an [`ExternDecl`].
@@ -466,7 +495,6 @@ pub struct ExternReading {
     pub elements: Vec<Element>,
     pub rules: Vec<ExternRule>,
     pub last_wins: Vec<Spanned<String>>,
-    pub join_keys: Vec<String>,
     pub complete: Option<CommandWideCompleter>,
 }
 
@@ -507,31 +535,6 @@ impl ExternReading {
         self.flags_with(spreads)
             .into_iter()
             .find(|flag| flag.spellings().iter().any(|s| s == spelling))
-    }
-
-    pub fn precompute_with<'a>(
-        &mut self,
-        route: &[RoutePart],
-        source_text: impl Fn(Span) -> String,
-        resolve_spread: impl Fn(TypeAliasId) -> Option<&'a Sequence>,
-    ) {
-        let mut rules = Vec::new();
-        collect_body_rules_with(
-            &self.elements,
-            &source_text,
-            &mut Spreads::new(&resolve_spread),
-            &mut rules,
-        );
-        rules.append(&mut self.rules);
-        let mut deduped = Vec::with_capacity(rules.len());
-        for rule in rules {
-            if !deduped.contains(&rule) {
-                deduped.push(rule);
-            }
-        }
-        self.rules = deduped;
-        self.join_keys =
-            collect_join_keys(&self.elements, route, &mut Spreads::new(&resolve_spread));
     }
 }
 
@@ -601,232 +604,6 @@ impl ExternDecl {
             .rev()
             .find_map(|r| (!r.extra_description.is_empty()).then_some(r.extra_description.as_str()))
             .unwrap_or("")
-    }
-}
-
-/// Collect negation and group-cardinality rules from `elements`, returning declared flag spellings.
-pub fn collect_body_rules_with(
-    elements: &[Element],
-    source_text: &impl Fn(Span) -> String,
-    spreads: &mut Spreads,
-    out: &mut Vec<ExternRule>,
-) -> Vec<String> {
-    let mut flags = Vec::new();
-    for element in elements {
-        match &element.kind {
-            ElementKind::Flag(flag) => {
-                let leading = flag.leading_text();
-                if flag.negatable.is_some()
-                    && let Some(name) = leading.strip_prefix("--")
-                {
-                    out.push(ExternRule {
-                        kind: ExternRuleKind::Overrides(vec![
-                            leading.clone(),
-                            format!("--no-{name}"),
-                        ]),
-                        label: format!("--[no-]{name}"),
-                        source: RuleSource::Body,
-                    });
-                }
-                flags.push(leading);
-            }
-            ElementKind::Group(group) => {
-                let is_mixed = is_mixed_group(group, spreads);
-                let branches: Vec<Vec<String>> = group
-                    .body
-                    .branches
-                    .iter()
-                    .map(|b| collect_body_rules_with(&b.elements, source_text, spreads, out))
-                    .filter(|b| !b.is_empty())
-                    .collect();
-                flags.extend(branches.iter().flatten().cloned());
-                if !is_mixed {
-                    push_cardinality_rules(
-                        group.repeat,
-                        &branches,
-                        &source_text(element.span),
-                        out,
-                    );
-                }
-            }
-            ElementKind::Spread(spread) => {
-                spreads.follow(spread.item, |spreads, seq| {
-                    for branch in &seq.branches {
-                        flags.extend(collect_body_rules_with(
-                            &branch.elements,
-                            source_text,
-                            spreads,
-                            out,
-                        ));
-                    }
-                });
-            }
-            _ => {}
-        }
-    }
-    flags
-}
-
-/// Whether `group` mixes flags and positionals, following `...type` spreads.
-pub fn is_mixed_group(group: &Group, spreads: &mut Spreads) -> bool {
-    if !matches!(group.repeat, Repeat::Once | Repeat::Optional) || group.body.branches.len() <= 1 {
-        return false;
-    }
-    let (mut has_flag, mut has_positional) = (false, false);
-    group.body.visit_with(spreads, &mut |el| match &el.kind {
-        ElementKind::Flag(_) => has_flag = true,
-        ElementKind::Hole(_) | ElementKind::Literal(_) => has_positional = true,
-        _ => {}
-    });
-    has_flag && has_positional
-}
-
-fn push_unique_strings<'a>(items: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        if !out.contains(item) {
-            out.push(item.clone());
-        }
-    }
-    out
-}
-
-fn push_cardinality_rules(
-    repeat: Repeat,
-    branches: &[Vec<String>],
-    label: &str,
-    out: &mut Vec<ExternRule>,
-) {
-    let make = |kind| ExternRule {
-        kind,
-        label: label.to_owned(),
-        source: RuleSource::Body,
-    };
-    let all = push_unique_strings(branches.iter().flatten());
-    if branches.len() < 2 && repeat != Repeat::OneOrMore {
-        return;
-    }
-    if branches.iter().all(|b| b.len() == 1) {
-        let kind = match repeat {
-            Repeat::Once if all.len() > 1 => ExternRuleKind::ExactlyOne(all),
-            Repeat::Optional if all.len() > 1 => ExternRuleKind::AtMostOne(all),
-            Repeat::OneOrMore if !all.is_empty() => ExternRuleKind::AtLeastOne(all),
-            Repeat::ZeroOrMore if all.len() > 1 => ExternRuleKind::Overrides(all),
-            _ => return,
-        };
-        out.push(make(kind));
-        return;
-    }
-    if let Repeat::Once | Repeat::Optional = repeat {
-        let mut seen_pairs: Vec<(String, String)> = Vec::new();
-        for (i, branch) in branches.iter().enumerate() {
-            for other in &branches[i + 1..] {
-                for a in branch {
-                    for b in other {
-                        if a == b {
-                            continue;
-                        }
-                        let pair = if a < b {
-                            (a.clone(), b.clone())
-                        } else {
-                            (b.clone(), a.clone())
-                        };
-                        let compatible = branches.iter().any(|br| br.contains(a) && br.contains(b));
-                        if !compatible && !seen_pairs.contains(&pair) {
-                            seen_pairs.push(pair);
-                            out.push(make(ExternRuleKind::AtMostOne(vec![a.clone(), b.clone()])));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    match repeat {
-        Repeat::Once | Repeat::OneOrMore if !all.is_empty() => {
-            out.push(make(ExternRuleKind::AtLeastOne(all)));
-        }
-        Repeat::ZeroOrMore => {
-            let firsts = push_unique_strings(branches.iter().filter_map(|b| b.first()));
-            if firsts.len() > 1 {
-                out.push(make(ExternRuleKind::Overrides(firsts)));
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The join keys of `elements` under `route`, following `...type` spreads.
-pub fn collect_join_keys(
-    elements: &[Element],
-    route: &[RoutePart],
-    spreads: &mut Spreads,
-) -> Vec<String> {
-    let mut elements_seen = Vec::new();
-    for element in elements {
-        element.visit_with(spreads, &mut |el| elements_seen.push(el));
-    }
-    let mut keys = Vec::new();
-    for element in elements_seen {
-        add_element_keys(element, spreads, &mut keys);
-    }
-    for part in route {
-        if let RoutePart::Hole { hole, .. } = part {
-            add_hole_keys(hole, spreads, &mut keys);
-        }
-    }
-    keys
-}
-
-fn push_key(keys: &mut Vec<String>, key: &str) {
-    if !key.is_empty() && !keys.iter().any(|k| k == key) {
-        keys.push(key.to_owned());
-    }
-}
-
-fn add_element_keys(element: &Element, spreads: &mut Spreads, keys: &mut Vec<String>) {
-    match &element.kind {
-        ElementKind::Hole(hole) => add_hole_keys(hole, spreads, keys),
-        ElementKind::Flag(flag) => {
-            push_key(keys, &flag.name());
-            flag.holes()
-                .for_each(|hole| add_hole_keys(hole, spreads, keys));
-            if let Some(shape) = flag.direct_shape() {
-                if let Some(col) = shape.table_column() {
-                    push_key(keys, col);
-                }
-                add_shape_keys(shape, spreads, keys);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn add_hole_keys(hole: &Hole, spreads: &mut Spreads, keys: &mut Vec<String>) {
-    if let Some(key) = hole.join_key() {
-        push_key(keys, key);
-    }
-    add_shape_keys(&hole.shape, spreads, keys);
-}
-
-fn add_shape_keys(shape: &SyntaxShape, spreads: &mut Spreads, keys: &mut Vec<String>) {
-    match shape {
-        SyntaxShape::WithCompletion(inner, _) | SyntaxShape::List(inner) => {
-            add_shape_keys(inner, spreads, keys);
-        }
-        SyntaxShape::Record(fields) => {
-            for (key, field_shape) in fields {
-                push_key(keys, key);
-                add_shape_keys(field_shape, spreads, keys);
-            }
-        }
-        SyntaxShape::Sequence(sequence) => {
-            let mut elements = Vec::new();
-            sequence.visit_with(spreads, &mut |el| elements.push(el));
-            for element in elements {
-                add_element_keys(element, spreads, keys);
-            }
-        }
-        _ => {}
     }
 }
 
