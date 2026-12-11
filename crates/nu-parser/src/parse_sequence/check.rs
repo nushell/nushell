@@ -701,19 +701,35 @@ pub(crate) fn check_declaration(
 }
 
 /// Check that each flag of a section's route is declared on its parent: the `extern` named by
-/// the route's words, or the sequence `type` the route starts with (including `...type` spreads).
+/// the route's words, the sequence `type` the route starts with (including `...type` spreads), or
+/// the section the flags before it open (`extern "pacman -Q -o"`, where `"pacman -Q"` has `-o`).
 pub(crate) fn check_route_flags(working_set: &mut StateWorkingSet, route: &[RoutePart]) {
     let mut parent_words = vec![];
     let mut parent_type = None;
     let mut errors = vec![];
     let mut deferred = vec![];
+    // The route so far, as a section's name spells it.
+    let mut opened: Vec<&str> = vec![];
     for part in route {
         match part {
-            RoutePart::Word(word) => parent_words.push(word.item.as_str()),
+            RoutePart::Word(word) => {
+                parent_words.push(word.item.as_str());
+                opened.push(word.item.as_str());
+            }
             RoutePart::Type(id) => parent_type = Some(id.item),
-            RoutePart::Flag { flag, .. } => {
-                let classified =
-                    classify_parent_route_flag(working_set, parent_type, &parent_words, &flag.item);
+            RoutePart::Flag { flag, value } => {
+                let in_section = (opened.len() > parent_words.len())
+                    .then(|| working_set.find_decl(opened.join(" ").as_bytes()))
+                    .flatten()
+                    .and_then(|id| {
+                        classify_decl_flag(working_set, working_set.get_decl(id), &flag.item, false)
+                    })
+                    .filter(|kind| *kind != ParentFlagKind::NotDeclared);
+                opened.push(flag.item.as_str());
+                opened.extend(value.as_ref().map(|v| v.item.as_str()));
+                let classified = in_section.or_else(|| {
+                    classify_parent_route_flag(working_set, parent_type, &parent_words, &flag.item)
+                });
                 match (parent_type, classified) {
                     (_, Some(ParentFlagKind::Switch | ParentFlagKind::TakesValue)) => {}
                     (Some(id), None) => deferred.push((id, flag.clone())),
