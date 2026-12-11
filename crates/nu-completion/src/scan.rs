@@ -312,6 +312,12 @@ fn leads_options(view: &CallView, c: char) -> bool {
     c == '-' || (!c.is_alphanumeric() && spellings(view).any(|sp| sp.starts_with(c)))
 }
 
+/// Whether `word` is made only of option leaders, as `--` is: a flag spelled as them and a name
+/// (`"--<opt: T>"`) is typed as any option's name is.
+pub(crate) fn is_leaders(view: &CallView, word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| leads_options(view, c))
+}
+
 pub fn starts_option(view: &CallView, word: &str) -> bool {
     let mut chars = word.chars();
     chars.next().is_some_and(|c| leads_options(view, c)) && chars.next().is_some()

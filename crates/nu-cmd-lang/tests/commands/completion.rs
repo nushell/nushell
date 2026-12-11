@@ -1193,3 +1193,21 @@ fn a_word_is_read_wherever_its_parts_fit() {
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [0, 0, 1], "{checked:#?}");
 }
+
+#[test]
+fn flags_named_by_a_provider_and_inherited_ones_complete_beside_the_others() {
+    let shelf = Shelf::of(
+        r#"def opts []: nothing -> table<value: string> { [] }
+           extern "mask deploy" ["--<opt: string@opts.value>": string, --verbose]
+           @global [--repository]
+           extern jj [--repository(-R): string, --no-pager]
+           extern "jj log" [-r: string]"#,
+    )
+    .table("opts", &["value"], &[&["env"], &["region"]]);
+    assert_eq!(
+        shelf.offered("mask deploy --⌶"),
+        ["--verbose", "env", "region"]
+    );
+    assert_eq!(shelf.offered("mask deploy --v⌶"), ["--verbose"]);
+    assert_eq!(shelf.offered("jj -R repo log -⌶"), ["-r"]);
+}
