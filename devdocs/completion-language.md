@@ -978,6 +978,44 @@ without a `source` can be opened that way, with `{send: menu, name: <menu>, refr
 `debug complete` shows what is kept (its `kept` field) and whether each source was answered from
 it (`cached: hit` or `miss`).
 
+## Loading completions on demand
+
+A config that `use`s every completion module it might need parses all of them at startup and
+keeps them for the whole session. A directory of modules can be loaded on demand instead:
+
+```nushell
+$env.config.completions.modules = [~/nu_scripts/custom-completions]
+```
+
+At each prompt the directories that changed are read again, on a thread of their own, for the
+commands their modules declare: the `export extern`, `export def` and `export alias` of a module,
+or the `extern`s of a script that exports nothing, as nu_scripts' generated completions are. Only
+the first word of each command and the module's path are kept. A module is a `.nu` file in a
+directory or in a directory inside it. Where two declare a command, the earlier directory wins,
+and then the module named after the command (`git-completions.nu`, `git/…`). `completions` in
+`$nu.data-dir` comes before the directories of the setting.
+
+A module is loaded the first time a word of the line names one of its commands that is not a
+command already (`find` is one, so a module of `^find` is `use`d by hand):
+
+- While the line is edited, it is parsed on a thread of its own, over the engine state the prompt
+  started with. The highlighter and the status line go on with what has landed and are painted
+  again when it does; the completer waits for it. The engine state each of them reads is the
+  prompt's with the parsed modules merged in, made once for each module.
+- Before the line runs, the same modules are merged into the shell's engine state, and those the
+  line names that were not loaded yet are parsed into it, as `use <module> *` (or `source`, for a
+  script) would. A module that fails to parse is reported then, once, and left alone after.
+
+So a session holds the modules of the commands it named, and nothing else. `fetch` in
+`std/completions` downloads modules of nu_scripts into `completions` in `$nu.data-dir`:
+
+```nushell
+use std/completions
+completions fetch git docker vscode
+```
+
+`debug complete` loads the modules of the line it completes, as the prompt would.
+
 ## Memory
 
 Measured with `footprint` on macOS, in a release build, right after start:
@@ -1061,9 +1099,9 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
 | `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight` and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
 | `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
-| `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
+| `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `on_demand.rs` (`OnDemand`, the modules loaded as lines name them), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
 | `nu-lsp` | Hover, go-to-definition and semantic tokens for declarations, and file completion through `nu-cli`. |
-| `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate` and the `ssh` extern. |
+| `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate`, `fetch` and the `ssh` extern. |
 
 ### Request flow
 
@@ -1097,6 +1135,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | Chart items / input length | 200 000 / 4 096 | `earley::MAX_ITEMS`, `earley::MAX_INPUT` |
 | Delegation depth | 8 | `router::MAX_DEPTH` |
 | Custom answers / directory listings | `cache.answers` (100) / 64 | `CompletionCacheConfig::answers`, `cache::LISTINGS` |
+| A module read for its commands / waited for | 4 MiB / 5 s | `on_demand::MAX_MODULE`, `on_demand::PATIENCE` |
 
 ### Known engine gaps
 
