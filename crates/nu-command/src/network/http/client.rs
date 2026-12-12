@@ -1139,6 +1139,33 @@ fn transform_response_using_content_type(
         }
     };
 
+    let has_converter = |ext: &str| {
+        engine_state
+            .find_decl(format!("from {ext}").as_bytes(), &[])
+            .is_some()
+    };
+    let ext = ext
+        .filter(|ext| has_converter(ext))
+        .or_else(|| {
+            let mapped = match content_type.essence_str() {
+                "text/tab-separated-values" => Some("tsv"),
+                "text/markdown" => Some("md"),
+                _ => None,
+            };
+            mapped.filter(|mapped| has_converter(mapped)).map(str::to_string)
+        })
+        .or_else(|| {
+            let subtype = content_type.subtype().as_str();
+            let mapped = if subtype.ends_with("+json") {
+                Some("json")
+            } else if subtype.ends_with("+xml") {
+                Some("xml")
+            } else {
+                None
+            };
+            mapped.filter(|mapped| has_converter(mapped)).map(str::to_string)
+        });
+
     let (output, tracker) = response_to_buffer(resp, engine_state, span, flags.allow_errors);
     // If --raw is set, return the raw stream.
     if flags.raw {
