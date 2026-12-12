@@ -357,7 +357,7 @@ fn parse_and_validation_invariants() {
         extern tool [
             --[no-]track(-t), --color[=]: string@[always never auto], -I*: directory,
             --files: ...path, --arg*: (name: string, value: string), -L<dir>: directory,
-            -std=<std>: string@[c11 c17], "-c:<stream: string@[v a]>": string,
+            -std=: string@[c11 c17], "-c:<stream: string@[v a]>": string,
             +<toolchain>: string, /MIR, -exec, source: path, --, target: path
         ]
         extern ld [...args: string]
@@ -1463,7 +1463,7 @@ fn a_type_may_be_either_of_two_wherever_a_type_is_written() {
     let declarations = r#"const LEVELS = {warn: "Warnings", info: "Information"}
         type shared = (--first, --format: string@$LEVELS | string, --second)
         extern --strict log [(--quiet | --level: string@$LEVELS | string)?, ...shared]
-        extern --strict mpv [--vo=<driver>: string@[gpu x11] | string, --tags: list<string@[a b] | string>]"#;
+        extern --strict mpv [--vo=: string@[gpu x11] | string, --tags: list<string@[a b] | string>]"#;
     let checked = strict_errors(
         declarations,
         &[
@@ -1680,7 +1680,7 @@ fn strict_reads_a_quoted_attached_value_as_the_program_gets_it() {
 #[test]
 fn a_section_names_a_glued_flag_without_its_equals_sign() {
     let shelf = Shelf::of(
-        r#"extern gcc2 [-std=<std>: string@[c11 c17], --y]
+        r#"extern gcc2 [-std=: string@[c11 c17], --y]
            extern "gcc2 -std=c17" [--c17-only]"#,
     );
     assert_eq!(shelf.offered("gcc2 -std=c17 --⌶"), ["--c17-only", "--y"]);
@@ -1873,8 +1873,45 @@ fn a_constant_that_answers_as_a_completer_says_how_its_values_match() {
 }
 
 #[test]
+fn a_spelling_that_ends_in_an_equals_sign_takes_its_value_attached() {
+    let declarations = r#"extern --strict swipl [
+        --on-error(--on_error)=: string@[print halt], "--mm:": string@[orc arc], file?: path
+    ]"#;
+    let checked = strict_errors(
+        declarations,
+        &[
+            "swipl --on-error=halt",
+            "swipl --on_error=halt",
+            "swipl --mm:orc a.pl",
+            "swipl --on-error=bogus",
+            "swipl --on-error halt",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(&counts[..4], [0, 0, 0, 1], "{checked:#?}");
+    assert!(counts[4] > 0, "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert_eq!(shelf.offered("swipl --on_error=⌶"), ["halt", "print"]);
+    assert_eq!(shelf.offered("swipl --mm:⌶"), ["arc", "orc"]);
+    let (_, errors) = parse_source("extern bad [--seed=<n>: int]");
+    assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
+    // A hole that names the flag comes before the `=`.
+    let checked = strict_errors(
+        r#"extern --strict premake ["--<opt: string@[os cc]>="*: string@[linux gcc]]"#,
+        &[
+            "premake --os=linux --cc=gcc",
+            "premake --os=bsd",
+            "premake --os linux",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(&counts[..2], [0, 1], "{checked:#?}");
+    assert!(counts[2] > 0, "{checked:#?}");
+}
+
+#[test]
 fn help_shows_a_value_glued_to_a_long_flag() {
-    let es = parse_ok("extern gt [--font-size=<size>: int, -I<dir>: directory, --quiet]");
+    let es = parse_ok("extern gt [--font-size=: int, -I<dir>: directory, --quiet]");
     let named: Vec<_> = (decl(&es, "gt").signature().named.iter())
         .map(|flag| (flag.long.clone(), flag.arg.clone()))
         .collect();
