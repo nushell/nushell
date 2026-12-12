@@ -435,19 +435,19 @@ $env.config.completions.cache = {answers: 100, sources: 256, cells: 250_000, unt
 
 # completions.modules (list<string>): Directories of completion modules that are loaded on
 # demand. A module there is not parsed when the shell starts: its file is read for the commands
-# it declares, and it is loaded the first time a line names one of them that is not a command
+# it exports, and it is loaded the first time a line names one of them that is not a command
 # already, while the line is edited, so completion, highlighting and the status line know the
-# command from then on. Before the line runs it is merged as `use <module> *` would, or as
-# `source` would for a script that exports nothing. A module is a `.nu` file in a directory or
-# in a directory inside it, as in nu_scripts' `custom-completions`. Where two declare a command,
-# the earlier directory wins. `completions` in `$nu.data-dir`, where `fetch` of `std/completions`
-# downloads modules, comes first. Paths are absolute, or start with `~`. A module of a command
-# that is a nushell command, as `find` is, is not loaded on demand: `use` it.
+# command from then on. Before the line runs it is merged as `use <module> *` would. A module is
+# a `.nu` file in a directory or in a directory inside it, as in nu_scripts' `custom-completions`.
+# Where two declare a command, the earlier directory wins. `completions` in `$nu.data-dir`, where
+# `fetch` of `std/completions` downloads modules, comes first. Paths are absolute, or start with
+# `~`. A module of a command that is a nushell command, as `find` is, is not loaded on demand:
+# `use` it.
 # Default: []
 $env.config.completions.modules = []
 
 # Example: load nu_scripts' completions as they are needed
-# $env.config.completions.modules = [~/nu_scripts/custom-completions ~/nu_scripts/custom-completions/auto-generate/completions]
+# $env.config.completions.modules = [~/nu_scripts/custom-completions]
 # Example: download the modules of git and docker, to be loaded as they are needed
 # use std/completions; completions fetch git docker
 

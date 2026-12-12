@@ -36,9 +36,8 @@ export def ssh-hosts [
 # the shell finds them: a module there is loaded the first time a line names one of its commands,
 # and costs nothing until then.
 #
-# A name is that of a nu_scripts module, as `vscode` is the module of `code`. It is looked for as
-# `<name>/<name>-completions.nu`, and then among the generated completions as
-# `auto-generate/completions/<name>.nu`. A module downloaded again replaces the one there.
+# A name is that of a nu_scripts module, as `vscode` is the module of `code`, looked for as
+# `<name>/<name>-completions.nu`. A module downloaded again replaces the one there.
 @example "complete git and docker from their first use on" { fetch git docker }
 @example "download from a fork, into a directory of `$env.config.completions.modules`" {
     fetch git --from https://raw.githubusercontent.com/me/nu_scripts/main/custom-completions --into ~/completions
@@ -50,21 +49,18 @@ export def fetch [
 ]: nothing -> table<name: string, path: path> {
     let into = $into | default ($nu.data-dir | path join completions)
     $names | each {|name|
-        let module = try {
-            {file: $"($name)-completions.nu", text: (http get --raw $"($from)/($name)/($name)-completions.nu")}
+        let file = $"($name)-completions.nu"
+        let text = try {
+            http get --raw $"($from)/($name)/($file)"
         } catch {
-            try {
-                {file: $"($name).nu", text: (http get --raw $"($from)/auto-generate/completions/($name).nu")}
-            } catch {
-                error make {
-                    msg: $"no completion module named ($name)"
-                    help: $"looked for ($name)/($name)-completions.nu and auto-generate/completions/($name).nu in ($from)"
-                }
+            error make {
+                msg: $"no completion module named ($name)"
+                help: $"looked for ($name)/($file) in ($from)"
             }
         }
         mkdir $into
-        let path = $into | path join $module.file
-        $module.text | save --force $path
+        let path = $into | path join $file
+        $text | save --force $path
         {name: $name, path: $path}
     }
 }
