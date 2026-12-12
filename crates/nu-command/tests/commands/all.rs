@@ -146,3 +146,15 @@ fn all_invalid_type_error() -> Result {
         err => Err(err.into()),
     }
 }
+
+#[test]
+fn preserves_an_error_value_from_the_input() -> Result {
+    let code = r#"
+        [1 2 3]
+        | each {|x| if $x == 2 { error make {msg: "boom"} } else { $x } }
+        | all {|| true }
+    "#;
+    let err = test().run(code).expect_shell_error()?;
+    assert_contains("boom", format!("{err:?}"));
+    Ok(())
+}
