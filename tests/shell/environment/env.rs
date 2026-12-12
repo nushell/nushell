@@ -196,36 +196,104 @@ fn passes_with_env_env_var_to_external_process() -> Result {
 }
 
 #[cfg(any(unix, windows))]
+fn non_unicode_string() -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![0xff])
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xd800]) // Unpaired surrogate
+    }
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 #[deps(NU)]
 fn startup_skips_non_unicode_env_vars() -> Result {
     use std::ffi::OsString;
-    #[cfg(unix)]
-    use std::os::unix::ffi::OsStringExt;
-    #[cfg(windows)]
-    use std::os::windows::ffi::OsStringExt;
 
-    #[cfg(unix)]
-    let invalid = OsString::from_vec(vec![0xff]);
-    #[cfg(windows)]
-    let invalid = OsString::from_wide(&[0xd800]); // Unpaired surrogate
-
-    let mut bad_name = OsString::from("NU_TEST_BAD_");
+    let invalid = non_unicode_string();
+    let mut bad_name = OsString::from("NU_TEST_BAD_\n");
     bad_name.push(&invalid);
+    let mut bad_value = OsString::from("private-value");
+    bad_value.push(&invalid);
     let code = "
         print $env.NU_TEST_GOOD
         print ($env | columns | where $it =~ '^NU_TEST_BAD_' | length)
     ";
     let output = std::process::Command::new(NU.path())
-        .env(bad_name, "ignored")
-        .env("NU_TEST_BAD_VALUE", invalid)
+        .env(bad_name, "private-value")
+        .env("NU_TEST_BAD_VALUE", bad_value)
         .env("NU_TEST_GOOD", "café")
         .args(["-n", "-c", code])
         .output()?;
 
     assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "café\n0\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr
+            .matches("Environment variable was not captured")
+            .count(),
+        2,
+        "{stderr}"
+    );
+    assert!(stderr.contains("NU_TEST_BAD_\\n\u{fffd}"), "{stderr}");
+    assert!(stderr.contains("NU_TEST_BAD_VALUE"), "{stderr}");
+    assert!(!stderr.contains("private-value"), "{stderr}");
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+#[deps(NU, TESTBIN_ECHO_ENV)]
+fn startup_keeps_valid_path_entries() -> Result {
+    let path = std::env::join_paths([
+        std::path::PathBuf::from("first"),
+        non_unicode_string().into(),
+        TESTBIN_ECHO_ENV.bin_dir(),
+    ])
+    .expect("valid test path list");
+    let code = "
+        print ($env.PATH | first)
+        print ($env.PATH | length)
+        ^echo_env NU_TEST_GOOD
+    ";
+    let output = std::process::Command::new(NU.path())
+        .env("PATH", path)
+        .env("NU_TEST_GOOD", "found")
+        .args(["-n", "-c", code])
+        .output()?;
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "first\n2\nfound\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Skipped non-Unicode directories in PATH"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+#[deps(NU)]
+fn startup_does_not_create_an_empty_path_entry() -> Result {
+    let output = std::process::Command::new(NU.path())
+        .env("PATH", non_unicode_string())
+        .args(["-n", "-c", "print ($env.PATH? == null)"])
+        .output()?;
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"true\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Environment variable was not captured"),
+        "{stderr}"
+    );
     Ok(())
 }
 

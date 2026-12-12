@@ -9,7 +9,9 @@ use nu_protocol::{
     ast::Block,
     block_is_bare_last_result_with,
     debugger::WithoutDebug,
-    engine::{EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet},
+    engine::{
+        EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet, env_var_eq,
+    },
     process::check_exit_status_future,
     report_error::report_compile_error,
     report_parse_error, report_parse_warning, report_shell_error,
@@ -20,7 +22,11 @@ use nu_protocol::{
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
 use nu_utils::{escape_quote_string, perf};
-use std::{io::Read, path::Path};
+use std::{
+    ffi::{OsStr, OsString},
+    io::Read,
+    path::Path,
+};
 
 // This will collect environment variables from std::env and adds them to a stack.
 //
@@ -41,15 +47,11 @@ use std::{io::Read, path::Path};
 //
 // In this scenario, the new `nushell`'s PWD should be "#{pane_current_path}" rather init_cwd.
 pub fn gather_parent_env_vars(engine_state: &mut EngineState, init_cwd: &Path) {
-    // Nu imports strings. Skip entries with a non-Unicode name or value instead of
-    // letting std::env::vars() panic or changing the entry through lossy conversion.
-    let vars = std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    gather_env_vars(vars, engine_state, init_cwd);
+    gather_env_vars(std::env::vars_os(), engine_state, init_cwd);
 }
 
 fn gather_env_vars(
-    vars: impl Iterator<Item = (String, String)>,
+    vars: impl Iterator<Item = (OsString, OsString)>,
     engine_state: &mut EngineState,
     init_cwd: &Path,
 ) {
@@ -74,10 +76,48 @@ fn gather_env_vars(
         fake_env_file.push('\n');
     }
 
+    // Keep the original search order without changing any directory names. Joining
+    // an empty iterator would introduce an empty PATH entry (the current directory).
+    fn unicode_path_entries(path: &OsStr) -> Option<String> {
+        let mut paths = std::env::split_paths(path)
+            .filter(|p| p.to_str().is_some())
+            .peekable();
+        paths.peek()?;
+        std::env::join_paths(paths).ok()?.into_string().ok()
+    }
+
     let mut fake_env_file = String::new();
-    // Write all the env vars into a fake file
+    // Only use lossy conversion to display a name. Never print the variable's value.
     for (name, val) in vars {
-        put_env_to_fake_file(&name, &val, &mut fake_env_file);
+        let Some(name) = name.to_str() else {
+            report_capture_error(
+                engine_state,
+                &format!("{:?}", name.to_string_lossy()),
+                "The name is not valid Unicode.",
+            );
+            continue;
+        };
+        if let Some(val) = val.to_str() {
+            put_env_to_fake_file(name, val, &mut fake_env_file);
+        } else if env_var_eq(name, nu_engine::var::PATH)
+            && let Some(path) = unicode_path_entries(&val)
+        {
+            report_shell_error(
+                None,
+                engine_state,
+                &ShellError::Generic(GenericError::new_internal(
+                    "Skipped non-Unicode directories in PATH",
+                    "",
+                )),
+            );
+            put_env_to_fake_file(name, &path, &mut fake_env_file);
+        } else {
+            report_capture_error(
+                engine_state,
+                &format!("{name:?}"),
+                "The value is not valid Unicode.",
+            );
+        }
     }
 
     match init_cwd.to_str() {
