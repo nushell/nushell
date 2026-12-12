@@ -78,9 +78,9 @@ impl Command for Sleep {
                 result: None,
             },
             Example {
-                description: "Send output after 1 second.",
-                example: "sleep 1sec; echo done",
-                result: None,
+                description: "Delay a value by half a second.",
+                example: r#"sleep 500ms; "done""#,
+                result: Some(Value::test_string("done")),
             },
         ]
     }

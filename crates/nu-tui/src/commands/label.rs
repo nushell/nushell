@@ -49,18 +49,38 @@ impl Command for TuiLabel {
         vec![
             Example {
                 description: "Title and status around a table",
-                example: r#"ls | tui label --titlebar "files" | tui table | tui label --status "enter: pick  q: quit" | tui run"#,
+                example: r#"[{name: a} {name: b}] | tui label --titlebar "files" | tui table | tui label --status "enter: pick  q: quit" | tui run"#,
                 result: None,
             },
             Example {
-                description: "Inline text above a text box",
-                example: r#"tui label "new name" | tui textbox | tui debug | get screen"#,
+                description: "Use the deprecated --title spelling of --titlebar for an existing script",
+                example: r#"[{name: a} {name: b}] | tui label --title "files" | tui table | tui run"#,
                 result: None,
+            },
+            Example {
+                description: "Show key hints in the status bar (headless)",
+                example: r#"tui label --status "q: quit" | tui debug | get screen | str contains "q: quit""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Inline prompt text above a text box",
+                example: r#"tui label "new name" | tui textbox | tui debug | get screen | str contains "new name""#,
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "A label that follows the highlighted row",
-                example: r#"ls | tui table | tui label {|row| $"size: ($row.size)" } | tui run"#,
+                example: r#"[{name: a, size: 1} {name: b, size: 2}] | tui table | tui label {|row| $"size: ($row.size)" } | tui run"#,
                 result: None,
+            },
+            Example {
+                description: "Follow a table by id and render its highlighted row (headless)",
+                example: r#"[a b] | tui table --id t | tui label --id l --from t {|row| $"picked ($row)" } | tui debug --keys [down] | get screen | str contains "picked b""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Keep the label's own data and mark it focused; labels are not focusable, so focus stays on the table",
+                example: r#"tui label --id hint --data [a b] --focus "own data" | tui debug | get widgets.0.id"#,
+                result: Some(Value::test_string("hint")),
             },
         ]
     }
@@ -131,5 +151,15 @@ impl Command for TuiLabel {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiLabel)
     }
 }

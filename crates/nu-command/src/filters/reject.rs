@@ -13,6 +13,7 @@ impl Command for Reject {
 
     fn signature(&self) -> Signature {
         Signature::build("reject")
+            .follows(Follows::Reject)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
@@ -189,6 +190,16 @@ impl Command for Reject {
                     Value::test_int(3),
                 ])),
             },
+            Example::with_result(
+                "Reject a column whose name differs only in case.",
+                "[[Name size]; [Cargo.toml 1kb]] | reject --ignore-case name",
+                vec![test_record! { "size" => Value::test_filesize(1000) }],
+            ),
+            Example::with_result(
+                "Reject a column that only some rows have.",
+                "[{a: 1 b: 2} {b: 3}] | reject --optional a",
+                vec![test_record! { "b" => 2 }, test_record! { "b" => 3 }],
+            ),
         ]
     }
 }

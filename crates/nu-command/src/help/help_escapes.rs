@@ -19,6 +19,26 @@ impl Command for HelpEscapes {
             .allow_variants_without_examples(true)
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Find out what the newline escape sequence produces.",
+                "help escapes | where sequence == '\\n' | get output.0",
+                "newline (line feed)",
+            ),
+            Example::with_result(
+                "Find out what the tab escape sequence produces.",
+                "help escapes | where sequence == '\\t' | get output.0",
+                "tab",
+            ),
+            Example::with_result(
+                "List the columns of the escapes table.",
+                "help escapes | columns",
+                ["sequence", "output"],
+            ),
+        ]
+    }
+
     fn run(
         &self,
         _engine_state: &EngineState,

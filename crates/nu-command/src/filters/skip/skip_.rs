@@ -13,6 +13,7 @@ impl Command for Skip {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (Type::Binary, Type::Binary),

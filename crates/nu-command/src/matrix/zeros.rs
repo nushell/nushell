@@ -78,6 +78,11 @@ impl Command for MatrixZeros {
                 example: "matrix zeros 2 2 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[0.0, 0.0], [0.0, 0.0]]")),
             },
+            Example::with_result(
+                "Create a three-dimensional 2x2x2 array of zeros",
+                "matrix zeros 2 2 2 | matrix into-nu | to nuon",
+                Value::test_string("[[[0.0, 0.0], [0.0, 0.0]], [[0.0, 0.0], [0.0, 0.0]]]"),
+            ),
         ]
     }
 }

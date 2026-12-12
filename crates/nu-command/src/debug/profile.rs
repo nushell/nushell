@@ -171,16 +171,46 @@ confusing the id/parent_id hierarchy."#
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
+        // NOTE: `--expand-source` is deliberately not exercised here. The signature
+        // declares `expand-source`, but `run` reads `expanded-source`, so the flag is
+        // currently inert. An example would advertise behavior that does not exist.
         vec![
+            Example::with_result(
+                "List the columns reported for each profiled instruction.",
+                "debug profile { 1 + 2 } | columns | to nuon",
+                Value::test_string("[depth, id, parent_id, source, pc, instruction, duration_ms]"),
+            ),
+            Example::with_result(
+                "Collect spans of the profiled elements.",
+                "debug profile { 1 + 2 } --spans | columns | to nuon",
+                Value::test_string(
+                    "[depth, id, parent_id, span, source, pc, instruction, duration_ms]",
+                ),
+            ),
             Example {
                 description: "Profile config evaluation.",
                 example: "debug profile { source $nu.config-path }",
                 result: None,
             },
             Example {
-                description: "Profile config evaluation with more granularity.",
-                example: "debug profile { source $nu.config-path } --max-depth 4",
-                result: None,
+                description: "Report instruction durations as duration values rather than milliseconds.",
+                example: "debug profile { 1 + 2 } --duration-values | get duration.0 | describe",
+                result: Some(Value::test_string("duration")),
+            },
+            Example::with_result(
+                "Keep the value produced by each instruction, for example the result of the addition.",
+                r#"debug profile { 1 + 2 } --values | where instruction =~ "binary-op" | get output.0"#,
+                3,
+            ),
+            Example::with_result(
+                "Report the source line of each instruction alongside the instruction itself.",
+                r#"debug profile { 1 + 2 } --lines | where source == "1" | get line.0"#,
+                1,
+            ),
+            Example {
+                description: "Stop profiling one block down instead of entering nested blocks.",
+                example: r#"debug profile { do { if true { "spam" } } } --max-depth 1 | get depth | math max"#,
+                result: Some(Value::test_int(1)),
             },
         ]
     }

@@ -43,11 +43,28 @@ impl SimplePluginCommand for QueryWebpageInfo {
 }
 
 pub fn web_examples() -> Vec<Example<'static>> {
-    vec![Example {
-        example: "http get https://phoronix.com | query webpage-info",
-        description: "extract detailed info from phoronix.com website",
-        result: None,
-    }]
+    vec![
+        Example {
+            example: "http get https://phoronix.com | query webpage-info | get title",
+            description: "Read the title of a page fetched from the web",
+            result: None,
+        },
+        Example {
+            example: "('<html><head><title>My Title</title></head></html>' | query webpage-info).title",
+            description: "Read the title of an inline HTML document",
+            result: Some(Value::test_string("My Title")),
+        },
+        Example {
+            example: "('<html><body><p>hello</p></body></html>' | query webpage-info).text_content",
+            description: "Read the text of an inline HTML document with the tags stripped",
+            result: Some(Value::test_string("hello")),
+        },
+        Example {
+            example: "('<html><head><meta name=\"description\" content=\"A tiny site\"></head></html>' | query webpage-info).description",
+            description: "Read the meta description of a page",
+            result: Some(Value::test_string("A tiny site")),
+        },
+    ]
 }
 
 fn execute_webpage(html: &str, span: Span) -> Result<Value, LabeledError> {
@@ -457,14 +474,27 @@ impl serde::ser::SerializeTupleVariant for SeqSerializer<'_> {
 mod tests {
     use super::*;
 
-    const HTML: &str = r#"
+    const HTML: &str = "
          <html><head><meta><title>My Title</title></head></html>
-     "#;
+     ";
 
     #[test]
     fn test_basics() {
         let info = execute_webpage(HTML, Span::test_data()).unwrap();
         let record = info.as_record().unwrap();
         assert_eq!(record.get("title").unwrap().as_str().unwrap(), "My Title");
+    }
+}
+
+#[cfg(test)]
+// `Result<_, ShellError>` is what plugin example tests return; the workspace allows it too.
+#[allow(clippy::result_large_err)]
+mod test_examples {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> Result<(), nu_protocol::ShellError> {
+        use nu_plugin_test_support::PluginTest;
+        PluginTest::new("query", crate::Query.into())?.test_command_examples(&QueryWebpageInfo)
     }
 }

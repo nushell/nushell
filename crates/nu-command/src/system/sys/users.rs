@@ -13,7 +13,25 @@ impl Command for SysUsers {
     fn signature(&self) -> Signature {
         Signature::build("sys users")
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        // Windows identifies a user by a string.
+                        (
+                            "id",
+                            if cfg!(windows) {
+                                Type::String
+                            } else {
+                                Type::Int
+                            },
+                        ),
+                        ("name", Type::String),
+                        ("groups", Type::list(Type::String)),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -31,11 +49,14 @@ impl Command for SysUsers {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system users",
-            example: "sys users",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system users", "sys users"),
+            Example::plain(
+                "Show the name and groups of each user",
+                "sys users | select name groups",
+            ),
+            Example::plain("Count the users known to the system", "sys users | length"),
+        ]
     }
 }
 

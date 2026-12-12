@@ -1,9 +1,13 @@
+use crate::{cursor, parse_sequence::WorkingSetCatalog};
+use nu_completion::{Highlights, Role, highlight::Value as HighlightValue};
 use nu_protocol::{
-    DeclId, GetSpan, Span, SyntaxShape, VarId,
+    AttachedCompletion, Completion, DeclId, Element, ElementKind, ExternDecl, FlagSpec, GetSpan,
+    GlobalFlags, Hole, RoutePart, Sequence, SourceToken, Span, SpellingPart, SyntaxShape, TableRef,
+    VarId,
     ast::{
-        Argument, Block, Expr, Expression, ExternalArgument, ImportPatternMember, ListItem,
+        Argument, Block, Call, Expr, Expression, ExternalArgument, ImportPatternMember, ListItem,
         MatchPattern, PathMember, Pattern, Pipeline, PipelineElement, PipelineRedirection,
-        RecordItem, RedirectionTarget,
+        RecordItem, RedirectionTarget, Traverse,
     },
     engine::StateWorkingSet,
 };
@@ -46,6 +50,9 @@ pub enum FlatShape {
     Signature,
     String,
     StringInterpolation,
+    /// A subcommand word inside a declared external call (e.g. `checkout` in `git checkout`),
+    /// styled like an external command without resolving it on `PATH`.
+    Subcommand,
     Table,
     Variable(VarId),
     VarDecl(VarId),
@@ -86,6 +93,7 @@ impl FlatShape {
             FlatShape::Signature => "shape_signature",
             FlatShape::String => "shape_string",
             FlatShape::StringInterpolation => "shape_string_interpolation",
+            FlatShape::Subcommand => "shape_external",
             FlatShape::Table => "shape_table",
             FlatShape::Variable(_) => "shape_variable",
             FlatShape::VarDecl(_) => "shape_vardecl",
@@ -236,8 +244,15 @@ fn flatten_expression_into(
 ) {
     match &expr.expr {
         Expr::AttributeBlock(ab) => {
+            let start = output.len();
             for attr in &ab.attributes {
                 flatten_expression_into(working_set, &attr.expr, output);
+            }
+            // The completion language's attributes name the extern's flags and providers.
+            if let Expr::Call(call) = &ab.item.expr
+                && let Some(decl) = extern_decl(call)
+            {
+                recolor_extern_attributes(decl, &mut output[start..]);
             }
             flatten_expression_into(working_set, &ab.item, output);
         }
@@ -336,10 +351,19 @@ fn flatten_expression_into(
                 .chain(&signature.optional_positional);
 
             let arg_start = output.len();
+            let extern_decl = extern_decl(call);
             for arg in &call.arguments {
                 match arg {
                     Argument::Positional(positional) => {
                         let positional_arg = positional_args.next();
+                        // An extern's name written in the completion language is a route.
+                        if let Some(decl) = extern_decl
+                            && let Expr::String(_) = positional.expr
+                            && is_route_of(decl, positional.span)
+                        {
+                            output.extend(flatten_route(decl, positional.span));
+                            continue;
+                        }
                         let shape = positional_arg
                             .or(signature.rest_positional.as_ref())
                             .map(|arg| &arg.shape)
@@ -367,16 +391,25 @@ fn flatten_expression_into(
                         }
                     }
                     Argument::Spread(expr) => {
-                        output.push((
-                            Span::new(expr.span.start - 3, expr.span.start),
-                            FlatShape::Operator,
-                        ));
+                        output.extend(spread_operator(expr.span.start));
                         flatten_expression_into(working_set, expr, output);
                     }
                 }
             }
             // sort these since flags and positional args can be intermixed
             output[arg_start..].sort();
+            // Clustered short flags (`-la`) share one source span across multiple `Argument::Named` items.
+            let mut write = arg_start;
+            for read in arg_start..output.len() {
+                if write > arg_start && output[write - 1].0 == output[read].0 {
+                    continue;
+                }
+                if write != read {
+                    output[write] = output[read].clone();
+                }
+                write += 1;
+            }
+            output.truncate(write);
         }
         Expr::ExternalCall(head, args) => {
             if let Expr::String(..) | Expr::GlobPattern(..) = &head.expr {
@@ -402,10 +435,7 @@ fn flatten_expression_into(
                         }
                     }
                     ExternalArgument::Spread(expr) => {
-                        output.push((
-                            Span::new(expr.span.start - 3, expr.span.start),
-                            FlatShape::Operator,
-                        ));
+                        output.extend(spread_operator(expr.span.start));
                         flatten_expression_into(working_set, expr, output);
                     }
                 }
@@ -637,6 +667,17 @@ fn flatten_expression_into(
         }
         Expr::Operator(_) => output.push((expr.span, FlatShape::Operator)),
         Expr::Signature(_) => output.push((expr.span, FlatShape::Signature)),
+        Expr::ExternSignature(decl) => {
+            output.extend(flatten_extern_body(decl, expr.span));
+        }
+        Expr::TypeAlias(id) => {
+            let shape = &working_set.get_type_alias(*id).shape;
+            if shape.has_completion_syntax() {
+                output.extend(flatten_type_definition(shape, expr.span));
+            } else if !expr.span.is_empty() {
+                output.push((expr.span, FlatShape::String));
+            }
+        }
         Expr::String(_) => output.push((expr.span, FlatShape::String)),
         Expr::RawString(_) => output.push((expr.span, FlatShape::RawString)),
         Expr::Table(table) => {
@@ -692,6 +733,15 @@ fn flatten_expression_into(
             }
         }
     }
+}
+
+/// The completion language's parts of the extern `call` declares, if it declares one.
+fn extern_decl(call: &Call) -> Option<&ExternDecl> {
+    call.positional_iter()
+        .find_map(|positional| match &positional.expr {
+            Expr::ExternSignature(decl) => Some(decl.as_ref()),
+            _ => None,
+        })
 }
 
 fn flatten_pattern_into(match_pattern: &MatchPattern, output: &mut Vec<(Span, FlatShape)>) {
@@ -789,4 +839,478 @@ pub fn flatten_expression(
     let mut output = Vec::new();
     flatten_expression_into(working_set, expr, &mut output);
     output
+}
+
+/// The result of flattening a block with declared-extern call highlighting applied.
+#[derive(Debug, Default)]
+pub struct FlattenedBlock {
+    /// Flattened spans and shapes in source order, with declared extern call arguments cut into
+    /// their flag, subcommand, operator, keyword, and typed value pieces.
+    pub shapes: Vec<(Span, FlatShape)>,
+    /// Pieces emitted specifically by completion-language highlighting of declared extern call
+    /// arguments (in source order), for consumers such as the LSP that layer semantic tokens on
+    /// top of a base grammar.
+    pub extern_shapes: Vec<(Span, FlatShape)>,
+    /// Paired bracket byte offsets (as working-set byte offsets) inside declared extern call
+    /// arguments (e.g., `#{…}` or `'(' … ')'`).
+    pub brackets: Vec<(usize, usize)>,
+}
+
+/// Flatten `block` and refine arguments of calls to declared `extern` commands (including shipped
+/// wrappers) using `nu-completion`'s syntax-only highlighter.
+///
+/// No provider runs; each call is bounded by [`nu_completion::highlight::BUDGET`]. Plain
+/// [`flatten_block`] callers do not pay this cost.
+pub fn flatten_block_with_externs(working_set: &StateWorkingSet, block: &Block) -> FlattenedBlock {
+    let raw_shapes = flatten_block(working_set, block);
+    let declared = highlight_declared_calls(working_set, block);
+    if declared.spans.is_empty() && declared.brackets.is_empty() {
+        return FlattenedBlock {
+            shapes: raw_shapes,
+            extern_shapes: Vec::new(),
+            brackets: Vec::new(),
+        };
+    }
+
+    let (shapes, extern_shapes) = merge_declared_shapes(raw_shapes, &declared);
+    FlattenedBlock {
+        shapes,
+        extern_shapes,
+        brackets: declared.brackets,
+    }
+}
+
+/// Collect syntax-only completion-language highlights for every declared extern call in `block`.
+fn highlight_declared_calls(working_set: &StateWorkingSet, block: &Block) -> Highlights {
+    let catalog = WorkingSetCatalog(working_set);
+    let of_call = |expression: &Expression| -> Vec<Highlights> {
+        let atoms = match &expression.expr {
+            Expr::ExternalCall(head, args) => cursor::external_words(working_set, head, args, 0),
+            Expr::Call(call) if working_set.get_decl(call.decl_id).is_known_external() => {
+                cursor::native_words(working_set, call, 0)
+            }
+            _ => return Vec::new(),
+        };
+        let Some(head) = atoms.first().and_then(|head| head.text) else {
+            return Vec::new();
+        };
+        if !catalog.has_family(head) {
+            return Vec::new();
+        }
+        nu_completion::highlight(&catalog, &atoms, nu_completion::highlight::BUDGET)
+            .into_iter()
+            .collect()
+    };
+    let mut found = Vec::new();
+    block.flat_map(working_set, &of_call, &mut found);
+    let mut all = Highlights::default();
+    for highlights in found {
+        all.spans.extend(highlights.spans);
+        all.brackets.extend(highlights.brackets);
+    }
+    all.spans.sort_by_key(|h| h.span.start);
+    let mut non_overlapping = Vec::with_capacity(all.spans.len());
+    for piece in all.spans {
+        if non_overlapping
+            .last()
+            .is_none_or(|prev: &nu_completion::Highlight| prev.span.end <= piece.span.start)
+        {
+            non_overlapping.push(piece);
+        }
+    }
+    all.spans = non_overlapping;
+    all.brackets.sort_unstable();
+    all.brackets.dedup();
+    all
+}
+
+/// Whether `shape` is a plain word token whose text may be cut finer by declared-extern
+/// highlighting (keeping quotes and non-plain Nu expressions untouched).
+fn is_plain_arg_shape(shape: &FlatShape) -> bool {
+    matches!(
+        shape,
+        FlatShape::ExternalArg
+            | FlatShape::String
+            | FlatShape::RawString
+            | FlatShape::Filepath
+            | FlatShape::Directory
+            | FlatShape::GlobPattern
+            | FlatShape::Flag
+            | FlatShape::Int
+            | FlatShape::Float
+            | FlatShape::Bool
+    )
+}
+
+/// Map a declared-call piece's [`Role`] to its [`FlatShape`].
+fn flat_shape_of_role(role: Role, span: Span) -> FlatShape {
+    match role {
+        Role::Command => FlatShape::External(Box::new(span)),
+        Role::Subcommand => FlatShape::Subcommand,
+        Role::Flag => FlatShape::Flag,
+        Role::Keyword => FlatShape::Keyword,
+        Role::Operator => FlatShape::Operator,
+        Role::Value(HighlightValue::String) => FlatShape::String,
+        Role::Value(HighlightValue::Int) => FlatShape::Int,
+        Role::Value(HighlightValue::Bool) => FlatShape::Bool,
+        Role::Value(HighlightValue::Path) => FlatShape::Filepath,
+        Role::Value(HighlightValue::Directory) => FlatShape::Directory,
+    }
+}
+
+type SpannedShapes = Vec<(Span, FlatShape)>;
+
+/// Cut plain argument spans in `shapes` by the refined pieces in `declared`, returning both the
+/// merged shape stream and the subset of refined declared-call pieces.
+fn merge_declared_shapes(
+    shapes: SpannedShapes,
+    declared: &Highlights,
+) -> (SpannedShapes, SpannedShapes) {
+    let mut out = Vec::with_capacity(shapes.len() + declared.spans.len() * 2);
+    let mut extern_shapes = Vec::with_capacity(declared.spans.len());
+    let mut pieces = declared.spans.iter().peekable();
+
+    for (span, shape) in shapes {
+        if !is_plain_arg_shape(&shape) {
+            out.push((span, shape));
+            continue;
+        }
+        while pieces
+            .next_if(|piece| piece.span.end <= span.start)
+            .is_some()
+        {}
+        let mut at = span.start;
+        while let Some(piece) = pieces.next_if(|piece| piece.span.start < span.end) {
+            if piece.span.start < at || piece.span.end > span.end {
+                continue;
+            }
+            if piece.span.start > at {
+                out.push((Span::new(at, piece.span.start), shape.clone()));
+            }
+            let piece_span = Span::new(piece.span.start, piece.span.end);
+            let piece_shape = flat_shape_of_role(piece.role, piece_span);
+            out.push((piece_span, piece_shape.clone()));
+            extern_shapes.push((piece_span, piece_shape));
+            at = piece.span.end;
+        }
+        if at < span.end {
+            out.push((Span::new(at, span.end), shape));
+        }
+    }
+    (out, extern_shapes)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Completion-language declaration flattening (`extern` names, bodies, attributes, `type`s).
+// ---------------------------------------------------------------------------------------------
+
+/// Flatten an `extern`'s body at `span` directly from its parsed [`ExternDecl`] spans.
+fn flatten_extern_body(decl: &ExternDecl, span: Span) -> Vec<(Span, FlatShape)> {
+    let mut parts = CompletionParts::new();
+    if let Some(reading) = decl.readings.first() {
+        for element in &reading.elements {
+            parts.element(element);
+        }
+    }
+    parts.covering(span, FlatShape::Signature)
+}
+
+/// Flatten the right-hand side of a completion-language `type` alias at `span`.
+fn flatten_type_definition(shape: &SyntaxShape, span: Span) -> Vec<(Span, FlatShape)> {
+    let mut parts = CompletionParts::new();
+    parts.shape(shape);
+    parts.covering(span, FlatShape::Signature)
+}
+
+/// Flatten an `extern`'s declared route string at `span` (words, flags, holes, `--`).
+fn flatten_route(decl: &ExternDecl, span: Span) -> Vec<(Span, FlatShape)> {
+    let mut parts = CompletionParts::new();
+    for part in &decl.route {
+        match part {
+            RoutePart::Word(_) => {}
+            RoutePart::Flag { flag, value } => {
+                parts.push(flag.span, FlatShape::Flag);
+                if let Some(value) = value {
+                    parts.push(value.span, FlatShape::String);
+                }
+            }
+        }
+    }
+    parts.covering(span, FlatShape::String)
+}
+
+/// Whether the string at `span` is the name `decl`'s route was read from.
+fn is_route_of(decl: &ExternDecl, span: Span) -> bool {
+    decl.route.first().is_some_and(|part| {
+        let start = match part {
+            RoutePart::Word(word) => word.span.start,
+            RoutePart::Flag { flag, .. } => flag.span.start,
+        };
+        span.start <= start && start < span.end
+    })
+}
+
+/// The `...` written before a spread argument whose value starts at `start`.
+fn spread_operator(start: usize) -> Option<(Span, FlatShape)> {
+    let op = start.checked_sub(3)?;
+    Some((Span::new(op, start), FlatShape::Operator))
+}
+
+/// Recolor the flattened arguments of an extern's attributes: the flags `@at-most-one`,
+/// `@requires` and `@global [...]` name are flags, and the provider `@expand`
+/// names is a call.
+fn recolor_extern_attributes(decl: &ExternDecl, flattened: &mut [(Span, FlatShape)]) {
+    let reading = decl.readings.first();
+    let names_flag = |span: Span| {
+        reading.is_some_and(|reading| {
+            reading
+                .rules
+                .iter()
+                .any(|rule| rule.span.contains_span(span))
+        }) || reading.is_some_and(|reading| {
+            matches!(
+                &reading.global,
+                GlobalFlags::Flags(flags) if flags.iter().any(|flag| flag.span == span)
+            )
+        })
+    };
+    for (span, shape) in flattened {
+        match shape {
+            FlatShape::String if names_flag(*span) => *shape = FlatShape::Flag,
+            FlatShape::String if decl.expand.as_ref().is_some_and(|e| e.span == *span) => {
+                if let Some(expand) = &decl.expand {
+                    *shape = FlatShape::InternalCall(expand.item);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Spans collected from completion-language AST nodes before filling gaps with a background shape.
+struct CompletionParts {
+    found: Vec<(Span, FlatShape)>,
+}
+
+impl CompletionParts {
+    fn new() -> Self {
+        Self { found: Vec::new() }
+    }
+
+    fn push(&mut self, span: Span, shape: FlatShape) {
+        if span.start < span.end {
+            self.found.push((span, shape));
+        }
+    }
+
+    /// Sort collected spans and fill gaps inside `span` with `fill`.
+    fn covering(mut self, span: Span, fill: FlatShape) -> Vec<(Span, FlatShape)> {
+        self.found.sort_by_key(|(span, _)| (span.start, span.end));
+        let mut out = Vec::with_capacity(self.found.len() * 2 + 1);
+        let mut at = span.start;
+        for (part, shape) in self.found {
+            if part.start < at || part.end > span.end {
+                continue;
+            }
+            if part.start > at {
+                out.push((Span::new(at, part.start), fill.clone()));
+            }
+            out.push((part, shape));
+            at = part.end;
+        }
+        if at < span.end {
+            out.push((Span::new(at, span.end), fill));
+        }
+        out
+    }
+
+    fn sequence(&mut self, sequence: &Sequence) {
+        for &pipe in &sequence.pipes {
+            self.push(pipe, FlatShape::Pipe);
+        }
+        for branch in &sequence.branches {
+            for element in &branch.elements {
+                self.element(element);
+            }
+        }
+    }
+
+    fn element(&mut self, element: &Element) {
+        match &element.kind {
+            ElementKind::Literal(_) => self.push(element.span, FlatShape::String),
+            ElementKind::Hole(hole) => self.hole(hole),
+            ElementKind::Flag(flag) => self.flag(flag),
+            ElementKind::Group(group) => {
+                self.sequence(&group.body);
+                if let Some(repeat) = group.repeat_span {
+                    self.push(repeat, FlatShape::Operator);
+                }
+            }
+            ElementKind::Spread(spread) => {
+                if spread.span.end >= spread.span.start + 3 {
+                    self.push(
+                        Span::new(spread.span.start, spread.span.start + 3),
+                        FlatShape::Operator,
+                    );
+                    if spread.span.end > spread.span.start + 3 {
+                        self.push(
+                            Span::new(spread.span.start + 3, spread.span.end),
+                            FlatShape::Keyword,
+                        );
+                    }
+                }
+            }
+            ElementKind::Terminator => self.push(element.span, FlatShape::Flag),
+        }
+    }
+
+    fn hole(&mut self, hole: &Hole) {
+        self.shape(&hole.shape);
+    }
+
+    fn flag(&mut self, flag: &FlagSpec) {
+        if flag.quoted && flag.span.end >= flag.span.start + 2 {
+            let (open, close) = (flag.span.start, flag.span.end - 1);
+            self.push(Span::new(open, open + 1), FlatShape::Flag);
+            self.push(Span::new(close, close + 1), FlatShape::Flag);
+        }
+        for part in &flag.spelling {
+            match part {
+                SpellingPart::Text(text) => self.push(text.span, FlatShape::Flag),
+                SpellingPart::Hole(hole) => self.hole(hole),
+            }
+        }
+        for marker in [
+            flag.negation.as_ref().map(|n| n.span),
+            flag.optional.map(|o| o.span),
+            flag.repeatable,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.push(marker, FlatShape::Operator);
+        }
+        if let Some(short) = &flag.short {
+            let dash = short.span.start.saturating_sub(1);
+            self.push(Span::new(dash, short.span.end), FlatShape::Flag);
+        }
+        if let nu_protocol::FlagValue::Words(holes) = &flag.value {
+            holes.iter().for_each(|h| self.hole(h));
+        }
+        if let Some(s) = flag.direct_shape() {
+            self.shape(s);
+        }
+    }
+
+    fn shape(&mut self, shape: &SyntaxShape) {
+        match shape {
+            SyntaxShape::Sequence(sequence) => self.sequence(sequence),
+            SyntaxShape::WithCompletion(inner, completion) => {
+                self.shape(inner);
+                self.source(completion);
+            }
+            other => other.visit_children(|child| self.shape(child)),
+        }
+    }
+
+    fn source(&mut self, completion: &AttachedCompletion) {
+        let span = completion.span;
+        if span.is_empty() {
+            return;
+        }
+        let at = Span::new(span.start, span.start + 1);
+        self.push(at, FlatShape::Operator);
+        let rest = Span::new(at.end, span.end);
+        match &completion.item {
+            Completion::Table(table) => {
+                let shape = match &table.table {
+                    TableRef::Provider(decl_id) => FlatShape::InternalCall(*decl_id),
+                    TableRef::Const(_) => {
+                        table.var_id.map_or(FlatShape::String, FlatShape::Variable)
+                    }
+                    TableRef::Builtin(_) => FlatShape::Keyword,
+                };
+                self.push(table.table_span, shape);
+                if let Some(column) = &table.column {
+                    self.push(column.span, FlatShape::String);
+                }
+                for fixed in &table.fixed {
+                    self.push(fixed.column.span, FlatShape::String);
+                    self.push(fixed.value.span, FlatShape::String);
+                }
+            }
+            Completion::Command(decl_id) => self.push(rest, FlatShape::InternalCall(*decl_id)),
+            Completion::Builtin(_) => self.push(rest, FlatShape::Keyword),
+            Completion::List(_) | Completion::Delegation(_) => {
+                if !completion.tokens.is_empty() {
+                    for &(tok_span, kind) in &completion.tokens {
+                        let shape = match kind {
+                            SourceToken::Keyword => FlatShape::Keyword,
+                            SourceToken::Flag => FlatShape::Flag,
+                            SourceToken::String => FlatShape::String,
+                            SourceToken::List => FlatShape::List,
+                            SourceToken::Variable(var_id) => FlatShape::Variable(var_id),
+                        };
+                        self.push(tok_span, shape);
+                    }
+                } else if matches!(completion.item, Completion::Delegation(_)) {
+                    self.push(rest, FlatShape::Keyword);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_monotonic_spans(src: &str, base: usize, shapes: &[(Span, FlatShape)]) {
+        let mut prev_end = base;
+        for (span, _) in shapes {
+            assert!(span.start < span.end && span.start >= base && span.end <= base + src.len());
+            assert!(src.is_char_boundary(span.start - base));
+            assert!(src.is_char_boundary(span.end - base));
+            assert!(
+                prev_end <= span.start,
+                "unsorted span {span:?} after {prev_end}"
+            );
+            prev_end = span.end;
+        }
+    }
+
+    #[test]
+    fn flatten_with_externs_preserves_span_monotonicity_and_spread_highlighting() {
+        let engine = crate::cursor::tests::test_engine();
+        let spread_call = "type base-flags = [--verbose(-v), --color: string@[auto never]]\n\
+            extern my-cli [...base-flags, file?: path]\nmy-cli -v --color auto target.txt";
+        for (i, src) in [
+            spread_call,
+            "type incomplete =",
+            "export type пустой =",
+            "type общ = [--тихо(-т)]\nexport extern \"ут в\" [...общ, ц?: string@[р 🦀]]\nут -т в 🦀",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut ws = StateWorkingSet::new(&engine);
+            let _ = ws.add_file(&format!("pad_{i}.nu"), b"# offset\n");
+            let base = ws.next_span_start();
+            let block = crate::parse(&mut ws, None, src.as_bytes(), false);
+            let plain = flatten_block(&ws, &block);
+            let rich = flatten_block_with_externs(&ws, &block);
+            assert_monotonic_spans(src, base, &plain);
+            assert_monotonic_spans(src, base, &rich.shapes);
+            assert_monotonic_spans(src, base, &rich.extern_shapes);
+            if *src == spread_call {
+                assert!(!rich.extern_shapes.is_empty());
+                let pieces: Vec<(&str, &FlatShape)> = plain
+                    .iter()
+                    .map(|(sp, sh)| (&src[(sp.start - base)..(sp.end - base)], sh))
+                    .collect();
+                assert!(pieces.contains(&("...", &FlatShape::Operator)));
+                assert!(pieces.contains(&("base-flags", &FlatShape::Keyword)));
+            }
+        }
+    }
 }

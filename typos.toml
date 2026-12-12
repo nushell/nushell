@@ -35,6 +35,10 @@ extend-ignore-re = [
     "echo [\"'`]h[e]l\\b",
     "echo \\{quote\\}h[e]l\\b",
     "f\\(\"h[e]l\\b",
+    # What a test types wrong on purpose, and the slips a matcher forgives: a line that ends in
+    # `spellchecker:disable-line`, and the lines between `spellchecker:off` and `spellchecker:on`.
+    "(?Rm)^.*(#|//)\\s*spellchecker:disable-line$",
+    "(?s)(#|//)\\s*spellchecker:off.*?\\n\\s*(#|//)\\s*spellchecker:on",
 ]
 
 [type.rust.extend-words]

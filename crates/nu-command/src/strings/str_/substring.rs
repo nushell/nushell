@@ -171,6 +171,11 @@ impl Command for StrSubstring {
                     Value::test_string("hell"),
                 ])),
             },
+            Example::with_result(
+                "Get a substring using UTF-8 byte offsets.",
+                "'🇯🇵ほげ' | str substring --utf-8-bytes 0..7",
+                "🇯🇵",
+            ),
         ]
     }
 }

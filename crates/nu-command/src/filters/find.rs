@@ -14,6 +14,7 @@ impl Command for Find {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this
@@ -199,6 +200,11 @@ impl Command for Find {
                     Span::test_data(),
                 )),
             },
+            Example::with_result(
+                "Find a multi-line string as a whole, with `.` also matching newlines.",
+                r#"$"a\nb" | find --multiline --regex 'a.b' --dotall --no-highlight"#,
+                "a\nb",
+            ),
             Example {
                 description: "Remove ANSI sequences from result.",
                 example: "[[foo bar]; [abc 123] [def 456]] | find --no-highlight 123",

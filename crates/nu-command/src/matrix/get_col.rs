@@ -86,6 +86,11 @@ impl Command for MatrixGetCol {
                 example: "matrix identity 2 | matrix get-col 1 | to nuon",
                 result: Some(Value::test_string("[0.0, 1.0]")),
             },
+            Example::with_result(
+                "Get a column from a matrix converted from a table",
+                "[[10 20] [30 40]] | into matrix | matrix get-col 1 | to nuon",
+                "[20.0, 40.0]",
+            ),
         ]
     }
 }

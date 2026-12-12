@@ -43,4 +43,24 @@ impl Command for Overlay {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Activate a module as an overlay with `overlay use`.",
+                r#"module spam { export def foo [] { "foo" } }; overlay use spam; foo"#,
+                "foo",
+            ),
+            Example::with_result(
+                "Inspect overlays with `overlay list`.",
+                "overlay list | where name == zero | get active | first",
+                true,
+            ),
+            Example::with_result(
+                "Deactivate an overlay with `overlay hide`.",
+                "overlay new spam; overlay hide spam; overlay list | where name == spam | get active | first",
+                false,
+            ),
+        ]
+    }
 }

@@ -60,6 +60,11 @@ impl Command for MatrixTranspose {
                 example: "matrix identity 2 | matrix transpose | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 0.0], [0.0, 1.0]]")),
             },
+            Example::with_result(
+                "Transpose turns a partly filled column into padded rows",
+                "matrix zeros 2 3 | matrix set-col 0 [1 2] | matrix transpose | matrix into-nu | to nuon",
+                "[[1.0, 2.0], [0.0, 0.0], [0.0, 0.0]]",
+            ),
         ]
     }
 }

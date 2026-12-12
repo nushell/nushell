@@ -26,24 +26,31 @@ impl Command for RollUp {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Rolls rows up",
-            example: "[[a b]; [1 2] [3 4] [5 6]] | roll up",
-            result: Some(Value::test_list(vec![
-                Value::test_record(record! {
-                    "a" => Value::test_int(3),
-                    "b" => Value::test_int(4),
-                }),
-                Value::test_record(record! {
-                    "a" => Value::test_int(5),
-                    "b" => Value::test_int(6),
-                }),
-                Value::test_record(record! {
-                    "a" => Value::test_int(1),
-                    "b" => Value::test_int(2),
-                }),
-            ])),
-        }]
+        vec![
+            Example::with_result(
+                "Rolls rows up",
+                "[[a b]; [1 2] [3 4] [5 6]] | roll up",
+                vec![
+                    test_record! { "a" => 3, "b" => 4 },
+                    test_record! { "a" => 5, "b" => 6 },
+                    test_record! { "a" => 1, "b" => 2 },
+                ],
+            ),
+            Example::with_result(
+                "Roll the rows up by two places",
+                "[[a b]; [1 2] [3 4] [5 6]] | roll up --by 2",
+                vec![
+                    test_record! { "a" => 5, "b" => 6 },
+                    test_record! { "a" => 1, "b" => 2 },
+                    test_record! { "a" => 3, "b" => 4 },
+                ],
+            ),
+            Example::with_result(
+                "Roll a table of names up by one place",
+                "[[name]; [alice] [bob] [carol]] | roll up | get name | str join ','",
+                "bob,carol,alice",
+            ),
+        ]
     }
 
     fn run(

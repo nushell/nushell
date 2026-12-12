@@ -63,11 +63,21 @@ impl Command for UName {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Print all information",
-            example: "uname",
-            result: None,
-        }]
+        vec![
+            Example::with_result(
+                "List the fields that uname reports.",
+                "uname | columns | to nuon",
+                Value::test_string(
+                    "[kernel-name, nodename, kernel-release, kernel-version, machine, operating-system]",
+                ),
+            ),
+            Example::plain("Print all information", "uname"),
+            Example::plain("Read just the kernel name", "uname | get kernel-name"),
+            Example::plain(
+                "Show the machine architecture and operating system",
+                "uname | select machine operating-system",
+            ),
+        ]
     }
 }
 

@@ -26,11 +26,20 @@ impl Command for StorReset {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Reset the in-memory sqlite database",
-            example: "stor reset",
-            result: None,
-        }]
+        // `stor reset` drops every table in the process-wide in-memory database,
+        // so asserting a table count here would race with other examples running
+        // in parallel. These examples document the command without running it.
+        vec![
+            Example::plain("Drop every table in the in-memory database.", "stor reset"),
+            Example::plain(
+                "Start a fresh session by resetting before creating tables.",
+                "stor reset; stor create --table-name reset_demo --columns {id: int}",
+            ),
+            Example::plain(
+                "Resetting an empty database is a no-op.",
+                "stor reset; stor reset",
+            ),
+        ]
     }
 
     fn run(

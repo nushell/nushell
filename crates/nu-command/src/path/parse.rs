@@ -103,9 +103,14 @@ On Windows, an extra 'prefix' column is added."
                 })),
             },
             Example {
-                description: "Replace a complex extension.",
+                description: "Replace a compound extension.",
                 example: r"'C:\Users\viking\spam.tar.gz' | path parse --extension tar.gz | upsert extension { 'txt' }",
-                result: None,
+                result: Some(Value::test_record(record! {
+                        "prefix" =>    Value::test_string("C:"),
+                        "parent" =>    Value::test_string(r"C:\Users\viking"),
+                        "stem" =>      Value::test_string("spam"),
+                        "extension" => Value::test_string("txt"),
+                })),
             },
             Example {
                 description: "Ignore the extension.",
@@ -151,9 +156,13 @@ On Windows, an extra 'prefix' column is added."
                 })),
             },
             Example {
-                description: "Replace a complex extension.",
+                description: "Replace a compound extension.",
                 example: "'/home/viking/spam.tar.gz' | path parse --extension tar.gz | upsert extension { 'txt' }",
-                result: None,
+                result: Some(Value::test_record(record! {
+                        "parent" =>    Value::test_string("/home/viking"),
+                        "stem" =>      Value::test_string("spam"),
+                        "extension" => Value::test_string("txt"),
+                })),
             },
             Example {
                 description: "Ignore the extension.",
