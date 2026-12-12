@@ -847,8 +847,8 @@ mod tests {
 
     #[test]
     fn leading_slash_in_unquoted_paths_is_preserved() {
-        let input = "{\n  // paths\n  bin: /usr/bin\n  route: /* endpoint */ /true\n}";
-        let expected = r#"{"bin": "/usr/bin", "route": "/true"}"#;
+        let input = "{\n  // paths\n  bin: /usr/bin\n  route: /* endpoint */ /true\n  /key: 1\n  ratio: 1 / \n}";
+        let expected = r#"{"bin": "/usr/bin", "route": "/true", "/key": 1, "ratio": "1 /"}"#;
         assert_eq!(
             from_str::<Value>(input).expect("valid Hjson"),
             from_str::<Value>(expected).expect("valid JSON")
