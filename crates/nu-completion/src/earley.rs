@@ -9,22 +9,20 @@
 use crate::{
     call_view::{
         SplicedElement, SplicedKind, SplicedSeq, is_sequence_shape, is_union, is_word_level_shape,
-        join_keys_of, list_words, shape_and_completion, shape_is_inline, shape_join_keys_with,
-        splice_elements, splice_sequence, visit_spliced,
+        list_words, shape_and_completion, shape_is_inline, shape_join_keys_with, splice_sequence,
     },
     router::{Declarations, TypeDef, command_delegation},
     table::Table,
 };
 use nu_protocol::{
-    Completion, ExternDecl, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat,
-    RoutePart, SequenceBuiltin, SpellingPart, SyntaxShape, TableRef, TypeAliasId,
+    Completion, FlagSpec, FlagValue, Hole as ProtoHole, OptionalValue, Repeat, SequenceBuiltin,
+    SpellingPart, SyntaxShape, TableRef, TypeAliasId,
 };
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
     fmt,
     ops::Range,
-    sync::Arc,
 };
 
 pub const MAX_INPUT: usize = 4096;
@@ -505,8 +503,6 @@ pub struct Compiled {
     part: Option<u32>,
     /// The parts numbered so far.
     parts: u32,
-    /// Whether what is compiled now is a second reading of parts already numbered.
-    renumbering: bool,
     /// The `type`s being compiled, outermost first.
     within: Vec<TypeAliasId>,
 }
@@ -926,7 +922,7 @@ impl<'c> Lower<'_, 'c> {
     /// Lower a part of the form: a hole of the outermost sequence, or of a call's tail. What
     /// is compiled inside it belongs to it, and a part inside a part is not one of its own.
     fn part<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
-        if self.c.part.is_some() || self.c.renumbering {
+        if self.c.part.is_some() {
             return lower(self);
         }
         self.c.part = Some(self.c.parts);
@@ -1025,7 +1021,6 @@ impl<'c> Lower<'_, 'c> {
         } else {
             (shape_join_keys_with(self.catalog, shape), false)
         };
-        let sections = self.catalog.type_sections(id);
         self.c.within.push(id);
         let mut sub = self.with_scope(&type_scope, type_inline);
         let SyntaxShape::Sequence(seq) = shape.strip_completion() else {
@@ -1035,103 +1030,11 @@ impl<'c> Lower<'_, 'c> {
             return nt;
         };
         for branch in &splice_sequence(sub.catalog, seq).branches {
-            let base_rhs = sub.spliced_elements(branch);
-            sub.t.prod(nt, base_rhs, None);
-            if !sections.is_empty() {
-                let renumbering = std::mem::replace(&mut sub.c.renumbering, true);
-                sub.add_section_variants(nt, branch, &sections);
-                sub.c.renumbering = renumbering;
-            }
+            let rhs = sub.spliced_elements(branch);
+            sub.t.prod(nt, rhs, None);
         }
         sub.c.within.pop();
         nt
-    }
-
-    fn add_section_variants(
-        &mut self,
-        nt: u32,
-        branch: &[SplicedElement],
-        sections: &[Arc<ExternDecl>],
-    ) {
-        let Some((at, repeated_body)) =
-            branch
-                .iter()
-                .enumerate()
-                .find_map(|(i, el)| match &el.kind {
-                    SplicedKind::Group {
-                        repeat: Repeat::ZeroOrMore | Repeat::OneOrMore,
-                        body,
-                    } => Some((i, body)),
-                    _ => None,
-                })
-        else {
-            return;
-        };
-        let (before, after) = (
-            self.spliced_elements(&branch[..at]),
-            self.spliced_elements(&branch[at + 1..]),
-        );
-        let base_item = self.spliced_seq(repeated_body);
-        let base_star = self.t.make_star(base_item.clone());
-        for section in sections {
-            let Some((flag, value)) = section.route.iter().find_map(|p| match p {
-                RoutePart::Flag { flag, value } => Some((flag, value)),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let open_flag = self.c.add_flag(CompiledFlag {
-                spelling: flag.item.clone(),
-                value: None,
-                description: None,
-                group_title: None,
-                part: None,
-            });
-            let is_switch = value.is_none() && {
-                let mut sw = false;
-                visit_spliced(branch, &mut |el| {
-                    if let SplicedKind::Flag(f) = &el.kind
-                        && matches!(f.value, FlagValue::Switch)
-                        && f.canonical_spelling(&flag.item).is_some()
-                    {
-                        sw = true;
-                    }
-                });
-                sw
-            };
-            let open_val = match value {
-                Some(val) => Some(Sym::T(Term::Lit(val.item.clone()))),
-                None if is_switch => None,
-                None => Some(Sym::T(Term::Hole(
-                    self.with_scope(self.scope, false).hole_id(
-                        None,
-                        Lexeme::Free,
-                        &SyntaxShape::String,
-                        false,
-                    ),
-                ))),
-            };
-            for reading in &section.readings {
-                let spliced_sec = splice_elements(self.catalog, &reading.elements);
-                let keys = join_keys_of(self.catalog, &spliced_sec);
-                let mut sec = self.with_scope(&keys, false);
-                let mut items = vec![base_item.clone()];
-                items.extend(spliced_sec.iter().map(|el| sec.spliced_element(el)));
-                let alt_nt = sec.t.alt(items);
-                let mut mid = vec![Sym::Nt(base_star), Sym::T(Term::Flag(open_flag))];
-                if let Some(ov) = &open_val {
-                    mid.push(ov.clone());
-                }
-                mid.push(Sym::Nt(sec.t.make_star(vec![Sym::Nt(alt_nt)])));
-                let rhs = before
-                    .iter()
-                    .cloned()
-                    .chain(mid)
-                    .chain(after.iter().cloned())
-                    .collect();
-                sec.t.prod(nt, rhs, None);
-            }
-        }
     }
 
     fn spliced_seq(&mut self, seq: &SplicedSeq) -> Vec<Sym> {

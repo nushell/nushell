@@ -379,9 +379,6 @@ impl Declarations for NuCatalog<'_> {
     fn resolve_type(&self, id: TypeAliasId) -> Option<TypeDef<'_>> {
         Some(self.syntax.type_def(id))
     }
-    fn type_sections(&self, id: TypeAliasId) -> Vec<Arc<ExternDecl>> {
-        self.syntax.type_sections(id)
-    }
     fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
         self.syntax.aliases(head)
     }

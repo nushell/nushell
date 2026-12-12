@@ -1028,7 +1028,6 @@ fn flatten_route(decl: &ExternDecl, span: Span) -> Vec<(Span, FlatShape)> {
     for part in &decl.route {
         match part {
             RoutePart::Word(_) => {}
-            RoutePart::Type(name) => parts.push(name.span, FlatShape::Signature),
             RoutePart::Flag { flag, value } => {
                 parts.push(flag.span, FlatShape::Flag);
                 if let Some(value) = value {
@@ -1045,7 +1044,6 @@ fn is_route_of(decl: &ExternDecl, span: Span) -> bool {
     decl.route.first().is_some_and(|part| {
         let start = match part {
             RoutePart::Word(word) => word.span.start,
-            RoutePart::Type(name) => name.span.start,
             RoutePart::Flag { flag, .. } => flag.span.start,
         };
         span.start <= start && start < span.end

@@ -950,9 +950,7 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
   left, all of them answer.
 - **Sections.** `extern "cmd --flag"`, `extern "cmd --mode fast"` and `extern "cmd --mode=fast"`
   open when the flag (with that value) is on the line, including inside a cluster of short flags.
-  A literal value in a section's name is offered as a value of its flag. A section can also be
-  scoped to a sequence `type`: `extern "ff-output -f mp4" [-movflags: string]` applies inside the
-  words a `ff-output` hole reads.
+  A literal value in a section's name is offered as a value of its flag.
 - **Ordering.** `@users` and `@signals` keep their own order. Sets of version numbers sort by
   version: `0.10.0 < 0.100.0`, `1.0.0~rc1 < 1.0.0-alpha < 1.0.0 < 1.0.0+build`; sets of whole
   numbers by value, `2` before `10`.
@@ -1236,7 +1234,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 
 | Crate | Owns |
 |---|---|
-| `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`), the call-site `Slot<Flag>`, overlay indices (`extern_families`, type sections), `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
+| `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`), the call-site `Slot<Flag>`, the overlay index `extern_families`, `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
 | `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, `check` (what `extern --strict` reports, routed as completion routes) and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
 | `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |

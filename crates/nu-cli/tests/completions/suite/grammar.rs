@@ -20,7 +20,6 @@ const FFMPEG: &str = "
     const containers = [[ext stream codec];
         [webm v libvpx-vp9] [webm a libopus] [mp4 v libx264] [mp4 a aac] [mp3 a libmp3lame]]
     def ff-codecs []: nothing -> table<ext: string, stream: string, codec: string> { $containers }
-    extern 'ff-output -f mp4' [-movflags: string@[faststart frag_keyframe]]
     type ff-output = [
         ('-c:<stream: string@[v a s d]>': string@ff-codecs.codec | -f: string@[mp4 webm mp3])*
         out: [text '.' ext: string@ff-codecs.ext]
@@ -216,8 +215,6 @@ fn a_table_is_read_with_a_later_argument(#[values("jq .⌶ ", "jq -r .⌶ ")] be
     "iptables -m state --state NEW,⌶",
     &["ESTABLISHED", "INVALID", "RELATED"]
 )]
-#[case::brought_by_a_value_in_a_repeat(FFMPEG, "ffmpeg -i in.mkv -f mp4 -mov⌶", &["-movflags"])]
-#[case::not_by_another_value(FFMPEG, "ffmpeg -i in.mkv -f webm -mov⌶", &[])]
 #[case::with_and_without_no(GIT, "git switch -c x --⌶", &["--no-track", "--track"])]
 #[case::after_a_flag_of_the_program(GIT, "git -C . switch d⌶", &["dev"])]
 fn flags_follow_from_what_was_given(

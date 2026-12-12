@@ -45,9 +45,6 @@ impl RouteNode {
             ..Self::default()
         };
         for decl in family {
-            if matches!(decl.route.first(), Some(RoutePart::Type(_))) {
-                continue;
-            }
             let mut node = &mut root;
             for part in decl.route.iter().skip(1) {
                 if let RoutePart::Word(w) = part {
@@ -543,7 +540,6 @@ fn open_sections_with_leading(
                                     flag_satisfied_on(lv, lv, ls, words, hole, &flag.item, want)
                                 })
                     }
-                    _ => true,
                 })
             })
             .cloned()
@@ -680,7 +676,6 @@ pub(crate) fn route_label(decl: &ExternDecl) -> String {
         .iter()
         .map(|part| match part {
             RoutePart::Word(w) => w.item.clone(),
-            RoutePart::Type(_) => "<type>".to_owned(),
             RoutePart::Flag {
                 flag,
                 value: Some(v),
