@@ -2377,7 +2377,7 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
     }
 }
 
-/// Get an environment variable (case-insensitive lookup is handled by EnvName)
+/// Get an environment variable ([`EnvName`] compares names as the platform does)
 fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value> {
     // Read scopes in order
     for overlays in ctx
@@ -2397,7 +2397,7 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
             let is_hidden = |key: &EnvName| hidden.is_some_and(|hidden| hidden.contains(key));
 
             if let Some(val) = map
-                // Check for exact match (now case-insensitive due to EnvName)
+                // `EnvName` decides whether case matters
                 .get(&EnvName::from(key))
                 // Skip when encountering an overlay where the key is hidden
                 .filter(|_| !is_hidden(&EnvName::from(key)))

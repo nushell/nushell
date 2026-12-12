@@ -9,7 +9,9 @@ use nu_protocol::{
     ast::Block,
     block_is_bare_last_result_with,
     debugger::WithoutDebug,
-    engine::{EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet},
+    engine::{
+        EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet, env_var_eq,
+    },
     process::check_exit_status_future,
     report_error::report_compile_error,
     report_parse_error, report_parse_warning, report_shell_error,
@@ -19,7 +21,7 @@ use nu_protocol::{
 #[cfg(windows)]
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
-use nu_utils::{escape_quote_string, perf};
+use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
 use std::{io::Read, path::Path};
 
 // This will collect environment variables from std::env and adds them to a stack.
@@ -70,10 +72,21 @@ fn gather_env_vars(
         fake_env_file.push('\n');
     }
 
+    let vars: Vec<_> = vars.collect();
+    let has_native_path = vars.iter().any(|(name, _)| name == NATIVE_PATH_ENV_VAR);
+
     let mut fake_env_file = String::new();
-    // Write all the env vars into a fake file
-    for (name, val) in vars {
-        put_env_to_fake_file(&name, &val, &mut fake_env_file);
+    // Write all the env vars into a fake file, but for the ones nushell can't take:
+    // - `config` and `ENV_CONVERSIONS` are nushell's own records, which a string from the parent
+    //   would replace.
+    // - Another spelling of `PATH` is the same variable in nushell, so it would replace the real
+    //   one when the parent has both.
+    for (name, val) in &vars {
+        let is_own = env_var_eq("config", name) || env_var_eq("ENV_CONVERSIONS", name);
+        let is_other_path = name != NATIVE_PATH_ENV_VAR && env_var_eq(name, NATIVE_PATH_ENV_VAR);
+        if !is_own && !(has_native_path && is_other_path) {
+            put_env_to_fake_file(name, val, &mut fake_env_file);
+        }
     }
 
     match init_cwd.to_str() {
@@ -825,6 +838,37 @@ mod test {
         assert!(matches!(env.get(symbols), Some(&Value::String { val, .. }) if val == "symbols"));
         assert!(env.contains_key("PWD"));
         assert_eq!(env.len(), 4);
+    }
+
+    /// A parent's `config` or `ENV_CONVERSIONS` can't replace nushell's own records, and another
+    /// spelling of `PATH` can't replace the real one, whichever comes first.
+    #[rstest::rstest]
+    #[case::native_first([NATIVE_PATH_ENV_VAR, "pAtH"])]
+    #[case::native_last(["pAtH", NATIVE_PATH_ENV_VAR])]
+    fn gather_env_vars_leaves_out_what_nushell_cant_take(#[case] path_names: [&str; 2]) {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("config".into(), Value::test_int(1));
+
+        let value = |name: &str| format!("value of {name}");
+        let names = ["config", "ENV_CONVERSIONS", "CONFIGS"];
+        gather_env_vars(
+            names
+                .into_iter()
+                .chain(path_names)
+                .map(|name| (name.to_string(), value(name))),
+            &mut engine_state,
+            Path::new("t"),
+        );
+
+        let env = engine_state.render_env_vars();
+        assert_eq!(env.get("config"), Some(&&Value::test_int(1)));
+        assert_eq!(env.get("ENV_CONVERSIONS"), None);
+        assert!(env.contains_key("CONFIGS"));
+        let path = env
+            .get(NATIVE_PATH_ENV_VAR)
+            .and_then(|path| path.as_str().ok());
+        assert_eq!(path, Some(value(NATIVE_PATH_ENV_VAR).as_str()));
+        assert!(!env.contains_key("pAtH"));
     }
 
     /// `unlet` on a constant in a nested block hides it only in that block, so the next source
