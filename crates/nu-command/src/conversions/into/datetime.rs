@@ -471,7 +471,10 @@ impl Reading {
 
 /// A string without `--format`: a date in one of the formats `into datetime --formats` lists,
 /// or else, if it's all digits, nanoseconds since 1970-01-01 UTC, like an int or a duration.
+/// Surrounding whitespace is ignored, so a timestamp read from a file (e.g. with `open --raw`)
+/// converts the same as a bare one.
 fn read_text(text: &str, zone: Option<&TimeZone>, span: Span) -> Result<Reading, Value> {
+    let text = text.trim();
     match parse_date_from_string_in(text, zone, span) {
         Ok(date) => Ok(Reading::Instant(date)),
         Err(error) => text.parse().map(Reading::Nanos).map_err(|_| error),

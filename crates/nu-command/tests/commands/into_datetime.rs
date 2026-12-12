@@ -963,3 +963,29 @@ fn into_datetime_zone_survives_nuon() -> Result {
         .run("'2025-03-29T12:33:00-04:00' | into datetime | to nuon")
         .expect_value_eq("2025-03-29T12:33:00-04:00")
 }
+
+// A nanosecond timestamp string with whitespace around it reads the same as
+// without: the whitespace comes from e.g. a file read with `open --raw`.
+// Sibling of the `into int` (#19740) and `into duration` (#19755) fixes.
+#[rstest]
+#[case::spaces(" 1744972472500000000 ", "2025-04-18T10:34:32.500+00:00")]
+#[case::newline("1744972472500000000\n", "2025-04-18T10:34:32.500+00:00")]
+#[case::tabs("\t1744972472500000000\t", "2025-04-18T10:34:32.500+00:00")]
+#[case::negative(" -1000000000 ", "1969-12-31T23:59:59+00:00")]
+fn into_datetime_reads_nanosecond_string_with_surrounding_whitespace(
+    #[case] input: &str,
+    #[case] expected: &str,
+) -> Result {
+    test()
+        .run_with_data("$in | into datetime | to nuon", input)
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn into_datetime_still_rejects_non_digit_strings_with_surrounding_whitespace() -> Result {
+    test()
+        .run("\" 1,000 \" | into datetime")
+        .expect_shell_error()?;
+    test().run("\"   \" | into datetime").expect_shell_error()?;
+    Ok(())
+}
