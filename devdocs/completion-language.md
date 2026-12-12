@@ -275,7 +275,11 @@ They are parameters as an extern's are: a word that may be left out is `name?: T
 `cargo asm --callers-of 'foo.*' 3` and `cargo asm --callers-of 'foo.*'` both read
 `--callers-of: (pattern: string, depth?: int)`, whose depth is taken unless the next word is an
 option, and the last may be a rest, as `pwsh -File script.ps1 a b` reads
-`-File: (script: path, ...args: string)`. A `[ … ]` after a flag is the shape of its one word (see
+`-File: (script: path, ...args: string)`. A rest stops at the next option, unless a `--` before
+it says the options end there, as they do on the line after a `--`: haxe's
+`--run: (main: string, --, ...args: string)` and R's `--args?: (--, ...args: string)` take every
+word after them, so `R --args --verbose` gives `--verbose` to the script, and nothing of R's is
+offered after `--args`. A `[ … ]` after a flag is the shape of its one word (see
 [sequences](#the-shape-of-one-word-sequences)).
 
 The AWS CLI takes a list after one flag, up to the next flag:
@@ -946,7 +950,8 @@ FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
 MARKERS  := *? ([=] | = | ?)?          (`=` ends the spelling: the value is attached so)
-VALUE    := TYPE | ...TYPE | ( PARAMETER … )   PARAMETER := name: TYPE | name?: TYPE | ...name: TYPE
+VALUE    := TYPE | ...TYPE | ( PARAMETER … ( (--)? ...name: TYPE )? )
+PARAMETER := name: TYPE | name?: TYPE
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd
           | command | remote
