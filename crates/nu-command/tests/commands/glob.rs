@@ -899,3 +899,49 @@ fn check_glob_relative_paths(playground: &Playground) -> Result {
 
     Ok(())
 }
+
+/// Test cases for `glob --no-dir` and `glob --no-file` with symlinks, shared by both glob backends.
+fn assert_glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
+    playground.empty_file("file.txt")?;
+    playground.dir("real_dir")?;
+    playground.symlink("real_dir", "dir_link")?;
+    playground.symlink("file.txt", "file_link")?;
+    // `Playground::symlink` stats the target on Windows, which fails for a broken link.
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(
+        playground.path().join("does_not_exist"),
+        playground.path().join("broken_link"),
+    )?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(
+        playground.path().join("does_not_exist"),
+        playground.path().join("broken_link"),
+    )?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-dir * | path basename | sort")
+        .expect_value_eq(["broken_link", "file.txt", "file_link"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-file * | path basename | sort")
+        .expect_value_eq(["broken_link", "dir_link", "real_dir"])?;
+
+    test()
+        .cwd(playground.path())
+        .run("glob --no-dir --no-file * | path basename | sort")
+        .expect_value_eq(["broken_link"])
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_no_dir_skips_dir_symlinks(playground: Playground) -> Result {
+    assert_glob_no_dir_skips_dir_symlinks(playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_no_dir_skips_dir_symlinks_dc_glob(playground: Playground) -> Result {
+    assert_glob_no_dir_skips_dir_symlinks(playground)
+}
