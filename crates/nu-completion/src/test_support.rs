@@ -177,6 +177,7 @@ pub(crate) fn flag_el(
         optional: None,
         repeatable: repeatable.then(Span::unknown),
         value,
+        ends_options: None,
     })))
 }
 

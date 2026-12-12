@@ -97,10 +97,12 @@ pub enum OptionArity {
     OptionalNext,
     /// A run of at least `least` words and at most `most`, or up to the next option when there
     /// is no most: `--arg: (name: T, value: U)`, `--callers-of: (pattern: T, depth?: int)`,
-    /// `--out: ...T`, and `--out?: ...T`, which may have none.
+    /// `--out: ...T`, and `--out?: ...T`, which may have none. Where `to_end`, the run takes
+    /// every word after it, options too: `--args: (--, ...args: string)`.
     Words {
         least: usize,
         most: Option<usize>,
+        to_end: bool,
     },
 }
 
@@ -132,7 +134,11 @@ impl OptionArity {
     pub fn ends_at_option(self, given: usize) -> bool {
         match self {
             Self::OptionalNext => true,
-            Self::Words { least, most } => most.is_none() || given >= least,
+            Self::Words {
+                least,
+                most,
+                to_end,
+            } => !to_end && (most.is_none() || given >= least),
             _ => false,
         }
     }
@@ -193,6 +199,7 @@ impl OptionView {
                 OptionArity::Words {
                     least: usize::from(flag.optional.is_none()),
                     most: None,
+                    to_end: false,
                 },
                 false,
             ),
@@ -206,6 +213,7 @@ impl OptionView {
                             .max(1),
                     },
                     most: (!holes.iter().any(|h| h.rest)).then_some(holes.len().max(1)),
+                    to_end: flag.ends_options.is_some(),
                 },
                 false,
             ),
@@ -246,6 +254,7 @@ impl OptionView {
             optional: None,
             repeatable: flag.repeatable,
             value: FlagValue::Switch,
+            ends_options: None,
         };
         Self {
             name: neg_name.clone(),

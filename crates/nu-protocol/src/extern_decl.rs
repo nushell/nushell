@@ -292,6 +292,10 @@ pub struct FlagSpec {
     pub optional: Option<Spanned<OptionalValue>>,
     pub repeatable: Option<Span>,
     pub value: FlagValue,
+    /// A `--` among the flag's words, after which every word is the flag's, options too, as R's
+    /// `--args: (--, ...args: string)` takes the rest of the call.
+    #[serde(default)]
+    pub ends_options: Option<Span>,
 }
 
 /// How a flag's value may be left out, as getopt's optional arguments and clap's

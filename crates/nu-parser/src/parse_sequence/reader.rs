@@ -527,7 +527,9 @@ impl Reader<'_, '_> {
                 self.pos += 3;
                 FlagValue::Variadic(self.parse_type(true))
             } else if self.peek() == Some(b'(') {
-                self.parse_word_list()
+                let (words, ends_options) = self.parse_word_list();
+                flag.ends_options = ends_options;
+                words
             } else {
                 FlagValue::Value(self.parse_type(true))
             };
@@ -688,6 +690,7 @@ impl Reader<'_, '_> {
             optional: None,
             repeatable: None,
             value: FlagValue::Switch,
+            ends_options: None,
         };
         let mut text_start = start;
         let mut text: Vec<u8> = vec![];
@@ -856,11 +859,13 @@ impl Reader<'_, '_> {
     }
 
     /// The words a flag takes, written as the parameters they are: `--arg: (name: T, value: U)`,
-    /// `--callers-of: (pattern: T, depth?: int)`, `--cmd: (script: path, ...args: string)`.
-    fn parse_word_list(&mut self) -> FlagValue {
+    /// `--callers-of: (pattern: T, depth?: int)`, `--cmd: (script: path, ...args: string)`, and
+    /// where a `--` among them ends the options, `--run: (main: string, --, ...args: string)`.
+    fn parse_word_list(&mut self) -> (FlagValue, Option<Span>) {
         let open = self.pos;
         let body = self.parse_parameters();
         let mut holes: Vec<Hole> = vec![];
+        let mut ends_options = None;
         for element in body.branches.into_iter().flat_map(|branch| branch.elements) {
             let (start, end) = (
                 element.span.start.saturating_sub(self.base),
@@ -872,6 +877,17 @@ impl Reader<'_, '_> {
                     .is_none_or(|last: &Hole| hole_after(last, hole))
             };
             match element.kind {
+                // Options end where a `--` is, before the rest that takes the words after it.
+                ElementKind::Terminator if ends_options.is_none() => {
+                    ends_options = Some(element.span);
+                }
+                ElementKind::Hole(hole) if ends_options.is_some() && !hole.rest => self.invalid(
+                    "A word a flag takes after `--` that is no rest",
+                    "",
+                    start,
+                    end,
+                    "after a `--`, a rest takes the words that follow: `(--, ...args: T)`",
+                ),
                 ElementKind::Hole(hole) if hole.name.is_some() && !follows(&hole) => {
                     self.invalid(
                         "A word a flag must have after one it may leave out",
@@ -895,7 +911,17 @@ impl Reader<'_, '_> {
         if holes.is_empty() {
             self.invalid("A flag with no words", "", open, self.pos, "");
         }
-        FlagValue::Words(holes)
+        if let Some(span) = ends_options
+            && holes.last().is_none_or(|hole| !hole.rest)
+        {
+            self.working_set.error(ParseError::InvalidSequence(
+                "A `--` among a flag's words with no rest after it".into(),
+                span,
+                "nothing takes the words after it".into(),
+                Some("end the words with a rest: `(--, ...args: T)`".into()),
+            ));
+        }
+        (FlagValue::Words(holes), ends_options)
     }
 }
 
