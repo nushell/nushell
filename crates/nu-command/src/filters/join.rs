@@ -1,5 +1,6 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
+use nu_utils::{escape_quote_string, needs_quoting};
 use std::{
     cmp::max,
     collections::{HashMap, HashSet},
@@ -512,38 +513,40 @@ fn check_join_key_types(
         return Ok(());
     }
 
+    let quote = |key: &str| {
+        if needs_quoting(key) {
+            escape_quote_string(key)
+        } else {
+            key.to_string()
+        }
+    };
+    let (l_col, r_col) = (quote(l_key), quote(r_key));
+
     let conversion = match (&left_ty, &right_ty) {
-        (Type::String, Type::Int) => Some(format!("into int {l_key}")),
-        (Type::Int, Type::String) => Some(format!("into int {r_key}")),
+        (Type::String, Type::Int) => Some(format!("into int {l_col}")),
+        (Type::Int, Type::String) => Some(format!("into int {r_col}")),
         (Type::String, Type::Float) | (Type::Int, Type::Float) => {
-            Some(format!("into float {l_key}"))
+            Some(format!("into float {l_col}"))
         }
         (Type::Float, Type::String) | (Type::Float, Type::Int) => {
-            Some(format!("into float {r_key}"))
+            Some(format!("into float {r_col}"))
         }
-        (Type::String, Type::Bool) => Some(format!("into bool {l_key}")),
-        (Type::Bool, Type::String) => Some(format!("into bool {r_key}")),
-        (Type::String, Type::Filesize) => Some(format!("into filesize {l_key}")),
-        (Type::Filesize, Type::String) => Some(format!("into filesize {r_key}")),
-        (Type::String, Type::Duration) => Some(format!("into duration {l_key}")),
-        (Type::Duration, Type::String) => Some(format!("into duration {r_key}")),
-        (Type::String, Type::Date) => Some(format!("into datetime {l_key}")),
-        (Type::Date, Type::String) => Some(format!("into datetime {r_key}")),
-        (Type::Glob, Type::String) => Some(format!("into string {l_key}")),
-        (Type::String, Type::Glob) => Some(format!("into string {r_key}")),
-        (_, Type::String) => Some(format!("into string {l_key}")),
-        (Type::String, _) => Some(format!("into string {r_key}")),
+        (Type::String, Type::Bool) => Some(format!("into bool {l_col}")),
+        (Type::Bool, Type::String) => Some(format!("into bool {r_col}")),
+        (Type::String, Type::Filesize) => Some(format!("into filesize {l_col}")),
+        (Type::Filesize, Type::String) => Some(format!("into filesize {r_col}")),
+        (Type::String, Type::Duration) => Some(format!("into duration {l_col}")),
+        (Type::Duration, Type::String) => Some(format!("into duration {r_col}")),
+        (Type::String, Type::Date) => Some(format!("into datetime {l_col}")),
+        (Type::Date, Type::String) => Some(format!("into datetime {r_col}")),
+        (_, Type::String) => Some(format!("into string {l_col}")),
+        (Type::String, _) => Some(format!("into string {r_col}")),
         _ => None,
     };
-    let help = match conversion {
-        Some(example) => format!(
-            "Convert one of the join columns so both sides have the same type, for example with `{example}`"
-        ),
-        None => {
-            "Convert one of the join columns so both sides have the same type, for example with `into int <column>`"
-                .to_string()
-        }
-    };
+    let example = conversion.unwrap_or_else(|| "into int <column>".to_string());
+    let help = format!(
+        "Convert one of the join columns so both sides have the same type, for example with `{example}`"
+    );
 
     Err(ShellError::Generic(
         GenericError::new(

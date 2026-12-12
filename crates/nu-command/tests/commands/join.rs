@@ -592,6 +592,20 @@ fn assert_typed_join_rows(join_type: &str, projection: &str, expected: &str) -> 
     "float",
     "into float a"
 )]
+#[case::spaced_column_name_quoted_in_hint(
+    r#""Customer ID,item\n1,apple" | from csv"#,
+    r#"[{"Customer ID": 1, name: ann}] "Customer ID""#,
+    "string",
+    "int",
+    r#"into int "Customer ID""#
+)]
+#[case::numeric_column_name_quoted_in_hint(
+    r#"[{"2024": "1"}]"#,
+    r#"[{"2024": 1}] "2024""#,
+    "string",
+    "int",
+    r#"into int "2024""#
+)]
 fn join_errors_on_mismatched_key_types(
     #[case] left: &str,
     #[case] right_and_keys: &str,
