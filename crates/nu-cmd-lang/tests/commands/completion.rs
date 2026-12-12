@@ -1314,6 +1314,29 @@ fn spellings_read_as_the_program_reads_them() {
 }
 
 #[test]
+fn a_choice_inside_a_choice_offers_each_of_its_alternatives() {
+    let shelf =
+        Shelf::of(r#"extern t [target: string, ("get" | "set" ("a" | "b" val: string | "c"))]"#);
+    assert_eq!(shelf.offered("t x ⌶"), ["get", "set"]);
+    assert_eq!(shelf.offered("t x set ⌶"), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_constant_s_values_are_offered_as_they_are_written() {
+    // A record whose `completions` describes a value is one of values, no completer's answer.
+    let shelf = Shelf::of(
+        r#"const K = {completions: "Shell completions", man: "Manpage"}
+           const W = {all: "Every warning", none: "No warnings"}
+           extern t [-W[=]: string@$W, k?: string@$K]"#,
+    );
+    assert_eq!(shelf.offered("t ⌶"), ["completions", "man"]);
+    // A flag's attached forms offer a constant's values, as a list's.
+    assert_eq!(shelf.offered("t -W⌶"), ["-W", "-Wall", "-Wnone"]);
+    let (_, errors) = parse_source("extern bad [--long (-s --alt)]");
+    assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
+}
+
+#[test]
 fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
     let declarations = "extern --strict t [-c: ...string@command, -v, file?: string]";
     let checked = strict_errors(
