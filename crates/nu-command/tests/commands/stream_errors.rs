@@ -209,6 +209,12 @@ fn item_that_never_ran_stays_unevaluated(
 #[case::slice("failing 1 | slice 1..2", test_value!(["caught", 2, 3]))]
 #[case::slice_stepped("failing 2 | slice 0..2..2", test_value!([1, "caught", 3]))]
 #[case::window_gap("failing 2 | window 1 --stride 2", test_value!([[1], "caught", [3]]))]
+// An error takes a place among the rows, so drop counts it and keeps the rows around it.
+#[case::drop("failing 3 | drop", test_value!([1, 2, "caught"]))]
+#[case::drop_early_error("failing 2 | drop", test_value!([1, "caught"]))]
+#[case::drop_two("failing 3 | drop 2", test_value!([1, "caught"]))]
+// The error goes out at once, so it can come before a row that arrived just ahead of it.
+#[case::drop_two_early_error("failing 2 | drop 2", test_value!(["caught", 1]))]
 // An error item doesn't end the skipping.
 #[case::skip_while("failing 1 | skip while {|x| true }", test_value!(["caught"]))]
 #[case::skip_until("failing 1 | skip until {|x| false }", test_value!(["caught"]))]
