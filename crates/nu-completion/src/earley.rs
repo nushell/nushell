@@ -960,7 +960,18 @@ impl<'c> Lower<'_, 'c> {
     fn spelling(&mut self, flag: &FlagSpec) -> Vec<Sym> {
         flag.spelling
             .iter()
-            .flat_map(|part| match part {
+            .enumerate()
+            .flat_map(|(at, part)| match part {
+                // A value attached after `=` (or `:`) follows any spelling of the flag:
+                // `--on_error=` of `--on-error(--on_error)=: T`.
+                SpellingPart::Text(t) if at == 0 && t.item.ends_with(['=', ':']) => {
+                    let joiner = &t.item[t.item.trim_end_matches(['=', ':']).len()..];
+                    let leads = std::iter::once(t.item.clone())
+                        .chain(flag.aliases.iter().map(|a| format!("{}{joiner}", a.item)));
+                    let branches: Vec<_> =
+                        leads.map(|lead| vec![Sym::T(Term::Lit(lead))]).collect();
+                    self.t.one_or_alt(branches)
+                }
                 SpellingPart::Text(t) if !t.item.is_empty() => {
                     vec![Sym::T(Term::Lit(t.item.clone()))]
                 }

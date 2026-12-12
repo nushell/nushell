@@ -145,7 +145,14 @@ extern "git branch" [--[no-]track, --force(-f), name?: string]
 `--no-track` too. The brackets hold what negates it, as the program spells that: Bazel's
 `--[no]home_rc` is `--home_rc` and `--nohome_rc`.
 
-### A value that must be attached: `--color[=]: T`
+### A value attached with `=`: `--seed=: T` and `--color[=]: T`
+
+Some programs take a flag's value only in the same word, after an `=`: zig writes `--seed=N`,
+and `zig build --seed 5` is no seed. The spelling ends in the `=`, as the man page writes it:
+`--seed=: int`. `zig build --seed=` offers the values, and `--strict` rejects `--seed` alone or
+with its value in the next word. Quoted, a spelling may end in `:` the same way, as Nim's
+`"--mm:": string@[orc arc]` reads `--mm:orc`. Other spellings share it:
+`--on-error(--on_error)=: string@[print halt]` reads `--on_error=halt` too.
 
 GNU `grep` writes `--color[=WHEN]` in its man page: `--color` alone is allowed, and a value is
 taken only when it is attached with `=`. A value in the next word is not the flag's: it is the
@@ -203,10 +210,11 @@ extern cc [-I<dir>: directory, -O<level>: string@[0 1 2 3 s fast], -o: path, ...
 | `cc -Iinc` | `include/`, replacing only `inc` |
 | `cc -O` | `0`, `1`, `2`, `3`, `fast`, `s` |
 
-The spelling may end in `=` or `:` before the value, as `--color=<when: string>` does. Where a
+A value attached after `=` is written after the spelling, `-std=: string`, as above, never as a
+hole after the `=`. Where a
 declaration names the flag, in an attribute (`@at-most-one [--color --plain]`, `@global
 [--color]`) or a section (`extern "ls --color always"`, `extern "gcc -std=c17"` for
-`-std=<std>`), it may leave the `=` out.
+`-std=: string`), it may leave the `=` out.
 
 A count with no letter, as `git log -10` and `head -5` take, is a glued value of its own:
 `"-<count>": int`. A spelling whose part right after the dashes has a type, as
@@ -893,7 +901,7 @@ the parts of a word: literals, holes and groups.
 | single-dash long flag | `-name: string` | yes | `ExternOnlySyntax` | in `( … )` |
 | `+x`, `/X` | `+ls`, `/MIR` | yes | `ExternOnlySyntax` | in `( … )` |
 | negatable flag | `--[no-]track` | yes | `ExternOnlySyntax` | in `( … )` |
-| value only when attached | `--color[=]: T` | yes | `ExternOnlySyntax` | in `( … )` |
+| value attached, or only when attached | `--seed=: T`, `--color[=]: T` | yes | `ExternOnlySyntax` | in `( … )` |
 | value that may be left out | `--bin?: T` | yes | `ExternOnlySyntax` | in `( … )` |
 | repeatable flag | `-I*: directory` | yes | `ExternOnlySyntax` | in `( … )` |
 | glued value | `-I<dir>: directory` | yes | `ExternOnlySyntax` | in `( … )` |
@@ -938,7 +946,7 @@ TYPE     := int | string | path | directory | glob | bool | any | …
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
-MARKERS  := ([=] | ?)? *?
+MARKERS  := *? ([=] | = | ?)?          (`=` ends the spelling: the value is attached so)
 VALUE    := TYPE | ...TYPE | ( PARAMETER … )   PARAMETER := name: TYPE | name?: TYPE | ...name: TYPE
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd
