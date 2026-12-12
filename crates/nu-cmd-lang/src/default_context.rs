@@ -20,7 +20,6 @@ pub fn add_default_context(mut engine_state: EngineState) -> EngineState {
         bind_command! {
             Alias,
             Attr,
-            AttrAlias,
             AttrAtMostOne,
             AttrBundle,
             AttrCategory,
