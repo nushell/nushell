@@ -35,6 +35,7 @@ jobs:
       skip: ${{ steps.vars.outputs.skip }}
       build_date: ${{ steps.vars.outputs.build_date }}
       nightly_tag: ${{ steps.vars.outputs.nightly_tag }}
+      source_rev: ${{ steps.vars.outputs.source_rev }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,6 +94,8 @@ jobs:
           let nightly_tag = $'($version)-nightly.($build)+($sha_short)'
           $'build_date=($date)(char nl)' o>> $env.GITHUB_OUTPUT
           $'nightly_tag=($nightly_tag)(char nl)' o>> $env.GITHUB_OUTPUT
+          # The nushell/nushell commit, before the version bump below.
+          $'source_rev=(git rev-parse origin/main | str trim)(char nl)' o>> $env.GITHUB_OUTPUT
           if (git ls-remote --tags origin $nightly_tag | is-empty) {
             ls **/Cargo.toml | each {|file|
               open --raw $file.name
@@ -261,6 +264,105 @@ jobs:
         tag_name: ${{ needs.prepare.outputs.nightly_tag }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Publish scripts/nix/nightly-bin, filled in for this release, as the
+  # `nix` branch: `github:nushell/nightly/nix`. See scripts/nix/README.md.
+  nix-flake:
+    name: Publish Nix Flake
+    # After sha256sum, which waits for every archive to be on the release.
+    needs: [prepare, sha256sum]
+    if: github.repository == 'nushell/nightly'
+    runs-on: ubuntu-latest
+    permissions:
+      # Push the nix branch.
+      contents: write
+    env:
+      FLAKE_BRANCH: nix
+      FLAKE_DIR: scripts/nix/nightly-bin
+      NIGHTLY_TAG: ${{ needs.prepare.outputs.nightly_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Setup Nushell
+        uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3.30
+        with:
+          version: 0.112.2
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write nightly.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nu "$FLAKE_DIR/update.nu" --tag "$NIGHTLY_TAG" --repo "$GITHUB_REPOSITORY"
+
+      # `path:` so the untracked nightly.json is part of the flake.
+      - name: Lock and Build the Flake
+        working-directory: ${{ env.FLAKE_DIR }}
+        run: |
+          nix flake lock path:.
+          nix build --print-build-logs path:.#full
+          ./result/bin/nu -n -c 'version | get version'
+
+      - name: Push the Flake
+        run: |
+          branch_dir=$(mktemp -d)
+          # Append to the branch instead of replacing it, so the revisions
+          # consumers have locked stay fetchable.
+          if git ls-remote --exit-code --heads origin "$FLAKE_BRANCH"; then
+            git fetch --depth=1 origin "$FLAKE_BRANCH"
+            git worktree add -B "$FLAKE_BRANCH" "$branch_dir" FETCH_HEAD
+          else
+            git worktree add --orphan -b "$FLAKE_BRANCH" "$branch_dir"
+          fi
+          cp "$FLAKE_DIR"/{flake.nix,package.nix,nightly.json,flake.lock} "$branch_dir"
+          cd "$branch_dir"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add flake.nix package.nix nightly.json flake.lock
+          # A re-run for the same release has nothing to add.
+          git diff --cached --quiet && exit 0
+          git commit -m "Nightly $NIGHTLY_TAG"
+          git push origin "$FLAKE_BRANCH"
+
+  # Push the source flake's `full` build of this nightly's commit to a binary
+  # cache. Opt-in: set the repository variable NIX_CACHE to the name of a
+  # Cachix cache and the secret CACHIX_AUTH_TOKEN to a token that can push to
+  # it.
+  nix-cache:
+    name: Nix Cache
+    needs: prepare
+    if: >-
+      github.repository == 'nushell/nightly'
+      && needs.prepare.outputs.skip != 'true'
+      && vars.NIX_CACHE != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pushes every path the build adds, crane's dependency builds included.
+      - name: Setup Cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: ${{ vars.NIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      # From nushell/nushell, not from the version-bumped tree here: those are
+      # the store paths a `github:nushell/nushell` input evaluates to, and the
+      # bump leaves Cargo.lock stale for the flake's `--locked` build.
+      - name: Build
+        run: nix build --print-build-logs 'github:nushell/nushell/${{ needs.prepare.outputs.source_rev }}#full'
 
   cleanup:
     name: Cleanup
