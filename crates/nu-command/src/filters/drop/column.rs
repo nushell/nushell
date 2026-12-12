@@ -166,7 +166,8 @@ fn drop_cols_set(
     from_left: bool,
 ) -> Result<HashSet<String>, ShellError> {
     if let Value::Record { val: record, .. } = val {
-        let len = record.len().saturating_sub(drop);
+        let drop = drop.min(record.len());
+        let len = record.len() - drop;
         let columns = if from_left {
             record.to_mut().drain(..drop).map(|(col, _)| col).collect()
         } else {
@@ -207,5 +208,20 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(DropColumn)
+    }
+
+    #[test]
+    fn drop_column_left_more_than_record_width() {
+        let mut value = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "b" => Value::test_int(2),
+        });
+        let dropped = drop_cols_set(&mut value, Span::test_data(), 3, true).unwrap();
+        assert_eq!(dropped.len(), 2);
+        assert!(dropped.contains("a") && dropped.contains("b"));
+        let Value::Record { val, .. } = &value else {
+            panic!("expected a record");
+        };
+        assert_eq!(val.len(), 0);
     }
 }
