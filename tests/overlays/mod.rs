@@ -328,7 +328,7 @@ fn hide_last_overlay() -> Result {
         "foo",
     ];
 
-    test().run(commands.join("; ")).expect_parse_error()?;
+    test().run(commands.join("; ")).expect_shell_error()?;
     test().run_multiple(commands).expect_shell_error()?;
     Ok(())
 }

@@ -4,9 +4,10 @@ use crate::{
     SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
-        BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
-        ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility, VisibilityStack,
-        description::build_desc, engine_state::FileHint, signature_cache::SignatureCache,
+        BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME,
+        EngineState, OverlayFrame, ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath,
+        Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
+        signature_cache::SignatureCache,
     },
     parser_path::ParserPath,
 };
@@ -1423,12 +1424,13 @@ impl<'a> StateWorkingSet<'a> {
     pub fn last_overlay_name(&self) -> &[u8] {
         let mut removed_overlays = vec![];
 
-        for scope_frame in self.delta.scope.iter().rev() {
+        for (frame_idx, scope_frame) in self.delta.scope.iter().enumerate().rev() {
+            // In a block's frame the default overlay only holds the block's own names (see
+            // `last_overlay_mut`), so the last overlay is further out.
             if let Some(last_name) = scope_frame
                 .active_overlay_names(&mut removed_overlays)
-                .iter()
-                .rev()
-                .next_back()
+                .into_iter()
+                .rfind(|name| frame_idx == 0 || *name != DEFAULT_OVERLAY_NAME.as_bytes())
             {
                 return last_name;
             }
@@ -1443,7 +1445,6 @@ impl<'a> StateWorkingSet<'a> {
         for scope_frame in self.delta.scope.iter().rev() {
             if let Some(last_overlay) = scope_frame
                 .active_overlays(&mut removed_overlays)
-                .rev()
                 .next_back()
             {
                 return last_overlay;
@@ -1455,9 +1456,15 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn last_overlay_mut(&mut self) -> &mut OverlayFrame {
         if self.delta.last_overlay_mut().is_none() {
-            // If there is no overlay, automatically activate the last one
-            let overlay_frame = self.last_overlay();
-            let name = self.last_overlay_name().to_vec();
+            // If there is no overlay, automatically activate the last one. A block's own names go
+            // in the default overlay, which can't be hidden, so hiding an overlay keeps them.
+            let default_overlay = (self.delta.scope.len() > 1)
+                .then(|| self.find_overlay(DEFAULT_OVERLAY_NAME.as_bytes()))
+                .flatten();
+            let (name, overlay_frame) = match default_overlay {
+                Some(frame) => (DEFAULT_OVERLAY_NAME.as_bytes().to_vec(), frame),
+                None => (self.last_overlay_name().to_vec(), self.last_overlay()),
+            };
             let origin = overlay_frame.origin;
             let prefixed = overlay_frame.prefixed;
             self.add_overlay(
@@ -1554,19 +1561,14 @@ impl<'a> StateWorkingSet<'a> {
     }
 
     pub fn remove_overlay(&mut self, name: &[u8], keep_custom: bool) {
+        let maybe_module_id = self.find_overlay(name).map(|frame| frame.origin);
         let last_scope_frame = self.delta.last_scope_frame_mut();
 
-        let maybe_module_id = if let Some(overlay_id) = last_scope_frame.find_overlay(name) {
+        if let Some(overlay_id) = last_scope_frame.find_overlay(name) {
             last_scope_frame
                 .active_overlays
                 .retain(|id| id != &overlay_id);
-
-            Some(last_scope_frame.get_overlay(overlay_id).origin)
-        } else {
-            self.permanent_state
-                .find_overlay(name)
-                .map(|id| self.permanent_state.get_overlay(id).origin)
-        };
+        }
 
         if let Some(module_id) = maybe_module_id {
             last_scope_frame.removed_overlays.push(name.to_owned());
@@ -2096,5 +2098,16 @@ mod tests {
             assert!(!working_set.find_custom_type(b"matrix"), "{command_type}");
             assert!(!working_set.find_custom_type(b"vector"), "{command_type}");
         }
+    }
+
+    #[test]
+    fn last_overlay_name_is_the_last_activated_overlay() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let empty = || ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]);
+        working_set.add_overlay(b"first-extra".to_vec(), ModuleId::new(0), empty(), false);
+        working_set.add_overlay(b"second-extra".to_vec(), ModuleId::new(0), empty(), false);
+
+        assert_eq!(working_set.last_overlay_name(), b"second-extra");
     }
 }
