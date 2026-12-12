@@ -478,7 +478,7 @@ fn collect_headers(headers: &[String], escape_md: bool) -> (Vec<String>, Vec<usi
     let mut escaped_headers: Vec<String> = Vec::new();
     let mut column_widths: Vec<usize> = Vec::new();
 
-    if !headers.is_empty() && (headers.len() > 1 || !headers[0].is_empty()) {
+    if !headers.is_empty() {
         for header in headers {
             let escaped_header_string = escape_markdown_characters(
                 v_htmlescape::escape_fmt(header).to_string(),
@@ -917,6 +917,35 @@ mod tests {
             | Ecuador     |
             | New Zealand |
             | USA         |
+            ")
+        );
+    }
+
+    #[test]
+    fn test_single_empty_column_header() {
+        let value = Value::test_list(vec![
+            Value::test_record(record! {
+                "" => Value::test_string("1"),
+            }),
+            Value::test_record(record! {
+                "" => Value::test_string("2"),
+            }),
+        ]);
+
+        assert_eq!(
+            table(
+                value.into_pipeline_data(),
+                false,
+                &None,
+                false,
+                false,
+                &Config::default()
+            ),
+            one("
+            |  |
+            | --- |
+            | 1 |
+            | 2 |
             ")
         );
     }
