@@ -512,6 +512,29 @@ fn custom_completions_filter_by_description() {
 }
 
 #[test]
+fn custom_completions_fallback_prefers_description_prefix_over_fuzzy_value() {
+    let (_, _, mut engine, mut stack) = new_engine();
+    let command = r#"
+        def comp [] {
+            {
+                completions: [
+                    { value: barfoo, description: "foo description" },
+                    { value: foobar, description: "another description" },
+                    { value: bazfoo, description: "a fuzzy-only candidate" },
+                ],
+                options: { completion_algorithm: "fallback", match_description: true }
+            }
+        }
+        def my-command [arg: string@comp] {}"#;
+    assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let input = "my-command foo";
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&vec!["barfoo", "foobar"], &suggestions);
+}
+
+#[test]
 fn custom_completions_match_description_disabled_by_default() {
     let (_, _, mut engine, mut stack) = new_engine();
     let command = r#"
