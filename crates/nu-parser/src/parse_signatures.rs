@@ -718,6 +718,8 @@ fn parse_signature_inner(
 
     let mut args: Vec<Arg> = vec![];
     let mut parse_mode = ParseMode::Arg;
+    // Whether a `|` after a type joins the next one to it: `x: int | string`.
+    let mut union = false;
 
     // Track variables whose name→VarId mappings have not yet been inserted
     // into the overlay scope
@@ -1183,6 +1185,32 @@ fn parse_signature_inner(
                                             type_alias_completion(working_set, &contents),
                                         )
                                     });
+                                // A type a `|` joins makes a union with the one before it, which
+                                // keeps its completer where this one has none.
+                                let (syntax_shape, completer) = if std::mem::take(&mut union) {
+                                    let (earlier, earlier_completer) = match &*last {
+                                        Arg::Positional { arg, .. } | Arg::RestPositional(arg) => {
+                                            (arg.shape.clone(), arg.completion.clone())
+                                        }
+                                        Arg::Flag { flag, .. } => (
+                                            flag.arg.clone().unwrap_or(SyntaxShape::Any),
+                                            flag.completion.clone(),
+                                        ),
+                                    };
+                                    let variants = match earlier {
+                                        SyntaxShape::OneOf(mut variants) => {
+                                            variants.push(syntax_shape);
+                                            variants
+                                        }
+                                        earlier => vec![earlier, syntax_shape],
+                                    };
+                                    (
+                                        SyntaxShape::OneOf(variants),
+                                        completer.or(earlier_completer),
+                                    )
+                                } else {
+                                    (syntax_shape, completer)
+                                };
 
                                 //TODO check if we're replacing a custom parameter already
                                 match last {
@@ -1351,6 +1379,15 @@ fn parse_signature_inner(
                         }
                     }
                 }
+            }
+            // A `|` between two types joins them; a closure's parameters are written between
+            // `|`s, which say nothing of their types.
+            Token {
+                contents: TokenContents::Pipe,
+                ..
+            } if matches!(parse_mode, ParseMode::AfterType) && !last_token => {
+                union = true;
+                parse_mode = ParseMode::Type;
             }
             Token {
                 contents: TokenContents::Comment,
