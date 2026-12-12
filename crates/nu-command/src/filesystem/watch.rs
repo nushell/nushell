@@ -77,10 +77,11 @@ impl Command for Watch {
                     ),
                 ),
             ])
-            .required(
-                "path",
-                SyntaxShape::Filepath,
-                "The path to watch. Can be a file or directory.",
+            .param(
+                PositionalArg::new("path", SyntaxShape::Filepath)
+                    .desc("The path to watch. Can be a file or directory.")
+                    .completion(Completion::path(PathArg::Existing))
+                    .required(),
             )
             .optional(
                 "closure",

@@ -18,14 +18,22 @@ impl Command for Which {
 
     fn signature(&self) -> Signature {
         Signature::build("which")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("command", Type::String),
+                        ("path", Type::String),
+                        ("type", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
             .param(Parameter::Rest(
                 PositionalArg::new("applications", SyntaxShape::String)
                     .desc("Application(s).")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: false,
-                    })),
+                    .completion(Completion::commands(CommandNames::All)),
             ))
             .switch("all", "List all executables.", Some('a'))
             .category(Category::System)

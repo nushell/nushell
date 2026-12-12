@@ -24,9 +24,7 @@ impl Command for SourceEnv {
                     SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
                 )
                 .desc("The filepath to the script file to source the environment from (`null` for no-op).")
-                .completion(Completion::Builtin(BuiltinCompletion::NuFile {
-                    std_virtual_path: false,
-                })),
+                .completion(Completion::nu_file(NuFile::Script)),
             ))
             .category(Category::Core)
     }

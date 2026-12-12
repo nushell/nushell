@@ -14,6 +14,7 @@ impl Command for First {
 
     fn signature(&self) -> Signature {
         Signature::build("first")
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

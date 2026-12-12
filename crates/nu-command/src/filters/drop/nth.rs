@@ -11,6 +11,7 @@ impl Command for DropNth {
 
     fn signature(&self) -> Signature {
         Signature::build("drop nth")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::Range, Type::list(Type::Number)),
                 (Type::list(Type::Any), Type::list(Type::Any)),

@@ -20,9 +20,7 @@ impl Command for HelpCommands {
             .param(Parameter::Rest(
                 PositionalArg::new("rest", SyntaxShape::String)
                     .desc("The name of command to get help on.")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: true,
-                    })),
+                    .completion(Completion::commands(CommandNames::Internal)),
             ))
             .named(
                 "find",
@@ -30,7 +28,36 @@ impl Command for HelpCommands {
                 "String to find in command names, descriptions, and search terms.",
                 Some('f'),
             )
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("category", Type::String),
+                        ("command_type", Type::String),
+                        ("description", Type::String),
+                        (
+                            "params",
+                            Type::Table(
+                                [
+                                    ("name", Type::String),
+                                    ("type", Type::String),
+                                    ("required", Type::Bool),
+                                    ("description", Type::String),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "input_output",
+                            Type::Table([("input", Type::String), ("output", Type::String)].into()),
+                        ),
+                        ("search_terms", Type::String),
+                        ("is_const", Type::Bool),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
     }
 

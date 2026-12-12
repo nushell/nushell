@@ -14,7 +14,54 @@ impl Command for Ps {
 
     fn signature(&self) -> Signature {
         Signature::build("ps")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .flag_output(
+                "long",
+                Type::Table(
+                    [
+                        ("pid", Type::Int),
+                        ("ppid", Type::Int),
+                        ("name", Type::String),
+                        ("user", Type::String),
+                        ("status", Type::String),
+                        ("cpu", Type::Float),
+                        ("cpu_time", Type::Duration),
+                        ("mem", Type::Filesize),
+                        ("virtual", Type::Filesize),
+                        ("private", Type::Filesize),
+                        ("command", Type::String),
+                        ("exe", Type::String),
+                        ("start_time", Type::Date),
+                        ("user_id", Type::Any),
+                        ("process_group_id", Type::Int),
+                        ("session_id", Type::Int),
+                        ("priority", Type::Int),
+                        ("nice", Type::Int),
+                        ("threads", Type::Int),
+                        ("read", Type::Filesize),
+                        ("written", Type::Filesize),
+                        ("cwd", Type::String),
+                        ("environment", Type::List(Box::new(Type::String))),
+                    ]
+                    .into(),
+                ),
+            )
+            // `--long` adds columns.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("pid", Type::Int),
+                        ("ppid", Type::Int),
+                        ("name", Type::String),
+                        ("user", Type::String),
+                        ("status", Type::String),
+                        ("cpu", Type::Float),
+                        ("cpu_time", Type::Duration),
+                        ("mem", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
             .switch(
                 "long",
                 "List all available columns for each entry.",

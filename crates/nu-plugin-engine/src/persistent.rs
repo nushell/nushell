@@ -168,7 +168,9 @@ impl PersistentPlugin {
         // Before running the command, prepare communication
         let comm = mode.serve()?;
 
-        // Run the plugin command
+        // Run the plugin command. A script plugin's interpreter is looked up in the plugin's own
+        // `PATH`, so std forks to start it.
+        nu_system::settle_before_fork();
         let child = plugin_cmd.spawn().map_err(|err| {
             let error_msg = match err.kind() {
                 std::io::ErrorKind::NotFound => match program_name {

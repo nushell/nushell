@@ -214,7 +214,10 @@ pub fn retrieve_tables(
 
     if inspect_mode {
         eprintln!("Passed in Column Headers = {:?}\n", cols);
-        eprintln!("First 2048 HTML chars = {}\n", &html[0..2047]);
+        eprintln!(
+            "First 2048 HTML chars = {}\n",
+            html.get(..2047).unwrap_or(html)
+        );
     }
 
     let tables = match WebTable::find_by_headers(html, &cols, inspect_mode) {
@@ -457,13 +460,13 @@ pub fn css(selector: &str, inspect: bool) -> ScraperSelector {
 mod tests {
     use super::*;
 
-    const SIMPLE_LIST: &str = r#"
+    const SIMPLE_LIST: &str = "
          <ul>
              <li>Coffee</li>
              <li>Tea</li>
              <li>Milk</li>
          </ul>
-     "#;
+     ";
 
     const NESTED_TEXT: &str = r#"<p>Hello there, <span style="color: red;">World</span></p>"#;
     const MULTIPLE_ATTRIBUTES: &str = r#"
@@ -471,26 +474,26 @@ mod tests {
         <a href="https://example.com" target="_self">Example</a>
     "#;
 
-    const TABLE_NO_HEADERS: &str = r#"
+    const TABLE_NO_HEADERS: &str = "
         <table>
             <tr><td>row1-a</td><td>row1-b</td></tr>
             <tr><td>row2-a</td><td>row2-b</td></tr>
         </table>
-    "#;
+    ";
 
-    const TABLE_NO_HEADERS_ONE_ROW: &str = r#"
+    const TABLE_NO_HEADERS_ONE_ROW: &str = "
         <table>
             <tr><td>row1-a</td><td>row1-b</td></tr>
         </table>
-    "#;
+    ";
 
-    const TABLE_WITH_HEADERS: &str = r#"
+    const TABLE_WITH_HEADERS: &str = "
         <table>
             <tr><th>name</th><th>type</th></tr>
             <tr><td>row1-a</td><td>dir</td></tr>
             <tr><td>row2-a</td><td>file</td></tr>
         </table>
-    "#;
+    ";
 
     fn null_spanned<T: ToOwned + ?Sized>(input: &T) -> Spanned<T::Owned> {
         Spanned {

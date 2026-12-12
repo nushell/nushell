@@ -11,12 +11,17 @@ impl Command for Collect {
 
     fn signature(&self) -> Signature {
         Signature::build("collect")
+            .handed(Handed::Whole)
+            .follows(Follows::Closure)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .optional(
                 "closure",
                 SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
                 "The closure to run once the stream is collected.",
             )
+            // NOTE: `--keep-env` is declared but not implemented in this branch. The IR
+            // compiler ignores it, so no example below uses it; doing so would claim
+            // behavior that does not exist yet.
             .switch(
                 "keep-env",
                 "Let the closure affect environment variables.",
