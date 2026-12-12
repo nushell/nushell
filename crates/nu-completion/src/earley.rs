@@ -2623,6 +2623,7 @@ mod tests {
             }),
             repeatable: None,
             value: FlagValue::Value(sp(list_shape(&["auto", "always", "never"]))),
+            ends_options: None,
         };
         let expr_tid = cat.add_type(
             20,

@@ -1272,6 +1272,27 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
 }
 
 #[test]
+fn a_double_dash_among_a_flag_s_words_ends_the_options() {
+    let declarations =
+        "extern --strict R [--vanilla, --args?: (--, ...args: string), file?: path]";
+    let checked = strict_errors(
+        declarations,
+        &[
+            "R --vanilla --args --foo bar -x",
+            "R --args",
+            "R --vanilla --bogus",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+    let shelf = Shelf::of(declarations);
+    assert!(shelf.offered("R --args --x -⌶").is_empty());
+    assert_eq!(shelf.offered("R --va⌶"), ["--vanilla"]);
+    let (_, errors) = parse_source("extern bad [--run: (main: string, --)]");
+    assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
+}
+
+#[test]
 fn a_flag_may_take_the_rest_of_the_call_as_a_command_line() {
     let declarations = "extern --strict t [-c: ...string@command, -v, file?: string]";
     let checked = strict_errors(
