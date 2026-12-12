@@ -68,7 +68,7 @@ impl RouteNode {
             node.decls.push(Arc::clone(decl));
         }
         // An alias that names a subcommand by another last word (`alias "git co" = git
-        // checkout`) is a name of that subcommand, as `@alias` gives one.
+        // checkout`) is a name of that subcommand, as `extern "git checkout(co)"` gives one.
         for (name, target) in aliases {
             let (Some((word, parents)), Some((_, target_parents))) =
                 (name.split_last(), target.split_last())

@@ -1946,8 +1946,7 @@ mod tests {
             file: path # The file to annotate
         ]
         # Attach to a session
-        @alias [attach a]
-        extern "tmux attach-session" [-c: directory, -E, -t: target-session # Session to attach to
+        extern "tmux attach-session(attach a)" [-c: directory, -E, -t: target-session # Session to attach to
         ]
         extern ssh [destination: ssh-target # Remote destination
         ]

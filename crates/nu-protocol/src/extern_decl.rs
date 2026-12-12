@@ -630,12 +630,15 @@ impl ExternReading {
 /// Full declaration of a `KnownExternal` command across all symmetric readings in scope.
 ///
 /// What an attribute says of how words are read belongs to the reading it is written on; the
-/// command's other names (`@alias`, `@expand`) are the command's, whichever reading names them.
+/// command's other names (`"git checkout(co)"`, `@expand`) are the command's, whichever reading
+/// names them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExternDecl {
     pub name: String,
     pub route: Vec<RoutePart>,
     pub readings: Vec<ExternReading>,
+    /// Other names of the subcommand's last word, in parentheses after it: `co` of
+    /// `extern "git checkout(co)"`.
     pub aliases: Vec<Spanned<String>>,
     pub expand: Option<Spanned<DeclId>>,
     pub input_output_types: Vec<(Type, Type)>,

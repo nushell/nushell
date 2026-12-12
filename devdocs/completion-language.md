@@ -8,7 +8,7 @@ tells it, and a plain `extern` can only say so much: that `git checkout` takes a
 `--color=always`, or that `find -exec` runs a whole other command up to `;`.
 
 The completion language lets an `extern` say those things. It adds no keywords: it is a set of
-notations inside `extern [ … ]` and `type` declarations, plus ten attributes. Completion, syntax
+notations inside `extern [ … ]` and `type` declarations, plus nine attributes. Completion, syntax
 highlighting, the status line, `extern --strict` checks and the LSP all read the same declaration.
 A plain `extern` keeps working as it did.
 
@@ -493,6 +493,17 @@ An extern whose name has several words declares a subcommand, as before: `extern
 The words are matched as the line is typed, and in the panel and the highlighter a subcommand
 word is painted as one.
 
+A subcommand's other names go in parentheses after its word, as a flag's other spellings do:
+
+```nu
+extern tmux [-L: string]
+extern "tmux new-window(neww)" [-d, -t: string@[main work]]
+```
+
+`tmux neww -` offers `-d` and `-t`, and the subcommand is listed as `new-window (neww)`. A
+command's own other names are nushell aliases, `export alias moor = moar`; an alias that names a
+subcommand by another last word (`export alias "git co" = git checkout`) is one of its names too.
+
 An extern whose name holds a flag (and optionally its value) is a *section*: its body applies
 only while that flag is on the line. `iptables -m state` loads the `state` match, whose options
 then follow:
@@ -708,7 +719,7 @@ files.
 ## Attributes
 
 Attributes are written on the lines above a declaration, like `@example`. The completion language
-adds the ten in this table, and these ten are all of them. Nushell's own attributes (`@example`,
+adds the nine in this table, and these nine are all of them. Nushell's own attributes (`@example`,
 `@search-terms`, `@category`, `@complete`, `@complete external`, `@deprecated`, `@interactive` and
 `@structured`) are unchanged. `help attr` lists every attribute.
 
@@ -716,7 +727,6 @@ adds the ten in this table, and these ten are all of them. Nushell's own attribu
 |---|---|---|
 | `@global` / `@global [flags]` | `extern` | the flags (all, or those listed) may also follow its subcommands |
 | `@prefix` | `extern` | a unique prefix stands for a long flag or a subcommand |
-| `@alias [names]` | `extern` of a subcommand | other names of its last word; a command's other names are nushell aliases, `export alias moor = moar` |
 | `@expand provider` | `extern` | the first word may be a user alias that a provider expands |
 | `@bundle` | `extern` | the first word may pack option letters without a dash |
 | `@no-terminator` | `extern` | `--` does not end the options |
@@ -726,8 +736,8 @@ adds the ten in this table, and these ten are all of them. Nushell's own attribu
 | `@refresh policy` | `def` (a provider) | when the provider's kept rows go stale |
 
 An attribute that says how words are read belongs to the `extern` it is written on, one reading
-of the command, as `@options-first` on a second reading of `dmd` leaves the first alone; `@alias`
-and `@expand` name the command, whichever reading carries them. The nine `extern` attributes on a
+of the command, as `@options-first` on a second reading of `dmd` leaves the first alone;
+`@expand` names the command, whichever reading carries it. The eight `extern` attributes on a
 `def` are an error ("only applies to an `extern`"), and so is
 `@refresh` on an `extern` ("only applies to a `def`"). An attribute that names a flag must name
 one the extern declares, or one that reaches it from an `@global` extern it is a subcommand of:
@@ -765,17 +775,6 @@ Without `@prefix`, `tmux new-w` is an unknown subcommand and `tmux new-w -` offe
 With it, `new-w` binds `new-window` (and is painted as a subcommand), so `tmux new-w -` offers
 `--name`, `-d`, `-t`. `tmux new` stays unknown: it starts two subcommands. On `extern "git log"`,
 `@prefix` lets `--form` stand for `--format`.
-
-### `@alias`
-
-```nu
-extern tmux [-L: string]
-@alias [neww]
-extern "tmux new-window" [-d, -t: string@[main work]]
-```
-
-Without `@alias`, `tmux neww -` offers only `-L`. With it, `tmux neww -` offers `-d`, `-t`, and
-the subcommand is listed as `new-window (neww)`.
 
 ### `@expand`
 
@@ -917,7 +916,7 @@ the parts of a word: literals, holes and groups.
 | table source | `@git-refs.name(kind: branch)` | yes | `ExternOnlySyntax` (a `$const.column` is read as a plain constant list) | yes; a `def` parameter of that type completes nothing from it |
 | built-in list | `@hosts`, `@signals`, … | yes | unknown command | as for table sources |
 | delegation | `@command`, `@(command …)`, `@(argv-of …)`, `@(script …)`, `@(remote …)` | yes | not a constant (`argv-of` names an extern found when completing) | as for table sources |
-| the nine `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
+| the eight `extern` attributes | `@prefix`, `@global`, … | yes | error | no |
 | `@refresh` | `@refresh live` | error | yes, on a provider | no |
 | nushell's own attributes | `@example`, `@complete`, … | as before | as before | no |
 
@@ -930,7 +929,7 @@ not lent.
 ### Grammar
 
 ```text
-extern NAME [ PARAM … ]             NAME := "cmd sub… (FLAG VALUE?)…"
+extern NAME [ PARAM … ]             NAME := "cmd sub(other …)? (FLAG VALUE?)…"
 type NAME = TYPE | ( PARAM … )      (elements separated by spaces, commas, or newlines)
 
 PARAM    := name: TYPE | name?: TYPE | ...name: TYPE | name | "literal" | FLAG | --
@@ -1268,7 +1267,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | `nu-protocol` | The AST of declarations (`extern_decl.rs`: `ExternDecl`, `ExternReading`, `Sequence`, `Element`, `FlagSpec`, `Spreads`, `RefreshPolicy`, `TableSource`, `Delegation`), the call-site `Slot<Flag>`, the overlay index `extern_families`, `FileReadWatcher` hooks on `EngineState`, and the shared `CompletionState`. |
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
 | `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, `check` (what `extern --strict` reports, routed as completion routes) and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
-| `nu-cmd-lang` | `attr refresh`, and the nine `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
+| `nu-cmd-lang` | `attr refresh`, and the eight `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
 | `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `on_demand.rs` (`OnDemand`, the modules loaded as lines name them), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
 | `nu-lsp` | Hover, go-to-definition and semantic tokens for declarations, and file completion through `nu-cli`. |
 | `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate`, `fetch` and the `ssh` extern. |

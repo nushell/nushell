@@ -649,11 +649,17 @@ fn route_flag_consumes_word(
 /// with an optional literal value, `<name: TYPE>` holes, and `--`.
 ///
 /// `span` is the span of the name as written, quotes included.
-pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<RoutePart> {
+pub(crate) fn parse_route(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+) -> (Vec<RoutePart>, Vec<Spanned<String>>) {
     let bytes = working_set.get_span_contents(span);
     let (span, outer_quote) = strip_route_delimiters(bytes, span);
     let mut reader = Reader::new(working_set, span);
     let mut route = vec![];
+    // The other names of the subcommand, in parentheses after its word: `"git checkout(co)"`.
+    let mut others: Vec<Spanned<String>> = vec![];
+    let mut named_at = None;
     loop {
         reader.skip_whitespace();
         let Some(byte) = reader.peek() else {
@@ -696,6 +702,10 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
                     reader.pos = reader
                         .quote_end(reader.pos)
                         .unwrap_or_else(|| reader.src().len());
+                } else if b == b'(' {
+                    reader.pos = reader
+                        .closing(reader.pos)
+                        .unwrap_or_else(|| reader.src().len());
                 } else if outer_quote == Some(b'"') && reader.rest().starts_with(b"\\\"") {
                     let (_, next) = read_outer_escaped_quote(&reader, reader.pos);
                     reader.pos = next;
@@ -727,7 +737,28 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
                 }
                 continue;
             }
-            (reader.spanned(start, end), false)
+            // `checkout(co sw)`: a subcommand's word and its other names.
+            let open = raw.iter().position(|&b| b == b'(').filter(|&at| at > 0);
+            match open {
+                Some(at) if raw.ends_with(b")") => {
+                    let inner = (start + at + 1, end - 1);
+                    let mut word_start = inner.0;
+                    for at in inner.0..=inner.1 {
+                        let ends = at == inner.1
+                            || reader.src()[at].is_ascii_whitespace()
+                            || reader.src()[at] == b',';
+                        if ends {
+                            if word_start < at {
+                                others.push(reader.spanned(word_start, at));
+                            }
+                            word_start = at + 1;
+                        }
+                    }
+                    named_at = Some((route.len(), reader.span(start, end)));
+                    (reader.spanned(start, start + at), false)
+                }
+                _ => (reader.spanned(start, end), false),
+            }
         };
 
         if !was_quoted && word.item == "--" {
@@ -753,7 +784,53 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
             route.push(RoutePart::Word(word));
         }
     }
-    route
+    // Other names belong to a subcommand, the last word: a command's are nushell aliases.
+    match named_at {
+        Some((0, span)) => reader.working_set.error(ParseError::InvalidSequence(
+            "Other names of a command in its extern's name".into(),
+            span,
+            "a command's other names are aliases".into(),
+            Some("give the command another name with an alias: `export alias other = name`".into()),
+        )),
+        Some((at, span)) if at + 1 != route.len() => {
+            reader.working_set.error(ParseError::InvalidSequence(
+                "Other names of a word before the last".into(),
+                span,
+                "these name a command other than this extern's".into(),
+                Some("write them in the name of that command's own extern".into()),
+            ))
+        }
+        _ => {}
+    }
+    (route, others)
+}
+
+/// The name an extern is bound under: its name without the other names a subcommand gives in
+/// parentheses, `git checkout` of `"git checkout(co sw)"`.
+pub(crate) fn extern_bound_name(name: &str) -> String {
+    let (mut out, mut depth, mut word) = (String::with_capacity(name.len()), 0usize, "");
+    for (at, ch) in name.char_indices() {
+        if depth > 0 {
+            depth = match ch {
+                '(' => depth + 1,
+                ')' => depth - 1,
+                _ => depth,
+            };
+            continue;
+        }
+        // Other names follow a command word, not a flag's: `-m(state)` is no such thing.
+        if ch == '(' && !word.is_empty() && !word.starts_with(['-', '+', '/']) {
+            depth = 1;
+            continue;
+        }
+        word = if ch == ' ' {
+            ""
+        } else {
+            &name[at - word.len()..at + ch.len_utf8()]
+        };
+        out.push(ch);
+    }
+    out
 }
 
 /// Whether the `type` `id` lists parameters that only the top of an extern takes (`name?:`,
@@ -973,6 +1050,18 @@ mod tests {
 
     /// Types that spread one another twice over double at every level: thirty levels would be a
     /// billion spreads. The walk stops at the budget and says so, and what it reached is kept.
+    #[test]
+    fn an_extern_is_bound_without_its_subcommand_s_other_names() {
+        for (name, bound) in [
+            ("git checkout(co)", "git checkout"),
+            ("tmux attach-session(attach a)", "tmux attach-session"),
+            ("iptables -m(x) state", "iptables -m(x) state"),
+            ("ls", "ls"),
+        ] {
+            assert_eq!(super::extern_bound_name(name), bound);
+        }
+    }
+
     #[test]
     fn spreads_that_double_at_every_level_are_cut_short() {
         let doubling: String = (1..=30)

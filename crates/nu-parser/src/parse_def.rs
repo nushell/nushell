@@ -7,8 +7,8 @@ use crate::{
     parse_patterns::check_binding_type,
     parse_pipelines::redirecting_builtin_error,
     parse_sequence::{
-        check_declaration, check_route_flags, parse_route, project_elements_with_working_set,
-        sequence_of_type_alias,
+        check_declaration, check_route_flags, extern_bound_name, parse_route,
+        project_elements_with_working_set, sequence_of_type_alias,
     },
     parse_shape_specs::BUILTIN_TYPE_NAMES,
     parse_type_alias::is_valid_type_alias_name,
@@ -121,6 +121,11 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
         parse_string(working_set, spans[name_pos])
     };
     let name = name_expr.as_string()?;
+    let name = if is_extern {
+        extern_bound_name(&name)
+    } else {
+        name
+    };
 
     // A name that could never be called is rejected where it is defined.
     if is_uncallable_name(working_set, &name, spans[name_pos]) {
@@ -855,9 +860,10 @@ fn parse_extern_inner(
     };
 
     if let Some([name_expr, sig]) = name_and_sig_exprs {
-        if let (Some(name), Some(mut decl)) =
-            (&name_expr.as_string(), sig.as_extern_signature().cloned())
-        {
+        if let (Some(name), Some(mut decl)) = (
+            &name_expr.as_string().map(|name| extern_bound_name(&name)),
+            sig.as_extern_signature().cloned(),
+        ) {
             if reject_parser_keyword_name(working_set, name, "command", name_expr.span) {
                 return (
                     Expression::new(working_set, Expr::Call(call), call_span, Type::Any),
@@ -932,7 +938,9 @@ fn parse_extern_inner(
                 let (extern_attributes, attributes): (Vec<_>, Vec<_>) = attributes
                     .into_iter()
                     .partition(|(name, _)| EXTERN_ATTRIBUTES.contains(&name.as_str()));
-                decl.route = parse_route(working_set, name_expr.span);
+                let (route, others) = parse_route(working_set, name_expr.span);
+                decl.route = route;
+                decl.aliases.extend(others);
                 apply_extern_attributes(working_set, extern_attributes, &mut decl);
                 check_route_flags(working_set, &decl.route);
                 if let Some(reading) = decl.readings.first() {
@@ -1065,7 +1073,7 @@ fn parse_extern_inner(
             };
         }
         if let Some(name) = name_expr.as_string() {
-            working_set.merge_predecl(name.as_bytes());
+            working_set.merge_predecl(extern_bound_name(&name).as_bytes());
         } else {
             working_set.error(ParseError::UnknownState(
                 "Could not get string from string expression".into(),
@@ -1227,7 +1235,6 @@ fn handle_special_attributes(
 
 /// The attributes of the completion language that describe an `extern`'s arguments.
 const EXTERN_ATTRIBUTES: &[&str] = &[
-    "alias",
     "prefix",
     "no-terminator",
     "global",
@@ -1249,7 +1256,7 @@ fn earlier_reading_id(working_set: &StateWorkingSet, name: &[u8]) -> Option<Decl
     (decl.as_extern().is_some() && decl.block_id().is_none()).then_some(decl_id)
 }
 
-/// Set the completion language's attributes (`@alias`, `@prefix`, `@global`, `@requires`, …) on
+/// Set the completion language's attributes (`@prefix`, `@global`, `@requires`, …) on
 /// an extern declaration.
 fn apply_extern_attributes(
     working_set: &mut StateWorkingSet,
@@ -1287,21 +1294,6 @@ fn apply_extern_attributes(
     for (name, value) in attributes {
         let span = value.span();
         let applied = match name.as_str() {
-            // A command's other names are nushell's aliases; `@alias` names a subcommand's.
-            "alias" if decl.route.len() < 2 => Err(ParseError::LabeledErrorWithHelp {
-                error: "`@alias` names other spellings of a subcommand".into(),
-                label: "this extern is a command".into(),
-                help: format!(
-                    "give the command another name with an alias: `export alias {} = {}`",
-                    strings(working_set, &value)
-                        .ok()
-                        .and_then(|names| names.first().map(|name| name.item.clone()))
-                        .unwrap_or_else(|| "other".into()),
-                    decl.name
-                ),
-                span,
-            }),
-            "alias" => strings(working_set, &value).map(|names| decl.aliases.extend(names)),
             "prefix" | "no-terminator" | "bundle" | "options-first" => {
                 if let Some(reading) = decl.readings.first_mut() {
                     *match name.as_str() {
@@ -1547,9 +1539,8 @@ fn detect_params_in_name(
     if is_extern && name.starts_with(b"r#") && name.ends_with(b"#") {
         return None;
     }
-    // Quoted extern route names (`"z import <s: string@[a b]>"`) and route holes may hold
-    // brackets; only unquoted `[` or `(` outside quotes/holes indicates missing whitespace.
-    let mut in_hole = 0usize;
+    // A quoted extern name may hold parentheses (`"git checkout(co)"`); only an unquoted `[` or
+    // `(` says a space is missing.
     let mut quote: Option<u8> = None;
     let mut escaped = false;
     for (offset, &byte) in name.iter().enumerate() {
@@ -1567,12 +1558,7 @@ fn detect_params_in_name(
             quote = Some(byte);
             continue;
         }
-        match byte {
-            b'<' if is_extern => in_hole += 1,
-            b'>' => in_hole = in_hole.saturating_sub(1),
-            _ => {}
-        }
-        if in_hole == 0 && (byte == b'[' || byte == b'(') {
+        if byte == b'[' || byte == b'(' {
             return Some(ParseError::LabeledErrorWithHelp {
                 error: "no space between name and parameters".into(),
                 label: "expected space".into(),
