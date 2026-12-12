@@ -1225,19 +1225,27 @@ fn spliced_group_flags_and_positionals(body: &SplicedSeq) -> (bool, bool) {
     (has_flag, has_positional)
 }
 
+/// Whether `el` is read as several forms of the command: a choice of positionals, or a group
+/// that holds one, `("set" ("a" | "b" value: string))`.
+fn splits(el: &SplicedElement) -> bool {
+    let SplicedKind::Group { repeat, body } = &el.kind else {
+        return false;
+    };
+    matches!(repeat, Repeat::Once | Repeat::Optional)
+        && spliced_group_flags_and_positionals(body).1
+        && (body.branches.len() > 1 || body.branches.iter().flatten().any(splits))
+}
+
 fn split_spliced(
     elements: &[SplicedElement],
     from: usize,
     budget: usize,
 ) -> Vec<Vec<SplicedElement>> {
     let split_at = elements.iter().enumerate().skip(from).find_map(|(at, el)| {
-        let SplicedKind::Group { repeat, body } = &el.kind else {
+        let SplicedKind::Group { body, .. } = &el.kind else {
             return None;
         };
-        (matches!(repeat, Repeat::Once | Repeat::Optional)
-            && body.branches.len() > 1
-            && spliced_group_flags_and_positionals(body).1)
-            .then_some((at, &body.branches))
+        splits(el).then_some((at, &body.branches))
     });
     let Some((at, branches)) = split_at else {
         return vec![elements.to_vec()];
@@ -1247,11 +1255,16 @@ fn split_spliced(
     }
     let (share, mut out) = (budget / branches.len(), Vec::new());
     for branch in branches {
-        let mut body = elements.to_vec();
-        if let SplicedKind::Group { body: g, .. } = &mut body[at].kind {
-            g.branches = vec![branch.clone()];
+        // A group inside the branch splits too: `"set" ("a" | "b" val: string)` is two forms.
+        let forms = split_spliced(branch, 0, share);
+        let each = (share / forms.len()).max(1);
+        for form in forms {
+            let mut body = elements.to_vec();
+            if let SplicedKind::Group { body: g, .. } = &mut body[at].kind {
+                g.branches = vec![form];
+            }
+            out.extend(split_spliced(&body, at + 1, each));
         }
-        out.extend(split_spliced(&body, at + 1, share));
     }
     out
 }

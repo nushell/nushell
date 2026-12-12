@@ -595,6 +595,12 @@ impl Router<'_> {
                         from_table: true,
                     }) => self.catalog.system(table, self.world).unwrap_or_default(),
                     Some(LeafDomain::Bool) => vec![("true".into(), None), ("false".into(), None)],
+                    // A constant's values too: `-W1` of `-W[=]: string@$LEVELS`.
+                    Some(LeafDomain::Table(source)) if let TableRef::Const(val) = &source.table => {
+                        let column = source.column.as_ref().map(|c| c.item.as_str());
+                        crate::earley::const_table_rows(val, column, None, &source.fixed)
+                            .unwrap_or_default()
+                    }
                     _ => Vec::new(),
                 };
                 for (val, desc) in items {

@@ -109,9 +109,13 @@ impl<'a> Index<usize> for Rows<'a> {
 }
 
 /// The rows of an answer written as a completer gives one, `{completions: [...], options: {...}}`.
+/// A record whose `completions` describes a value, `{completions: "Shell completions"}`, is one
+/// of values.
 fn completions_of(value: &Value) -> Option<&Value> {
     match value {
-        Value::Record { val, .. } => val.get("completions"),
+        Value::Record { val, .. } => val
+            .get("completions")
+            .filter(|rows| matches!(rows, Value::List { .. } | Value::Record { .. })),
         _ => None,
     }
 }

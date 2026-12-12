@@ -1798,7 +1798,12 @@ fn record_as_table(value: Value) -> Value {
     let Value::Record { val, .. } = value else {
         return value;
     };
-    if val.contains("completions") {
+    // A completer's answer holds its values under `completions`; a record whose `completions`
+    // describes a value, `{completions: "Shell completions"}`, is one of values.
+    if matches!(
+        val.get("completions"),
+        Some(Value::List { .. } | Value::Record { .. })
+    ) {
         let mut envelope = val.into_owned();
         if let Some(completions) = envelope.get_mut("completions") {
             *completions = record_as_table(std::mem::take(completions));

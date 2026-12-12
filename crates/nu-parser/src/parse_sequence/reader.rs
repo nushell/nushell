@@ -518,6 +518,24 @@ impl Reader<'_, '_> {
             });
             self.pos = end;
         } else {
+            // Other spellings written apart would be a group of flags that must all be given.
+            if self.rest().starts_with(b"(-")
+                && let Some(end) = self.closing(self.pos)
+                && !matches!(self.src().get(end), Some(b'?' | b'*' | b'+'))
+                && self.src()[self.pos + 1..end - 1]
+                    .split(|b| b.is_ascii_whitespace() || *b == b',')
+                    .filter(|word| !word.is_empty())
+                    .all(|word| word.starts_with(b"-") && !word.contains(&b':'))
+            {
+                self.invalid(
+                    "Other spellings written apart from their flag",
+                    "this is a group of flags that must all be given",
+                    self.pos,
+                    end,
+                    "write a flag's other spellings right after it, `--long(-s --alt)`, and a \
+                     comma before a group",
+                );
+            }
             self.pos = save;
         }
         if self.peek() == Some(b':') {
