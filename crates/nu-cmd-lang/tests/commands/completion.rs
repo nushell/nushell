@@ -1218,7 +1218,8 @@ fn a_word_is_read_wherever_its_parts_fit() {
         &["erl +MEas bf", "erl +MXas bf"],
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
-    assert_eq!(counts, [0, 1], "{checked:#?}");
+    // `+MXas` is no flag, and `bf` then no positional `erl` takes.
+    assert_eq!(counts, [0, 2], "{checked:#?}");
     // Each glued flag that may read the word offers what it reads next.
     let shelf =
         Shelf::of(r#"extern erl ["+M<a: string@[E S]>as": string, "+M<b: string@[E S]>mmc": int]"#);
@@ -1646,7 +1647,9 @@ fn strict_reports_a_word_that_names_no_subcommand() {
         ],
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
-    assert_eq!(counts, [0, 1, 1, 0], "{checked:#?}");
+    // The words after an unknown subcommand are its own; `lone` names no positional, so it takes
+    // none.
+    assert_eq!(counts, [0, 1, 1, 2], "{checked:#?}");
 }
 
 #[test]
@@ -1787,11 +1790,11 @@ fn a_type_may_list_an_externs_parameters_for_a_spread() {
 }
 
 #[test]
-fn a_declaration_that_names_positionals_takes_no_others() {
+fn a_strict_declaration_takes_only_the_positionals_it_names() {
     let checked = strict_errors(
         r#"extern --strict ruff [(--all | rule: string)]
-        extern --strict "shards install" [--frozen, --]
-        extern --strict cococo [--x]
+        extern --strict "shards install" [--frozen]
+        extern --strict cococo [--x, ...args: any]
         extern --strict fresh [--safe, ...files: path]
         extern --strict fresh [(--cmd: string@[config grammar])]
         extern --strict "fresh --cmd config" [action: string@[show paths]]"#,
@@ -1799,6 +1802,7 @@ fn a_declaration_that_names_positionals_takes_no_others() {
             "ruff --all E501",
             "ruff E501",
             "shards install --frozen extra",
+            "shards install --frozen",
             "cococo --x anything -- --y",
             "fresh --cmd config",
         ],
@@ -1809,6 +1813,7 @@ fn a_declaration_that_names_positionals_takes_no_others() {
             vec!["Extra positional argument.".to_owned()],
             vec![],
             vec!["Extra positional argument.".to_owned()],
+            vec![],
             vec![],
             vec!["Missing required positional argument.".to_owned()],
         ]

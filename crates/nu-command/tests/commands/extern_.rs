@@ -41,7 +41,7 @@ fn strict_extern_from_module() -> Result {
 fn strict_extern_forwards_double_dash() -> Result {
     // `cococo` rejects `--x` as an option, so this only works if `--` reaches it.
     test()
-        .run("extern --strict cococo []; cococo -- --x")
+        .run("extern --strict cococo [...args: string]; cococo -- --x")
         .expect_value_eq("--x")
 }
 
@@ -70,7 +70,7 @@ fn strict_extern_reports_params_glued_to_name() -> Result {
 #[test]
 #[deps(TESTBIN_COCOCO)]
 fn strict_extern_as_module_main() -> Result {
-    let code = "module cococo { export extern --strict main [--a] }; use cococo";
+    let code = "module cococo { export extern --strict main [--a, ...args: string] }; use cococo";
     let err = test()
         .run(format!("{code}; cococo --b"))
         .expect_parse_error()?;
@@ -93,7 +93,7 @@ fn strict_extern_forwards_counts_and_run_time_flags(
 ) -> Result {
     // cococo rejects every option, so its error names the one that reached it.
     let code = format!(
-        r#"extern --strict cococo []; let n = 3; let flag = "x"; cococo {arg} | complete | get stderr"#
+        r#"extern --strict cococo [...args: string]; let n = 3; let flag = "x"; cococo {arg} | complete | get stderr"#
     );
     let stderr: String = test().run(code)?;
     assert_contains(format!("'{option}'"), stderr);

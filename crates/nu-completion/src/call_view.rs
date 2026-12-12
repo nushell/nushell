@@ -617,10 +617,6 @@ pub struct CallView {
     pub description: String,
     /// Whether the reading is declared `extern --strict`, which a call is checked against.
     pub strict: bool,
-    /// Whether the declaration says what its positionals are: it names one, in any of the
-    /// readings its groups split into, or a `--`. One that names none takes any word, as an
-    /// `extern` on `main` does.
-    pub declares_positionals: bool,
 }
 
 impl CallView {
@@ -643,7 +639,6 @@ impl CallView {
             has_command_wide: false,
             description: String::new(),
             strict: false,
-            declares_positionals: false,
         };
         view.absorb_globals(globals, global_rules);
         view
@@ -660,12 +655,10 @@ impl CallView {
         global_rules: &[RuleView],
     ) -> Vec<Self> {
         let body = splice_elements(catalog, &reading.elements);
-        let declares_positionals = names_positionals(&body);
         split_spliced(&body, 0, BODY_VARIANTS)
             .into_iter()
             .map(|body| {
                 let mut view = Self::from_spliced_body(catalog, route, decl, reading, &body);
-                view.declares_positionals |= declares_positionals;
                 view.absorb_globals(globals, global_rules);
                 view.map_reading_rules(reading);
                 view
@@ -698,7 +691,6 @@ impl CallView {
             has_command_wide: reading.complete.is_some(),
             description,
             strict: reading.strict,
-            declares_positionals: names_positionals(body),
         };
         let mut collected = Collected::default();
         view.collect_elements(catalog, body, None, &mut collected);
@@ -1132,7 +1124,6 @@ impl CallView {
                 out.options[at].negated_of = out.options[at].negated_of.and_then(|of| moved[of]);
             }
             out.positionals.extend(sec.positionals);
-            out.declares_positionals |= sec.declares_positionals;
             // A call that opens a section declared `--strict` is checked, as one of the command
             // it is a section of would be; a subcommand only sections declare has no other.
             out.strict |= reading.strict;
@@ -1200,18 +1191,6 @@ pub(crate) fn visit_spliced(elements: &[SplicedElement], f: &mut impl FnMut(&Spl
             body.branches.iter().for_each(|b| visit_spliced(b, f));
         }
     }
-}
-
-/// Whether a body names a positional, or a `--` that says where they are.
-fn names_positionals(body: &[SplicedElement]) -> bool {
-    let mut names = false;
-    visit_spliced(body, &mut |el| {
-        names |= matches!(
-            el.kind,
-            SplicedKind::Hole(_) | SplicedKind::Literal(_) | SplicedKind::Terminator
-        );
-    });
-    names
 }
 
 fn spliced_group_flags_and_positionals(body: &SplicedSeq) -> (bool, bool) {
