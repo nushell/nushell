@@ -887,7 +887,10 @@ def git-refs []: nothing -> table<name: string> {
 | `@refresh --watch [paths]` | when one of the files (relative to the working directory) changes |
 | `@refresh 5min --watch [paths]` | at whichever comes first |
 
-A provider without `@refresh` is watched by what it reads; see [Caching](#caching).
+A provider's rows also go stale when a file its run read (`open`, `ls`, `glob`) changes, so
+`--watch` names only the files an external command reads, as `^git` reads `.git/HEAD`; without
+`@refresh`, that is all that makes them stale (see [Caching](#caching)). `once` keeps rows for the
+session whatever changes.
 
 ## What works where
 
@@ -1096,6 +1099,8 @@ directory and the environment (all variables but `PWD`, `OLDPWD`, `CMD_DURATION_
 - one that runs an external program or a system command such as `ps` is kept for `cache.untraced`
   (2 seconds);
 - a run that failed is tried again after `cache.untraced`, whatever `@refresh` says.
+
+With a time-to-live or `--watch`, a change to a file the run read ends the rows too.
 
 Kept rows are offered at once. Stale rows are offered at once too, while a run fetches them again
 in the background. Rows that aren't there yet are waited for 100 ms; after that the menu opens

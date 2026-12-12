@@ -125,9 +125,9 @@ pub(crate) fn table_cache(engine_state: &EngineState) -> Arc<TableCache<SourceRo
 /// When the rows of a source are fetched again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refresh {
-    /// As the `@refresh` of a provider says, and for nothing else: the files the provider reads
-    /// are not watched beside those it names, so that one which is costly to run is run no more
-    /// often than its author said.
+    /// As the `@refresh` of a provider says, and when a file its run read changes: a time-to-live
+    /// or the files it names say how long rows are good at most, and changed files make them
+    /// stale sooner. `once` and `live` say all there is.
     Said(RefreshPolicy),
     /// Nothing says. The rows are kept until a file the run read with one of [`TRACED`]
     /// changes, and no longer than `completions.cache.untraced` for a source that does what
@@ -152,6 +152,11 @@ impl Refresh {
         let again = RefreshPolicy::Ttl(untraced);
         match self {
             Self::LIVE => (RefreshPolicy::Live, Vec::new()),
+            Self::Said(policy @ (RefreshPolicy::Ttl(_) | RefreshPolicy::Watch { .. }))
+                if rows.is_ok() =>
+            {
+                (policy, reads.traced().unwrap_or_default())
+            }
             Self::Said(policy) if rows.is_ok() => (policy, Vec::new()),
             Self::Said(_) => (again, Vec::new()),
             Self::Traced { untraced } => match reads.traced() {
@@ -616,6 +621,25 @@ mod deadlines {
 mod tests {
     use super::*;
     use nu_utils::time::Instant;
+
+    /// A time-to-live says how long rows are good at most, and a file the run read that changes
+    /// ends them sooner; `once` keeps them whatever changes.
+    #[test]
+    fn a_time_to_live_keeps_the_files_a_run_read() {
+        let reads = FileReads::default();
+        reads.record(Path::new(env!("CARGO_MANIFEST_PATH")), false);
+        let rows: SourceRows = Ok(Arc::new(Given::new(
+            Value::test_list(vec![]),
+            LeftOut::Nothing,
+            0,
+        )));
+        let untraced = Duration::from_secs(2);
+        let ttl = RefreshPolicy::Ttl(Duration::from_secs(30));
+        let (policy, watched) = Refresh::Said(ttl.clone()).keeping(&rows, &reads, untraced);
+        assert_eq!((policy, watched.len()), (ttl, 1));
+        let once = Refresh::Said(RefreshPolicy::Once).keeping(&rows, &reads, untraced);
+        assert_eq!((once.0, once.1.len()), (RefreshPolicy::Once, 0));
+    }
 
     #[test]
     fn a_run_past_its_deadline_is_stopped_and_an_ended_one_is_not() {
