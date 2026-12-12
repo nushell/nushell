@@ -1,5 +1,6 @@
 use crate::{
-    common::RowStripes, convert_style, is_color_empty, string_width, table_theme::TableTheme,
+    common::RowStripes, convert_style, is_color_empty, make_cell, string_width,
+    table_theme::TableTheme, util::single_line_lam_width,
 };
 use nu_ansi_term::Style;
 use nu_color_config::TextStyle;
@@ -111,7 +112,7 @@ impl NuTable {
     }
 
     pub fn insert(&mut self, pos: (usize, usize), text: String) {
-        let text = Text::new(text);
+        let text = make_cell(text);
         let pad = indent_sum(self.config.indent);
         let width = text.width() + pad;
         let height = text.count_lines();
@@ -122,6 +123,14 @@ impl NuTable {
 
     pub fn set_row(&mut self, index: usize, row: Vec<NuRecordsValue>) {
         assert_eq!(self.data[index].len(), row.len());
+
+        let row = row
+            .into_iter()
+            .map(|cell| match single_line_lam_width(cell.as_ref()) {
+                Some(width) => Text::exact(cell.into_inner(), width, Vec::new()),
+                None => cell,
+            })
+            .collect::<Vec<_>>();
 
         for (i, text) in row.iter().enumerate() {
             let pad = indent_sum(self.config.indent);

@@ -100,6 +100,33 @@ pub fn clean_charset(text: &str) -> String {
     buf
 }
 
+// The Joining_Group=Lam letters treated as the start of a ligature by unicode-width.
+const LAMS: [char; 8] = [
+    '\u{0644}', '\u{06b5}', '\u{06b6}', '\u{06b7}', '\u{06b8}', '\u{076a}', '\u{08a6}', '\u{08c7}',
+];
+
+/// Measures the widest line for terminals that give Lam and Alef one column
+/// each. Measure a copy with non-joining, one-column letters: unicode-width
+/// handles the Alef variants and any transparent marks, and tabled ignores
+/// escape sequences. The displayed text is never changed.
+pub fn string_display_width(text: &str) -> usize {
+    string_width(&text.replace(LAMS, "l"))
+}
+
+/// Only intact, single-line plain table cells retain this width. Wrapping,
+/// truncation, multiline, expanded and collapsed tables are not covered.
+pub(crate) fn single_line_lam_width(text: &str) -> Option<usize> {
+    (text.contains(LAMS) && !text.contains('\n')).then(|| string_display_width(text))
+}
+
+/// Keeps the original cell text and adjusts only its cached single-line width.
+pub fn make_cell(text: String) -> Text<String> {
+    match single_line_lam_width(&text) {
+        Some(width) => Text::exact(text, width, Vec::new()),
+        None => Text::new(text),
+    }
+}
+
 pub fn colorize_space(data: &mut [Vec<Text<String>>], style_computer: &StyleComputer<'_>) {
     let style = match get_leading_trailing_space_style(style_computer).color_style {
         Some(color) => color,
@@ -134,7 +161,7 @@ fn colorize_list(data: &mut [Vec<Text<String>>], lead: ANSIStr<'_>, trail: ANSIS
     for row in data.iter_mut() {
         for cell in row {
             let buf = colorize_space_one(cell.as_ref(), lead, trail);
-            *cell = Text::new(buf);
+            *cell = make_cell(buf);
         }
     }
 }
@@ -180,4 +207,63 @@ pub fn convert_style(style: nu_ansi_term::Style) -> Color {
 
 pub fn is_color_empty(c: &Color) -> bool {
     c.get_prefix().is_empty() && c.get_suffix().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tabled::grid::records::vec_records::Cell;
+
+    #[test]
+    fn lam_alef_width_preserves_other_sequences() {
+        for (text, width) in [
+            ("لالا", 4),
+            ("لأ", 2),
+            ("لإ", 2),
+            ("لآ", 2),
+            ("للا", 3),
+            ("ال", 2),
+            ("ل ا", 3),
+            ("ل\u{200c}ا", 2),
+            ("ab", 2),
+            ("", 0),
+        ] {
+            assert_eq!(string_display_width(text), width, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn make_cell_reserves_a_column_per_ligature() {
+        assert_eq!(make_cell(String::from("ab")).width(), 2);
+        assert_eq!(make_cell(String::from("لا")).width(), 2);
+        assert_eq!(make_cell(String::from("لالا")).width(), 4);
+        assert_eq!(make_cell(String::from("ل ا")).width(), 3);
+        // Multiline cells keep the plain measure.
+        assert_eq!(make_cell(String::from("لا\nab")).width(), 2);
+    }
+
+    #[test]
+    fn display_width_takes_the_widest_line() {
+        assert_eq!(string_display_width("لا"), 2);
+        assert_eq!(string_display_width("لا\nab"), 2);
+        assert_eq!(string_display_width("ab\nلا"), 2);
+        assert_eq!(string_display_width(""), 0);
+    }
+
+    #[test]
+    fn invisible_ansi_payloads_hold_no_ligature() {
+        let linked = "\u{1b}]8;;https://example.com/لا\u{1b}\\label\u{1b}]8;;\u{1b}\\";
+        assert_eq!(string_display_width(linked), 5);
+        assert_eq!(make_cell(String::from(linked)).width(), 5);
+
+        // An escape ends the run a terminal shapes, so no pair reaches across
+        // one: here a reset sits between the Lam and the Alef.
+        let split = "\u{644}\u{1b}[0m\u{627}";
+        assert_eq!(string_display_width(split), 2);
+        assert_eq!(make_cell(String::from(split)).width(), 2);
+
+        // A ligature inside one colored run is still drawn.
+        let colored = "\u{1b}[31m\u{644}\u{627}\u{1b}[0m";
+        assert_eq!(string_display_width(colored), 2);
+    }
 }
