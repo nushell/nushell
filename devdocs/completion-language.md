@@ -1109,9 +1109,8 @@ $env.config.completions.modules = [~/nu_scripts/custom-completions]
 ```
 
 At each prompt the directories that changed are read again, on a thread of their own, for the
-commands their modules declare: the `export extern`, `export def` and `export alias` of a module,
-or the `extern`s of a script that exports nothing, as nu_scripts' generated completions are. Only
-the first two words of each command and the module's path are kept. A module is a `.nu` file in a
+commands their modules export: their `export extern`, `export def` and `export alias`. Only the
+first two words of each command and the module's path are kept. A module is a `.nu` file in a
 directory or in a directory inside it. Where two declare a command, the earlier directory wins,
 and then the module named after the command (`git-completions.nu`, `git/…`). `completions` in
 `$nu.data-dir` comes before the directories of the setting.

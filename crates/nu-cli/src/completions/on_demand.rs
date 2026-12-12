@@ -82,13 +82,10 @@ struct Named {
     under: HashMap<String, Module>,
 }
 
-/// A file of completions, and how it is loaded.
+/// A file of completions: a module that exports its commands.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Module {
     path: PathBuf,
-    /// A script of externs is sourced, as the completions `nu_scripts` generates are, and a
-    /// module that exports its commands is used.
-    sourced: bool,
 }
 
 /// How a module is loaded: with its commands bound by their own names, or by the module's name
@@ -104,10 +101,9 @@ impl Module {
     /// The line that loads it.
     fn loading(&self, binding: Binding) -> String {
         let path = self.path.display();
-        match (self.sourced, binding) {
-            (true, _) => format!("source r#'{path}'#"),
-            (false, Binding::Own) => format!("use r#'{path}'# *"),
-            (false, Binding::UnderModule) => format!("use r#'{path}'#"),
+        match binding {
+            Binding::Own => format!("use r#'{path}'# *"),
+            Binding::UnderModule => format!("use r#'{path}'#"),
         }
     }
 
@@ -419,7 +415,6 @@ impl Prompt {
                 _ => Binding::Own,
             };
             if named
-                && !(module.sourced && binding == Binding::UnderModule)
                 && !wanted.iter().any(|(wanted, _)| wanted == module)
                 && !failed.contains(module)
                 && !self.broken.contains(module)
@@ -517,11 +512,8 @@ impl Index {
                 let Some(text) = read_module(&path) else {
                     continue;
                 };
-                let (sourced, commands) = commands(&text);
-                let module = Module {
-                    path: path.clone(),
-                    sourced,
-                };
+                let commands = commands(&text);
+                let module = Module { path: path.clone() };
                 let of_module = heads.entry(module.clone()).or_default();
                 for (command, sub) in commands {
                     if !of_module.iter().any(|head| head == command) {
@@ -637,36 +629,20 @@ fn named_after(path: &Path, command: &str) -> bool {
         || dir == Some(command)
 }
 
-/// Whether a file's text is a script to source, and the first two words of the commands it
-/// declares: those it exports (`export extern`, `export def`, `export alias`), or, in a script
-/// that exports nothing, its externs.
-fn commands(text: &str) -> (bool, Vec<(&str, Option<&str>)>) {
-    let named = |exported| -> Vec<_> {
-        text.lines()
-            .filter_map(|line| declared(line, exported))
-            .collect()
-    };
-    let exported = named(true);
-    if exported.is_empty() {
-        (true, named(false))
-    } else {
-        (false, exported)
-    }
+/// The first two words of the commands a module's text exports (`export extern`, `export def`,
+/// `export alias`).
+fn commands(text: &str) -> Vec<(&str, Option<&str>)> {
+    text.lines().filter_map(declared).collect()
 }
 
 /// The first word of the command that `line` declares, and the second where it is a subcommand
-/// (`git` and `lfs` of `extern "git lfs pull"`), with `export extern`, `export def` or
-/// `export alias` where `exported`, and with `extern` where not.
-fn declared(line: &str, exported: bool) -> Option<(&str, Option<&str>)> {
-    let line = line.trim_start();
-    let rest = if exported {
-        let rest = line.strip_prefix("export")?.trim_start();
-        ["extern", "def", "alias"]
-            .iter()
-            .find_map(|keyword| rest.strip_prefix(keyword))?
-    } else {
-        line.strip_prefix("extern")?
-    };
+/// (`git` and `lfs` of `export extern "git lfs pull"`), with `export extern`, `export def` or
+/// `export alias`.
+fn declared(line: &str) -> Option<(&str, Option<&str>)> {
+    let rest = line.trim_start().strip_prefix("export")?.trim_start();
+    let rest = ["extern", "def", "alias"]
+        .iter()
+        .find_map(|keyword| rest.strip_prefix(keyword))?;
     let mut rest = rest.strip_prefix(char::is_whitespace)?.trim_start();
     while let Some(flag) = rest.strip_prefix("--") {
         rest = flag.split_once(char::is_whitespace)?.1.trim_start();
@@ -770,13 +746,10 @@ mod tests {
         found.sort_unstable();
         assert_eq!(
             found,
-            [
-                "box", "boxed", "broken", "ffind", "find", "gen", "if", "tool"
-            ]
+            ["box", "boxed", "broken", "ffind", "find", "if", "tool"]
         );
         let box_shell = &index.modules["box"].under["shell"];
         assert!(box_shell.path.ends_with("box/box-completions.nu"));
-        assert!(index.modules["gen"].under["a"].sourced && !box_shell.sourced);
         // `tool extra` is `tool-extra.nu`'s, named after it, and not `tool`'s own.
         let tool = &index.modules["tool"];
         assert!(
@@ -857,12 +830,14 @@ mod tests {
             ));
         }
         let loaded = on_demand.engine_for(&base, "tool --fast; box shell | gen a", Wait::Yes);
-        for command in ["tool", "box shell", "boxed", "gen a"] {
+        for command in ["tool", "box shell", "boxed"] {
             assert!(
                 loaded.find_decl(command.as_bytes(), &[]).is_some(),
                 "{command}"
             );
         }
+        // A script that exports nothing is not a module of completions.
+        assert!(loaded.find_decl(b"gen a", &[]).is_none());
         assert!(base.find_decl(b"tool", &[]).is_none());
         // Kept for the next request, and a module that does not parse is left out.
         assert!(Arc::ptr_eq(
