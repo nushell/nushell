@@ -656,7 +656,10 @@ fn declared(line: &str) -> Option<(&str, Option<&str>)> {
     let mut words = name.split_whitespace();
     let command = words.next()?;
     let command = command.strip_prefix('^').unwrap_or(command);
-    let sub = words.next().filter(|sub| is_command_word(sub));
+    // A subcommand's word may carry its other names: `checkout` of `checkout(co)`.
+    let sub = (words.next())
+        .and_then(|sub| sub.split('(').next())
+        .filter(|sub| is_command_word(sub));
     is_command_word(command).then_some((command, sub))
 }
 

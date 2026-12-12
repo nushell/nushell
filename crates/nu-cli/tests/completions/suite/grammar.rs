@@ -71,8 +71,7 @@ const TMUX: &str = "
     ]
     @prefix
     extern tmux [-L: string, ...commands: string@(command --until [';'] --repeat)]
-    @alias [neww]
-    extern 'tmux new-window' [-d, -t: tmux-target, -F: tmux-format]
+    extern 'tmux new-window(neww)' [-d, -t: tmux-target, -F: tmux-format]
     extern 'tmux split-window' [-h, -t: tmux-target]";
 
 /// Tables that are read with the flags of the line, and with what a part of the value says.
@@ -248,8 +247,7 @@ fn a_command_of_a_program_is_named_as_it_says(
 fn another_name_is_shown_with_its_command() {
     let shell = shell(
         "extern carg [--verbose]
-         @alias [c]
-         extern 'carg check' []
+         extern 'carg check(c)' []
          extern 'carg clean' []
          extern 'carg doc' []
          extern 'carg make' [--profile(-p): string@[dev release], task?: string@[build test]]

@@ -87,13 +87,6 @@ macro_rules! extern_attrs {
 }
 
 extern_attrs! {
-    pub struct AttrAlias = "attr alias" {
-        desc: "Attribute giving a subcommand's word other names.",
-        extra: "`@alias [neww]` on `extern \"tmux new-window\"` lets `tmux neww` complete like `tmux new-window`. A command's other names are aliases: `export alias moor = moar`.",
-        body: req("names", SyntaxShape::List(Box::new(SyntaxShape::String)), Type::list(Type::String), "Other names of the command's last word."),
-        examples: [("Declare a short name for a subcommand.", "@alias [neww]\nextern \"tmux new-window\" [-d, -n: string]")],
-    }
-
     pub struct AttrAtMostOne = "attr at-most-one" {
         desc: "Attribute declaring flags of an extern of which at most one may be given.",
         extra: "A group `( --a | --b )?` in the body says the same for flags written together; `@at-most-one` is for sets that overlap, as in git log or curl.",
