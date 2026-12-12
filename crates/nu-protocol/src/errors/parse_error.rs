@@ -584,13 +584,17 @@ pub enum ParseError {
         span: Span,
     },
 
-    /// A sequence has two free-text holes in a row, which can't tell where one ends.
-    #[error("Two `text` holes in a row.")]
+    /// Two parts of a word follow each other and nothing marks where the first ends: two `text`
+    /// holes, or a `string` a command offers before another such part.
+    #[error("Two parts of a word in a row, and nothing says where the first ends.")]
     #[diagnostic(
-        code(nu::parser::adjacent_text),
-        help("put a literal between them, so the first one knows where it ends")
+        code(nu::parser::adjacent_parts),
+        help(
+            "put a literal between them; parts that are words of their own are parameters, \
+             written in parentheses: `type name = ( … )`"
+        )
     )]
-    AdjacentText(#[label("follows another `text`")] Span),
+    AdjacentParts(#[label("nothing marks where the part before this one ends")] Span),
 
     /// A part of the completion language that isn't written correctly.
     #[error("{0}")]
@@ -1046,7 +1050,7 @@ impl ParseError {
             ParseError::JoinTypeMismatch { span: s, .. } => *s,
             ParseError::RouteFlagNotDeclared { span: s, .. } => *s,
             ParseError::UnboundProviderParameter { span: s, .. } => *s,
-            ParseError::AdjacentText(s) => *s,
+            ParseError::AdjacentParts(s) => *s,
             ParseError::InvalidSequence(_, s, _, _) => *s,
             ParseError::TypeAliasShadowsBuiltin(_, s) => *s,
             ParseError::TypeAliasNameNotValid(s) => *s,

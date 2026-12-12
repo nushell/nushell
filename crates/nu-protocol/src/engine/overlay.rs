@@ -335,8 +335,9 @@ pub struct ForwardTypeRef {
 /// How a type alias is named where it is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeUse {
-    /// `...name`, the elements of a sequence type spread into another sequence.
-    Spread,
+    /// `...name`, the elements of a sequence type spread into another sequence: a list of
+    /// parameters, or the shape of a word.
+    Spread { words: bool },
     /// `name`, as the type of a value.
     Shape,
 }
