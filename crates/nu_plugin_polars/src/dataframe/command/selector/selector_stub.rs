@@ -24,13 +24,13 @@ impl PluginCommand for SelectorCmd {
     }
 
     fn extra_description(&self) -> &str {
-        r#"
+        "
 You must use one of the subcommands below. Using this command as-is will only produce this help message.
 
 Selectors are expressions that can be used to select columns in dataframes based on various criteria.
 These selectors can be used with commands that accept column expressions, such as `polars select`,
 `polars with-column`, and others.
-"#
+"
     }
 
     fn run(

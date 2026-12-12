@@ -28,7 +28,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Cross platform cat (open a file, print the contents) using read_to_string and println!()
 
             Usage: meow <PATHS...>
@@ -38,7 +38,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

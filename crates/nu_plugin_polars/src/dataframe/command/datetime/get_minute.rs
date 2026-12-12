@@ -55,9 +55,9 @@ impl PluginCommand for GetMinute {
         vec![
             Example {
                 description: "Returns minute from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars get-minute"#,
+    $df | polars get-minute",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[39i8, 39]),
@@ -69,9 +69,9 @@ impl PluginCommand for GetMinute {
             },
             Example {
                 description: "Returns minute from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: "let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
-    $df | polars select (polars col 0 | polars get-minute)"#,
+    $df | polars select (polars col 0 | polars get-minute)",
                 result: Some(
                     NuDataFrame::try_from_series(
                         Series::new("0".into(), &[39i8, 39]),

@@ -26,7 +26,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Cross platform echo but concats arguments without space and NO newline
 
             Usage: nonu [ARGS...]
@@ -36,7 +36,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

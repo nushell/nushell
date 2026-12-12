@@ -41,9 +41,9 @@ impl PluginCommand for ProfileDF {
     }
 
     fn extra_description(&self) -> &str {
-        r#"This will run the query and return a record containing the materialized DataFrame and a DataFrame that contains profiling information of each node that is executed.
+        "This will run the query and return a record containing the materialized DataFrame and a DataFrame that contains profiling information of each node that is executed.
 
-The units of the timings are microseconds."#
+The units of the timings are microseconds."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {

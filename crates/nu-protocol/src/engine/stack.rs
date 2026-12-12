@@ -815,7 +815,7 @@ impl Stack {
             })
     }
 
-    /// Like [`captures_to_stack_preserve_out_dest`], but sets the new scope up to collect output into a Value.
+    /// Like [`captures_to_stack_preserve_out_dest`](Self::captures_to_stack_preserve_out_dest), but sets the new scope up to collect output into a Value.
     pub fn captures_to_stack(&self, captures: Vec<(VarId, Value)>) -> Stack {
         self.captures_to_stack_preserve_out_dest(captures)
             .collect_value()

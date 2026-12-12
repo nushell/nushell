@@ -206,9 +206,9 @@ impl PluginCommand for LazyJoin {
             },
             Example {
                 description: "Join one eager dataframe with another using a cross join",
-                example: r#"let tokens = [[monopoly_token]; [hat] [shoe] [boat]] | polars into-df
+                example: "let tokens = [[monopoly_token]; [hat] [shoe] [boat]] | polars into-df
     let players = [[name, cash]; [Alice, 78] [Bob, 135]] | polars into-df
-    $players | polars select (polars col name) | polars join --cross $tokens | polars collect"#,
+    $players | polars select (polars col name) | polars join --cross $tokens | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -313,11 +313,11 @@ impl PluginCommand for LazyJoin {
             },
             Example {
                 description: "Join on nulls",
-                example: r#"[[col1 col2]; [2 a] [3 b] [null c]] | polars into-df
+                example: "[[col1 col2]; [2 a] [3 b] [null c]] | polars into-df
                 | polars join (
                     [[col1 col3]; [2 x] [3 y] [null z]] | polars into-df
                 ) [col1] [col1] --nulls-equal
-                | polars collect"#,
+                | polars collect",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![

@@ -34,7 +34,7 @@ pub enum ScriptLoadError {
 
 /// Heuristic: does `bytes` look like UTF-8 text a Nu script could be?
 ///
-/// Inspects up to the first [`TEXT_PROBE_BYTES`] bytes. Rejects when:
+/// Inspects up to the first `TEXT_PROBE_BYTES` bytes. Rejects when:
 /// - a NUL byte is present (classic binary marker used by git/`file`)
 /// - the sample is not valid UTF-8 (Nu source is UTF-8)
 /// - more than 30% of bytes are C0 control characters other than tab/LF/CR

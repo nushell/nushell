@@ -19,7 +19,7 @@ use std::{
 ///
 /// With `require_literal_leading_dot` set in `options`, a glob matches a name that starts with
 /// `.` only where the pattern spells that dot out, at any depth, on either glob backend. See
-/// [`HiddenNameFilter`].
+/// `HiddenNameFilter`.
 #[allow(clippy::type_complexity)]
 pub fn glob_from(
     pattern: &Spanned<NuGlob>,

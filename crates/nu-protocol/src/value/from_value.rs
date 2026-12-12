@@ -36,7 +36,7 @@ use std::{
 /// - If `#[nu_value(default)]` is applied to a field, the field type's [`Default`] implementation
 ///   will be used if the corresponding record field is missing
 ///
-/// Supported case conversions include those provided by [`heck`], such as
+/// Supported case conversions include those provided by `heck`, such as
 /// "snake_case", "kebab-case", "PascalCase", and others.
 /// Additionally, all values accepted by
 /// [`#[serde(rename_all = "...")]`](https://serde.rs/container-attrs.html#rename_all) are valid here.
@@ -53,7 +53,7 @@ use std::{
 /// - If `#[nu_value(rename_all = "...")]` is applied on the enum container, the name of variant
 ///   will be case-converted accordingly.
 /// - If neither attribute is applied, the variant name will default to
-///   ["snake_case"](heck::ToSnakeCase).
+///   `snake_case`.
 ///
 /// Additionally, you can use `#[nu_value(type_name = "...")]` in the derive macro to set a custom type name
 /// for `FromValue::expected_type`. This will result in a `Type::Custom` with the specified type name.

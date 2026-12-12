@@ -21,8 +21,8 @@ use std::sync::Arc;
 ///
 /// It is intended as an internal interface in the engine, to make sure
 /// command and closure calls behave the same.
-/// If you want to evaluate a closure in a command, use [`ClosureEval`] or
-/// [`ClosureEvalOnce`]. If you want to call a command, use [`eval_ir_call`](crate::eval_ir_call).
+/// If you want to evaluate a closure in a command, use [`ClosureEval`](crate::ClosureEval) or
+/// [`ClosureEvalOnce`](crate::ClosureEvalOnce). If you want to call a command, use [`eval_ir_call`](crate::eval_ir_call).
 ///
 /// [`CallEval`] has a builder API.
 /// It is first created vial [`CallEval::new`],

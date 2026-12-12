@@ -27,7 +27,7 @@ impl Args {
     }
 
     pub fn help() {
-        printdoc! {r#"
+        printdoc! {"
             Another type of echo that outputs a parameter per line, looping infinitely
 
             Usage: iecho [ARGS...]
@@ -37,7 +37,7 @@ impl Args {
 
             Options:
               -h, --help  Show this help text
-        "#};
+        "};
     }
 }
 

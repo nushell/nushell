@@ -531,14 +531,14 @@ impl DateTime {
     }
 
     /// Format with a `strftime` string in the POSIX locale: English names, `%c` as
-    /// `%a %b %e %H:%M:%S %Y`, and `.` for the decimal point. See [`format`](self::format) for
+    /// `%a %b %e %H:%M:%S %Y`, and `.` for the decimal point. See `format` for
     /// the specifiers.
     pub fn format(self, format: &str) -> Result<String, DateFormatError> {
         self.format_localized(format, pure_rust_locales::Locale::POSIX)
     }
 
     /// Format with a `strftime` string, using `locale` for names, `%c %x %X %r` and the
-    /// decimal point. See [`format`](self::format) for the specifiers.
+    /// decimal point. See `format` for the specifiers.
     pub fn format_localized(
         self,
         format: &str,
@@ -549,13 +549,13 @@ impl DateTime {
 
     /// Parse RFC 3339 and the ISO 8601 forms jiff reads, with an offset or `Z`. Text with a
     /// time zone in brackets is an error; [`parse_rfc9557`](Self::parse_rfc9557) reads it. See
-    /// [`parse`](self::parse) for details.
+    /// `parse` for details.
     pub fn parse_rfc3339(text: &str) -> Result<Self, DateParseError> {
         parse::parse_rfc3339(text)
     }
 
     /// Parse what [`parse_rfc3339`](Self::parse_rfc3339) reads, and also a date with an IANA
-    /// time zone in brackets, which the result keeps. See [`parse`](self::parse) for the forms
+    /// time zone in brackets, which the result keeps. See `parse` for the forms
     /// and how they are checked.
     pub fn parse_rfc9557(text: &str) -> Result<Self, DateParseError> {
         parse::parse_rfc9557(text)
