@@ -2269,6 +2269,10 @@ mod tests {
             ".*",
             "a/.*",
             "*/.*",
+            "**//*.rs",
+            "a//**//*.rs",
+            "**//",
+            "*//",
         ];
 
         for (name, options) in option_sets {
