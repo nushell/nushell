@@ -1064,7 +1064,7 @@ fn fallback_path_completion_prefers_prefix_paths() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let input = "cd parent/child";
     let suggestions = completer.complete_blocking(input, input.len());
-    match_suggestions_by_string(&[folder("parent-one/child")], &suggestions);
+    match_suggestions(&vec!["parent-one/child/"], &suggestions);
 }
 
 #[test]
@@ -1087,7 +1087,7 @@ fn fallback_path_completion_uses_fuzzy_paths_without_prefix_paths() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
     let input = "cd parent/child";
     let suggestions = completer.complete_blocking(input, input.len());
-    match_suggestions_by_string(&[folder("xparent/child")], &suggestions);
+    match_suggestions(&vec!["xparent/child/"], &suggestions);
 }
 
 #[test]
