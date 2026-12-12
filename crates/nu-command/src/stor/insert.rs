@@ -48,29 +48,42 @@ impl Command for StorInsert {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Insert data in the in-memory sqlite database using a data-record of column-name and column-value pairs",
-                example: "stor insert --table-name nudb --data-record {bool1: true, int1: 5, float1: 1.1, str1: fdncred, datetime1: 2023-04-17}",
-                result: None,
+                description: "Insert a row from a record of column names and values.",
+                example: "stor create --table-name insert_record --columns {bool1: bool, int1: int, float1: float, str1: str}; \
+                          stor insert --table-name insert_record --data-record {bool1: true, int1: 5, float1: 1.1, str1: fdncred}; \
+                          stor open | query db 'select int1 from insert_record' | get int1.0",
+                result: Some(Value::test_int(5)),
             },
             Example {
-                description: "Insert data through pipeline input as a record of column-name and column-value pairs",
-                example: "{bool1: true, int1: 5, float1: 1.1, str1: fdncred, datetime1: 2023-04-17} | stor insert --table-name nudb",
-                result: None,
+                description: "Insert a row piped in as a record.",
+                example: "stor create --table-name insert_pipe --columns {int1: int, str1: str}; \
+                          {int1: 5, str1: nushell} | stor insert --table-name insert_pipe; \
+                          stor open | query db 'select str1 from insert_pipe' | get str1.0",
+                result: Some(Value::test_string("nushell")),
             },
             Example {
-                description: "Insert data through pipeline input as a table literal",
-                example: "[[bool1 int1 float1]; [true 5 1.1], [false 8 3.14]] | stor insert --table-name nudb",
-                result: None,
+                description: "Insert every row of a table with one command.",
+                example: "stor create --table-name insert_rows --columns {b: bool, i: int}; \
+                          [[b i]; [true 5] [false 8]] | stor insert --table-name insert_rows; \
+                          stor open | query db 'select i from insert_rows' | get i",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(5),
+                    Value::test_int(8),
+                ])),
             },
             Example {
-                description: "Insert ls entries",
-                example: "ls | stor insert --table-name files",
-                result: None,
+                description: "Insert file records and aggregate them with SQL.",
+                example: "stor create --table-name insert_files --columns {file: str, size: int}; \
+                          [[file size]; [a.txt 10] [b.txt 20]] | stor insert --table-name insert_files; \
+                          stor open | query db 'select sum(size) as total from insert_files' | get total.0",
+                result: Some(Value::test_int(30)),
             },
             Example {
-                description: "Insert nu records as json data",
-                example: "ls -l | each {{file: $in.name, metadata: ($in | reject name)}} | stor insert --table-name files_with_md",
-                result: None,
+                description: "Records stored in a jsonb column come back as nu records.",
+                example: "stor create --table-name insert_docs --columns {file: str, meta: jsonb}; \
+                          {file: a.txt, meta: {lines: 3, tags: [x y]}} | stor insert --table-name insert_docs; \
+                          stor open | query db 'select meta from insert_docs' | get meta.0 | to nuon",
+                result: Some(Value::test_string("{lines: 3, tags: [x, y]}")),
             },
         ]
     }

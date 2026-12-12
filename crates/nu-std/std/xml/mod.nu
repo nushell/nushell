@@ -1,6 +1,15 @@
 # Custom commands to read, change and create XML data in format supported by the `to xml` and `from xml` commands
 
 # Get all xml entries matching simple xpath-inspired query
+@example "select every `b` child of the root" {
+    '<a><b>1</b><b>2</b></a>' | from xml | xml xaccess [a b] | length
+} --result 2
+@example "select a single entry by index" {
+    '<a><b>1</b><b>2</b></a>' | from xml | xml xaccess [a b 1] | first | to xml
+} --result "<b>2</b>"
+@example "filter entries with a closure" {
+    '<a><b>1</b><b>2</b></a>' | from xml | xml xaccess [a * {|e| $e.tag == "b"}] | length
+} --result 2
 export def xaccess [
     path: list # List of steps. Each step can be a
                # 1. String with tag name. Finds all children with specified name. Equivalent to `child::A` in xpath
@@ -152,6 +161,15 @@ def xupdate-internal [ path: list updater: closure ] {
 }
 
 # Update XML data entries matching simple xpath-inspired query
+@example "add an attribute to every matching entry" {
+    '<a><b>1</b><b>2</b></a>' | from xml | xml xupdate [a b] {|e| $e | update attributes {lang: en}} | to xml
+} --result '<a><b lang="en">1</b><b lang="en">2</b></a>'
+@example "add an attribute to the root entry" {
+    '<a><b>1</b><b>2</b></a>' | from xml | xml xupdate [*] {|e| $e | update attributes {id: root}} | to xml
+} --result '<a id="root"><b>1</b><b>2</b></a>'
+@example "update one entry selected by index" {
+    '<a><b>1</b><b>2</b></a>' | from xml | xml xupdate [a b 1] {|e| $e | update attributes {id: second}} | to xml
+} --result '<a><b>1</b><b id="second">2</b></a>'
 export def xupdate [
     path: list  # List of steps. Each step can be a
                 # 1. String with tag name. Finds all children with specified name. Equivalent to `child::A` in xpath
@@ -166,6 +184,15 @@ export def xupdate [
 # Get type of an XML entry
 #
 # Possible types are 'tag', 'text', 'pi' and 'comment'
+@example "the root of a document is a tag" {
+    '<a>x</a>' | from xml | xml xaccess [a] | first | xml xtype
+} --result tag
+@example "the contents of a tag are text" {
+    '<a>x</a>' | from xml | xml xaccess [a *] | first | xml xtype
+} --result text
+@example "a comment entry has the type comment" {
+    {tag: "!", attributes: {}, content: "note"} | xml xtype
+} --result comment
 export def xtype [] {
     let input = $in
     if (($input | describe) == 'string' or
@@ -183,6 +210,15 @@ export def xtype [] {
 }
 
 # Insert new entry to elements matching simple xpath-inspired query
+@example "insert a new element at the end of the root" {
+    '<a><b>1</b></a>' | from xml | xml xinsert [a] {tag: c, attributes: {}, content: ["3"]} | to xml
+} --result "<a><b>1</b><c>3</c></a>"
+@example "insert text into an existing element" {
+    '<a><b>1</b></a>' | from xml | xml xinsert [a b] {tag: null, attributes: null, content: "!"} | to xml
+} --result "<a><b>1!</b></a>"
+@example "insert a new element at a specific position" {
+    '<a><b>1</b></a>' | from xml | xml xinsert [a] {tag: c, attributes: {}, content: []} 0 | to xml
+} --result "<a><c></c><b>1</b></a>"
 export def xinsert [
     path: list  # List of steps. Each step can be a
                 # 1. String with tag name. Finds all children with specified name. Equivalent to `child::A` in xpath

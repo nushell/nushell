@@ -85,6 +85,10 @@ Given a list of records, the transforms are applied to each record in turn and t
                     }),
                 ])),
             },
+            Example::plain(
+                "Error when a transform names a field the input does not have.",
+                "{a: 1} | record apply --strict {a: {|x| $x + 1}, b: {|x| $x * 2}}",
+            ),
         ]
     }
 

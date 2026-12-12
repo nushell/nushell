@@ -12,6 +12,7 @@ impl Command for Reverse {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("reverse")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),
@@ -65,6 +66,11 @@ impl Command for Reverse {
                     }),
                 ])),
             },
+            Example::with_result(
+                "Reverse the characters of a string.",
+                r#""abc" | split chars | reverse | str join """#,
+                "cba",
+            ),
         ]
     }
 

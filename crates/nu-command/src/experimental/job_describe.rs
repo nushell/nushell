@@ -65,6 +65,10 @@ impl Command for JobDescribe {
                 description: "Remove the description of a job.",
                 result: None,
             },
+            Example::plain(
+                "Find a job by the description given at spawn time.",
+                "let id = job spawn -d abc { sleep 10sec }; job list | where description == abc",
+            ),
         ]
     }
 }

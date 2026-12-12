@@ -68,6 +68,16 @@ little reason to use this over just writing the values as-is."
                 example: "echo $in",
                 result: None,
             },
+            Example::with_result(
+                "Evaluate an expression and put the result in the pipeline.",
+                "echo (1 + 2)",
+                3,
+            ),
+            Example::with_result(
+                "Put a record in the pipeline.",
+                "echo {a: 1}",
+                test_record! { "a" => 1 },
+            ),
         ]
     }
 }

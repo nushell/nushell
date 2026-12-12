@@ -67,9 +67,19 @@ impl Command for ViewFiles {
                 result: None,
             },
             Example {
-                description: "View how Nushell was originally invoked.",
-                example: "view files | get 0",
-                result: None,
+                description: "Check the type of the first registered file name.",
+                example: "view files | get 0.filename | describe",
+                result: Some(Value::test_string("string")),
+            },
+            Example::with_result(
+                "List the columns describing each registered file.",
+                "view files | columns | to nuon",
+                "[filename, start, end, size]",
+            ),
+            Example {
+                description: "Check the type of a registered file name.",
+                example: "view files | first | get filename | describe",
+                result: Some(Value::test_string("string")),
             },
         ]
     }

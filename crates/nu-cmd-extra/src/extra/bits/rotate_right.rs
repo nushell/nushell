@@ -113,6 +113,11 @@ impl Command for BitsRor {
                 example: "0x[ff bb 03] | bits ror 10",
                 result: Some(Value::binary(vec![0xc0, 0xff, 0xee], Span::test_data())),
             },
+            Example::with_result(
+                "rotate right a negative number as a signed integer",
+                "-17 | bits ror 2 --signed",
+                -5,
+            ),
         ]
     }
 }

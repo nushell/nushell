@@ -10,7 +10,29 @@ impl Command for ScopeCommands {
 
     fn signature(&self) -> Signature {
         Signature::build("scope commands")
-            .input_output_types(vec![(Type::Nothing, Type::List(Box::new(Type::Any)))])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String),
+                        ("category", Type::String),
+                        ("signatures", Type::record()),
+                        ("description", Type::String),
+                        ("examples", Type::list(Type::Any)),
+                        ("attributes", Type::list(Type::Any)),
+                        ("type", Type::String),
+                        ("is_sub", Type::Bool),
+                        ("is_const", Type::Bool),
+                        ("creates_scope", Type::Bool),
+                        ("extra_description", Type::String),
+                        ("search_terms", Type::String),
+                        ("complete", Type::Any),
+                        ("deprecation_info", Type::list(Type::Any)),
+                        ("decl_id", Type::Int),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
             .category(Category::Core)
     }
@@ -33,11 +55,19 @@ impl Command for ScopeCommands {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the commands in the current scope.",
-            example: "scope commands",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show the commands in the current scope.", "scope commands"),
+            Example::with_result(
+                "Look up the category of a specific command.",
+                r#"scope commands | where name == "scope commands" | get category | first"#,
+                "core",
+            ),
+            Example::with_result(
+                "Check that a command exists exactly once.",
+                r#"scope commands | where name == "scope commands" | length"#,
+                1,
+            ),
+        ]
     }
 }
 

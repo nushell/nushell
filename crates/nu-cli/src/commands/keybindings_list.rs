@@ -32,19 +32,62 @@ impl Command for KeybindingsList {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get list of key modifiers",
-                example: "keybindings list --modifiers",
-                result: None,
+                description: "List the modifier names a binding can use.",
+                example: "keybindings list --modifiers | get name",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("Alt"),
+                    Value::test_string("Alt_Control"),
+                    Value::test_string("Alt_Shift"),
+                    Value::test_string("Control"),
+                    Value::test_string("Control_Alt"),
+                    Value::test_string("Control_Alt_Shift"),
+                    Value::test_string("Control_Shift"),
+                    Value::test_string("Control_Shift_Alt"),
+                    Value::test_string("None"),
+                    Value::test_string("Shift"),
+                    Value::test_string("Shift_Alt"),
+                    Value::test_string("Shift_Control"),
+                ])),
             },
             Example {
-                description: "Get list of reedline events and edit commands",
-                example: "keybindings list -e -d",
-                result: None,
+                description: "List the edit modes.",
+                example: "keybindings list --modes | get name",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("emacs"),
+                    Value::test_string("helix_insert"),
+                    Value::test_string("helix_normal"),
+                    Value::test_string("helix_select"),
+                    Value::test_string("vi_insert"),
+                    Value::test_string("vi_normal"),
+                    Value::test_string("vi_visual"),
+                ])),
             },
             Example {
-                description: "Get list with all the available options",
-                example: "keybindings list",
-                result: None,
+                description: "List the event types that a key can trigger.",
+                example: "keybindings list -e -d | get type | uniq",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("edits"),
+                    Value::test_string("events"),
+                ])),
+            },
+            Example {
+                description: "See all the kinds of entry that `keybindings list` returns.",
+                example: "keybindings list | get type | uniq",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("modifiers"),
+                    Value::test_string("keycodes"),
+                    Value::test_string("edits"),
+                    Value::test_string("modes"),
+                    Value::test_string("events"),
+                ])),
+            },
+            Example {
+                description: "Inspect one keycode entry.",
+                example: "keybindings list --keycodes | first",
+                result: Some(Value::test_record(record! {
+                    "type" => Value::test_string("keycodes"),
+                    "name" => Value::test_string("BackTab"),
+                })),
             },
         ]
     }
@@ -132,5 +175,15 @@ where
     fn sorted(mut self) -> Self {
         self.sort();
         self
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(KeybindingsList)
     }
 }

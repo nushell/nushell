@@ -210,10 +210,42 @@ impl Command for Ls {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("ls")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .flag_output(
+                "long",
+                Type::Table(
+                    [
+                        ("name", Type::String), ("type", Type::String), ("target", Type::String),
+                        ("readonly", Type::Bool), ("mode", Type::String),
+                        ("num_links", Type::Int), ("inode", Type::Int), ("user", Type::String),
+                        ("group", Type::String), ("size", Type::Filesize),
+                        ("created", Type::Date), ("accessed", Type::Date),
+                        ("modified", Type::Date),
+                    ]
+                    .into(),
+                ),
+            )
+            // `--long` adds columns that depend on the platform.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("name", Type::String), ("type", Type::String), ("size", Type::Filesize),
+                        ("modified", Type::Date),
+                    ]
+                    .into(),
+                ),
+            )])
             // LsGlobPattern is similar to string, it won't auto-expand
             // and we use it to track if the user input is quoted.
-            .rest("pattern", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "The glob pattern to use.")
+            .param(
+                PositionalArg::new(
+                    "pattern",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The glob pattern to use.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
+            )
             .switch("all", "Show hidden files.", Some('a'))
             .switch(
                 "long",
@@ -273,8 +305,12 @@ impl Command for Ls {
 
         let pattern_arg = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
         let input_pattern_arg = if !call.has_positional_args(stack, 0) {
+            engine_state.record_file_read(&cwd);
             None
         } else {
+            for pattern in &pattern_arg {
+                super::util::record_glob_read(engine_state, &cwd, pattern.item.as_ref());
+            }
             Some(pattern_arg)
         };
 
@@ -389,6 +425,22 @@ impl Command for Ls {
                 example: "['/path/to/directory' '/path/to/file'] | each {|| ls -D $in } | flatten",
                 result: None,
             },
+            Example::plain(
+                "Inspect the largest five entries in a directory, using the long form for sizes.",
+                "ls --long | sort-by size --reverse | first 5",
+            ),
+            Example::plain(
+                "Collect just the names of the entries, for scripting.",
+                "ls --short-names | get name",
+            ),
+            Example::plain(
+                "Show the disk usage and MIME type of each entry.",
+                "ls --du --mime-type | select name size type",
+            ),
+            Example::plain(
+                "List using multiple threads (the output order is non-deterministic).",
+                "ls --threads",
+            ),
         ]
     }
 }

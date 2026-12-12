@@ -18,29 +18,33 @@ impl Command for Enumerate {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("enumerate")
+            .follows(Follows::Enumerate)
             .input_output_types(vec![(Type::Any, Type::table())])
             .category(Category::Filters)
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Add an index to each element of a list.",
-            example: "[a, b, c] | enumerate ",
-            result: Some(Value::test_list(vec![
-                Value::test_record(record! {
-                    "index" =>  Value::test_int(0),
-                    "item" =>   Value::test_string("a"),
-                }),
-                Value::test_record(record! {
-                    "index" =>  Value::test_int(1),
-                    "item" =>   Value::test_string("b"),
-                }),
-                Value::test_record(record! {
-                    "index" =>  Value::test_int(2),
-                    "item" =>   Value::test_string("c"),
-                }),
-            ])),
-        }]
+        vec![
+            Example::with_result(
+                "Add an index to each element of a list.",
+                "[a, b, c] | enumerate ",
+                vec![
+                    test_record! { "index" => 0, "item" => "a" },
+                    test_record! { "index" => 1, "item" => "b" },
+                    test_record! { "index" => 2, "item" => "c" },
+                ],
+            ),
+            Example::with_result(
+                "Use the index and item of each row in a closure.",
+                r#"'abc' | split chars | enumerate | each {|row| $"($row.index):($row.item)" }"#,
+                ["0:a", "1:b", "2:c"],
+            ),
+            Example::with_result(
+                "Extract the index column from an enumerated table.",
+                "[[name]; [sam] [bob]] | enumerate | get index",
+                [0, 1],
+            ),
+        ]
     }
 
     fn run(

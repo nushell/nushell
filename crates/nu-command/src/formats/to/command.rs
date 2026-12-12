@@ -22,6 +22,26 @@ impl Command for To {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Convert a list to compact JSON text.",
+                "[1 2 3] | to json -r",
+                "[1,2,3]",
+            ),
+            Example::with_result(
+                "Convert a record to TOML text.",
+                "{a: 1} | to toml",
+                "a = 1\n",
+            ),
+            Example::with_result(
+                "Convert a table to CSV text.",
+                "[[a b]; [1 2]] | to csv",
+                "a,b\n1,2\n",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

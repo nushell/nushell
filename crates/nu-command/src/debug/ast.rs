@@ -50,6 +50,11 @@ impl Command for Ast {
                 example: "ast 'hello'",
                 result: None,
             },
+            Example::with_result(
+                "Check that parsing a valid script reports no error.",
+                "ast 'hello' | get error",
+                "None",
+            ),
             Example {
                 description: "Print the ast of a pipeline.",
                 example: "ast 'ls | where name =~ README'",
@@ -57,17 +62,17 @@ impl Command for Ast {
             },
             Example {
                 description: "Print the ast of a pipeline with an error.",
-                example: "ast 'for x in 1..10 { echo $x '",
+                example: "ast 'for x in 1..10 { print $x '",
                 result: None,
             },
             Example {
                 description: "Print the ast of a pipeline with an error, as json, in a nushell table.",
-                example: "ast 'for x in 1..10 { echo $x ' --json | get block | from json",
+                example: "ast 'for x in 1..10 { print $x ' --json | get block | from json",
                 result: None,
             },
             Example {
                 description: "Print the ast of a pipeline with an error, as json, minified.",
-                example: "ast 'for x in 1..10 { echo $x ' --json --minify",
+                example: "ast 'for x in 1..10 { print $x ' --json --minify",
                 result: None,
             },
             Example {

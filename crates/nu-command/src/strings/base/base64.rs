@@ -80,6 +80,11 @@ impl Command for DecodeBase64 {
                 example: r#""_w==" | decode base64 --url"#,
                 result: Some(Value::test_binary(vec![0xFF])),
             },
+            Example::with_result(
+                "Decode a Base64 string that is missing its padding",
+                r#""YWI" | decode base64 --nopad | decode"#,
+                "ab",
+            ),
         ]
     }
 
@@ -154,6 +159,11 @@ impl Command for EncodeBase64 {
                 example: "0x[BE EE FF] | encode base64 --url",
                 result: Some(Value::test_string("vu7_")),
             },
+            Example::with_result(
+                "Encode without padding",
+                r#""Alphabet from A to Z" | encode base64 --nopad"#,
+                "QWxwaGFiZXQgZnJvbSBBIHRvIFo", // spellchecker:disable-line
+            ),
         ]
     }
 

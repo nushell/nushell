@@ -50,6 +50,26 @@ impl Command for RunInternal {
             )
     }
 
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::with_result(
+                "Run a built-in string command by name.",
+                "'hello' | run-internal 'str upcase'",
+                "HELLO",
+            ),
+            Example::with_result(
+                "Run a built-in math command by name.",
+                "[1 2 3] | run-internal 'math sum'",
+                6,
+            ),
+            Example::with_result(
+                "Ask a built-in command to describe the pipeline input.",
+                "1 | run-internal 'describe'",
+                "int",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

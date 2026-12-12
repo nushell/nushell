@@ -179,6 +179,13 @@ pub(crate) trait Brackets: Copy {
     /// quote/paren stack to collect additional bracket pairs without changing parser lexing.
     #[inline(always)]
     fn collect_interpolation_byte(self, _byte: u8, _position: usize, _stack: &[(u8, Span)]) {}
+
+    /// The scan reached the end of a token inside `groups`, outermost first, and, when the token
+    /// ends in an interpolated string that has an expression open, inside the expression whose
+    /// `(` is at `expression`. The token ends `in_comment` when a comment of a group is its last
+    /// line. Only the last token of an input ends inside anything.
+    #[inline(always)]
+    fn left_open(self, _groups: &[OpenFrame], _expression: Option<Span>, _in_comment: bool) {}
 }
 
 /// The lexer without a bracket table: every group is scanned.
@@ -630,28 +637,10 @@ fn lex_item_scan<B: Brackets>(
                     previous_char = Some(c);
                     at_line_start = false;
                     continue;
-                } else {
-                    let span = Span::new(span_offset + token_start, span_offset + *curr_offset);
-                    let end_span = if span.end > span.start {
-                        Span::new(span.end - 1, span.end)
-                    } else {
-                        span
-                    };
-
-                    return (
-                        Token {
-                            contents: TokenContents::Item,
-                            span,
-                        },
-                        Some(unclosed_from_open(
-                            input,
-                            span_offset,
-                            quote_delimiter_str(start),
-                            open_span,
-                            end_span,
-                        )),
-                    );
                 }
+                // Nothing is left to escape: the string is unclosed, which the end of the scan
+                // reports. The token ends before the backslash.
+                break;
             }
             // If we encountered the closing quote character for the current
             // string, we're done with the current string.
@@ -903,6 +892,12 @@ fn lex_item_scan<B: Brackets>(
     } else {
         span
     };
+
+    brackets.left_open(
+        &block_level,
+        interp_expr_level.first().map(|(_, open)| *open),
+        in_comment,
+    );
 
     // An open delimiter inside an interpolated string's subexpression is more
     // precise than the enclosing quote. Report the oldest one: in the common
@@ -1278,6 +1273,65 @@ pub fn lex_with_delimiter_pairs(
     (tokens, error, pairs.into_inner().into_pairs())
 }
 
+/// What a text ends inside of, as the lexer reads it: see [`ending`].
+#[derive(Debug, Default)]
+pub struct Ending {
+    /// Where the groups that the text ends inside of open, outermost first: every `(`, `[` and
+    /// `{` that nothing closes, and every `(` of an interpolated string likewise.
+    pub groups: Vec<usize>,
+    /// Whether the text ends in a comment.
+    pub in_comment: bool,
+    /// The `(` of the interpolated expression the last lex ended inside of.
+    expression: Option<usize>,
+}
+
+impl Brackets for &RefCell<Ending> {
+    fn left_open(self, groups: &[OpenFrame], expression: Option<Span>, in_comment: bool) {
+        let mut ending = self.borrow_mut();
+        ending
+            .groups
+            .extend(groups.iter().map(|group| group.open_span.start));
+        ending.expression = expression.map(|open| open.start);
+        ending.in_comment = in_comment;
+    }
+}
+
+/// How many interpolated strings, one inside the expression of another, [`ending`] looks into.
+/// Each costs a lex of what follows, and nobody writes this many.
+const NESTED_INTERPOLATIONS: usize = 16;
+
+/// What `input` ends inside of.
+///
+/// Positions are in the coordinates of token spans, `span_offset` added to each. This is the
+/// lexer's own state at the end of `input` and not a second reading of the text, so it agrees with
+/// the tokens about what is a string, a comment or a bare word. What an expression of an
+/// interpolated string holds is lexed by itself, as the parser reads it.
+pub fn ending(input: &[u8], span_offset: usize) -> Ending {
+    let ending = RefCell::new(Ending::default());
+    let mut lexed_from = 0;
+    for _ in 0..=NESTED_INTERPOLATIONS {
+        let (tokens, _) = lex_with(
+            &input[lexed_from..],
+            span_offset + lexed_from,
+            &[],
+            &[],
+            false,
+            &ending,
+        );
+        let mut ending = ending.borrow_mut();
+        // A comment outside every group is a token of its own, and the last one.
+        ending.in_comment |= tokens.last().is_some_and(|last| {
+            last.contents == TokenContents::Comment && last.span.end == span_offset + input.len()
+        });
+        let Some(expression) = ending.expression.take() else {
+            break;
+        };
+        ending.groups.push(expression);
+        lexed_from = expression + 1 - span_offset;
+    }
+    ending.into_inner()
+}
+
 /// [`lex`], jumping over the groups whose closers `brackets` knows.
 pub(crate) fn lex_with<B: Brackets>(
     input: &[u8],
@@ -1597,5 +1651,33 @@ mod delimiter_pair_tests {
         let (_, error, pairs) = lex_with_delimiter_pairs(raw, 0, b"", b"", true);
         assert!(error.is_none());
         assert!(pairs.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::ending;
+    use rstest::rstest;
+
+    /// Where the groups a text ends inside of open, outermost first, and whether it ends in a
+    /// comment.
+    #[rstest]
+    #[case::closed("ls (get a)", &[], false)]
+    #[case::a_call("ls (get a", &[3], false)]
+    #[case::nested("{a: [1, (", &[0, 4, 8], false)]
+    #[case::an_interpolation("$\"a (b (c", &[4, 7], false)]
+    #[case::one_inside_another("$\"x ($\"y (z", &[4, 9], false)]
+    #[case::a_comment_in_a_group("(ls # a comment", &[0], true)]
+    #[case::a_bracket_in_a_comment("ls # (", &[], true)]
+    #[case::a_bracket_in_a_string("\"(unclosed", &[], false)]
+    fn ending_reads_what_the_lexer_leaves_open(
+        #[case] text: &str,
+        #[case] groups: &[usize],
+        #[case] in_comment: bool,
+    ) {
+        let offset = 100;
+        let read = ending(text.as_bytes(), offset);
+        let opened: Vec<_> = read.groups.iter().map(|at| at - offset).collect();
+        assert_eq!((opened.as_slice(), read.in_comment), (groups, in_comment));
     }
 }

@@ -77,6 +77,10 @@ impl Command for JobUnfreeze {
                 description: "Unfreeze a specific frozen job by its PID.",
                 result: None,
             },
+            Example::plain(
+                "Unfreeze every job that is currently frozen.",
+                "job list | where type == frozen | each {|job| job unfreeze $job.pids.0 }",
+            ),
         ]
     }
 

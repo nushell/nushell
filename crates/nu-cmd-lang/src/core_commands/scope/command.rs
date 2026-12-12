@@ -32,4 +32,24 @@ impl Command for Scope {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Look up a command's category with `scope commands`.",
+                r#"scope commands | where name == "scope commands" | get category | first"#,
+                "core",
+            ),
+            Example::with_result(
+                "Find aliases in scope with `scope aliases`.",
+                "alias ll = ls -l; scope aliases | where name == ll | get expansion | first",
+                "ls -l",
+            ),
+            Example::with_result(
+                "Inspect a variable with `scope variables`.",
+                r#"let x = 1; scope variables | where name == "$x" | get value.0"#,
+                1,
+            ),
+        ]
+    }
 }

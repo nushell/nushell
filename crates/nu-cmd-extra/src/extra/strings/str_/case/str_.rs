@@ -22,6 +22,26 @@ impl Command for Str {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Capitalize the first letter of a string.",
+                "'hello' | str capitalize",
+                "Hello",
+            ),
+            Example::with_result(
+                "Reverse the characters of a string.",
+                "'abc' | str reverse",
+                "cba",
+            ),
+            Example::with_result(
+                "Convert a string to uppercase.",
+                "'Hello' | str uppercase",
+                "HELLO",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

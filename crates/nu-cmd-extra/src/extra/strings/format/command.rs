@@ -51,8 +51,11 @@ impl Command for FormatPattern {
         vec![
             Example {
                 description: "Print filenames with their sizes",
-                example: "ls | format pattern '{name}: {size}'",
-                result: None,
+                example: "[[name size]; [a.txt 10b] [b.txt 20b]] | format pattern '{name}: {size}'",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("a.txt: 10 B"),
+                    Value::test_string("b.txt: 20 B"),
+                ])),
             },
             Example {
                 description: "Print elements from some columns of a table",
