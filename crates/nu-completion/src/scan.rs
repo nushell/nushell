@@ -430,6 +430,15 @@ fn glued_lead(opt: &OptionView, s: &str) -> Option<usize> {
         .map(|lead| lead.len())
 }
 
+/// A glued option's word with the value after its `lead` unquoted, as the program gets it:
+/// `--p=5=red` of `--p="5=red"`.
+pub(crate) fn glued_unquoted(word: &str, lead: usize) -> std::borrow::Cow<'_, str> {
+    match crate::script::unquoted_attached_range(word, lead..word.len()) {
+        (value, Some(_)) => format!("{}{}", &word[..lead], &word[value]).into(),
+        _ => word.into(),
+    }
+}
+
 pub(crate) fn chars_viable(compiled: &Compiled, s: &str) -> bool {
     let fits = |typed: &str, candidate: &str| candidate.starts_with(typed);
     compiled
@@ -538,10 +547,10 @@ fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spell
         .enumerate()
         .filter(|(_, opt)| opt.is_glued())
         .filter_map(|(i, opt)| Some((i, opt, glued_lead(opt, s)?)))
-        .filter(|(_, opt, _)| {
+        .filter(|(_, opt, lead)| {
             chars_viable(
                 &Compiled::for_glued(catalog, &opt.flag, &view.join_keys, true),
-                s,
+                &glued_unquoted(s, *lead),
             )
         })
         .map(|(i, _, lead)| (i, lead))
@@ -564,6 +573,21 @@ fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spell
         if let (Some(only), None) = (m.next(), m.next()) {
             return finish_long(view, only, name.len(), s.len());
         }
+    }
+    // A one-letter `+` flag reads a value glued to it as a `-` one does: erl's `+A10`.
+    if let Some(ch) = s.strip_prefix('+').and_then(|rest| rest.chars().next())
+        && let end = 1 + ch.len_utf8()
+        && end < s.len()
+        && let Some(slot) = view.option(&s[..end])
+        && view.options[slot].arity.takes_value()
+    {
+        return Some((
+            vec![
+                (Kind::Option { slot }, 0..end),
+                (Kind::Attached { slot }, end..s.len()),
+            ],
+            None,
+        ));
     }
     if !s.starts_with('-') || s.starts_with("--") {
         return None;

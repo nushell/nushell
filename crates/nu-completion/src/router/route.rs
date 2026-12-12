@@ -853,9 +853,17 @@ fn fits_table_source(
     let Some(rows) = rows else { return true };
     let folds = matches!(&source.table, TableRef::Const(table) if crate::table::folds_case(table));
     rows.column(column).is_none()
-        || filter_table_rows(&rows, &source.fixed, own_key, scope_keys, given, column)
-            .0
-            .into_iter()
-            .filter_map(|row| rows.cell(row, column))
-            .any(|cell| cell == text || (folds && cell.eq_ignore_ascii_case(text)))
+        || filter_table_rows(
+            &rows,
+            &source.fixed,
+            own_key,
+            scope_keys,
+            given,
+            column,
+            folds,
+        )
+        .0
+        .into_iter()
+        .filter_map(|row| rows.cell(row, column))
+        .any(|cell| cell == text || (folds && cell.eq_ignore_ascii_case(text)))
 }
