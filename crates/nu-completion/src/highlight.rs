@@ -1,8 +1,8 @@
 //! Highlighting the words of a command line directly through the `nu-protocol` externs that
 //! declare them.
 //!
-//! The pass is syntax only: it asks the catalog only for families, type aliases, and type-scoped
-//! sections, so no provider runs, and it gives up once it has done what [`BUDGET`] lets it.
+//! The pass is syntax only: it asks the catalog only for families and type aliases, so no
+//! provider runs, and it gives up once it has done what [`BUDGET`] lets it.
 
 use crate::{
     call_view::{CallView, PosShape, is_sequence_shape},

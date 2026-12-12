@@ -79,18 +79,6 @@ pub(crate) fn non_sequence_spread_error(name: &str, span: Span) -> ParseError {
     )
 }
 
-/// Whether the sequence `type` `id` (or any `...type` spread inside it) declares `flag`.
-pub(crate) fn sequence_declares_flag(
-    working_set: &StateWorkingSet,
-    id: TypeAliasId,
-    flag: &str,
-) -> bool {
-    matches!(
-        classify_type_flag(working_set, id, flag),
-        Some(ParentFlagKind::Switch | ParentFlagKind::TakesValue)
-    )
-}
-
 fn classify_flag_specs<'a>(
     specs: impl IntoIterator<Item = &'a FlagSpec>,
     flag: &str,
@@ -111,27 +99,6 @@ fn classify_flag_specs<'a>(
     } else {
         ParentFlagKind::Switch
     })
-}
-
-fn classify_type_flag(
-    working_set: &StateWorkingSet,
-    id: TypeAliasId,
-    flag: &str,
-) -> Option<ParentFlagKind> {
-    if working_set.is_type_predeclared(id) {
-        return None;
-    }
-    let Some(sequence) = sequence_of_type_alias(working_set, id) else {
-        return Some(ParentFlagKind::NotDeclared);
-    };
-    let resolve = |spread_id| sequence_of_type_alias(working_set, spread_id);
-    let mut specs = Vec::new();
-    sequence.visit_with(&mut Spreads::new(&resolve).inside(id), &mut |element| {
-        if let ElementKind::Flag(spec) = &element.kind {
-            specs.push(spec.as_ref());
-        }
-    });
-    Some(classify_flag_specs(specs, flag).unwrap_or(ParentFlagKind::NotDeclared))
 }
 
 fn classify_decl_flag(
@@ -177,18 +144,13 @@ fn classify_decl_flag(
     })
 }
 
-/// Classify `flag` on the parent named by `parent_type` or `parent_words` (including `@global`
-/// flags inherited from ancestor commands). Returns `None` when the parent itself is undeclared or
-/// still predeclared.
+/// Classify `flag` on the parent named by `parent_words` (including `@global` flags inherited
+/// from ancestor commands). Returns `None` when the parent itself is undeclared.
 pub(super) fn classify_parent_route_flag(
     working_set: &StateWorkingSet,
-    parent_type: Option<TypeAliasId>,
     parent_words: &[&str],
     flag: &str,
 ) -> Option<ParentFlagKind> {
-    if let Some(id) = parent_type {
-        return classify_type_flag(working_set, id, flag);
-    }
     let parent = parent_words.join(" ");
     let direct = (!parent_words.is_empty())
         .then(|| working_set.find_decl(parent.as_bytes()))
@@ -694,13 +656,11 @@ pub(crate) fn check_declaration(
 }
 
 /// Check that each flag of a section's route is declared on its parent: the `extern` named by
-/// the route's words, the sequence `type` the route starts with (including `...type` spreads), or
-/// the section the flags before it open (`extern "pacman -Q -o"`, where `"pacman -Q"` has `-o`).
+/// the route's words, or the section the flags before it open (`extern "pacman -Q -o"`, where
+/// `"pacman -Q"` has `-o`).
 pub(crate) fn check_route_flags(working_set: &mut StateWorkingSet, route: &[RoutePart]) {
     let mut parent_words = vec![];
-    let mut parent_type = None;
     let mut errors = vec![];
-    let mut deferred = vec![];
     // The route so far, as a section's name spells it.
     let mut opened: Vec<&str> = vec![];
     for part in route {
@@ -709,7 +669,6 @@ pub(crate) fn check_route_flags(working_set: &mut StateWorkingSet, route: &[Rout
                 parent_words.push(word.item.as_str());
                 opened.push(word.item.as_str());
             }
-            RoutePart::Type(id) => parent_type = Some(id.item),
             RoutePart::Flag { flag, value } => {
                 let in_section = (opened.len() > parent_words.len())
                     .then(|| working_set.find_decl(opened.join(" ").as_bytes()))
@@ -720,27 +679,18 @@ pub(crate) fn check_route_flags(working_set: &mut StateWorkingSet, route: &[Rout
                     .filter(|kind| *kind != ParentFlagKind::NotDeclared);
                 opened.push(flag.item.as_str());
                 opened.extend(value.as_ref().map(|v| v.item.as_str()));
-                let classified = in_section.or_else(|| {
-                    classify_parent_route_flag(working_set, parent_type, &parent_words, &flag.item)
-                });
-                match (parent_type, classified) {
-                    (_, Some(ParentFlagKind::Switch | ParentFlagKind::TakesValue)) => {}
-                    (Some(id), None) => deferred.push((id, flag.clone())),
-                    (Some(id), Some(ParentFlagKind::NotDeclared)) => {
-                        errors.push(ParseError::RouteFlagNotDeclared {
-                            parent: working_set.get_type_alias(id).name.clone(),
-                            flag: flag.item.clone(),
-                            span: flag.span,
-                        });
-                    }
-                    (None, Some(ParentFlagKind::NotDeclared)) => {
+                let classified = in_section
+                    .or_else(|| classify_parent_route_flag(working_set, &parent_words, &flag.item));
+                match classified {
+                    Some(ParentFlagKind::Switch | ParentFlagKind::TakesValue) => {}
+                    Some(ParentFlagKind::NotDeclared) => {
                         errors.push(ParseError::RouteFlagNotDeclared {
                             parent: parent_words.join(" "),
                             flag: flag.item.clone(),
                             span: flag.span,
                         });
                     }
-                    (None, None) => {
+                    None => {
                         let parent = parent_words.join(" ");
                         errors.push(ParseError::InvalidSequence(
                             format!("No extern `{parent}` declares this section's flag"),
@@ -754,9 +704,6 @@ pub(crate) fn check_route_flags(working_set: &mut StateWorkingSet, route: &[Rout
                 }
             }
         }
-    }
-    for (id, flag) in deferred {
-        working_set.record_deferred_type_route(id, flag);
     }
     for error in errors {
         working_set.error(error);
@@ -841,14 +788,6 @@ impl nu_completion::Declarations for WorkingSetCatalog<'_> {
 
     fn resolve_type(&self, id: TypeAliasId) -> Option<nu_completion::TypeDef<'_>> {
         Some(self.type_def(id))
-    }
-
-    fn type_sections(&self, id: TypeAliasId) -> Vec<std::sync::Arc<nu_protocol::ExternDecl>> {
-        self.0
-            .type_sections(id)
-            .into_iter()
-            .filter_map(|decl_id| self.0.get_decl(decl_id).as_extern_arc())
-            .collect()
     }
 
     fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {

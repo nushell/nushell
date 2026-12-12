@@ -286,22 +286,17 @@ fn route_at<'a>(
     at: usize,
 ) -> Option<(Part<'a>, Span)> {
     for part in &decl.route {
-        match part {
-            RoutePart::Flag { flag, .. } if flag.span.contains(at) => {
-                let parent =
-                    working_set.find_decl(route_words(&decl.route).join(" ").as_bytes())?;
-                return Some((
-                    Part::RouteFlag {
-                        parent,
-                        spelling: &flag.item,
-                    },
-                    flag.span,
-                ));
-            }
-            RoutePart::Type(id) if id.span.contains(at) => {
-                return Some((Part::Type(id.item), id.span));
-            }
-            _ => {}
+        if let RoutePart::Flag { flag, .. } = part
+            && flag.span.contains(at)
+        {
+            let parent = working_set.find_decl(route_words(&decl.route).join(" ").as_bytes())?;
+            return Some((
+                Part::RouteFlag {
+                    parent,
+                    spelling: &flag.item,
+                },
+                flag.span,
+            ));
         }
     }
     Some((Part::Route { decl, name }, span))
@@ -499,8 +494,6 @@ fn hover_route(working_set: &StateWorkingSet, decl: &ExternDecl, name: &str) -> 
             words.join(" "),
             flags.join(" and ")
         );
-    } else if matches!(decl.route.first(), Some(RoutePart::Type(_))) {
-        out.push_str("Section of a type, opened inside each of its instances.");
     } else if let [parents @ .., sub] = words.as_slice()
         && !parents.is_empty()
     {

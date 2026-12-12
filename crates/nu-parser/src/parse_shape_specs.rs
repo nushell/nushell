@@ -11,8 +11,7 @@ use crate::{
     lex::lex_signature,
     parse_sequence::{
         check_declaration, collect_type_alias_spread_errors, ends_word, is_name_byte, is_separator,
-        non_sequence_spread_error, report_unique_errors, sequence_declares_flag,
-        sequence_of_type_alias,
+        non_sequence_spread_error, report_unique_errors, sequence_of_type_alias,
     },
     parser::parse_value,
 };
@@ -1687,10 +1686,10 @@ fn elements_have_spread(elements: &[Element]) -> bool {
     })
 }
 
-/// Verify deferred type-alias references and predeclared type-scoped route flags after all `type`
-/// statements of the current block or module have been parsed.
+/// Verify deferred type-alias references after all `type` statements of the current block or
+/// module have been parsed.
 pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
-    let (forward_refs, deferred_routes) = working_set.take_block_type_checks();
+    let forward_refs = working_set.take_block_type_checks();
     let mut errors = Vec::new();
     let mut had_forward_spread = false;
 
@@ -1712,16 +1711,6 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
                 forward.use_span,
                 forward.def_span,
             ));
-        }
-    }
-
-    for (id, flag) in deferred_routes {
-        if !sequence_declares_flag(working_set, id, &flag.item) {
-            errors.push(ParseError::RouteFlagNotDeclared {
-                parent: working_set.get_type_alias(id).name.clone(),
-                flag: flag.item,
-                span: flag.span,
-            });
         }
     }
 
