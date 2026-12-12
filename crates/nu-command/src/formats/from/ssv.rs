@@ -95,14 +95,14 @@ fn parse_aligned_columns<'a>(
                     .map(|(i, (header_name, start_position))| {
                         let char_index_start = match l.char_indices().nth(*start_position) {
                             Some(idx) => idx.0,
-                            None => *start_position,
+                            None => l.len(),
                         };
                         let val = match headers.get(i + 1) {
                             Some((_, end)) => {
-                                if *end < l.len() {
+                                if *end < l.chars().count() {
                                     let char_index_end = match l.char_indices().nth(*end) {
                                         Some(idx) => idx.0,
-                                        None => *end,
+                                        None => l.len(),
                                     };
                                     l.get(char_index_start..char_index_end)
                                 } else {
@@ -133,7 +133,7 @@ fn parse_aligned_columns<'a>(
                     None => (current_pos, indices),
                     Some(index) => {
                         let absolute_index = current_pos + index;
-                        indices.push(absolute_index);
+                        indices.push(line[..absolute_index].chars().count());
                         (absolute_index + value.len(), indices)
                     }
                 },
@@ -305,6 +305,12 @@ mod tests {
 
     fn owned(x: &str, y: &str) -> (String, String) {
         (String::from(x), String::from(y))
+    }
+
+    #[test]
+    fn aligned_columns_multibyte_header() {
+        let result = string_to_table("é  b\n1  2  3", false, true, 2);
+        assert_eq!(result, vec![vec![owned("é", "1"), owned("b", "2  3")]]);
     }
 
     #[test]
