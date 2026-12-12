@@ -965,15 +965,15 @@ mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared b
 ### `extern --strict`
 
 `extern --strict` checks every call when it is parsed, against the same declaration completion
-reads: unknown flags (`-x`, or `+x` where the command declares flags spelled so), missing values, a value not in a fixed list (`--color=sometimes`), missing
-positionals, positionals beyond those a reading declares, and broken group or attribute rules. A
-declaration that names no positional says nothing of them and takes any, as an `extern` on `main`
-does; one that names any, in any of the readings its groups split into, takes no others, so
-`ruff rule --all E501` is an error of `extern "ruff rule" [(--all | rule: string)]`. A `--` alone
-names the place of none: `extern --strict "shards install" [--frozen, --]` takes no positional. As on `main`, `--help`, a
-flag spelled at run time and the items of a spread list pass unchecked, and a word that begins as
-a signed number does (`-10`, `+5`, `-1e5`, a slice `-3:-1`) is a value, unless the command
-declares a flag spelled so (`ssh -4`).
+reads: unknown flags (`-x`, or `+x` where the command declares flags spelled so), missing values,
+a value not in a fixed list (`--color=sometimes`), missing positionals, positionals beyond those a
+reading declares, and broken group or attribute rules. The body is the whole signature, as a
+`def`'s is: `extern --strict "shards install" [--frozen]` takes no positional, and
+`ruff rule --all E501` is an error of `extern "ruff rule" [(--all | rule: string)]`. A command
+whose words are its own to read says so, `...args: any`. As on `main`, `--help`, a flag spelled
+at run time and the items of a spread list pass unchecked, and a word that begins as a signed
+number does (`-10`, `+5`, `-1e5`, a slice `-3:-1`) is a value, unless the command declares a flag
+spelled so (`ssh -4`).
 
 The call is routed as completion routes it. Options written before a subcommand are checked as the
 options of the command they follow, so `jj -R repo log -r @` is the `jj log` it runs, and an
@@ -987,10 +987,10 @@ spelling. The words a rest hands to another extern, `@(argv-of cargo)`, or a com
 first (`sudo git push`), are checked as its call, when it is declared strict. The subcommand the call reaches decides whether it is checked: it must
 be declared `--strict`, or a section the call opens must be. Where no reading fits, the errors are
 those of the reading that knows the flags the call writes: `fresh --cmd config` is missing the
-action of `extern "fresh --cmd config"`, rather than another reading's unknown flag. Where a command takes subcommands and no positionals, a word that names
-none is an unknown subcommand; one that declares neither says nothing of the words after it, as
-the program takes them. A word where a subcommand goes that names none may be an `@expand` alias,
-which only a run of its provider can read, so such a call isn't checked.
+action of `extern "fresh --cmd config"`, rather than another reading's unknown flag. Where a
+command takes subcommands and no positionals, a word that names none is an unknown subcommand,
+and the words after it are its own. A word where a subcommand goes that names none may be an
+`@expand` alias, which only a run of its provider can read, so such a call isn't checked.
 
 ### Declaration errors
 

@@ -213,6 +213,7 @@ impl Checker<'_, '_> {
         // Where a command takes subcommands and no positionals, the first word that names none is
         // an unknown one; the words after it are its own.
         let mut unknown_subcommand = subcommands && view.positionals.is_empty();
+        let mut subcommand_words = false;
         for (at, ev) in events.iter().enumerate() {
             let atom = &self.atoms[ev.atom];
             let span = self.span(ev.atom);
@@ -323,18 +324,19 @@ impl Checker<'_, '_> {
                         self.value(view, shape, None, value, span, errors);
                     }
                 }
-                // A declaration that names no positionals says nothing of them, as an extern on
-                // `main` doesn't: the program takes what follows.
-                Kind::Positional { slot: None } if view.declares_positionals => {
-                    errors.push(ParseError::ExtraPositional(view.route.join(" "), span));
-                }
                 Kind::Positional { slot: None } if unknown_subcommand => {
                     unknown_subcommand = false;
+                    subcommand_words = true;
                     errors.push(ParseError::LabeledError(
                         "Unknown subcommand".into(),
                         format!("`{}` has no subcommand of this name", view.route.join(" ")),
                         span,
                     ));
+                }
+                // A strict declaration is the whole signature, as a `def`'s is: it takes no
+                // positionals but those it names.
+                Kind::Positional { slot: None } if !subcommand_words => {
+                    errors.push(ParseError::ExtraPositional(view.route.join(" "), span));
                 }
                 Kind::Positional { slot: Some(slot) } | Kind::Tail { slot } => {
                     let pos = &view.positionals[slot];
