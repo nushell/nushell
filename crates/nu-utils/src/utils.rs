@@ -5,47 +5,21 @@ use parking_lot::Mutex;
 use std::io::{self, Result, Write};
 use std::sync::{Arc, OnceLock};
 
+/// Turns on ANSI escape processing for the console output on Windows; a no-op
+/// elsewhere.
+///
+/// The console input mode is left alone: reedline reads keys through
+/// crossterm, which expects key events, and virtual terminal input would turn
+/// them into raw escape sequences.
 pub fn enable_vt_processing() -> Result<()> {
     #[cfg(windows)]
     {
         let console_out_mode = ConsoleMode::from(Handle::current_out_handle()?);
         let old_out_mode = console_out_mode.mode()?;
-        let console_in_mode = ConsoleMode::from(Handle::current_in_handle()?);
-        let old_in_mode = console_in_mode.mode()?;
 
-        enable_vt_processing_input(console_in_mode, old_in_mode)?;
         enable_vt_processing_output(console_out_mode, old_out_mode)?;
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn enable_vt_processing_input(console_in_mode: ConsoleMode, mode: u32) -> Result<()> {
-    //
-    // Input Mode flags:
-    //
-    // #define ENABLE_PROCESSED_INPUT              0x0001
-    // #define ENABLE_LINE_INPUT                   0x0002
-    // #define ENABLE_ECHO_INPUT                   0x0004
-    // #define ENABLE_WINDOW_INPUT                 0x0008
-    // #define ENABLE_MOUSE_INPUT                  0x0010
-    // #define ENABLE_INSERT_MODE                  0x0020
-    // #define ENABLE_QUICK_EDIT_MODE              0x0040
-    // #define ENABLE_EXTENDED_FLAGS               0x0080
-    // #define ENABLE_AUTO_POSITION                0x0100
-    // #define ENABLE_VIRTUAL_TERMINAL_INPUT       0x0200
-
-    const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
-    const ENABLE_LINE_INPUT: u32 = 0x0002;
-    const ENABLE_ECHO_INPUT: u32 = 0x0004;
-    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
-
-    console_in_mode.set_mode(
-        mode | ENABLE_VIRTUAL_TERMINAL_INPUT
-            & ENABLE_ECHO_INPUT
-            & ENABLE_LINE_INPUT
-            & ENABLE_PROCESSED_INPUT,
-    )
 }
 
 #[cfg(windows)]
