@@ -195,6 +195,40 @@ fn passes_with_env_env_var_to_external_process() -> Result {
         .expect_value_eq("foo")
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+#[deps(NU)]
+fn startup_skips_non_unicode_env_vars() -> Result {
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStringExt;
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStringExt;
+
+    #[cfg(unix)]
+    let invalid = OsString::from_vec(vec![0xff]);
+    #[cfg(windows)]
+    let invalid = OsString::from_wide(&[0xd800]); // Unpaired surrogate
+
+    let mut bad_name = OsString::from("NU_TEST_BAD_");
+    bad_name.push(&invalid);
+    let code = "
+        print $env.NU_TEST_GOOD
+        print ($env | columns | where $it =~ '^NU_TEST_BAD_' | length)
+    ";
+    let output = std::process::Command::new(NU.path())
+        .env(bad_name, "ignored")
+        .env("NU_TEST_BAD_VALUE", invalid)
+        .env("NU_TEST_GOOD", "café")
+        .args(["-n", "-c", code])
+        .output()?;
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "café\n0\n");
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn hides_environment_from_child() -> Result {

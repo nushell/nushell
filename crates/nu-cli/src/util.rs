@@ -41,7 +41,11 @@ use std::{io::Read, path::Path};
 //
 // In this scenario, the new `nushell`'s PWD should be "#{pane_current_path}" rather init_cwd.
 pub fn gather_parent_env_vars(engine_state: &mut EngineState, init_cwd: &Path) {
-    gather_env_vars(std::env::vars(), engine_state, init_cwd);
+    // Nu imports strings. Skip entries with a non-Unicode name or value instead of
+    // letting std::env::vars() panic or changing the entry through lossy conversion.
+    let vars = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    gather_env_vars(vars, engine_state, init_cwd);
 }
 
 fn gather_env_vars(
