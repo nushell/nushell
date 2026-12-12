@@ -29,3 +29,532 @@ pub use starts_with::StrStartsWith;
 pub use stats::StrStats;
 pub use substring::StrSubstring;
 pub use trim::StrTrim;
+
+use nu_protocol::{
+    ByteStream, ByteStreamType, IntoPipelineData, PipelineData, PipelineMetadata, ShellError, Span,
+    Value,
+};
+use std::io::{self, Write};
+
+/// Passes each chunk [`ByteStream::write_to`] reads to a closure.
+pub(crate) struct ChunkWriter<F>(pub(crate) F);
+
+impl<F: FnMut(&[u8])> Write for ChunkWriter<F> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (self.0)(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Joins chunks of text into whole lines, so they can be counted piece by piece.
+#[derive(Default)]
+pub(super) struct LineBuffer(String);
+
+impl LineBuffer {
+    /// Adds `chunk`, passing everything up to its last `\n` to `count`.
+    pub(super) fn push(&mut self, chunk: &str, count: impl FnOnce(&str)) {
+        let (lines, rest) = chunk.split_at(chunk.rfind('\n').map_or(0, |i| i + 1));
+        if !lines.is_empty() {
+            if self.0.is_empty() {
+                count(lines);
+            } else {
+                self.0.push_str(lines);
+                count(&self.0);
+                self.0.clear();
+            }
+        }
+        self.0.push_str(rest);
+    }
+
+    /// Passes any remaining buffered text to `count`.
+    pub(super) fn finish(self, count: impl FnOnce(&str)) {
+        if !self.0.is_empty() {
+            count(&self.0);
+        }
+    }
+}
+
+/// Exact UTF-8 decoding failure matching `std::str::Utf8Error` Display formatting
+/// across arbitrary streaming chunk boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Utf8Failure {
+    pub(crate) valid_up_to: u64,
+    pub(crate) error_len: Option<usize>,
+}
+
+impl Utf8Failure {
+    pub(crate) fn into_shell_error(self, span: Span) -> ShellError {
+        let msg = match self.error_len {
+            Some(len) => format!(
+                "invalid utf-8 sequence of {len} bytes from index {}",
+                self.valid_up_to
+            ),
+            None => format!(
+                "incomplete utf-8 byte sequence from index {}",
+                self.valid_up_to
+            ),
+        };
+        ShellError::NonUtf8Custom { span, msg }
+    }
+}
+
+/// Incremental UTF-8 validator with O(1) memory (3-byte carry buffer).
+///
+/// Tracks the exact absolute byte offset and `error_len` of the first UTF-8 failure.
+/// Once a failure is recorded, subsequent `feed` calls become no-ops so callers can
+/// keep draining the underlying stream to EOF without losing the original error.
+#[derive(Default)]
+pub(crate) struct Utf8Validator {
+    carry: [u8; 3],
+    carry_len: usize,
+    consumed: u64,
+    failure: Option<Utf8Failure>,
+}
+
+impl Utf8Validator {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed raw bytes into the validator, invoking `on_valid` for each validated UTF-8 slice.
+    pub(crate) fn feed(&mut self, chunk: &[u8], mut on_valid: impl FnMut(&str)) {
+        if self.failure.is_some() || chunk.is_empty() {
+            return;
+        }
+
+        let mut rest = chunk;
+
+        // Complete any trailing 1..=3 byte sequence carried from the previous chunk.
+        if self.carry_len > 0 {
+            let mut tmp = [0u8; 4];
+            tmp[..self.carry_len].copy_from_slice(&self.carry[..self.carry_len]);
+            let take = rest.len().min(4 - self.carry_len);
+            tmp[self.carry_len..self.carry_len + take].copy_from_slice(&rest[..take]);
+            let combined_len = self.carry_len + take;
+
+            match std::str::from_utf8(&tmp[..combined_len]) {
+                Ok(valid) => {
+                    on_valid(valid);
+                    self.consumed = self.consumed.saturating_add(combined_len as u64);
+                    self.carry_len = 0;
+                    rest = &rest[take..];
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0 {
+                        if let Ok(valid) = std::str::from_utf8(&tmp[..valid_up_to]) {
+                            on_valid(valid);
+                        }
+                        let used_from_rest = valid_up_to.saturating_sub(self.carry_len);
+                        self.consumed = self.consumed.saturating_add(valid_up_to as u64);
+                        self.carry_len = 0;
+                        rest = &rest[used_from_rest..];
+                    } else if let Some(error_len) = err.error_len() {
+                        self.failure = Some(Utf8Failure {
+                            valid_up_to: self.consumed,
+                            error_len: Some(error_len),
+                        });
+                        return;
+                    } else {
+                        // Still incomplete (combined_len <= 3); wait for more bytes.
+                        self.carry[..combined_len].copy_from_slice(&tmp[..combined_len]);
+                        self.carry_len = combined_len;
+                        return;
+                    }
+                }
+            }
+        }
+
+        if rest.is_empty() {
+            return;
+        }
+
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                on_valid(valid);
+                self.consumed = self.consumed.saturating_add(rest.len() as u64);
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if let Some(error_len) = err.error_len() {
+                    self.failure = Some(Utf8Failure {
+                        valid_up_to: self.consumed.saturating_add(valid_up_to as u64),
+                        error_len: Some(error_len),
+                    });
+                    return;
+                }
+                if valid_up_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&rest[..valid_up_to]) {
+                        on_valid(valid);
+                    }
+                    self.consumed = self.consumed.saturating_add(valid_up_to as u64);
+                }
+                let rem = &rest[valid_up_to..];
+                self.carry[..rem.len()].copy_from_slice(rem);
+                self.carry_len = rem.len();
+            }
+        }
+    }
+
+    /// Finalize validation at EOF, reporting any recorded failure or truncated trailing sequence.
+    pub(crate) fn finish(self) -> Result<(), Utf8Failure> {
+        if let Some(failure) = self.failure {
+            Err(failure)
+        } else if self.carry_len > 0 {
+            Err(Utf8Failure {
+                valid_up_to: self.consumed,
+                error_len: None,
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Pending trailing newline bytes held back when trimming one trailing `\n` or `\r\n`
+/// from external process streams (`ByteStreamSource::is_external()`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingNewline {
+    None,
+    Cr,
+    Lf,
+    CrLf,
+}
+
+impl PendingNewline {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Cr => "\r",
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+        }
+    }
+}
+
+fn emit_with_trim(pending: &mut PendingNewline, mut chunk: &str, on_chunk: &mut impl FnMut(&str)) {
+    if chunk.is_empty() {
+        return;
+    }
+
+    if *pending == PendingNewline::Cr && chunk.starts_with('\n') {
+        if chunk.len() == 1 {
+            *pending = PendingNewline::CrLf;
+            return;
+        }
+        on_chunk("\r\n");
+        *pending = PendingNewline::None;
+        chunk = &chunk[1..];
+    } else if *pending != PendingNewline::None {
+        on_chunk(pending.as_str());
+        *pending = PendingNewline::None;
+    }
+
+    if let Some(prefix) = chunk.strip_suffix("\r\n") {
+        if !prefix.is_empty() {
+            on_chunk(prefix);
+        }
+        *pending = PendingNewline::CrLf;
+    } else if let Some(prefix) = chunk.strip_suffix('\n') {
+        if !prefix.is_empty() {
+            on_chunk(prefix);
+        }
+        *pending = PendingNewline::Lf;
+    } else if let Some(prefix) = chunk.strip_suffix('\r') {
+        if !prefix.is_empty() {
+            on_chunk(prefix);
+        }
+        *pending = PendingNewline::Cr;
+    } else {
+        on_chunk(chunk);
+    }
+}
+
+pub(super) fn binary_type_error(
+    head: Span,
+    src_span: Span,
+    metadata: Option<PipelineMetadata>,
+) -> PipelineData {
+    Value::error(
+        ShellError::OnlySupportsThisInputType {
+            exp_input_type: "string".into(),
+            wrong_type: "binary".into(),
+            dst_span: head,
+            src_span,
+        },
+        head,
+    )
+    .into_pipeline_data_with_metadata(metadata)
+}
+
+/// Outcome of streaming a [`ByteStream`] as UTF-8 after draining to EOF and waiting on any child.
+pub(super) enum Utf8StreamOutcome {
+    /// Stream was fully decoded as valid UTF-8 and consumed by `on_chunk`.
+    Valid,
+    /// Stream was rejected as binary or failed UTF-8 decoding with an `OnlySupportsThisInputType`
+    /// error that legacy `PipelineData::map` returned as `Value::Error` with metadata.
+    TypeMismatchBinary,
+    /// Stream was tagged `ByteStreamType::String` and contained invalid UTF-8; legacy
+    /// `ByteStream::into_value()` returned this as a direct `Err(ShellError::NonUtf8Custom)`.
+    InvalidTaggedString(Utf8Failure),
+}
+
+/// Stream a [`ByteStream`] as validated UTF-8 chunks, preserving legacy `ByteStream::into_value()`
+/// error precedence, child waiting, and trailing-newline trimming.
+///
+/// - When `allow_binary` is `false` (`str length`), `ByteStreamType::Binary` drains to EOF,
+///   waits on any child process, and returns [`Utf8StreamOutcome::TypeMismatchBinary`].
+/// - When `allow_binary` is `true` (`str stats`), `ByteStreamType::Binary` is UTF-8 decoded
+///   with trailing-newline trimming disabled (matching `Value::Binary::coerce_into_string`).
+/// - On malformed UTF-8, draining continues to EOF and `child.wait()?` runs first so I/O,
+///   signal, stdin-feed, and non-zero exit errors always take precedence.
+pub(super) fn stream_utf8_chunks(
+    stream: ByteStream,
+    allow_binary: bool,
+    mut on_chunk: impl FnMut(&str),
+) -> Result<Utf8StreamOutcome, ShellError> {
+    let stream_type = stream.type_();
+
+    if stream_type == ByteStreamType::Binary && !allow_binary {
+        // Drain to EOF and wait on any child process before reporting type mismatch.
+        stream.write_to(io::sink())?;
+        return Ok(Utf8StreamOutcome::TypeMismatchBinary);
+    }
+
+    // Legacy `into_value()` trims one trailing `\n` or `\r\n` on external streams only when
+    // decoded as `Value::String` (i.e. `String` or `Unknown`), never for `ByteStreamType::Binary`.
+    let trim_trailing_newline =
+        stream_type != ByteStreamType::Binary && stream.source().is_external();
+
+    let mut validator = Utf8Validator::new();
+    let mut pending_nl = PendingNewline::None;
+
+    stream.write_to(ChunkWriter(|bytes: &[u8]| {
+        validator.feed(bytes, |valid| {
+            if trim_trailing_newline {
+                emit_with_trim(&mut pending_nl, valid, &mut on_chunk);
+            } else {
+                on_chunk(valid);
+            }
+        });
+    }))?;
+
+    match validator.finish() {
+        Ok(()) => {
+            if trim_trailing_newline && pending_nl == PendingNewline::Cr {
+                on_chunk("\r");
+            }
+            Ok(Utf8StreamOutcome::Valid)
+        }
+        Err(failure) => match stream_type {
+            ByteStreamType::String => Ok(Utf8StreamOutcome::InvalidTaggedString(failure)),
+            ByteStreamType::Unknown | ByteStreamType::Binary => {
+                Ok(Utf8StreamOutcome::TypeMismatchBinary)
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+pub(super) struct ChunkedReader {
+    pub(super) data: Vec<u8>,
+    pub(super) pos: usize,
+    pub(super) chunk_size: usize,
+}
+
+#[cfg(test)]
+impl io::Read for ChunkedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let rem = self.data.len().saturating_sub(self.pos);
+        if rem == 0 {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.chunk_size).min(rem);
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use nu_protocol::Signals;
+
+    fn trim_end_newline_ref(s: &str) -> &str {
+        s.strip_suffix("\r\n")
+            .or_else(|| s.strip_suffix('\n'))
+            .unwrap_or(s)
+    }
+
+    #[test]
+    fn stream_utf8_chunks_preserves_utf8_across_chunk_sizes() {
+        let samples = [
+            "",
+            "\n",
+            "\r\n",
+            "\r",
+            "hello",
+            "hello\n",
+            "hello\r\n",
+            "hello\r",
+            "hello\r\r\n",
+            "hello\n\n",
+            "a\r\n\r\n",
+            "🇯🇵ほげé😀\r\n",
+            "🇯🇵ほげé😀\r\nnext\r",
+        ];
+
+        for sample in samples {
+            for chunk_size in [1, 2, 3, 7, 13, 64] {
+                let reader = ChunkedReader {
+                    data: sample.as_bytes().to_vec(),
+                    pos: 0,
+                    chunk_size,
+                };
+                let stream = ByteStream::read(
+                    reader,
+                    Span::test_data(),
+                    Signals::empty(),
+                    ByteStreamType::String,
+                );
+                let mut collected = String::new();
+                let outcome = stream_utf8_chunks(stream, false, |s| collected.push_str(s)).unwrap();
+                assert!(matches!(outcome, Utf8StreamOutcome::Valid));
+                assert_eq!(
+                    collected, sample,
+                    "mismatch for sample={sample:?} chunk_size={chunk_size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn emit_with_trim_strips_one_trailing_newline_across_chunk_sizes() {
+        let samples = [
+            "",
+            "\n",
+            "\r\n",
+            "\r",
+            "hello",
+            "hello\n",
+            "hello\r\n",
+            "hello\r",
+            "hello\r\r\n",
+            "hello\n\n",
+            "a\r\n\r\n",
+            "🇯🇵ほげé😀\r\n",
+            "🇯🇵ほげé😀\r\nnext\r",
+        ];
+
+        for sample in samples {
+            let expected = trim_end_newline_ref(sample);
+            for chunk_size in [1, 2, 3, 7, 13, 64] {
+                let mut validator = Utf8Validator::new();
+                let mut pending = PendingNewline::None;
+                let mut collected = String::new();
+                for bytes in sample.as_bytes().chunks(chunk_size) {
+                    validator.feed(bytes, |valid| {
+                        emit_with_trim(&mut pending, valid, &mut |s| collected.push_str(s));
+                    });
+                }
+                validator.finish().unwrap();
+                if pending == PendingNewline::Cr {
+                    collected.push('\r');
+                }
+                assert_eq!(
+                    collected, expected,
+                    "trim mismatch for sample={sample:?} chunk_size={chunk_size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stream_utf8_chunks_matches_std_utf8_error_diagnostics() {
+        let invalid_cases: &[&[u8]] = &[
+            &[0xFF],
+            &[0xFF, b'a', b'b'],
+            &[b'a', 0xFF, b'b'],
+            &[b'a', b'b', 0xFF],
+            &[0xC0, 0xAF],             // overlong 2-byte sequence
+            &[b'a', 0xE0, 0x80, 0xAF], // overlong 3-byte sequence split across chunks
+            &[b'a', 0xC3, 0xA9, 0xFF], // valid 2-byte char followed by invalid byte
+            &[0xC3],                   // truncated 2-byte sequence
+            &[b'a', 0xE2, 0x82],       // truncated 3-byte sequence
+            &[b'a', 0xF0, 0x9F, 0x98], // truncated 4-byte sequence
+        ];
+
+        for bad in invalid_cases {
+            let std_err = String::from_utf8(bad.to_vec()).unwrap_err();
+            let expected_msg = std_err.to_string();
+            for chunk_size in [1, 2, 3, 7, 64] {
+                let reader = ChunkedReader {
+                    data: bad.to_vec(),
+                    pos: 0,
+                    chunk_size,
+                };
+                let stream = ByteStream::read(
+                    reader,
+                    Span::test_data(),
+                    Signals::empty(),
+                    ByteStreamType::String,
+                );
+                let outcome = stream_utf8_chunks(stream, false, |_| ()).unwrap();
+                let Utf8StreamOutcome::InvalidTaggedString(failure) = outcome else {
+                    panic!("expected InvalidTaggedString");
+                };
+                let ShellError::NonUtf8Custom { msg, .. } =
+                    failure.into_shell_error(Span::test_data())
+                else {
+                    panic!("expected NonUtf8Custom");
+                };
+                assert_eq!(
+                    msg, expected_msg,
+                    "diagnostic mismatch for {bad:?} chunk_size={chunk_size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn line_buffer_preserves_text_and_splits_only_after_lf() {
+        let samples = [
+            "",
+            "hello",
+            "hello\n",
+            "a\r\nb\r\nc",
+            "a\r\nb\r\n",
+            "\n\n\r\n",
+        ];
+
+        for sample in samples {
+            for chunk_size in [1, 2, 3, 7] {
+                let mut buf = LineBuffer::default();
+                let mut reassembled = String::new();
+                let mut pos = 0;
+                while pos < sample.len() {
+                    let mut end = (pos + chunk_size).min(sample.len());
+                    while !sample.is_char_boundary(end) {
+                        end += 1;
+                    }
+                    buf.push(&sample[pos..end], |lines| {
+                        assert!(lines.ends_with('\n'));
+                        reassembled.push_str(lines);
+                    });
+                    pos = end;
+                }
+                buf.finish(|rest| {
+                    assert!(!rest.is_empty());
+                    assert!(!rest.ends_with('\n'));
+                    reassembled.push_str(rest);
+                });
+                assert_eq!(reassembled, sample);
+            }
+        }
+    }
+}
