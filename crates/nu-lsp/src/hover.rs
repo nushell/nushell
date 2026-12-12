@@ -344,14 +344,14 @@ mod hover_tests {
         }
 
         let spread = path_to_uri(FIXTURES.join("lsp/language/spread_virtual.nu"));
-        let _ = open(&client, spread.clone(), Some("# Output format options\ntype fmt-opts = [(--json | --yaml)]\nextern mycmd [...fmt-opts, --verbose]\n".into()));
+        let _ = open(&client, spread.clone(), Some("# Output format options\ntype fmt-opts = ((--json | --yaml))\nextern mycmd [...fmt-opts, --verbose]\n".into()));
         let actual =
             result_from_message(send_hover_request(&client, spread, 2, 18))["contents"]["value"]
                 .as_str()
                 .unwrap_or_default()
                 .replace('\r', "");
         assert!(
-            actual.contains("type fmt-opts = [(--json | --yaml)]")
+            actual.contains("type fmt-opts = ((--json | --yaml))")
                 && actual.contains("Output format options")
                 && actual.contains("`...fmt-opts`")
         );

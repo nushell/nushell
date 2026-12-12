@@ -1319,83 +1319,29 @@ pub fn is_sequence_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> boo
     inner(catalog, shape, &mut BTreeSet::new())
 }
 
-/// Whether a sequence shape reads whole argv words rather than characters of a single word.
+/// Whether a shape reads whole words rather than the characters of one: a list of parameters,
+/// `( … )`, or a command line.
 pub fn is_word_level_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> bool {
-    fn inner(
-        catalog: &dyn Declarations,
-        shape: &SyntaxShape,
-        seen: &mut BTreeSet<TypeAliasId>,
-    ) -> bool {
-        if matches!(
-            shape_and_completion(catalog, shape).1,
-            Some(Completion::Delegation(
-                Delegation::Command { .. } | Delegation::Script { .. } | Delegation::Remote { .. }
-            ))
-        ) {
-            return true;
-        }
+    if matches!(
+        shape_and_completion(catalog, shape).1,
+        Some(Completion::Delegation(
+            Delegation::Command { .. } | Delegation::Script { .. } | Delegation::Remote { .. }
+        ))
+    ) {
+        return true;
+    }
+    let mut seen = BTreeSet::new();
+    let mut shape = shape;
+    loop {
         match shape.strip_completion() {
-            SyntaxShape::TypeRef(id) => {
-                seen.insert(*id)
-                    && catalog
-                        .resolve_type(*id)
-                        .is_some_and(|def| inner(catalog, def.shape, seen))
-            }
-            SyntaxShape::Sequence(seq) => splice_sequence(catalog, seq)
-                .branches
-                .iter()
-                .any(|b| elems_word_level(catalog, b, seen)),
-            _ => false,
+            SyntaxShape::TypeRef(id) if seen.insert(*id) => match catalog.resolve_type(*id) {
+                Some(def) => shape = def.shape,
+                None => return false,
+            },
+            SyntaxShape::Sequence(seq) => return seq.words,
+            _ => return false,
         }
     }
-    fn elems_word_level(
-        catalog: &dyn Declarations,
-        elements: &[SplicedElement],
-        seen: &mut BTreeSet<TypeAliasId>,
-    ) -> bool {
-        elements.iter().any(|el| match &el.kind {
-            SplicedKind::Flag(_) | SplicedKind::Terminator => true,
-            SplicedKind::Hole(hole) => hole.rest || inner(catalog, &hole.shape, seen),
-            SplicedKind::Group { repeat, body } => {
-                body.branches
-                    .iter()
-                    .any(|b| elems_word_level(catalog, b, seen))
-                    || (matches!(repeat, Repeat::ZeroOrMore | Repeat::OneOrMore)
-                        && body.branches.iter().any(|b| {
-                            !b.is_empty() && b.iter().all(|e| edge_free(catalog, e, None))
-                        }))
-            }
-            SplicedKind::Literal(_) => false,
-        }) || elements.windows(2).any(|w| {
-            edge_free(catalog, &w[0], Some(true)) && edge_free(catalog, &w[1], Some(false))
-        })
-    }
-    fn edge_free(catalog: &dyn Declarations, el: &SplicedElement, edge: Option<bool>) -> bool {
-        match &el.kind {
-            SplicedKind::Hole(h) if !is_sequence_shape(catalog, &h.shape) => {
-                match shape_and_completion(catalog, &h.shape) {
-                    (_, Some(Completion::List(_)))
-                    | (SyntaxShape::Int | SyntaxShape::Boolean, _) => false,
-                    (_, Some(Completion::Table(src)))
-                        if matches!(src.table, TableRef::Const(_)) =>
-                    {
-                        false
-                    }
-                    (SyntaxShape::SequenceBuiltin(b), _) => {
-                        matches!(b, nu_protocol::SequenceBuiltin::Text)
-                    }
-                    _ => true,
-                }
-            }
-            SplicedKind::Group { body, .. } => body.branches.iter().any(|b| match edge {
-                None => b.len() == 1 && edge_free(catalog, &b[0], None),
-                Some(last) => (if last { b.last() } else { b.first() })
-                    .is_some_and(|e| edge_free(catalog, e, edge)),
-            }),
-            _ => false,
-        }
-    }
-    inner(catalog, shape, &mut BTreeSet::new())
 }
 
 /// Extract static list words from a [`NuCow`] list completion.

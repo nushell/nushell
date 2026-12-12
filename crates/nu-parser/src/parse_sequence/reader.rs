@@ -2,7 +2,7 @@
 
 use super::{
     Level, ends_word, find_spread_type, is_commented_out_parameter, is_name_byte,
-    type_has_parameters,
+    sequence_of_type_alias, spread_kind_error,
 };
 use crate::parse_shape_specs::Reader;
 use nu_protocol::{
@@ -33,6 +33,7 @@ impl Reader<'_, '_> {
             branches,
             pipes,
             span: self.span(start, self.pos),
+            words: level == Level::Params,
         }
     }
 
@@ -82,6 +83,17 @@ impl Reader<'_, '_> {
         let start = self.pos;
         let kind = match self.peek()? {
             b'(' => self.parse_group(level),
+            b'[' if level == Level::Params => {
+                self.parse_bracketed();
+                self.invalid(
+                    "A word's shape where a parameter goes",
+                    "the shape of a word has no name to go with",
+                    start,
+                    self.pos,
+                    "give it a name, `name: [ … ]`",
+                );
+                return None;
+            }
             b'[' => {
                 let body = self.parse_bracketed();
                 self.reject_trailing_completer(
@@ -98,9 +110,9 @@ impl Reader<'_, '_> {
             b'.' if self.rest().starts_with(b"...") => self.parse_rest_hole(level)?,
             b'-' if self.rest().starts_with(b"--") && ends_word(self.peek_at(self.pos + 2)) => {
                 self.pos += 2;
-                if !matches!(level, Level::Extern | Level::Type) {
+                if level == Level::Word {
                     self.invalid(
-                        "A bare `--` in a sequence",
+                        "A bare `--` in a word",
                         "write the literal as `\"--\"`",
                         start,
                         self.pos,
@@ -110,7 +122,21 @@ impl Reader<'_, '_> {
                 }
                 ElementKind::Terminator
             }
-            b'-' | b'+' | b'/' => ElementKind::Flag(Box::new(self.parse_flag(None)?)),
+            b'-' | b'+' | b'/' if level == Level::Params => {
+                ElementKind::Flag(Box::new(self.parse_flag(None)?))
+            }
+            b'-' | b'+' | b'/' => {
+                self.skip_word();
+                self.invalid(
+                    "A flag inside a word",
+                    "a flag is a word of its own",
+                    start,
+                    self.pos,
+                    "quote the text of a word, `\"-x\"`; a list of parameters is written in \
+                     parentheses, `type name = ( … )`",
+                );
+                return None;
+            }
             b'=' => {
                 let span = self.span(start, start + 1);
                 self.working_set
@@ -148,23 +174,22 @@ impl Reader<'_, '_> {
         })
     }
 
-    /// A `[ … ]` at the current position, as a sequence.
+    /// A `[ … ]` at the current position: the shape of one word.
     pub(crate) fn parse_bracketed(&mut self) -> Sequence {
-        self.parse_bracketed_at(Level::Nested)
+        self.parse_enclosed(b']', Level::Word)
     }
 
-    /// The `[ … ]` of a `type` body at the current position, whose top may list an extern's
-    /// parameters for a spread.
-    pub(crate) fn parse_type_body(&mut self) -> Sequence {
-        self.parse_bracketed_at(Level::Type)
+    /// A `( … )` at the current position that lists parameters, as a `type` does that is spread
+    /// into an extern or reads several words.
+    pub(crate) fn parse_parameters(&mut self) -> Sequence {
+        self.parse_enclosed(b')', Level::Params)
     }
 
-    /// A `[ … ]` at the current position, as a sequence whose top is read at `level`.
-    pub(super) fn parse_bracketed_at(&mut self, level: Level) -> Sequence {
+    fn parse_enclosed(&mut self, closer: u8, level: Level) -> Sequence {
         let open = self.pos;
         self.pos += 1;
-        let body = self.parse_sequence(Some(b']'), level);
-        self.expect_closer(open, b']');
+        let body = self.parse_sequence(Some(closer), level);
+        self.expect_closer(open, closer);
         body
     }
 
@@ -183,14 +208,7 @@ impl Reader<'_, '_> {
     }
 
     fn parse_group(&mut self, level: Level) -> ElementKind {
-        let open = self.pos;
-        self.pos += 1;
-        let inner = match level {
-            Level::Extern | Level::ExternGroup => Level::ExternGroup,
-            other => other,
-        };
-        let body = self.parse_sequence(Some(b')'), inner);
-        self.expect_closer(open, b')');
+        let body = self.parse_enclosed(b')', level);
         let repeat = match self.peek() {
             Some(b'?') => Repeat::Optional,
             Some(b'*') => Repeat::ZeroOrMore,
@@ -212,17 +230,15 @@ impl Reader<'_, '_> {
         }))
     }
 
-    /// A quoted literal, or a quoted flag spelling (`"-c:<stream>": string`). In an extern's body,
+    /// A quoted literal, or a quoted flag spelling (`"-c:<stream>": string`). Among parameters,
     /// a quoted word that begins with dashes and a name is a flag, as it is unquoted
-    /// (`"--graph:factored"`); in a `type`, which may be a word's shape, quoted text is the text
-    /// unless a value or a mark follows it.
+    /// (`"--graph:factored"`); inside a word, quoted text is the text.
     fn parse_quoted_element(&mut self, level: Level) -> Option<ElementKind> {
         let start = self.pos;
         let (text, contents_start, contents_end) = self.read_quoted()?;
         let spelled = text.starts_with(['-', '+', '/'])
             && !text.trim_start_matches(['-', '+', '/']).is_empty();
-        let among_parameters = matches!(level, Level::Extern | Level::ExternGroup);
-        if spelled && (among_parameters || matches!(self.peek(), Some(b':' | b'*'))) {
+        if spelled && level == Level::Params {
             return Some(ElementKind::Flag(Box::new(
                 self.parse_flag(Some((contents_start, contents_end)))?,
             )));
@@ -271,22 +287,20 @@ impl Reader<'_, '_> {
                             .find(|(predecl_id, _)| *predecl_id == id)
                     })
                     .flatten();
+                let words = level == Level::Params;
                 if let Some((_, def_span)) = predecl {
                     self.working_set.record_forward_type_ref(
                         id,
-                        TypeUse::Spread,
+                        TypeUse::Spread { words },
                         spread_span,
                         def_span,
                     );
-                }
-                if level == Level::Nested && type_has_parameters(self.working_set, id) {
-                    self.invalid(
-                        "A list of parameters spread inside a sequence",
-                        "its `name?:`, `...name:` or `--` go at the top of an extern",
-                        start,
-                        name_end,
-                        "spread it at the top of the extern: `extern x [...name]`",
-                    );
+                } else if sequence_of_type_alias(self.working_set, id)
+                    .is_some_and(|sequence| sequence.words != words)
+                {
+                    let name = String::from_utf8_lossy(&name_bytes).into_owned();
+                    self.working_set
+                        .error(spread_kind_error(&name, spread_span, words));
                 }
                 if self.peek() == Some(b'@') {
                     self.reject_trailing_completer(
@@ -310,10 +324,10 @@ impl Reader<'_, '_> {
                 }));
             }
         }
-        if level == Level::Nested {
+        if level == Level::Word {
             self.invalid(
-                "A rest parameter inside a sequence",
-                "only in an extern body",
+                "A rest parameter inside a word",
+                "only among parameters",
                 start,
                 name_end,
                 "a repeated part of a sequence is written `( … )*`",
@@ -413,14 +427,14 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// A word starting with a name: `name: TYPE`, or at the top of an extern a positional, or
-    /// elsewhere an anonymous hole of the type the word names.
+    /// A word starting with a name: `name: TYPE`, or among parameters an untyped positional,
+    /// or inside a word an anonymous hole of the type the word names.
     fn parse_named(&mut self, level: Level) -> ElementKind {
         let start = self.pos;
         let (name_start, name_end) = self.read_name();
         let optional = self.peek() == Some(b'?');
         let typed = self.peek_at(self.pos + usize::from(optional)) == Some(b':');
-        if level != Level::Extern && !typed {
+        if level == Level::Word && !typed {
             self.pos = start;
             let parsed = self.parse_type(true);
             return ElementKind::Hole(Hole {
@@ -433,13 +447,13 @@ impl Reader<'_, '_> {
         }
         if optional {
             self.pos += 1;
-            if !matches!(level, Level::Extern | Level::Type) {
+            if level == Level::Word {
                 self.invalid(
-                    "An optional hole inside a sequence",
-                    "`?` only makes an extern's positional optional",
+                    "An optional hole inside a word",
+                    "`?` makes a parameter optional",
                     name_start,
                     self.pos,
-                    "an optional part of a sequence is written `( … )?`",
+                    "an optional part of a word is written `( … )?`",
                 );
             }
         }
@@ -447,7 +461,7 @@ impl Reader<'_, '_> {
         let (parsed, defaulted) = self.parse_annotation("parameter", "name");
         ElementKind::Hole(Hole {
             name: Some(name),
-            optional: optional || (defaulted && matches!(level, Level::Extern | Level::Type)),
+            optional: optional || (defaulted && level == Level::Params),
             rest: false,
             shape: parsed.item,
             shape_span: parsed.span,
@@ -783,9 +797,7 @@ impl Reader<'_, '_> {
     /// `--callers-of: (pattern: T, depth?: int)`, `--cmd: (script: path, ...args: string)`.
     fn parse_word_list(&mut self) -> FlagValue {
         let open = self.pos;
-        self.pos += 1;
-        let body = self.parse_sequence(Some(b')'), Level::Extern);
-        self.expect_closer(open, b')');
+        let body = self.parse_parameters();
         let mut holes: Vec<Hole> = vec![];
         for element in body.branches.into_iter().flat_map(|branch| branch.elements) {
             let (start, end) = (

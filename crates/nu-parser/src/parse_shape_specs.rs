@@ -11,7 +11,7 @@ use crate::{
     lex::lex_signature,
     parse_sequence::{
         check_declaration, collect_type_alias_spread_errors, ends_word, is_name_byte, is_separator,
-        non_sequence_spread_error, report_unique_errors, sequence_of_type_alias,
+        non_sequence_spread_error, report_unique_errors, sequence_of_type_alias, spread_kind_error,
     },
     parser::parse_value,
 };
@@ -957,6 +957,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     branches: vec![],
                     pipes,
                     span,
+                    words: false,
                 };
                 for sequence in sequences {
                     joined.branches.extend(sequence.branches);
@@ -1043,7 +1044,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             _ => {}
         }
         if let Some(id) = self.working_set.find_type_alias(&name) {
-            if crate::parse_sequence::type_has_parameters(self.working_set, id) {
+            if crate::parse_sequence::type_spread_only(self.working_set, id) {
                 self.working_set.error(ParseError::InvalidSequence(
                     "A list of parameters as a type".into(),
                     span,
@@ -1617,8 +1618,7 @@ pub(crate) fn unescape_double_quoted(bytes: &[u8]) -> String {
     out
 }
 
-/// Parse the right-hand side of `type Name = <rhs>`: a type, whose bracketed body may list an
-/// extern's parameters for a spread.
+/// Parse the right-hand side of `type Name = <rhs>`: a type, or a list of parameters `( … )`.
 pub(crate) fn parse_type_alias_rhs(
     working_set: &mut StateWorkingSet,
     span: Span,
@@ -1630,22 +1630,32 @@ pub(crate) fn parse_type_alias_rhs(
         reader.working_set.error(ParseError::MissingType(span));
         return None;
     }
-    let parsed = reader.parse_union(|reader| {
-        if reader.peek() != Some(b'[') {
-            return reader.parse_shape(false);
-        }
+    let enclosed = |reader: &mut Reader, open: u8| {
         let start = reader.pos;
-        let mut body = reader.parse_type_body();
+        let mut body = if open == b'(' {
+            reader.parse_parameters()
+        } else {
+            reader.parse_bracketed()
+        };
         body.span = reader.span(start, reader.pos);
         reader.reject_trailing_completer(
-            "a bracketed sequence",
-            "attach `@source` to the typed holes inside `[ … ]` instead",
+            "a sequence",
+            "attach `@source` to the typed holes inside it instead",
         );
         Spanned {
             item: SyntaxShape::Sequence(Box::new(body)),
             span: reader.span(start, reader.pos),
         }
-    });
+    };
+    // A list of parameters is the whole of its `type`; a word's shape may join other types.
+    let parsed = if reader.peek() == Some(b'(') {
+        enclosed(&mut reader, b'(')
+    } else {
+        reader.parse_union(|reader| match reader.peek() {
+            Some(b'[') => enclosed(reader, b'['),
+            _ => reader.parse_shape(false),
+        })
+    };
     reader.skip_trivia();
     if reader.peek().is_some() {
         let extra = reader.span(reader.pos, reader.src().len());
@@ -1696,10 +1706,14 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
     for forward in forward_refs {
         let alias = working_set.get_type_alias(forward.id);
         let name = alias.name.clone();
-        if forward.used_as == TypeUse::Spread {
+        if let TypeUse::Spread { words } = forward.used_as {
             had_forward_spread = true;
-            if sequence_of_type_alias(working_set, forward.id).is_none() {
-                errors.push(non_sequence_spread_error(&name, forward.use_span));
+            match sequence_of_type_alias(working_set, forward.id) {
+                None => errors.push(non_sequence_spread_error(&name, forward.use_span)),
+                Some(sequence) if sequence.words != words => {
+                    errors.push(spread_kind_error(&name, forward.use_span, words))
+                }
+                Some(_) => {}
             }
         } else if forward.def_span.contains_span(forward.use_span) {
             if !matches!(alias.shape.strip_completion(), SyntaxShape::Sequence(_)) {

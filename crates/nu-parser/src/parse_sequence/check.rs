@@ -75,8 +75,34 @@ pub(crate) fn non_sequence_spread_error(name: &str, span: Span) -> ParseError {
         format!("Cannot spread non-sequence type `{name}`"),
         span,
         "not a sequence `type`".into(),
-        Some("only a sequence `type name = [ … ]` can be spread with `...name`".into()),
+        Some(
+            "a list of parameters, `type name = ( … )`, or a word's shape, `type name = [ … ]`, \
+             is spread with `...name`"
+                .into(),
+        ),
     )
+}
+
+/// The error of a spread `...name` where the `type` is of the other kind: parameters spread
+/// inside a word, or a word's shape among parameters (`words` says which the spread is among).
+pub(crate) fn spread_kind_error(name: &str, span: Span, words: bool) -> ParseError {
+    if words {
+        ParseError::InvalidSequence(
+            format!("The shape of a word spread among parameters: `{name}`"),
+            span,
+            format!("`{name}` is written `[ … ]`, the shape of one word"),
+            Some(format!(
+                "a list of parameters is written in parentheses: `type {name} = ( … )`"
+            )),
+        )
+    } else {
+        ParseError::InvalidSequence(
+            format!("Parameters spread inside a word: `{name}`"),
+            span,
+            format!("`{name}` is written `( … )`, a list of parameters"),
+            Some("the parts of a word are written in brackets: `type name = [ … ]`".into()),
+        )
+    }
 }
 
 fn classify_flag_specs<'a>(
@@ -200,7 +226,8 @@ struct Declaration<'e> {
     /// The `type`s the declaration's holes name.
     aliases: Vec<TypeAliasId>,
     remotes: Vec<&'e Spanned<String>>,
-    sequences: Vec<&'e [Element]>,
+    /// The elements of each sequence, and whether it lists parameters rather than one word's parts.
+    sequences: Vec<(&'e [Element], bool)>,
     expanded_spreads: HashSet<TypeAliasId>,
     errors: Vec<ParseError>,
 }
@@ -208,7 +235,7 @@ struct Declaration<'e> {
 impl<'e> Declaration<'e> {
     fn of(working_set: &'e StateWorkingSet, elements: &'e [Element]) -> Self {
         let mut declaration = Self::default();
-        declaration.add_elements(working_set, elements);
+        declaration.add_elements(working_set, elements, true);
         declaration
     }
 
@@ -217,8 +244,13 @@ impl<'e> Declaration<'e> {
         self.add_shape(working_set, &hole.shape);
     }
 
-    fn add_elements(&mut self, working_set: &'e StateWorkingSet, elements: &'e [Element]) {
-        self.sequences.push(elements);
+    fn add_elements(
+        &mut self,
+        working_set: &'e StateWorkingSet,
+        elements: &'e [Element],
+        words: bool,
+    ) {
+        self.sequences.push((elements, words));
         for element in elements {
             match &element.kind {
                 ElementKind::Hole(hole) => self.add_hole(working_set, hole),
@@ -246,7 +278,7 @@ impl<'e> Declaration<'e> {
 
     fn add_sequence(&mut self, working_set: &'e StateWorkingSet, sequence: &'e Sequence) {
         for branch in &sequence.branches {
-            self.add_elements(working_set, &branch.elements);
+            self.add_elements(working_set, &branch.elements, sequence.words);
         }
     }
 
@@ -298,7 +330,7 @@ impl<'e> Declaration<'e> {
     }
 }
 
-/// Detect direct (`type a = [...a]`) and transitive (`type a = [...b]; type b = [...a]`) cyclic
+/// Detect direct (`type a = (...a)`) and transitive (`type a = (...b); type b = (...a)`) cyclic
 /// `...type` spreads starting from `root_id`, emitting `ParseError::InvalidSequence` while
 /// permitting valid DAG / diamond spreads (`base` -> `left` & `right` -> `cmd`).
 pub(crate) fn check_type_alias_spreads(working_set: &mut StateWorkingSet, root_id: TypeAliasId) {
@@ -522,15 +554,97 @@ fn same_name(a: &str, b: &str) -> bool {
             .all(|(a, b)| a == b || (matches!(a, b'-' | b'_') && matches!(b, b'-' | b'_')))
 }
 
-fn is_text_hole(element: &Element) -> bool {
-    matches!(
-        &element.kind,
-        ElementKind::Hole(Hole { shape, .. })
-            if matches!(
-                shape.strip_completion(),
-                SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text)
-            )
-    )
+/// The shape a hole of `shape` reads and the source that offers its values, through `type`s.
+/// A `type` still to be declared reads as `any`.
+fn resolved<'s>(
+    working_set: &'s StateWorkingSet,
+    mut shape: &'s SyntaxShape,
+) -> (&'s SyntaxShape, Option<&'s Completion>) {
+    let mut completion = None;
+    let mut seen = HashSet::new();
+    loop {
+        match shape {
+            SyntaxShape::WithCompletion(inner, attached) => {
+                completion = completion.or(Some(&attached.item));
+                shape = inner;
+            }
+            SyntaxShape::TypeRef(id)
+                if seen.insert(*id) && !working_set.is_type_predeclared(*id) =>
+            {
+                shape = &working_set.get_type_alias(*id).shape;
+            }
+            SyntaxShape::TypeRef(_) => return (&SyntaxShape::Any, completion),
+            _ => return (shape, completion),
+        }
+    }
+}
+
+/// Whether nothing marks where `element` ends (`last`), or begins, inside a word: a hole whose
+/// values have no end of their own (`text`, a `string` a command offers), or a group one of
+/// whose alternatives ends (or begins) with one. A number, a list of values, a constant and
+/// a sequence each read up to where they stop.
+fn open_ended(working_set: &StateWorkingSet, element: &Element, last: bool) -> bool {
+    match &element.kind {
+        ElementKind::Hole(hole) => match resolved(working_set, &hole.shape) {
+            (_, Some(Completion::List(_))) => false,
+            (_, Some(Completion::Table(source))) if matches!(source.table, TableRef::Const(_)) => {
+                false
+            }
+            (SyntaxShape::SequenceBuiltin(SequenceBuiltin::Text), _) => true,
+            (
+                SyntaxShape::Int
+                | SyntaxShape::Boolean
+                | SyntaxShape::Sequence(_)
+                | SyntaxShape::OneOf(_)
+                | SyntaxShape::List(_),
+                _,
+            ) => false,
+            _ => true,
+        },
+        ElementKind::Group(group) => group.body.branches.iter().any(|branch| {
+            let edge = if last {
+                branch.elements.last()
+            } else {
+                branch.elements.first()
+            };
+            edge.is_some_and(|element| open_ended(working_set, element, last))
+        }),
+        _ => false,
+    }
+}
+
+/// The errors of the parts of one word: two in a row whose boundary nothing marks, and a hole
+/// whose type lists parameters.
+fn word_errors(working_set: &StateWorkingSet, elements: &[Element]) -> Vec<ParseError> {
+    let mut errors = Vec::new();
+    for pair in elements.windows(2) {
+        if open_ended(working_set, &pair[0], true) && open_ended(working_set, &pair[1], false) {
+            errors.push(ParseError::AdjacentParts(pair[1].span));
+        }
+    }
+    for element in elements {
+        match &element.kind {
+            ElementKind::Hole(hole)
+                if matches!(
+                    resolved(working_set, &hole.shape).0,
+                    SyntaxShape::Sequence(sequence) if sequence.words
+                ) =>
+            {
+                errors.push(ParseError::InvalidSequence(
+                    "Parameters inside a word".into(),
+                    hole.shape_span,
+                    "this type lists parameters, words of their own".into(),
+                    Some(
+                        "a word's parts are written `[ … ]`; parameters go among the \
+                         parameters, as `name: TYPE` or `...name`"
+                            .into(),
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    errors
 }
 
 /// Check one declaration as a whole: `(remote NAME)` names a hole, no two
@@ -563,11 +677,9 @@ pub(crate) fn check_declaration(
                 ));
             }
         }
-        for seq in &declaration.sequences {
-            for pair in seq.windows(2) {
-                if is_text_hole(&pair[0]) && is_text_hole(&pair[1]) {
-                    errors.push(ParseError::AdjacentText(pair[1].span));
-                }
+        for (elements, words) in &declaration.sequences {
+            if !words {
+                errors.extend(word_errors(ws, elements));
             }
         }
         for (source, span) in &declaration.sources {

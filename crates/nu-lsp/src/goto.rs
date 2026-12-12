@@ -285,7 +285,7 @@ mod tests {
     fn goto_definition_on_type_spread_in_extern_and_nested_type() {
         let (client, _recv) = initialize_language_server(None, None);
         let script = path_to_uri(FIXTURES.join("lsp/language/spread_goto_virtual.nu"));
-        let content = "type base-opts = [--json, --yaml]\ntype all-opts = [...base-opts, --verbose]\nextern mycmd [...all-opts]\n";
+        let content = "type base-opts = (--json, --yaml)\ntype all-opts = [...base-opts, --verbose]\nextern mycmd [...all-opts]\n";
         let _ = open(&client, script.clone(), Some(content.into()));
         for ((line, ch), expected_line) in [((1, 22), 0), ((2, 18), 1)] {
             let res = result_from_message(send_goto_definition_request(

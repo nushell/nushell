@@ -342,7 +342,7 @@ fn parse_and_validation_invariants() {
         type hops = list<ssh-target>
         type quoted = record<"a@b": int, "c|d": string>
         type tmux-format = [(text | "#{" text "}")*]
-        type find-term = ["!" find-term] | [-exec: string@(command --until [";" "+"])]
+        type find-term = ("!" term: find-term | -exec: string@(command --until [";" "+"]))
         def paint [c: color, h: hops, q: quoted] {}
         extern cmd [--jobs(-j): int # how many
             --verbose # say more
@@ -386,7 +386,7 @@ fn parse_and_validation_invariants() {
         extern fwd-tool [...fwd-flags, arg: fwd-target]
         const unscoped_const = (1 + 1)
         (2 + 2)
-        type fwd-flags = [--fast(-f)]
+        type fwd-flags = (--fast(-f))
         type fwd-target = [host: string]
         @requires [--cert] [--tls]
         @at-most-one [--json --yaml]
@@ -637,7 +637,7 @@ fn parse_and_validation_invariants() {
             ],
         ),
         (
-            "adjacent_text",
+            "adjacent_parts",
             &["type t = [text text]", "extern x [y: [text text]]"],
         ),
         (
@@ -698,7 +698,7 @@ fn parse_and_validation_invariants() {
         "@refresh live --watch [a]\ndef p [] { [] }",
         "@refresh soon\ndef p [] { [] }",
         "@refresh once\nextern tool []",
-        "def src [] { [] }; type opts = [--a]; extern cmd [...opts@src]",
+        "def src [] { [] }; type opts = (--a); extern cmd [...opts@src]",
         "def src [] { [] }; extern cmd [(--a | --b)@src]",
         "def src [] { [] }; extern cmd [[--a]@src]",
         "def src [] { [] }; extern cmd [arg@src]",
@@ -721,13 +721,13 @@ fn parse_and_validation_invariants() {
          extern tmux [-L: string, --mode: string@comp]
          extern \"tmux select-pane\" [-t: string@panes.pane]
          extern --strict st [-exec: string@(command --until [';']), --[no-]c, -I<d>: path, /M, +x]
-         type fmt-flags = [--json(-j), --yaml(-y), --[no-]pager]
-         type left-flags = [...fmt-flags, --left(-l)]
-         type right-flags = [...fmt-flags, --right(-r)]
+         type fmt-flags = (--json(-j), --yaml(-y), --[no-]pager)
+         type left-flags = (...fmt-flags, --left(-l))
+         type right-flags = (...fmt-flags, --right(-r))
          extern diamond-cmd [...left-flags, ...right-flags, --own(-o)]
          extern fwd-cli [...fwd-alias]
          type fwd-alias = fwd-seq
-         type fwd-seq = [--forward(-f), --mode: string@[fast safe]]",
+         type fwd-seq = (--forward(-f), --mode: string@[fast safe])",
     );
     let d_decl = decl(&spread_es, "diamond-cmd");
     for expected in ["json", "yaml", "pager", "no-pager", "left", "right", "own"] {
@@ -754,7 +754,7 @@ fn parse_and_validation_invariants() {
         "type a = [...a]",
         "type a = [...b]; type b = [...a]",
         "type a = [...b]; type b = [...c]; type c = [...a]",
-        "type a = [([...b])?]; type b = [(--x | ...a)]",
+        "type a = [([...b])?]; type b = ((--x | ...a))",
         "type a = b; type b = [...a]",
         "type a = [...b]; type b = [...a]; extern cyc [...a]",
     ] {
@@ -786,10 +786,10 @@ fn shelf_unit_invariants_joins_ledgers_and_spreads() {
         type jq-filter = [(" ")* "." key: string@jq-keys]
         type ext-file = [text "." ext: string@[webm mp4]]
         type host-port = [text ":" port: string@[22 80]]
-        type expr = [
+        type expr = (
             -name: glob # Match file name
           | -type: string@[f d] # Match file type
-        ]
+        )
         extern ssh [destination: ssh-target, ...command: string@(remote destination)]
         extern git [sub?: string@[checkout commit]]
         extern "git diff" [--stat, ...revs: string@[main dev], --, ...paths: path]
@@ -1016,7 +1016,7 @@ fn declaration_flattening_highlighting_roles_and_budget() {
         spread_src,
         "type incomplete =",
         "export type пустой =",
-        "type общ = [--тихо(-т)]\nexport extern \"ут в\" [...общ, ц?: string@[р 🦀]]\nут -т в 🦀",
+        "type общ = (--тихо(-т))\nexport extern \"ут в\" [...общ, ц?: string@[р 🦀]]\nут -т в 🦀",
     ] {
         let es = nu_cmd_lang::create_default_context();
         let mut ws = StateWorkingSet::new(&es);
@@ -1414,7 +1414,7 @@ fn a_group_of_one_negatable_flag_asks_for_either_spelling() {
 fn a_word_no_value_of_its_set_does_not_derail_what_follows() {
     let shelf = Shelf::of(
         r#"const C = {a: "x"}
-           extern f [...e: [(-perm: [m: string@$C] | -name: string)]]"#,
+           extern f [(-perm: [m: string@$C] | -name: string)*]"#,
     );
     assert_eq!(shelf.offered("f -perm b -⌶"), ["-name", "-perm"]);
     let checked = strict_errors(
@@ -1461,7 +1461,7 @@ fn a_parameter_of_an_extern_may_be_of_either_of_two_types() {
 #[test]
 fn a_type_may_be_either_of_two_wherever_a_type_is_written() {
     let declarations = r#"const LEVELS = {warn: "Warnings", info: "Information"}
-        type shared = [--first, --format: string@$LEVELS | string, --second]
+        type shared = (--first, --format: string@$LEVELS | string, --second)
         extern --strict log [(--quiet | --level: string@$LEVELS | string)?, ...shared]
         extern --strict mpv [--vo=<driver>: string@[gpu x11] | string, --tags: list<string@[a b] | string>]"#;
     let checked = strict_errors(
@@ -1496,7 +1496,7 @@ fn a_reading_whose_list_a_word_is_no_value_of_is_dropped() {
 #[test]
 fn strict_reads_a_grammar_of_words_as_completion_does() {
     let checked = strict_errors(
-        "type expr = [(-type: string@[f d] | -name: string)*]
+        "type expr = ((-type: string@[f d] | -name: string)*)
          extern --strict fd3 [...e: expr]
          extern --strict jqx [--arg*: (name: string, value: int)]",
         &[
@@ -1756,7 +1756,7 @@ fn a_literal_that_is_no_word_is_read_wherever_it_is_written() {
 
 #[test]
 fn a_type_may_list_an_externs_parameters_for_a_spread() {
-    let declarations = r#"type cliff-args = [--unreleased(-u), ...range: string@[v1..v2 v2..v3]]
+    let declarations = r#"type cliff-args = (--unreleased(-u), ...range: string@[v1..v2 v2..v3])
         extern --strict "gitc cliff" [...cliff-args]
         extern --strict gitc-cliff [...cliff-args]"#;
     let checked = strict_errors(
@@ -1770,7 +1770,7 @@ fn a_type_may_list_an_externs_parameters_for_a_spread() {
         ["v1..v2", "v2..v3"]
     );
     let (_, errors) = parse_source(
-        "type args = [--x, ...rest: string]
+        "type args = (--x, ...rest: string)
          extern bad [--r: args]",
     );
     assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
@@ -2013,7 +2013,7 @@ fn a_flag_may_be_negated_by_any_prefix() {
 #[test]
 fn a_group_of_one_in_a_spread_type_is_required() {
     let checked = strict_errors(
-        "type target = [(--target: string)]
+        "type target = ((--target: string))
         extern --strict build [...target, --verbose]",
         &["build --verbose", "build --target x"],
     );
