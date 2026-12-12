@@ -1466,17 +1466,29 @@ fn const_table_values(
     hole_name: Option<&str>,
     fixed: &[nu_protocol::FixedColumn],
 ) -> Option<Vec<String>> {
+    let rows = const_table_rows(val, column, hole_name, fixed)?;
+    Some(rows.into_iter().map(|(value, _)| value).collect())
+}
+
+/// [`const_table_values`], each with what its row's `description` says of it.
+pub(crate) fn const_table_rows(
+    val: &nu_protocol::Value,
+    column: Option<&str>,
+    hole_name: Option<&str>,
+    fixed: &[nu_protocol::FixedColumn],
+) -> Option<Vec<(String, Option<String>)>> {
     let table = Table::from_value(val)?;
     let col = table.resolve_column(column, hole_name)?;
-    let mut values = Vec::new();
+    let mut values: Vec<(String, Option<String>)> = Vec::new();
     for row in table.rows() {
         if fixed
             .iter()
             .all(|f| table.cell(row, &f.column.item) == Some(f.value.item.as_str()))
             && let Some(cell) = table.cell(row, col).filter(|c| !c.is_empty())
-            && !values.iter().any(|v| v == cell)
+            && !values.iter().any(|(v, _)| v == cell)
         {
-            values.push(cell.to_owned());
+            let description = table.cell(row, "description").filter(|d| !d.is_empty());
+            values.push((cell.to_owned(), description.map(str::to_owned)));
         }
     }
     (!values.is_empty()).then_some(values)
