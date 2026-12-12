@@ -65,13 +65,13 @@ impl Command for ClipCopy {
                 result: None,
             },
             Example {
-                example: "$env | clip copy --show",
-                description: "Copy a structured value and pass it through.",
+                example: "{name: Ada, language: nu} | clip copy --show",
+                description: "Copy a record and pass it through for the rest of the pipeline.",
                 result: None,
             },
             Example {
-                example: "ls | clip copy",
-                description: "Copy structured values as plain table text without ANSI escape sequences.",
+                example: "[[name size]; [a.txt 10b] [b.txt 20b]] | clip copy",
+                description: "Copy a table as plain text without ANSI escape sequences.",
                 result: None,
             },
         ]

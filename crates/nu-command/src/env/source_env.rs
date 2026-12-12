@@ -24,9 +24,7 @@ impl Command for SourceEnv {
                     SyntaxShape::OneOf(vec![SyntaxShape::String, SyntaxShape::Nothing]),
                 )
                 .desc("The filepath to the script file to source the environment from (`null` for no-op).")
-                .completion(Completion::Builtin(BuiltinCompletion::NuFile {
-                    std_virtual_path: false,
-                })),
+                .completion(Completion::nu_file(NuFile::Script)),
             ))
             .category(Category::Core)
     }
@@ -99,14 +97,19 @@ impl Command for SourceEnv {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Sources the environment from foo.nu in the current context.",
-                example: "source-env foo.nu",
-                result: None,
+                description: "Load environment variables from a script file.",
+                example: "source-env tests/fixtures/formats/source_env.nu; [$env.SPAM $env.EGGS] | to nuon",
+                result: Some(Value::test_string("[eggs, spam]")),
             },
             Example {
-                description: "Sourcing `null` is a no-op.",
-                example: "source-env null",
-                result: None,
+                description: "Sourcing `null` is a no-op and keeps the current environment.",
+                example: "$env.SPAM = 'eggs'; source-env null; $env.SPAM",
+                result: Some(Value::test_string("eggs")),
+            },
+            Example {
+                description: "Exported commands from the sourced file are available afterwards.",
+                example: "source-env tests/fixtures/formats/activate-foo.nu; 'loaded aliases'",
+                result: Some(Value::test_string("loaded aliases")),
             },
         ]
     }

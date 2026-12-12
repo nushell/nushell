@@ -71,14 +71,14 @@ impl Command for TuiBind {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Reload the rows with Ctrl+R",
-                example: "ls | tui table | tui bind ctrl+r {|| ls } | tui run",
-                result: None,
+                description: "Reload the rows with Ctrl+R, then show that the new rows arrived",
+                example: "[a b] | tui table | tui bind ctrl+r {|| [c d] } | tui debug --keys ctrl+r | get screen | str contains c",
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Submit the highlighted row's name with s",
-                example: "ls | tui table | tui bind s {|state| {action: submit, selected: $state.selected.name} } | tui run",
-                result: None,
+                example: "[{name: a} {name: b}] | tui table | tui bind s {|state| {action: submit, selected: $state.selected.name} } | tui debug --keys s | get selected",
+                result: Some(Value::test_string("a")),
             },
             Example {
                 description: "Page a PDF preview with PgDn only while the preview is focused",
@@ -96,9 +96,9 @@ impl Command for TuiBind {
                 result: None,
             },
             Example {
-                description: "Use a reedline-style key record",
+                description: "Quit with a reedline-style key record",
                 example: "[a b] | tui table | tui bind {modifier: control, keycode: char_q} {|| {action: quit} } | tui debug --keys ctrl+q | get action",
-                result: None,
+                result: Some(Value::test_string("quit")),
             },
         ]
     }
@@ -151,4 +151,14 @@ fn shadows(a: &str, b: &str) -> bool {
     let (a, b): (Vec<_>, Vec<_>) = (a.split(' ').collect(), b.split(' ').collect());
     let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
     short.len() < long.len() && long.starts_with(&short)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiBind)
+    }
 }

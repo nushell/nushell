@@ -46,6 +46,25 @@ impl Command for ConfigMeta {
     fn search_terms(&self) -> Vec<&str> {
         vec!["options", "setup"]
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::with_result(
+                "Print the default `config.nu` file shipped with Nushell.",
+                "config nu --default | describe",
+                "string",
+            ),
+            Example::with_result(
+                "Print the default `env.nu` file and look at its first line.",
+                "config env --default | lines | first",
+                "# Built-in default environment file.",
+            ),
+            Example::with_result(
+                "Check that the default `config.nu` mentions the version.",
+                "config nu --default | str contains 'version'",
+                true,
+            ),
+        ]
+    }
 }
 
 #[cfg(not(feature = "os"))]

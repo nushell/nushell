@@ -14,7 +14,18 @@ impl Command for SysTemp {
         Signature::build("sys temp")
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            // `critical` is there for the components that report one.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("unit", Type::String),
+                        ("temp", Type::Float),
+                        ("high", Type::Float),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -36,11 +47,17 @@ impl Command for SysTemp {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the system temperatures",
-            example: "sys temp",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show the system temperatures", "sys temp"),
+            Example::plain(
+                "Show the unit and value of each sensor",
+                "sys temp | select unit temp",
+            ),
+            Example::plain(
+                "Show sensors that also report a high threshold",
+                "sys temp | where high != null",
+            ),
+        ]
     }
 }
 

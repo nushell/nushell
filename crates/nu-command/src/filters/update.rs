@@ -11,6 +11,8 @@ impl Command for Update {
 
     fn signature(&self) -> Signature {
         Signature::build("update")
+            .handed(Handed::Row)
+            .follows(Follows::Update)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

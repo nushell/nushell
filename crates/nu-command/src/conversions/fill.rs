@@ -57,6 +57,7 @@ impl Command for Fill {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("fill")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::Int, Type::String),
                 (Type::Float, Type::String),

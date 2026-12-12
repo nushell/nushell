@@ -82,7 +82,7 @@ impl Command for OverlayList {
                 description: "List all overlays with their active status.",
                 example: r#"module spam { export def foo [] { "foo" } }
     overlay use spam
-    overlay list"#,
+    overlay list | where name != zero"#,
                 result: Some(Value::test_list(vec![Value::test_record(record! {
                     "name" => Value::test_string("spam"),
                     "active" => Value::test_bool(true),
@@ -99,6 +99,11 @@ impl Command for OverlayList {
                     "active" => Value::test_bool(false),
                 })])),
             },
+            Example::with_result(
+                "Check the active state of an overlay created with `overlay new`.",
+                "overlay new eggs; overlay list | where name == eggs | get active | first",
+                true,
+            ),
         ]
     }
 }

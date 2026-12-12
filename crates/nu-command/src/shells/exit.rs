@@ -60,10 +60,20 @@ impl Command for Exit {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Exit the current shell",
-            example: "exit",
-            result: None,
-        }]
+        vec![
+            Example::plain("Exit the current shell", "exit"),
+            Example::plain(
+                "Exit the current shell with a successful status code",
+                "exit 0",
+            ),
+            Example::plain(
+                "Exit the current shell with a failure status code",
+                "exit 1",
+            ),
+            Example::plain(
+                "Exit by abort, as a process that failed a debug assertion does",
+                "exit --abort",
+            ),
+        ]
     }
 }

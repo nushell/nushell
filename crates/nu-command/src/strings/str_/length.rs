@@ -133,6 +133,11 @@ impl Command for StrLength {
                 example: "'hällo' | str length --chars",
                 result: Some(Value::test_int(5)),
             },
+            Example::with_result(
+                "Return the length of a string in UTF-8 bytes.",
+                "'🇯🇵ほげ' | str length --utf-8-bytes",
+                14,
+            ),
         ]
     }
 }

@@ -1,7 +1,7 @@
 use nu_engine::{command_prelude::*, find_in_dirs_env, get_dirs_var_from_call};
 use nu_parser::{parse, parse_module_block, parse_module_file_or_dir, unescape_unquote_string};
 use nu_protocol::{
-    ParseError, ParseWarning,
+    Completion, ParseError, ParseWarning, PathArg, PositionalArg,
     engine::{FileStack, StateWorkingSet},
     report_parse_error, report_parse_error_with_help,
     shell_error::generic::GenericError,
@@ -28,7 +28,12 @@ impl Command for NuCheck {
                 (Type::Any, Type::Bool),
             ])
             // type is string to avoid automatically canonicalizing the path
-            .optional("path", SyntaxShape::String, "File path to parse.")
+            .param(
+                PositionalArg::new("path", SyntaxShape::String)
+                    .desc("File path to parse.")
+                    .completion(Completion::path(PathArg::Any))
+                    .optional(),
+            )
             .switch("as-module", "Parse content as module.", Some('m'))
             .switch("debug", "Show error messages.", Some('d'))
             .category(Category::Strings)
@@ -141,33 +146,28 @@ impl Command for NuCheck {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Parse a input file as script(Default)",
-                example: "nu-check script.nu",
-                result: None,
+                description: "Check that a script parses.",
+                example: "'let x = 1' | nu-check",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Parse a input file as module",
-                example: "nu-check --as-module module.nu",
-                result: None,
+                description: "Check an invalid script, which reports false.",
+                example: "'let x = ' | nu-check",
+                result: Some(Value::test_bool(false)),
             },
             Example {
-                description: "Parse a input file by showing error message",
-                example: "nu-check --debug script.nu",
-                result: None,
+                description: "Check that a module parses with --as-module.",
+                example: "'export def hi [] { \"hi\" }' | nu-check --as-module",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Parse a byte stream as script by showing error message",
-                example: "open foo.nu | nu-check --debug script.nu",
-                result: None,
+                description: "Check a script stored in a file.",
+                example: "let f = (mktemp); 'let x = 1' | save -f $f; let ok = (nu-check $f); rm $f; $ok",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Parse an internal stream as module by showing error message",
-                example: "open module.nu | lines | nu-check --debug --as-module module.nu",
-                result: None,
-            },
-            Example {
-                description: "Parse a string as script",
-                example: "$'two(char nl)lines' | nu-check ",
+                description: "Show the parse error message with --debug.",
+                example: "'let x = ' | nu-check --debug",
                 result: None,
             },
         ]

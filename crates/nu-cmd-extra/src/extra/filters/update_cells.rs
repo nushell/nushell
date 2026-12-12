@@ -131,6 +131,11 @@ With `--recursive`, nested records and lists are descended into instead and the 
                     }),
                 })),
             },
+            Example::with_result(
+                "Update only the listed columns with the deprecated `--columns` flag.",
+                "{a: 1, b: 2, c: 3} | update cells --columns [a c] { $in * 10 }",
+                test_record! { "a" => 10, "b" => 2, "c" => 30 },
+            ),
         ]
     }
 
