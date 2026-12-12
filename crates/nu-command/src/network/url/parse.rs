@@ -98,6 +98,14 @@ impl Command for UrlParse {
                     "params" =>   Value::test_list(vec![]),
                 })),
             },
+            Example::with_result(
+                "Extract the decoded query parameters of a parsed URL.",
+                "'https://example.com/search?q=nushell&page=2' | url parse | get params",
+                vec![
+                    test_record! { "key" => "q", "value" => "nushell" },
+                    test_record! { "key" => "page", "value" => "2" },
+                ],
+            ),
         ]
     }
 }

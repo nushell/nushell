@@ -48,11 +48,23 @@ impl Command for MathCosH {
 
     fn examples(&self) -> Vec<Example<'_>> {
         let e = std::f64::consts::E;
-        vec![Example {
-            description: "Apply the hyperbolic cosine to 1",
-            example: "1 | math cosh",
-            result: Some(Value::test_float(((e * e) + 1.0) / (2.0 * e))),
-        }]
+        vec![
+            Example::with_result(
+                "Apply the hyperbolic cosine to 1",
+                "1 | math cosh",
+                Value::test_float(((e * e) + 1.0) / (2.0 * e)),
+            ),
+            Example::with_result(
+                "Apply the hyperbolic cosine to a list of values",
+                "[0 1 2] | math cosh | math round --precision 4",
+                [1.0, 1.5431, 3.7622],
+            ),
+            Example::with_result(
+                "The hyperbolic cosine is symmetric around zero",
+                "[-1 1] | math cosh | math round --precision 4",
+                [1.5431, 1.5431],
+            ),
+        ]
     }
 }
 

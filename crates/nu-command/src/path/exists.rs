@@ -106,6 +106,16 @@ Also note that if you don't have a permission to a directory of a path, false wi
                     Value::test_bool(false),
                 ])),
             },
+            Example::with_result(
+                "A path that does not exist reports false.",
+                "'/this/path/does/not/exist/nushell-example' | path exists",
+                false,
+            ),
+            Example::with_result(
+                "Check for a path without following symbolic links.",
+                r"'C:\Users\joe\todo.txt' | path exists --no-symlink",
+                false,
+            ),
         ]
     }
 
@@ -125,6 +135,16 @@ Also note that if you don't have a permission to a directory of a path, false wi
                     Value::test_bool(false),
                 ])),
             },
+            Example::with_result(
+                "A path that does not exist reports false.",
+                "'/this/path/does/not/exist/nushell-example' | path exists",
+                false,
+            ),
+            Example::with_result(
+                "Check for a path without following symbolic links.",
+                "'/this/path/does/not/exist/nushell-example' | path exists --no-symlink",
+                false,
+            ),
         ]
     }
 }

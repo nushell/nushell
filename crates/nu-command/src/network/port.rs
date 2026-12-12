@@ -44,15 +44,20 @@ impl Command for Port {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "get a free port between 3121 and 4000",
-                example: "port 3121 4000",
-                result: Some(Value::test_int(3121)),
+                description: "Check that a port picked from a range really is inside it.",
+                example: "port 3121 4000 | $in >= 3121 and $in <= 4000",
+                result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "get a free port from system",
+                description: "Ask the operating system for any free port.",
                 example: "port",
                 result: None,
             },
+            Example::with_result(
+                "A free port from a range is reported as an integer.",
+                "port 3121 4000 | describe",
+                "int",
+            ),
         ]
     }
 }

@@ -93,6 +93,11 @@ Given a list of records, each record is filtered on its own and the results are 
                     Value::test_record(record! { "b" => Value::test_int(2) }),
                 ])),
             },
+            Example::with_result(
+                "Keep just the fields whose key is `name`.",
+                "{name: app, size: 3kb} | record where --keys {|key| $key == 'name'}",
+                test_record! { "name" => "app" },
+            ),
         ]
     }
 

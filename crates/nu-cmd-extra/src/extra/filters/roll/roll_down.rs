@@ -26,24 +26,33 @@ impl Command for RollDown {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Rolls rows down of a table",
-            example: "[[a b]; [1 2] [3 4] [5 6]] | roll down",
-            result: Some(Value::test_list(vec![
-                Value::test_record(record! {
-                    "a" => Value::test_int(5),
-                    "b" => Value::test_int(6),
-                }),
-                Value::test_record(record! {
+        vec![
+            Example::with_result(
+                "Rolls rows down of a table",
+                "[[a b]; [1 2] [3 4] [5 6]] | roll down",
+                vec![
+                    test_record! { "a" => 5, "b" => 6 },
+                    test_record! { "a" => 1, "b" => 2 },
+                    test_record! { "a" => 3, "b" => 4 },
+                ],
+            ),
+            Example::with_result(
+                "Roll the rows down by two places",
+                "[[a b]; [1 2] [3 4] [5 6]] | roll down --by 2",
+                vec![
+                    test_record! { "a" => 3, "b" => 4 },
+                    test_record! { "a" => 5, "b" => 6 },
+                    test_record! { "a" => 1, "b" => 2 },
+                ],
+            ),
+            Example {
+                description: "A roll on a single-row table is a no-op",
+                example: "[[a]; [1]] | roll down",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
                     "a" => Value::test_int(1),
-                    "b" => Value::test_int(2),
-                }),
-                Value::test_record(record! {
-                    "a" => Value::test_int(3),
-                    "b" => Value::test_int(4),
-                }),
-            ])),
-        }]
+                })])),
+            },
+        ]
     }
 
     fn run(

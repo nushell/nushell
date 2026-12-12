@@ -37,4 +37,20 @@ Use `idx watch` to stream change events from that live index into a pipeline."
         )
         .into_pipeline_data())
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::plain(
+                "Initialize the index for the current directory and check its status.",
+                "idx init . --wait; idx status | get initialized",
+            ),
+            Example::plain(
+                "Fuzzy-find paths in the index after building it.",
+                "idx init . --wait; idx find main --limit 5",
+            ),
+            Example::plain(
+                "Release the in-memory index when it is no longer needed.",
+                "idx init .; idx drop",
+            ),
+        ]
+    }
 }

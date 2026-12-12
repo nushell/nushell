@@ -2,6 +2,20 @@ use nu_engine::command_prelude::*;
 use nu_heavy_utils::yaml::ParseOptions;
 use nu_protocol::{ast::PathMember, casing::Casing};
 
+macro_rules! from_yaml_ex {
+    ($self:ident, $desc:literal, $yaml:literal, $yml:literal, $res:expr) => {
+        Example::with_result(
+            $desc,
+            match $self.name() {
+                "from yaml" => $yaml,
+                "from yml" => $yml,
+                _ => unreachable!("only implemented for `yaml` and `yml`"),
+            },
+            $res,
+        )
+    };
+}
+
 #[derive(Clone)]
 pub struct FromYamlLike(&'static str);
 pub const FROM_YAML: FromYamlLike = FromYamlLike("from yaml");
@@ -81,6 +95,34 @@ impl Command for FromYamlLike {
                     ],
                 })),
             },
+            from_yaml_ex!(
+                self,
+                "Parse YAML 1.1 booleans instead of treating them as strings.",
+                "'enabled: yes' | from yaml --spec 1.1",
+                "'enabled: yes' | from yml --spec 1.1",
+                test_record! { "enabled" => true }
+            ),
+            from_yaml_ex!(
+                self,
+                "Parse a multi-document stream into a list of records.",
+                "'---\na: 1\n---\nb: 2' | from yaml --multiple list",
+                "'---\na: 1\n---\nb: 2' | from yml --multiple list",
+                Value::test_list(vec![test_record! { "a" => 1 }, test_record! { "b" => 2 }])
+            ),
+            from_yaml_ex!(
+                self,
+                "Ignore unknown tags and keep the underlying value.",
+                "'value: !custom 5' | from yaml --ignore-tags",
+                "'value: !custom 5' | from yml --ignore-tags",
+                test_record! { "value" => 5 }
+            ),
+            from_yaml_ex!(
+                self,
+                "Keep a plain scalar key that strict key resolution would reject.",
+                "'1: a' | from yaml --key-resolution verbatim",
+                "'1: a' | from yml --key-resolution verbatim",
+                test_record! { "1" => "a" }
+            ),
         ]
     }
 

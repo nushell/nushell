@@ -68,6 +68,11 @@ impl Command for Extern {
                 example: r#"extern --strict "git status" [--short(-s)]"#,
                 result: None,
             },
+            Example::with_result(
+                "Check that a declared external appears in the scope.",
+                "extern grep [pattern: string]; scope externs | where name == grep | length",
+                1,
+            ),
         ]
     }
 }

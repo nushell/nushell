@@ -32,6 +32,18 @@ export-env {
 # Add one or more directories to the list.
 # The first directory listed becomes the new
 # active directory.
+@example "add the temporary directory to the stack" {
+    dirs add $nu.temp-dir
+    dirs | length
+} --result 2
+@example "add two directories at once" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs | length
+} --result 3
+@example "adding a directory makes it the active directory" {
+    dirs add $nu.temp-dir
+    $env.PWD == ($nu.temp-dir | path expand)
+} --result true
 export def --env add [
     ...paths: string    # directory or directories to add to working list
     ] {
@@ -53,6 +65,21 @@ export def --env add [
 # Make the next directory on the list the active directory.
 # If the current active directory is the last in the list,
 # then cycle to the top of the list.
+@example "move to the next directory in the stack" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs next
+    $env.PWD == ($nu.home-dir | path expand)
+} --result true
+@example "see which slot is active after moving forward" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs next
+    dirs | get active
+} --result [false, false, true]
+@example "move forward by two positions" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs next 2
+    dirs | get active
+} --result [true, false, false]
 export def --env next [
     N:int = 1   # number of positions to move.
 ] {
@@ -62,6 +89,21 @@ export def --env next [
 # Make the previous directory on the list the active directory.
 # If the current active directory is the first in the list,
 # then cycle to the end of the list.
+@example "move back to the previous directory" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs prev
+    dirs | get active
+} --result [true, false, false]
+@example "move back by two positions" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs prev 2
+    dirs | get active
+} --result [false, false, true]
+@example "moving back keeps the number of directories" {
+    dirs add $nu.temp-dir
+    dirs prev
+    dirs | length
+} --result 2
 export def --env prev [
     N:int = 1   # number of positions to move.
 ] {
@@ -74,6 +116,20 @@ export def --env prev [
 #
 # If there is only one directory in the list,
 # then this command has no effect.
+@example "drop the active directory from the stack" {
+    dirs add $nu.temp-dir
+    dirs drop
+    dirs | length
+} --result 1
+@example "drop one of several directories" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs drop
+    dirs | length
+} --result 2
+@example "dropping the only directory does nothing" {
+    dirs drop
+    dirs | length
+} --result 1
 export def --env drop [] {
     # with a single slot there is nothing to drop, and its saved path may be stale
     if ($env.DIRS_LIST | length) <= 1 {
@@ -89,6 +145,18 @@ export def --env drop [] {
 }
 
 # Display current working directories
+@example "show the columns of the directory table" {
+    dirs add $nu.temp-dir
+    dirs | columns
+} --result [active, path]
+@example "count the directories in the stack" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs | length
+} --result 3
+@example "mark the active directory" {
+    dirs add $nu.temp-dir
+    dirs | get active
+} --result [false, true]
 export def --env main [] {
     mut out = []
     for $p in ($env.DIRS_LIST | enumerate) {
@@ -105,6 +173,19 @@ export def --env main [] {
 }
 
 # Jump to directory by index
+@example "jump to a directory by index" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs goto 2
+    $env.PWD == ($nu.home-dir | path expand)
+} --result true
+@example "jump to the first directory" {
+    dirs add $nu.temp-dir $nu.home-dir
+    dirs goto 0
+    dirs | get active
+} --result [true, false, false]
+@example "goto without an index shows the stack" {
+    dirs goto | length
+} --result 1
 export def --env goto [dir_idx?: int] {
     if $dir_idx == null {
         return (main)

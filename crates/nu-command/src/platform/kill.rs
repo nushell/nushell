@@ -19,11 +19,11 @@ impl Command for Kill {
         let signature = Signature::build("kill")
             .input_output_types(vec![(Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
-            .rest(
-                "pid",
-                SyntaxShape::Int,
-                "Process ids of processes that are to be killed.",
-            )
+            .param(Parameter::Rest(
+                PositionalArg::new("pid", SyntaxShape::Int)
+                    .desc("Process ids of processes that are to be killed.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Process)),
+            ))
             .switch("force", "Forcefully kill the process.", Some('f'))
             .switch("quiet", "Won't print anything to the console.", Some('q'))
             .category(Category::Platform);
@@ -156,14 +156,19 @@ impl Command for Kill {
                 result: None,
             },
             Example {
-                description: "Force kill a given pid.",
-                example: "kill --force 12345",
+                description: "Force-kill a process that ignores a normal stop request.",
+                example: "ps | where name == sleep | get pid | each {|pid| kill --force $pid }",
+                result: None,
+            },
+            Example {
+                description: "Kill a process without printing a line for its pid.",
+                example: "ps | where name == sleep | get pid | each {|pid| kill --quiet $pid }",
                 result: None,
             },
             #[cfg(not(target_os = "windows"))]
             Example {
-                description: "Send INT signal.",
-                example: "kill -s 2 12345",
+                description: "Send SIGINT so the process can shut down cleanly.",
+                example: "ps | where name == sleep | get pid | each {|pid| kill -s 2 $pid }",
                 result: None,
             },
         ]

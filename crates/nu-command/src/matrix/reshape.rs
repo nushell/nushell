@@ -144,6 +144,11 @@ impl Command for MatrixReshape {
                 example: "matrix identity 2 | matrix reshape --flatten | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 0.0, 0.0, 1.0]]")),
             },
+            Example::with_result(
+                "Reshape a row matrix into a column matrix",
+                "[[1 2 3]] | into matrix | matrix reshape 3 1 | matrix into-nu | to nuon",
+                "[[1.0], [2.0], [3.0]]",
+            ),
         ]
     }
 }

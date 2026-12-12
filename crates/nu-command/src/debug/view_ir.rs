@@ -177,4 +177,32 @@ the declaration may not be in scope.
 
         Ok(Value::string(formatted, call.head).into_pipeline_data())
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::plain("Dump the IR of a simple closure.", "view ir {|| 1 + 1 }"),
+            Example::with_result(
+                "Read the summary line of a closure's IR dump.",
+                "view ir {|| 1 + 1 } | lines | first",
+                Value::test_string("# 2 registers, 5 instructions, 0 bytes of data"),
+            ),
+            Example::with_result(
+                "Check whether a binary operation instruction was compiled.",
+                "view ir {|| 1 + 1 } | lines | any {|line| $line | str contains 'binary-op' }",
+                true,
+            ),
+            Example::plain(
+                "View the IR of the last block registered in the engine.",
+                "view ir (view blocks | last | get block_id)",
+            ),
+            Example::with_result(
+                "Count the formatted instructions in the JSON dump.",
+                "view ir --json {|| 1 + 1 } | from json | get formatted_instructions | length",
+                5,
+            ),
+            Example::plain(
+                "View the IR of a custom command by its declaration ID.",
+                "def spam [] { 'spam' }; view ir --decl-id (scope commands | where name == spam | get decl_id.0) | lines | first",
+            ),
+        ]
+    }
 }

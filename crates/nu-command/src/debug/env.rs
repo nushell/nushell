@@ -39,9 +39,19 @@ impl Command for DebugEnv {
                 result: None,
             },
             Example {
-                description: "Create a .env file.",
-                example: r#"debug env | transpose key value | each {$"($in.key)=($in.value | to json)"} | save .env"#,
-                result: None,
+                description: "Get a variable the way an external command would receive it.",
+                example: "$env.MY_VAR = 'hello'; debug env | get MY_VAR",
+                result: Some(Value::test_string("hello")),
+            },
+            Example::with_result(
+                "Numbers are converted to strings for external commands.",
+                "$env.MY_NUM = 42; debug env | get MY_NUM | describe",
+                "string",
+            ),
+            Example {
+                description: "Check that a variable is visible to external commands.",
+                example: "$env.MY_VAR = 'x'; debug env | columns | any {|col| $col == 'MY_VAR' }",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }

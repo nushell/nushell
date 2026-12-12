@@ -21,6 +21,7 @@ pub fn add_cli_context(mut engine_state: EngineState) -> EngineState {
             CommandlineGetSelection,
             CommandlineSetCursor,
             CommandlineSetPrompt,
+            DebugComplete,
             History,
             Keybindings,
             KeybindingsDefault,

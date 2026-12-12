@@ -169,6 +169,7 @@ impl ForegroundChild {
         pipeline_state: &Arc<ForegroundState>,
     ) -> io::Result<Self> {
         let interactive = interactive && io::stdin().is_terminal();
+        settle_before_fork();
 
         let uses_dedicated_process_group = interactive || background;
 
@@ -434,6 +435,55 @@ impl ForegroundGuard {
 impl Drop for ForegroundGuard {
     fn drop(&mut self) {
         self.reset_internal();
+    }
+}
+
+/// Have the system libraries ready for a fork that follows. On macOS, the system spawns most
+/// commands without forking, but std forks one that [`child_pgroup`] prepares, and one whose
+/// program is looked up in a `PATH` of its own, such as a script plugin's interpreter. Elsewhere
+/// this does nothing.
+pub fn settle_before_fork() {
+    #[cfg(target_os = "macos")]
+    before_fork::settle();
+}
+
+/// What a fork waits for on macOS.
+///
+/// The child of a fork runs the handlers of the system libraries before anything else, and the
+/// one of `libnotify` reads what the library sets up the first time it is used. A fork that is
+/// made while another thread is setting it up gives the child the half of it, held by a thread
+/// the child does not have: the child is ended there ("os_once_t is corrupt"), and is seen as
+/// a program that a signal killed before it ran. The library is first used by whichever
+/// thread first reads the accounts of the system, the zone of the clock or the preferences
+/// of the log, long after the shell has other threads.
+#[cfg(target_os = "macos")]
+mod before_fork {
+    use std::{
+        ffi::{c_char, c_int},
+        sync::Once,
+    };
+
+    unsafe extern "C" {
+        fn notify_register_check(name: *const c_char, token: *mut c_int) -> u32;
+        fn notify_cancel(token: c_int) -> u32;
+    }
+
+    /// Have `libnotify` set up before the caller forks. Asking the library for anything sets
+    /// it up, and waits for a thread that is doing so: no fork the caller makes afterwards can
+    /// fall within it. A name that starts with `self.` is kept by the library itself, so
+    /// asking for it sets the library up without a round trip to `notifyd`.
+    pub fn settle() {
+        static SETTLED: Once = Once::new();
+        SETTLED.call_once(|| {
+            let mut token = 0;
+            // SAFETY: the name is a C string and the token is written to where it is read from;
+            // a token is cancelled once, and only where one was given.
+            unsafe {
+                if notify_register_check(c"self.nushell.before-fork".as_ptr(), &mut token) == 0 {
+                    notify_cancel(token);
+                }
+            }
+        });
     }
 }
 

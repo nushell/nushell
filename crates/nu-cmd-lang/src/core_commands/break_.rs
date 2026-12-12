@@ -41,10 +41,18 @@ impl Command for Break {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Break out of a loop.",
-            example: "loop { break }",
-            result: None,
-        }]
+        vec![
+            Example::with_result("Break out of a loop.", "loop { break }", ()),
+            Example::with_result(
+                "Stop a loop early once a condition is met.",
+                "mut n = 0; while true { $n = $n + 1; if $n > 2 { break } }; $n",
+                3,
+            ),
+            Example::with_result(
+                "Stop a `for` loop before visiting every item.",
+                "for i in 1..10 { if $i == 3 { break }; print $i }",
+                (),
+            ),
+        ]
     }
 }

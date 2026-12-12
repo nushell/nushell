@@ -38,4 +38,30 @@ impl Command for Attr {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Mark a command's category with `@category`.",
+                "@category math
+def double [] { $in * 2 }
+3 | double",
+                6,
+            ),
+            Example::with_result(
+                "Add search terms with `@search-terms`.",
+                r#"@search-terms upper shout
+def yell [] { $in | str uppercase }
+"hi" | yell"#,
+                "HI",
+            ),
+            Example::with_result(
+                "Attach a runnable example with `@example`.",
+                r#"@example "double 2" { 2 | double } --result 4
+def double [] { $in * 2 }
+2 | double"#,
+                4,
+            ),
+        ]
+    }
 }

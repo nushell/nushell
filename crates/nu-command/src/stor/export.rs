@@ -32,11 +32,30 @@ impl Command for StorExport {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Export the in-memory sqlite database",
-            example: "stor export --file-name nudb.sqlite",
-            result: None,
-        }]
+        // Exporting copies the whole process-wide in-memory database, holding it while other
+        // examples and tests use it in parallel. The examples therefore document the workflow
+        // without running it.
+        vec![
+            Example::plain(
+                "Populate a table, export the database, and check that the file exists.",
+                "let d = (mktemp -d); let f = ($d | path join nudb.sqlite3); \
+                 stor create --table-name export_demo --columns {int1: int}; \
+                 stor insert --table-name export_demo --data-record {int1: 1}; \
+                 stor export --file-name $f; let ok = ($f | path exists); rm -r $d; $ok",
+            ),
+            Example::plain(
+                "Export into a subdirectory created beforehand.",
+                "let d = (mktemp -d); let f = ($d | path join backups/nudb.sqlite3); \
+                 mkdir ($f | path dirname); stor export --file-name $f; rm -r $d",
+            ),
+            Example::plain(
+                "Exporting refuses to overwrite an existing file.",
+                "let d = (mktemp -d); let f = ($d | path join nudb.sqlite3); \
+                 stor export --file-name $f; \
+                 let refused = (try { stor export --file-name $f; false } catch { true }); \
+                 rm -r $d; $refused",
+            ),
+        ]
     }
 
     fn run(

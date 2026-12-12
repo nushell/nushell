@@ -67,11 +67,24 @@ This command is a parser keyword. For details, check:
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Create an empty overlay.",
-            example: "overlay new spam",
-            result: None,
-        }]
+        vec![
+            Example::plain("Create an empty overlay.", "overlay new spam"),
+            Example::with_result(
+                "Check that a new overlay is active.",
+                "overlay new spam; overlay list | where name == spam | get active | first",
+                true,
+            ),
+            Example::with_result(
+                "Create an overlay and hide it again.",
+                "overlay new spam; overlay hide spam; overlay list | where name == spam | get active | first",
+                false,
+            ),
+            Example::with_result(
+                "Reload an existing overlay with `--reload`.",
+                "overlay new spam; overlay new --reload spam; overlay list | where name == spam | get active | first",
+                true,
+            ),
+        ]
     }
 }
 

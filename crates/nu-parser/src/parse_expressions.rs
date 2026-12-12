@@ -116,6 +116,14 @@ pub(crate) fn is_env_variable_name(bytes: &[u8]) -> bool {
     }
 }
 
+/// Whether the word `bytes` is a `NAME=value` environment shorthand.
+pub(crate) fn is_env_shorthand(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .position(|&b| b == b'=')
+        .is_some_and(|equals| is_env_variable_name(&bytes[..equals]))
+}
+
 pub fn parse_list_expression(
     working_set: &mut StateWorkingSet,
     span: Span,
@@ -1021,6 +1029,7 @@ pub fn parse_value(
     input_type: Option<&Type>,
 ) -> Expression {
     trace!("parsing: value: {shape}");
+    let shape = shape.strip_completion();
 
     let bytes = working_set.get_span_contents(span);
 
@@ -1069,6 +1078,9 @@ pub fn parse_value(
             | SyntaxShape::ExternalSignature
             | SyntaxShape::Filepath
             | SyntaxShape::String
+            | SyntaxShape::Sequence(_)
+            | SyntaxShape::TypeRef(_)
+            | SyntaxShape::SequenceBuiltin(_)
             | SyntaxShape::GlobPattern
             | SyntaxShape::ExternalArgument => {}
 
@@ -1112,6 +1124,7 @@ pub fn parse_value(
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
         | SyntaxShape::String
+        | SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_) | SyntaxShape::SequenceBuiltin(_)
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
@@ -1120,7 +1133,8 @@ pub fn parse_value(
         SyntaxShape::Filepath => parse_filepath(working_set, span),
         SyntaxShape::Directory => parse_directory(working_set, span),
         SyntaxShape::GlobPattern => parse_glob_pattern(working_set, span),
-        SyntaxShape::String => parse_string(working_set, span),
+        SyntaxShape::String | SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_)
+        | SyntaxShape::SequenceBuiltin(_) => parse_string(working_set, span),
         SyntaxShape::Binary => parse_binary(working_set, span),
         SyntaxShape::Signature if bytes.starts_with(b"[") => parse_signature(working_set, span, false),
         SyntaxShape::ExternalSignature if bytes.starts_with(b"[") => parse_signature(working_set, span, true),
@@ -1371,7 +1385,7 @@ pub fn parse_assignment_expression(
 
 /// The binary operator spelled by `bytes`, if it is one. Unlike [`parse_operator`], this reports
 /// nothing, so it can look ahead at tokens.
-fn operator_from_bytes(bytes: &[u8]) -> Option<Operator> {
+pub(crate) fn operator_from_bytes(bytes: &[u8]) -> Option<Operator> {
     Some(match bytes {
         b"==" => Operator::Comparison(Comparison::Equal),
         b"!=" => Operator::Comparison(Comparison::NotEqual),
@@ -1659,27 +1673,30 @@ pub fn parse_math_expression(
     expr_stack.push(lhs);
 
     while idx < spans.len() {
-        let op = parse_operator(working_set, spans[idx]);
+        let mut op = parse_operator(working_set, spans[idx]);
 
         let op_prec = op.precedence();
 
+        // Parsing power must be right-associative unlike most operations which are left
+        // Hence, we should not collapse if the last and current operations are both power
+        let is_left_associative =
+            op.expr != Expr::Operator(Operator::Math(Math::Pow)) && op_prec <= last_prec;
+
         idx += 1;
 
-        if idx == spans.len() {
-            // Handle broken math expr `1 +` etc
+        let rhs = if idx == spans.len() {
+            // A broken math expr, `1 +` etc. The operator still takes its place by precedence,
+            // with an operand that is missing, so that what is left of it is grouped as it
+            // will be once the operand is written: `a == 1 and` is `(a == 1) and _`. A word
+            // that is no operator binds loosest and takes everything left of it.
             working_set.error(ParseError::IncompleteMathExpression(spans[idx - 1]));
 
-            expr_stack.push(Expression::garbage(working_set, spans[idx - 1]));
+            op = Expression::garbage(working_set, spans[idx - 1]);
             let missing_span = Span::new(spans[idx - 1].end, spans[idx - 1].end);
-            expr_stack.push(Expression::garbage(working_set, missing_span));
-
-            break;
-        }
-
-        let content = working_set.get_span_contents(spans[idx]);
-        // `if` and `match` consume the rest of the expression, but must still go through the
-        // precedence-collapse loop below so higher- or equal-precedence operations fold first.
-        let rhs = if content == b"if" || content == b"match" {
+            Expression::garbage(working_set, missing_span)
+        } else if let b"if" | b"match" = working_set.get_span_contents(spans[idx]) {
+            // `if` and `match` consume the rest of the expression, but must still go through the
+            // precedence-collapse loop below so higher- or equal-precedence operations fold first.
             let rhs = parse_call(working_set, &spans[idx..], spans[0], None);
             idx = spans.len();
             rhs
@@ -1691,11 +1708,6 @@ pub fn parse_math_expression(
             };
             rhs
         };
-
-        // Parsing power must be right-associative unlike most operations which are left
-        // Hence, we should not collapse if the last and current operations are both power
-        let is_left_associative =
-            op.expr != Expr::Operator(Operator::Math(Math::Pow)) && op_prec <= last_prec;
 
         while is_left_associative && expr_stack.len() > 1 {
             // Collapse the right associated operations first
@@ -1968,6 +1980,7 @@ pub fn parse_expression(
                 head: Span::unknown(),
                 decl_id,
                 arguments,
+                end_of_options: None,
                 parser_info: HashMap::new(),
             }));
 

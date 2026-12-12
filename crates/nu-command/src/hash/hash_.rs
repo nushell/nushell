@@ -22,6 +22,30 @@ impl Command for Hash {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Hash a string with MD5.",
+                "'foo' | hash md5",
+                "acbd18db4cc2f85cedef654fccc4a4d8",
+            ),
+            Example::with_result(
+                "Hash a string with SHA-256.",
+                "'foo' | hash sha256",
+                Value::test_string(
+                    "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+                ),
+            ),
+            Example::with_result(
+                "Hash a string with SHA-512.",
+                "'foo' | hash sha512",
+                Value::test_string(
+                    "f7fbba6e0636f890e56fbbf3283e524c6fa3204ae298382d624741d0dc6638326e282c41be5e4254d8820772c5518a2c5a8c0c7f7eda19594a7eb539453e1ed7",
+                ),
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

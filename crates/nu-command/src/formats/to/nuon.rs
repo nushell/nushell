@@ -187,6 +187,11 @@ impl Command for ToNuon {
                     "[\n  [name,  age];\n  [Alice, 30],\n  [Bob,   25]\n]",
                 )),
             },
+            Example::with_result(
+                "Indent with tabs and serialize a value that has no NUON literal, such as a closure.",
+                "{f: {|| 1 + 1}} | to nuon --tabs 1 --serialize",
+                "{\n\tf: \"{|| 1 + 1}\"\n}",
+            ),
         ]
     }
 }

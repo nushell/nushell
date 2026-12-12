@@ -14,7 +14,21 @@ impl Command for SysMem {
         Signature::build("sys mem")
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::record())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Record(
+                    [
+                        ("total", Type::Filesize),
+                        ("free", Type::Filesize),
+                        ("used", Type::Filesize),
+                        ("available", Type::Filesize),
+                        ("swap total", Type::Filesize),
+                        ("swap free", Type::Filesize),
+                        ("swap used", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -32,11 +46,17 @@ impl Command for SysMem {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system memory",
-            example: "sys mem",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system memory", "sys mem"),
+            Example::plain(
+                "Show total, free and used memory",
+                "sys mem | select total free used",
+            ),
+            Example::plain(
+                "Read the amount of memory available to new processes",
+                "sys mem | get available",
+            ),
+        ]
     }
 }
 

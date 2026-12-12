@@ -52,6 +52,16 @@ impl Command for RandomBool {
                 example: "random bool --bias 0.75",
                 result: None,
             },
+            Example::with_result(
+                "A bias of 0 always produces false.",
+                "random bool --bias 0.0",
+                false,
+            ),
+            Example::with_result(
+                "A bias of 1 always produces true.",
+                "random bool --bias 1.0",
+                true,
+            ),
         ]
     }
 }

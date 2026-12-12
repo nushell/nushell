@@ -12,6 +12,8 @@ impl Command for Items {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .handed(Handed::Item)
+            .follows(Follows::Each)
             .input_output_types(vec![(Type::record(), Type::Any)])
             .required(
                 "closure",
@@ -96,17 +98,29 @@ impl Command for Items {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "{ new: york, san: francisco } | items {|key, value| echo $'($key) ($value)' }",
-            description: "Iterate over each key-value pair of a record",
-            result: Some(Value::list(
-                vec![
-                    Value::test_string("new york"),
-                    Value::test_string("san francisco"),
-                ],
-                Span::test_data(),
-            )),
-        }]
+        vec![
+            Example::with_result(
+                "Iterate over each key-value pair of a record",
+                "{ new: york, san: francisco } | items {|key, value| echo $'($key) ($value)' }",
+                Value::list(
+                    vec![
+                        Value::test_string("new york"),
+                        Value::test_string("san francisco"),
+                    ],
+                    Span::test_data(),
+                ),
+            ),
+            Example::with_result(
+                "Transform the values of a record",
+                "{ a: 1, b: 2 } | items {|_, value| $value * 10 }",
+                [10, 20],
+            ),
+            Example::with_result(
+                "Collect the keys of a record",
+                "{ name: nushell, version: 1 } | items {|key, _| $key }",
+                ["name", "version"],
+            ),
+        ]
     }
 }
 

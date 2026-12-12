@@ -35,6 +35,26 @@ impl Command for Date {
         ]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Describe the current time relative to now.",
+                "date now | date humanize",
+                "now",
+            ),
+            Example::with_result(
+                "Convert a UTC timestamp to another time zone and format it.",
+                "'2024-01-01T00:00:00+00:00' | into datetime | date to-timezone 'Asia/Tokyo' | format date '%Y-%m-%d %H:%M'",
+                "2024-01-01 09:00",
+            ),
+            Example::with_result(
+                "Look up the fixed offset for a time zone.",
+                "date list-timezone | where timezone == 'UTC' | get offset.0",
+                "+00:00",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
