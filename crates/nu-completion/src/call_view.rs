@@ -244,12 +244,23 @@ impl OptionView {
             item: neg_name.clone(),
             span: flag.span,
         });
+        // The flag's other long spellings are negated as it is: `--nocolour` of
+        // `--[no]color(--colour)`.
+        let aliases = flag.negation.as_ref().map_or_else(Vec::new, |prefix| {
+            (flag.aliases.iter())
+                .filter_map(|alias| alias.item.strip_prefix("--"))
+                .map(|name| nu_protocol::Spanned {
+                    item: format!("--{}{name}", prefix.item),
+                    span: flag.span,
+                })
+                .collect()
+        });
         let neg_flag = FlagSpec {
             spelling: vec![part],
             span: flag.span,
             quoted: false,
             short: None,
-            aliases: Vec::new(),
+            aliases,
             negation: None,
             optional: None,
             repeatable: flag.repeatable,

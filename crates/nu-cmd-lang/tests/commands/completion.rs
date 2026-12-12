@@ -1273,8 +1273,7 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
 
 #[test]
 fn a_double_dash_among_a_flag_s_words_ends_the_options() {
-    let declarations =
-        "extern --strict R [--vanilla, --args?: (--, ...args: string), file?: path]";
+    let declarations = "extern --strict R [--vanilla, --args?: (--, ...args: string), file?: path]";
     let checked = strict_errors(
         declarations,
         &[
@@ -1290,6 +1289,28 @@ fn a_double_dash_among_a_flag_s_words_ends_the_options() {
     assert_eq!(shelf.offered("R --va⌶"), ["--vanilla"]);
     let (_, errors) = parse_source("extern bad [--run: (main: string, --)]");
     assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
+}
+
+#[test]
+fn spellings_read_as_the_program_reads_them() {
+    let checked = strict_errors(
+        r#"extern --strict erl [+A: int, --p=: [i: int "=" c: text], --[no]color(-c --colour)]"#,
+        &[
+            "erl +A10",
+            "erl +Ax",
+            r#"erl --p="5=red""#,
+            "erl --nocolour --colour",
+        ],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0, 0], "{checked:#?}");
+    // A table whose values ignore case joins a value written in any case.
+    let shelf = Shelf::of(
+        r#"const C = {options: {case_sensitive: false}, completions: {ACL: ""}}
+           const T = {options: {case_sensitive: false}, completions: [[redis_cmd subcmd]; [ACL CAT] [GET x]]}
+           extern t [redis_cmd?: string@$C, subcmd?: string@$T.subcmd]"#,
+    );
+    assert_eq!(shelf.offered("t acl ⌶"), ["CAT"]);
 }
 
 #[test]

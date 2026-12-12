@@ -295,7 +295,8 @@ impl Checker<'_, '_> {
                         let compiled =
                             Compiled::for_glued(self.catalog, flag, &view.join_keys, true);
                         let label = format!("doesn't read as `{}`", flag.text());
-                        self.read(&compiled, label, word, span, errors);
+                        let word = crate::scan::glued_unquoted(word, ev.sub.start);
+                        self.read(&compiled, label, &word, span, errors);
                     }
                 }
                 // The program gets a quoted value unquoted: `--var="env=prod"` gives `env=prod`.

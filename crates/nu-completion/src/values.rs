@@ -469,6 +469,7 @@ pub(crate) fn filter_table_rows<'t>(
     scope_keys: &[String],
     reading: &[BoundVal],
     column: &str,
+    folds: bool,
 ) -> (Vec<&'t [String]>, Vec<(String, String)>) {
     let mut kept: Vec<&[String]> = rows
         .rows()
@@ -488,9 +489,13 @@ pub(crate) fn filter_table_rows<'t>(
     {
         let values = values_for_join(reading, join_key);
         if !values.is_empty() {
+            // A table whose values ignore case joins a value written in any case.
             kept.retain(|row| {
-                rows.cell(row, join_key)
-                    .is_some_and(|c| values.contains(&c))
+                rows.cell(row, join_key).is_some_and(|c| {
+                    values
+                        .iter()
+                        .any(|v| *v == c || (folds && v.eq_ignore_ascii_case(c)))
+                })
             });
             filters.extend(
                 values
@@ -1053,7 +1058,7 @@ impl Router<'_> {
                             "const",
                             col,
                             &source.fixed,
-                            false,
+                            (false, crate::table::folds_case(val)),
                             &q,
                         ),
                         None => section.verdict = Verdict::Opaque("invalid-const-table".into()),
@@ -1366,6 +1371,7 @@ impl Router<'_> {
         // An answer that says its rows are in order (`options: {sort: false}`) keeps it where a
         // column of it is read, as it does where the answer is offered as it is.
         section.ordered = provided.envelope.as_deref().is_some_and(keeps_order);
+        let folds = (provided.envelope.as_deref()).is_some_and(crate::table::folds_case);
         self.narrow_and_offer_table(
             cx,
             section,
@@ -1373,7 +1379,7 @@ impl Router<'_> {
             &name,
             column,
             fixed,
-            narrows,
+            (narrows, folds),
             q,
         );
         section.loading |= provided.freshness == Freshness::Refreshing && section.offers.is_empty();
@@ -1394,7 +1400,8 @@ impl Router<'_> {
         source: &str,
         explicit_column: Option<&str>,
         fixed_cols: &[FixedColumn],
-        narrows: bool,
+        // Whether the provider narrows its rows itself, and whether its values ignore case.
+        (narrows, folds): (bool, bool),
         q: &SlotQuery<'_>,
     ) {
         if rows.rows().is_empty() {
@@ -1406,8 +1413,15 @@ impl Router<'_> {
         let atom = &cx.atoms[cx.hole];
         let (mut offered, mut narrowed_away) = (BTreeSet::new(), false);
         for reading in q.given {
-            let (kept, filters) =
-                filter_table_rows(rows, fixed_cols, q.bind_key, q.scope_keys, reading, column);
+            let (kept, filters) = filter_table_rows(
+                rows,
+                fixed_cols,
+                q.bind_key,
+                q.scope_keys,
+                reading,
+                column,
+                folds,
+            );
             if !filters.is_empty() {
                 let note = Note::Joined {
                     source: source.to_owned(),
