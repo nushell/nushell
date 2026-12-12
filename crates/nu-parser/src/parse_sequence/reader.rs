@@ -545,6 +545,68 @@ impl Reader<'_, '_> {
                 span: at,
             });
         }
+        // `--seed=: int`: a spelling that ends in `=`, or quoted in `:`, takes its value attached
+        // so, as `--seed=5`. The value is a hole after it, named as the flag is, or `value` where
+        // a hole of the spelling names the flag (`"--<opt: T>=": U`). A switch keeps its spelling
+        // whole: `"--langversion:?"`.
+        let joined = matches!(flag.spelling.last(), Some(SpellingPart::Text(t)) if t.item.ends_with(['=', ':']));
+        if untyped.is_empty()
+            && joined
+            && !matches!(flag.value, FlagValue::Switch)
+            && (flag.spelling.len() > 1 || !flag.name().is_empty())
+        {
+            // The other spellings' parentheses split the text before the value in two.
+            while let [.., SpellingPart::Text(a), SpellingPart::Text(b)] = flag.spelling.as_slice()
+            {
+                let text = Spanned {
+                    item: format!("{}{}", a.item, b.item),
+                    span: a.span.merge(b.span),
+                };
+                flag.spelling.truncate(flag.spelling.len() - 2);
+                flag.spelling.push(SpellingPart::Text(text));
+            }
+            let name = Some(flag.name())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "value".into());
+            let span = self.span(spelling_start, spelling_end);
+            match std::mem::replace(&mut flag.value, FlagValue::Switch) {
+                FlagValue::Value(parsed) => {
+                    flag.spelling.push(SpellingPart::Hole(Hole {
+                        name: Some(Spanned { item: name, span }),
+                        optional: false,
+                        rest: false,
+                        shape: parsed.item,
+                        shape_span: parsed.span,
+                    }));
+                    flag.value = FlagValue::Glued {
+                        hole: flag.spelling.len() - 1,
+                    };
+                }
+                _ => self.invalid(
+                    "A value attached to a flag is one word, with a type",
+                    "this spelling takes its value attached",
+                    spelling_start,
+                    spelling_end,
+                    "give its type after the spelling: `--seed=: int` reads `--seed=5`",
+                ),
+            }
+            return Some(flag);
+        }
+        // The value attached after `=` is written after the spelling, not as a hole in it.
+        if let [index] = untyped.as_slice()
+            && *index + 1 == flag.spelling.len()
+            && let Some(SpellingPart::Text(before)) =
+                index.checked_sub(1).map(|i| &flag.spelling[i])
+            && before.item.ends_with(['=', ':'])
+        {
+            self.invalid(
+                "A hole for a value attached after `=`",
+                "the value goes after the spelling",
+                spelling_start,
+                spelling_end,
+                "write `--name=: TYPE`, as the program writes `--name=VALUE`",
+            );
+        }
         // A hole without a type of its own is the value, typed after `:`.
         match (
             untyped.as_slice(),

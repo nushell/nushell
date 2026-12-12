@@ -8,8 +8,8 @@
 
 use crate::{
     call_view::{
-        CallView, OptionArity, PosKind, PosShape, is_sequence_shape, list_words, parse_terminators,
-        shape_and_completion,
+        CallView, OptionArity, OptionView, PosKind, PosShape, is_sequence_shape, list_words,
+        parse_terminators, shape_and_completion,
     },
     earley::{Compiled, Cursor, Input, Lexeme, begins, leaf_lexeme},
     router::{Declarations, TailDelegation, command_delegation, tail_delegation},
@@ -416,6 +416,20 @@ fn option_until(view: &CallView, catalog: &dyn Declarations, slot: usize) -> Opt
 }
 
 /// Whether `compiled` reads `s`, or may once more of it is typed.
+/// How much of `s` is the leading text of the glued option `opt`, written as it is spelled or as
+/// one of its other spellings with the same `=` (or `:`) after it: `--on_error=` of
+/// `--on-error(--on_error)=: T`.
+fn glued_lead(opt: &OptionView, s: &str) -> Option<usize> {
+    if s.starts_with(&opt.leading) {
+        return Some(opt.leading.len());
+    }
+    let joiner = &opt.leading[opt.leading.trim_end_matches(['=', ':']).len()..];
+    (opt.flag.aliases.iter())
+        .map(|alias| format!("{}{joiner}", alias.item))
+        .find(|lead| !joiner.is_empty() && s.starts_with(lead.as_str()))
+        .map(|lead| lead.len())
+}
+
 pub(crate) fn chars_viable(compiled: &Compiled, s: &str) -> bool {
     let fits = |typed: &str, candidate: &str| candidate.starts_with(typed);
     compiled
@@ -522,20 +536,21 @@ fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spell
         .options
         .iter()
         .enumerate()
-        .filter(|(_, opt)| opt.is_glued() && s.starts_with(&opt.leading))
-        .filter(|(_, opt)| {
+        .filter(|(_, opt)| opt.is_glued())
+        .filter_map(|(i, opt)| Some((i, opt, glued_lead(opt, s)?)))
+        .filter(|(_, opt, _)| {
             chars_viable(
                 &Compiled::for_glued(catalog, &opt.flag, &view.join_keys, true),
                 s,
             )
         })
-        .map(|(i, opt)| (i, opt.leading.as_str()))
-        .max_by_key(|(_, lead)| lead.len())
+        .map(|(i, _, lead)| (i, lead))
+        .max_by_key(|(_, lead)| *lead)
     {
         return Some((
             vec![
-                (Kind::Option { slot }, 0..lead.len()),
-                (Kind::Attached { slot }, lead.len()..s.len()),
+                (Kind::Option { slot }, 0..lead),
+                (Kind::Attached { slot }, lead..s.len()),
             ],
             view.options[slot].arity.expects_operand().then_some(slot),
         ));
