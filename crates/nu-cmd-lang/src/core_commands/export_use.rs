@@ -22,9 +22,7 @@ impl Command for ExportUse {
             .param(Parameter::Required(
                 PositionalArg::new("module", SyntaxShape::String)
                     .desc("Module or module file.")
-                    .completion(Completion::Builtin(BuiltinCompletion::NuFile {
-                        std_virtual_path: true,
-                    })),
+                    .completion(Completion::nu_file(NuFile::Module)),
             ))
             .param(Parameter::Rest(
                 PositionalArg::new("members", SyntaxShape::Any)
