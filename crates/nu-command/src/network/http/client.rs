@@ -1098,6 +1098,34 @@ pub struct RequestFlags {
     pub full: bool,
 }
 
+/// The `from` command that parses a body of this content type, if any.
+///
+/// The MIME subtype names the format, but it is not always the nushell
+/// extension of that format: `text/tab-separated-values` is `from tsv`.
+fn converter_for_content_type(content_type: &mime::Mime) -> Option<String> {
+    // An RFC 6839 suffix names the underlying syntax: `application/ld+json`
+    // is JSON, whatever the media type in front of the suffix says.
+    if let Some(suffix) = content_type.suffix() {
+        return Some(suffix.to_string());
+    }
+
+    let subtype = content_type.subtype().as_str();
+    let subtype = subtype.strip_prefix("x-").unwrap_or(subtype);
+
+    let ext = match subtype {
+        "tab-separated-values" => "tsv",
+        "markdown" => "md",
+        "vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "vnd.oasis.opendocument.spreadsheet" => "ods",
+        // Vendor aliases, whose subtype is not the extension nushell registers.
+        "vnd.msgpack" => "msgpack",
+        "vnd.yaml" => "yaml",
+        _ => subtype,
+    };
+
+    Some(ext.to_string())
+}
+
 fn transform_response_using_content_type(
     engine_state: &EngineState,
     stack: &mut Stack,
@@ -1133,10 +1161,7 @@ fn transform_response_using_content_type(
                     .extension()
                     .map(|name| name.to_string_lossy().to_string())
             }),
-        _ => {
-            let subtype = content_type.subtype().as_str();
-            Some(subtype.strip_prefix("x-").unwrap_or(subtype).to_string())
-        }
+        _ => converter_for_content_type(&content_type),
     };
 
     let (output, tracker) = response_to_buffer(resp, engine_state, span, flags.allow_errors);
@@ -1836,5 +1861,37 @@ mod test {
                 .and_then(|headers| headers.get("host"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_converter_for_content_type_uses_the_nushell_extension() {
+        for (content_type, expected) in [
+            ("text/tab-separated-values", Some("tsv")),
+            ("text/markdown", Some("md")),
+            (
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Some("xlsx"),
+            ),
+            (
+                "application/vnd.oasis.opendocument.spreadsheet",
+                Some("ods"),
+            ),
+            ("application/ld+json", Some("json")),
+            ("application/problem+json", Some("json")),
+            ("application/atom+xml", Some("xml")),
+            ("application/json", Some("json")),
+            ("application/x-yaml", Some("yaml")),
+            ("application/vnd.yaml", Some("yaml")),
+            ("application/x-msgpack", Some("msgpack")),
+            ("application/vnd.msgpack", Some("msgpack")),
+            ("text/csv", Some("csv")),
+        ] {
+            let content_type = mime::Mime::from_str(content_type).expect("valid content type");
+            assert_eq!(
+                converter_for_content_type(&content_type).as_deref(),
+                expected,
+                "{content_type}"
+            );
+        }
     }
 }
