@@ -2301,7 +2301,7 @@ impl<'g, 'i> Chart<'g, 'i> {
 mod tests {
     use super::*;
     use crate::test_support::{
-        TestCatalog, alt_shape, el, grp_el, hole_el, list_shape, lit_el, opt_el, opt_grp,
+        TestCatalog, alt_shape, el, grp_el, hole_el, list_shape, lit_el, opt_el, opt_grp, params,
         prefix_fits, rest_hole, seq_shape, sp, spread_el, star_grp, str_hole, switch_el,
         table_shape, tref_el,
     };
@@ -2519,40 +2519,49 @@ mod tests {
         let base = cat.add_type(
             10,
             "base-flags",
-            seq_shape(vec![switch_el("--shared", None)]),
+            params(seq_shape(vec![switch_el("--shared", None)])),
         );
         let left = cat.add_type(
             11,
             "left-flags",
-            alt_shape(vec![vec![spread_el(base)], vec![switch_el("--left", None)]]),
+            params(alt_shape(vec![
+                vec![spread_el(base)],
+                vec![switch_el("--left", None)],
+            ])),
         );
         let right = cat.add_type(
             12,
             "right-flags",
-            alt_shape(vec![
+            params(alt_shape(vec![
                 vec![spread_el(base)],
                 vec![switch_el("--right", None)],
-            ]),
+            ])),
         );
         let (cyc_a, cyc_b) = (TypeAliasId::new(13), TypeAliasId::new(14));
         cat.add_type(
             13,
             "cyc-a",
-            seq_shape(vec![spread_el(cyc_b), switch_el("--cyc-a", None)]),
+            params(seq_shape(vec![
+                spread_el(cyc_b),
+                switch_el("--cyc-a", None),
+            ])),
         );
         cat.add_type(
             14,
             "cyc-b",
-            seq_shape(vec![spread_el(cyc_a), switch_el("--cyc-b", None)]),
+            params(seq_shape(vec![
+                spread_el(cyc_a),
+                switch_el("--cyc-b", None),
+            ])),
         );
         let root = cat.add_type(
             15,
             "diamond",
-            seq_shape(vec![star_grp(vec![
+            params(seq_shape(vec![star_grp(vec![
                 vec![spread_el(left)],
                 vec![spread_el(right)],
                 vec![spread_el(cyc_a)],
-            ])]),
+            ])])),
         );
         let cw = Compiled::for_words(
             &cat,
@@ -2607,11 +2616,11 @@ mod tests {
         let expr_tid = cat.add_type(
             20,
             "find-expr",
-            seq_shape(vec![star_grp(vec![
+            params(seq_shape(vec![star_grp(vec![
                 vec![opt_el("--type", Some('t'), list_shape(&["f", "d"]))],
                 vec![el(ElementKind::Flag(Box::new(opt_att_spec)))],
                 vec![switch_el("--print", None)],
-            ])]),
+            ])])),
         );
         let holes = [rest_hole("e", SyntaxShape::TypeRef(expr_tid))];
         let gw = Compiled::for_words(&cat, &holes, &[], false);

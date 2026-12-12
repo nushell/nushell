@@ -1913,7 +1913,7 @@ mod tests {
             type revs = [(rev)? ((".." | "...") (rev)?)?]
             # Show commit logs
             extern log [revs?: revs, ...paths: path, --oneline]
-            type test = [(-a | -b | -c | -d | -e)]
+            type test = ((-a | -b | -c | -d | -e))
             extern search [
                 ...start: path # Starting points
                 ...expr: test # Tests to apply

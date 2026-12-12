@@ -237,11 +237,10 @@ extern ffmpeg [
 The difference from `-I<dir>` is only whether the hole has its own type: `<dir>` without one *is*
 the value; `<stream: T>` with one is part of the name.
 
-In an extern's body, any quoted word that begins with dashes and a name is a flag, a switch when
+Among parameters, any quoted word that begins with dashes and a name is a flag, a switch when
 nothing follows it: `"--graph:factored"`. A positional whose value looks like an option lists it
 as its value, `listen: string@["--listen=-"]`, and the word is then read as that positional where
-it goes. In a `type`, which may be a word's shape, quoted text is the text itself unless a value or
-a mark follows it (`"--graph:factored"*`).
+it goes. Inside a word's `[ … ]`, quoted text is the text itself, dashes and all.
 
 ### A flag that takes several words: `--arg: (a: T, b: U)` and `--ids: ...T`
 
@@ -315,10 +314,16 @@ names the part under the cursor (`host: string`).
 `type` gives a sequence a name so several externs can share it. A sequence can also be written in
 place: `extern ssh [destination: [(user: string "@")? host: string@hosts], …]`.
 
-Elements of a sequence are separated by spaces, commas or newlines. Inside a sequence, a bare
-type name is a hole without a name (`[text "." ext: string]`). Its holes can't be optional
-(`name?:`) or rest (`...name:`): the parts that may be left out or repeated are groups, `( … )?`
-and `( … )*`. Between the parts of a sequence, as between parameters, a `|` separates
+Brackets hold the parts of one word, and parentheses words of their own: an extern's body is a
+signature, as a `def`'s is, and its groups, a flag's words and a `type` that lists parameters
+(see [Sharing flags](#sharing-flags-between-commands-type)) are written `( … )`. A part is never
+a flag inside brackets, and a flag is always one among parameters.
+
+Elements of a sequence are separated by spaces, commas or newlines. Inside a word, a bare type
+name is a hole without a name (`[text "." ext: string]`), where among parameters it would be an
+untyped positional. Its holes can't be optional (`name?:`) or rest (`...name:`): the parts that
+may be left out or repeated are groups, `( … )?` and `( … )*`. Between the parts of a sequence, as
+between parameters, a `|` separates
 alternatives: `--indent: ["tabs" | "spaces=" n: int]`. Between types it makes a type that is
 either, wherever a type is written: `--format: string@$FORMATS | string` offers the constant's
 values and takes any other word, under `--strict` too, where the constant alone would be a closed
@@ -353,7 +358,10 @@ hole of any other type ends at the first literal: `[host: string (":" port: int)
 `web:http`. Whitespace or quotes inside a word are literals like any other, `(" ")*` or
 `"'" text "'"`.
 
-Two `text` holes in a row are an error (`AdjacentText`): nothing says where the first one ends.
+Two parts in a row whose boundary nothing marks are an error (`AdjacentParts`): two `text`
+holes, or a `string` a command offers before another, as in `[file: path format: string]`, where
+no character says where the path ends. A literal between them marks it; when they are words of
+their own, they are parameters, `(file: path, format: string)`.
 
 ### Lists inside a word
 
@@ -418,12 +426,12 @@ for `jq`, is read as two forms of the command (see [Readings](#more-than-one-for
 
 ### Sharing flags between commands: `...type`
 
-`git diff`, `git show` and `git log` share dozens of output flags. A `type` holding them is
-spread into each extern with `...`:
+`git diff`, `git show` and `git log` share dozens of output flags. A `type` that lists them, in
+parentheses as the parameters they are, is spread into each extern with `...`:
 
 ```nu
 # Diff output options
-type git-diff-flags = [--stat, --name-only, --color[=]: string@[always never auto]]
+type git-diff-flags = (--stat, --name-only, --color[=]: string@[always never auto])
 
 extern "git diff" [...git-diff-flags, --cached, ...paths: path]
 extern "git show" [...git-diff-flags, object?: string]
@@ -436,8 +444,20 @@ same spelling. Types may spread other types, and two that share a third (`...a .
 spreading `...base`) spread it once.
 
 A spread `type` may hold positionals too, optional and rest ones and a `--`, as an extern body
-does: `type rsync-args = [...sources: path, destination: string]` is then spread by each extern
-that reads them, and is no word's type (writing it after `name:` is an error).
+does: `type rsync-args = (...sources: path, destination: string)` is then spread by each extern
+that reads them, and is no word's type (writing it after `name:` is an error). One without those
+is also the type of a hole that reads several words, as `find`'s expression does:
+
+```nu
+type find-expr = (term: find-term (("-o" | "-a")? term: find-term)*)
+type find-term = ("!" term: find-term | "(" expr: find-expr ")" | -name: glob | -type: string@[f d l]
+                 | -exec: string@(command --until [";" "+"]) | -print)
+extern find [...start: path, ...expr: find-expr]
+```
+
+`find . -name x -o -` offers `-exec`, `-name`, `-print` and `-type`. A list of parameters spreads
+only among parameters, and the shape of a word only into a word: `...` of the other kind is an
+error.
 
 In a `def`, `...name` is a rest parameter, as it always was; there is no spread.
 
@@ -861,23 +881,24 @@ A provider without `@refresh` is watched by what it reads; see [Caching](#cachin
 ## What works where
 
 `extern` bodies take everything below. A `def` signature takes nushell's own parameter syntax and
-nothing else. A `type` takes what can be part of a sequence.
+nothing else. A `type` written `( … )` takes what an `extern` body does, and one written `[ … ]`
+the parts of a word: literals, holes and groups.
 
 | Construct | Example | `extern` | `def` | `type` |
 |---|---|---|---|---|
-| `--long(-s)`, `--long`, `-s` | `--force(-f)` | yes | yes | yes |
-| other spellings | `--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)` | yes | an error | yes |
-| positional, optional, rest | `name: T`, `name?: T`, `...name: T` | yes | yes | all at the top of a spread `type`; in a word's sequence only `name: T` or a bare `T` |
+| `--long(-s)`, `--long`, `-s` | `--force(-f)` | yes | yes | in `( … )` |
+| other spellings | `--hotkey-file(--hf)`, `--screen-mode(-sm)`, `--fixed-strings(-F -s --string-mode)` | yes | an error | in `( … )` |
+| positional, optional, rest | `name: T`, `name?: T`, `...name: T` | yes | yes | in `( … )`; in `[ … ]` only `name: T` or a bare `T` |
 | list, command or constant source | `@[a b]`, `@git-branches`, `@$names` | yes | yes | yes, and a `def` parameter typed with the alias gets it |
-| single-dash long flag | `-name: string` | yes | `ExternOnlySyntax` | yes |
-| `+x`, `/X` | `+ls`, `/MIR` | yes | `ExternOnlySyntax` | yes |
-| negatable flag | `--[no-]track` | yes | `ExternOnlySyntax` | yes |
-| value only when attached | `--color[=]: T` | yes | `ExternOnlySyntax` | yes |
-| value that may be left out | `--bin?: T` | yes | `ExternOnlySyntax` | yes |
-| repeatable flag | `-I*: directory` | yes | `ExternOnlySyntax` | yes |
-| glued value | `-I<dir>: directory` | yes | `ExternOnlySyntax` | yes |
-| quoted spelling with a typed part | `"-c:<s: T>": U` | yes | `ExternOnlySyntax` | yes |
-| several words for a flag | `--arg: (a: T, b?: U)` | yes | `ExternOnlySyntax` | yes |
+| single-dash long flag | `-name: string` | yes | `ExternOnlySyntax` | in `( … )` |
+| `+x`, `/X` | `+ls`, `/MIR` | yes | `ExternOnlySyntax` | in `( … )` |
+| negatable flag | `--[no-]track` | yes | `ExternOnlySyntax` | in `( … )` |
+| value only when attached | `--color[=]: T` | yes | `ExternOnlySyntax` | in `( … )` |
+| value that may be left out | `--bin?: T` | yes | `ExternOnlySyntax` | in `( … )` |
+| repeatable flag | `-I*: directory` | yes | `ExternOnlySyntax` | in `( … )` |
+| glued value | `-I<dir>: directory` | yes | `ExternOnlySyntax` | in `( … )` |
+| quoted spelling with a typed part | `"-c:<s: T>": U` | yes | `ExternOnlySyntax` | in `( … )` |
+| several words for a flag | `--arg: (a: T, b?: U)` | yes | `ExternOnlySyntax` | in `( … )` |
 | values up to the next flag | `--ids: ...T` | yes | `ExternOnlySyntax` | yes |
 | sequence, literal | `[user: string "@" host: string]` | yes | `ExternOnlySyntax`; a named sequence `type` is accepted as `string`, without its completion | yes |
 | `text` | `[text "." ext: string]` | in sequences | unknown type | yes |
@@ -901,15 +922,18 @@ not lent.
 ### Grammar
 
 ```text
-extern NAME [ ELEMENT … ]           NAME := "cmd sub… (FLAG VALUE?)…"
-type NAME = TYPE
+extern NAME [ PARAM … ]             NAME := "cmd sub… (FLAG VALUE?)…"
+type NAME = TYPE | ( PARAM … )      (elements separated by spaces, commas, or newlines)
 
-SEQUENCE := [ ELEMENT … ]           (elements separated by spaces, commas, or newlines)
-ELEMENT  := "literal" | name: TYPE | name?: TYPE | ...name: TYPE | TYPE
-          | ( ALT ) | ( ALT )? | ( ALT )* | ( ALT )+ | ...TYPENAME | FLAG | --
-ALT      := ELEMENT … ( | ELEMENT … )*
+PARAM    := name: TYPE | name?: TYPE | ...name: TYPE | name | "literal" | FLAG | --
+          | ( PARAMS ) | ( PARAMS )? | ( PARAMS )* | ( PARAMS )+ | ...PARAMTYPE
+PARAMS   := PARAM … ( | PARAM … )*
+WORD     := [ PART … ]              (the parts of one word)
+PART     := "literal" | name: TYPE | TYPE
+          | ( PARTS ) | ( PARTS )? | ( PARTS )* | ( PARTS )+ | ...WORDTYPE
+PARTS    := PART … ( | PART … )*
 TYPE     := int | string | path | directory | glob | bool | any | …
-          | text | TYPENAME | SEQUENCE
+          | text | TYPENAME | WORD
           | list<TYPE> | TYPE@SOURCE | TYPE | TYPE
 FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
@@ -923,16 +947,15 @@ SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col(
           | (argv-of CMD --split S) | (script SH) | (remote HOLE)
 ```
 
-`name?:`, `...name:` and `--` belong to the top of an `extern` body or of a `type` that is
-spread into one (`...name:` also inside their groups). Sequence `type`s may refer to each other before they are declared, so they can be
+A `type` of parameters that holds `name?:`, `...name:` or `--` is spread into an extern and is no
+hole's type. Sequence `type`s may refer to each other before they are declared, so they can be
 mutually recursive (`tmux-format` and `tmux-expr`); other `type`s are declared before use.
 
 ### Reading the call
 
-- **Granularity.** A sequence where one word goes reads the characters of that word. A sequence
-  in a rest positional (`...expr: find-expr`), or one that holds flags, `--`, rest positionals or
-  delegation, reads whole words. A rest written in place without flags,
-  `...env: [name: string@env "=" text]`, reads the characters of each word: `A=1 B=2`.
+- **Words and characters.** The brackets say it: a `[ … ]` reads the characters of one word, and a
+  rest of one reads each of its words so, `...env: [name: string@env "=" text]` reads `A=1 B=2`. A
+  `( … )`, and a command line, reads whole words: `...expr: find-expr` reads `find`'s expression.
 - **Both sides of the cursor.** The whole line is read, including what is right of the cursor, so
   a value written later narrows what is offered now (joins, readings, rules).
 - **Undeclared flags.** Outside `--strict`, a flag the extern does not declare is read as a
@@ -1001,8 +1024,8 @@ Each of these is a parse error of the declaration:
 | `JoinTypeMismatch` | `extern k [port: string, p: string@pods.name]` where `pods` has `port: int` |
 | `RouteFlagNotDeclared` | `extern "git --bear init" […]` when `git` declares no `--bear` |
 | `UnboundProviderParameter` | `x: string@logs.line` where `def logs [pod: string]` and nothing binds `pod` |
-| `AdjacentText` | `type t = [a: text b: text]` |
-| `InvalidSequence` | malformed sequences: `[a?: string]`, a bare `--` in a sequence, a positional or `--` in an extern's name, … |
+| `AdjacentParts` | `type t = [a: text b: text]`, `[file: path format: string]` |
+| `InvalidSequence` | malformed sequences: `[a?: string]`, a flag or a bare `--` inside a word, a spread of the other kind, a positional or `--` in an extern's name, … |
 
 ### Editor support
 

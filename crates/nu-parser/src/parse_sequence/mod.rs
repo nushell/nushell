@@ -12,7 +12,7 @@ pub use check::{WorkingSetCatalog, head_stem};
 pub(crate) use check::{
     check_declaration, check_route_flags, check_type_alias_spreads,
     collect_type_alias_spread_errors, non_sequence_spread_error, report_unique_errors,
-    sequence_of_type_alias, type_alias_reaches_predeclared,
+    sequence_of_type_alias, spread_kind_error, type_alias_reaches_predeclared,
 };
 
 use crate::{
@@ -26,21 +26,17 @@ use nu_protocol::{
 };
 use std::sync::Arc;
 
-/// Where an element is written, which decides what a bare word means.
+/// What an element is part of, which decides what a bare word means: the words of a call, or
+/// one word.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Level {
-    /// The top of an `extern` body: a bare word is an untyped positional, as in a signature,
-    /// and `name?:`, `...name:` and `--` are allowed.
-    Extern,
-    /// A `(...)` group inside an `extern` body: `...name:` is allowed, while bare words name
-    /// types as in any nested sequence.
-    ExternGroup,
-    /// A bracketed `[...]` sequence or anything nested inside one: a bare word is a type, so
-    /// `TYPE` alone is an anonymous hole, and `...name:` is rejected.
-    Nested,
-    /// A `type` body, its groups too: as nested, but `name?:`, `...name:` and `--` are kept for
-    /// a spread at the top of an extern, which is the only use of such a type.
-    Type,
+    /// Among parameters: an extern's body, a `type` written `( … )`, a flag's words, and the
+    /// groups in them. A bare word is an untyped positional, as in a signature; a quoted word
+    /// that begins with dashes and a name is a flag; `name?:`, `...name:` and `--` are allowed.
+    Params,
+    /// Inside one word: a `[ … ]` and the groups in it. A bare word is a type, so `TYPE` alone is
+    /// an anonymous hole, and quoted text is the text.
+    Word,
 }
 
 pub(crate) fn is_name_byte(byte: u8) -> bool {
@@ -87,7 +83,7 @@ pub(crate) fn parse_extern_signature(
     span: Span,
 ) -> Arc<ExternDecl> {
     let mut reader = Reader::new(working_set, span);
-    let sequence = reader.parse_sequence(None, Level::Extern);
+    let sequence = reader.parse_sequence(None, Level::Params);
     if sequence.branches.len() > 1 {
         working_set.error(ParseError::InvalidSequence(
             "Alternatives at the top of an extern".into(),
@@ -760,10 +756,10 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
     route
 }
 
-/// Whether the `type` `id` is a list of an extern's parameters (`name?:`, `...name:`, `--`),
-/// which is spread at the top of an extern and is no word's shape.
-pub(crate) fn type_has_parameters(working_set: &StateWorkingSet, id: TypeAliasId) -> bool {
-    sequence_of_type_alias(working_set, id).is_some_and(Sequence::has_parameters)
+/// Whether the `type` `id` lists parameters that only the top of an extern takes (`name?:`,
+/// `...name:`, `--`), so that it is spread there and is no hole's type.
+pub(crate) fn type_spread_only(working_set: &StateWorkingSet, id: TypeAliasId) -> bool {
+    sequence_of_type_alias(working_set, id).is_some_and(Sequence::spread_only)
 }
 
 /// If `name`, spread as `...name`, names a sequence `type` (or a predeclared `type` in the same
@@ -919,8 +915,8 @@ mod tests {
     #[test]
     fn multi_branch_spread_signature_projection_and_required_after_optional() {
         let src = "
-            type mode = [a: string | b: int]
-            type mixed = [--from-file(-f): path | filter: string]
+            type mode = (a: string | b: int)
+            type mixed = (--from-file(-f): path | filter: string)
             extern choose [...mode, out?: path]
             extern query [...mixed, extra?: path]
         ";
@@ -961,10 +957,10 @@ mod tests {
         );
 
         for bad in [
-            "type req = [b: string]; extern bad1 [a?: string, ...req]",
+            "type req = (b: string); extern bad1 [a?: string, ...req]",
             "extern bad2 [(a?: string, b: string)?]",
-            "type mode = [a: string | b: int]; extern bad3 [x?: string, ...mode]",
-            "extern bad4 [a?: string, ...fwd_req]; type fwd_req = [b: string]",
+            "type mode = (a: string | b: int); extern bad3 [x?: string, ...mode]",
+            "extern bad4 [a?: string, ...fwd_req]; type fwd_req = (b: string)",
         ] {
             let (_, errs) = parse_decls(bad);
             assert!(
@@ -982,7 +978,7 @@ mod tests {
         let doubling: String = (1..=30)
             .map(|level| format!("type t{level} = [...t{0} ...t{0}]\n", level - 1))
             .collect();
-        let src = format!("type t0 = [--a]\n{doubling}extern cmd [...t30]\n");
+        let src = format!("type t0 = (--a)\n{doubling}extern cmd [...t30]\n");
         let (es, errors) = parse_decls(&src);
         assert!(
             errors

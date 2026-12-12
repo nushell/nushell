@@ -583,7 +583,7 @@ fn exhaustive_byte_offset_sweep_across_completer_status_and_highlighter() {
     let (engine, st) = state_from(
         br#"
             def git-refs [] { [main develop 0.10.0 0.100.0] }
-            type switch-opts = [(--detach | --orphan), --create(-c): string]
+            type switch-opts = ((--detach | --orphan), --create(-c): string)
             extern "git" [-C: directory]
             extern "git switch" [...switch-opts, branch?: string@git-refs]
         "#,
@@ -654,9 +654,9 @@ fn shared_cache_isolates_blocked_items_and_propagates_spread_group_metadata() {
     let (engine, st) = state_from(
         b"def targets [] { [linux macos] }
 # Output format options
-type fmt-opts = [(--json | --yaml), --target: string@targets]
+type fmt-opts = ((--json | --yaml), --target: string@targets)
 # Diagnostics options
-type diag-opts = [--verbose, --quiet]
+type diag-opts = (--verbose, --quiet)
 extern mycmd [...fmt-opts, ...diag-opts]",
     );
     let (stack, shared_cache, line) = (Arc::new(st), CompletionCache::default(), "mycmd --json --");

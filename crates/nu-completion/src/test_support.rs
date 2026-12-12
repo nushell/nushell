@@ -124,6 +124,13 @@ pub(crate) fn opt_el(long: &str, short: Option<char>, shape: SyntaxShape) -> Ele
 pub(crate) fn seq_shape(elements: Vec<Element>) -> SyntaxShape {
     alt_shape(vec![elements])
 }
+/// `shape`, a sequence, as a list of parameters, `( … )`, which reads whole words.
+pub(crate) fn params(mut shape: SyntaxShape) -> SyntaxShape {
+    if let SyntaxShape::Sequence(sequence) = &mut shape {
+        sequence.words = true;
+    }
+    shape
+}
 pub(crate) fn opt_grp(elements: Vec<Element>) -> Element {
     grp_el(Repeat::Optional, vec![elements])
 }
@@ -185,6 +192,7 @@ pub(crate) fn alt_shape(branches: Vec<Vec<Element>>) -> SyntaxShape {
         branches,
         pipes: Vec::new(),
         span: Span::unknown(),
+        words: false,
     }))
 }
 

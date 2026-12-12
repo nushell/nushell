@@ -20,10 +20,10 @@ const FFMPEG: &str = "
     const containers = [[ext stream codec];
         [webm v libvpx-vp9] [webm a libopus] [mp4 v libx264] [mp4 a aac] [mp3 a libmp3lame]]
     def ff-codecs []: nothing -> table<ext: string, stream: string, codec: string> { $containers }
-    type ff-output = [
+    type ff-output = (
         ('-c:<stream: string@[v a s d]>': string@ff-codecs.codec | -f: string@[mp4 webm mp3])*
         out: [text '.' ext: string@ff-codecs.ext]
-    ]
+    )
     extern ffmpeg [-i*: path, -y, ...outputs: ff-output]";
 
 /// A program with two ways to be called, and flags whose values are lists.
@@ -121,9 +121,9 @@ const WORDS: &str = "
 /// An expression of its own: terms, joined or negated or in parentheses, one of which runs a
 /// command that ends with a `;` or a `+`.
 const FIND: &str = "
-    type find-expr = [find-term (('-o' | '-a')? find-term)*]
-    type find-term = ['!' find-term] | ['(' find-expr ')'] | [-name: glob] | [-type: string@[f d l]]
-                   | [-newer: path] | [-exec: string@(command --until [';' '+'])] | [-print] | [-delete]
+    type find-expr = (term: find-term (('-o' | '-a')? term: find-term)*)
+    type find-term = ('!' term: find-term | '(' expr: find-expr ')' | -name: glob | -type: string@[f d l]
+                   | -newer: path | -exec: string@(command --until [';' '+']) | -print | -delete)
     extern find [...start: path, ...expr: find-expr]
     extern zed-tool [--flag]";
 
@@ -318,10 +318,10 @@ fn a_flag_of_the_program_is_a_flag_of_its_commands(#[case] line: &str, #[case] o
 #[test]
 fn flags_are_offered_when_they_can_be_taken() {
     let shell = shell(
-        "type base-opts = [--quiet(-q), --color: string@[auto always never]]
-         type fmt-opts = [...base-opts, (--json(-j) | --yaml)]
-         type extra-opts = [...base-opts, --pretty]
-         type combined-opts = [...fmt-opts, ...extra-opts]
+        "type base-opts = (--quiet(-q), --color: string@[auto always never])
+         type fmt-opts = (...base-opts, (--json(-j) | --yaml))
+         type extra-opts = (...base-opts, --pretty)
+         type combined-opts = (...fmt-opts, ...extra-opts)
          @requires [--pretty] [--json]
          extern mycmd [...combined-opts, --verbose]",
     );

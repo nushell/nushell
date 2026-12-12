@@ -1293,10 +1293,10 @@ mod tests {
         type tmux-target = [session: string (":" window: string ("." pane: string)?)?]
         extern tmux [-L: string, ...commands: string@(command --until [";"] --repeat)]
         extern "tmux new-window" [-d, -t: tmux-target, -F: tmux-format]
-        type find-expr = [find-term (("-o" | "-a")? find-term)*]
-        type find-term = ["!" find-term] | ["(" find-expr ")"]
-                       | [-name: glob] | [-type: string@[f d l]]
-                       | [-exec: string@(command --until [";" "+"])] | [-print]
+        type find-expr = (term: find-term (("-o" | "-a")? term: find-term)*)
+        type find-term = ("!" term: find-term | "(" expr: find-expr ")"
+                       | -name: glob | -type: string@[f d l]
+                       | -exec: string@(command --until [";" "+"]) | -print)
         extern find [...start: path, ...expr: find-expr]
         type ssh-target = [(user: string "@")? host: string (":" port: int)?]
         extern ssh [destination: ssh-target, ...command: string@(remote destination)]
@@ -1508,7 +1508,7 @@ mod tests {
         ] {
             #[rustfmt::skip]
             assert_token_styles(&h, find_line, &[
-                ("-name", "shape_flag"), ("-o", "shape_keyword"), ("*.tmp", "shape_filepath"),
+                ("-name", "shape_flag"), ("-o", "shape_flag"), ("*.tmp", "shape_filepath"),
                 ("rm", "shape_external"), ("+", "shape_operator"),
             ]);
         }

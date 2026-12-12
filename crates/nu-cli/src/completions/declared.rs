@@ -1154,12 +1154,12 @@ mod tests {
         parse_into(
             &mut desc_eng,
             r#"
-            type find-expr = [find-term (("-o" | "-a")? find-term)*]
-            type find-term = ["!" find-term] | ["(" find-expr ")"] | [-name: glob]
-                           | [
+            type find-expr = (term: find-term (("-o" | "-a")? term: find-term)*)
+            type find-term = ("!" term: find-term | "(" expr: find-expr ")" | -name: glob
+                           | (
                                -exec: string@(command --until [";" "+"])
                                # Run a command on the path
-                           ]
+                           ))
             extern find [...start: path, ...expr: find-expr]
             extern myrm [-f, ...files: path]
             extern gb [(revision: string@[main dev])? -- file: path -b --root]
