@@ -518,3 +518,21 @@ fn index_of_rejects_stepped_range() -> Result {
         .run("'abcabc' | str index-of --range 0..2..4 c")
         .expect_error_code_eq("nu::shell::incorrect_value")
 }
+
+#[test]
+fn const_grapheme_flags_reject_chars_conflict() -> Result {
+    let err = test()
+        .run("const x = 'hello' | str length -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--chars (-c)", err.to_string());
+    Ok(())
+}
+
+#[test]
+fn const_grapheme_flags_name_code_points_in_error() -> Result {
+    let err = test()
+        .run("const x = 'abc' | split chars -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--code-points (-c)", err.to_string());
+    Ok(())
+}
