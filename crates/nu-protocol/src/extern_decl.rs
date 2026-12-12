@@ -8,20 +8,24 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf, time::Duration};
 
-/// A bracketed sequence `[ … ]`, or the right-hand side of a `type` alias.
+/// A sequence: the shape of one word, `[ … ]`, or a list of parameters, `( … )`, which reads
+/// the words of a call as an extern's body does. Groups and alternatives are sequences too.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
     pub branches: Vec<Branch>,
     #[serde(default)]
     pub pipes: Vec<Span>,
     pub span: Span,
+    /// Whether the sequence lists parameters, written `( … )`, and so reads whole words; one
+    /// written `[ … ]` reads the characters of one word.
+    #[serde(default)]
+    pub words: bool,
 }
 
 impl Sequence {
-    /// Whether the sequence is a list of an extern's parameters rather than the shape of a
-    /// word: it has an optional or rest positional (`name?: T`, `...name: T`) or a `--`, which
-    /// only a spread at the top of an extern takes.
-    pub fn has_parameters(&self) -> bool {
+    /// Whether the parameters can only be spread into an extern: they hold an optional or rest
+    /// positional (`name?: T`, `...name: T`) or a `--`, which only the top of an extern takes.
+    pub fn spread_only(&self) -> bool {
         let mut found = false;
         self.visit(&mut |element| {
             found |= match &element.kind {
