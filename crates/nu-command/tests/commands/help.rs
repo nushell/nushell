@@ -522,6 +522,41 @@ fn help_subcommands_list_alias_after_wrapped_subcommand(
     Ok(())
 }
 
+#[rstest]
+#[case::help_command("help str")]
+#[case::help_flag("str --help")]
+fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!("use std; {help} | ansi strip"))?;
+    assert_contains("str contains - ", &outcome);
+    assert_contains_not("str contains (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::module_command("help first foo")]
+#[case::alias("help ff")]
+fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module first {{
+            export def foo [] {{}}
+            export def "foo own" [] {{}}
+        }}
+        module second {{
+            export def foo [] {{}}
+            export def "foo other" [] {{}}
+        }}
+        use first
+        use second
+        alias ff = first foo
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains("foo own (custom)", &outcome);
+    assert_contains_not("foo other (custom)", &outcome);
+    Ok(())
+}
+
 // A hidden subcommand can't be called, so it isn't listed.
 #[rstest]
 #[case::alias(
