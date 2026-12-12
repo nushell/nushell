@@ -34,6 +34,15 @@ pub enum ParseError {
     #[diagnostic(code(nu::parser::extra_positional), help("Usage: {0}"))]
     ExtraPositional(String, #[label = "extra positional argument"] Span),
 
+    #[error("Extra positional argument.")]
+    #[diagnostic(
+        code(nu::parser::extra_positional),
+        help(
+            "An extern body is no longer supported. Use `def --wrapped` to run code for an external command."
+        )
+    )]
+    ExternBody(#[label = "extra positional argument"] Span),
+
     #[error("Required positional parameter after optional parameter")]
     #[diagnostic(code(nu::parser::required_after_optional))]
     RequiredAfterOptional(
@@ -901,7 +910,7 @@ impl ParseError {
     pub fn span(&self) -> Span {
         match self {
             ParseError::ExtraTokens(s) => *s,
-            ParseError::ExtraPositional(_, s) => *s,
+            ParseError::ExtraPositional(_, s) | ParseError::ExternBody(s) => *s,
             ParseError::UnexpectedEof(_, s) => *s,
             // Jump-to-error: prefer where the closer was expected (mid-file or EOF).
             ParseError::Unclosed(_, _open, end, _) => *end,

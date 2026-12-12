@@ -1812,6 +1812,7 @@ fn extern_allows_default_value_in_signature() -> Result {
 
 #[rstest]
 #[case::block("extern cmd [...args] { print ignored }")]
+#[case::typed_block("extern cmd [...args]: nothing -> string { print hi }")]
 #[case::exported("module m { export extern cmd [] {} }")]
 #[case::word("extern cmd [] unexpected")]
 fn extern_rejects_extra_positionals(#[case] code: &str) -> Result {
@@ -1823,8 +1824,29 @@ fn extern_rejects_extra_positionals(#[case] code: &str) -> Result {
 #[rstest]
 #[case::attached("extern cmd []: nothing -> string")]
 #[case::separate("extern cmd [] : [nothing -> string, string -> string]")]
+#[case::comma_joined("extern cmd []: nothing -> string, string -> int")]
+#[case::compact_comma("extern cmd []: nothing -> string,string -> int")]
+#[case::trailing_strict("extern cmd []: nothing -> string --strict")]
+#[case::bracketed_trailing_strict("extern cmd [] : [nothing -> string] --strict")]
 fn extern_allows_input_output_types(#[case] code: &str) -> Result {
     test().run(code).expect_value_eq(())
+}
+
+#[test]
+fn typed_extern_applies_trailing_strict() -> Result {
+    test()
+        .run("extern cmd []: nothing -> string --strict; cmd --bogus")
+        .expect_error_code_eq("nu::parser::unknown_flag")
+}
+
+#[rstest]
+#[case::missing("extern cmd [] nothing -> string")]
+#[case::attached_to_type("extern cmd [] :nothing -> string")]
+#[case::attached_to_both("extern cmd []:nothing -> string")]
+fn extern_requires_colon_before_input_output_types(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::parser::parse_mismatch")
 }
 
 #[test]

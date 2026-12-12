@@ -434,6 +434,75 @@ pub fn parse_input_output_types(
     output
 }
 
+/// Parse an extern signature and return the number of call spans it consumed.
+pub(crate) fn parse_external_signature(
+    working_set: &mut StateWorkingSet,
+    spans: &[Span],
+) -> (Expression, usize) {
+    if let [params, next, rest @ ..] = spans
+        && matches!(
+            working_set.get_span_contents(*params).last(),
+            Some(b']' | b')')
+        )
+        && !working_set.get_span_contents(*next).starts_with(b":")
+        && rest
+            .first()
+            .is_none_or(|span| working_set.get_span_contents(*span) != b"->")
+    {
+        // Without input/output types, leave the next argument to the call parser.
+        return (parse_signature(working_set, *params, true), 1);
+    }
+
+    let types_start = match spans {
+        [params, _, ..] if working_set.get_span_contents(*params).ends_with(b":") => Some(1),
+        [_, colon, ..] if working_set.get_span_contents(*colon) == b":" => Some(2),
+        _ => None,
+    };
+    let consumed = types_start.map_or(spans.len(), |start| {
+        start + input_output_type_span_count(working_set, &spans[start..])
+    });
+
+    (
+        parse_full_signature(working_set, &spans[..consumed], true),
+        consumed,
+    )
+}
+
+/// Count a bracketed type list or comma-separated `in -> out` groups.
+fn input_output_type_span_count(working_set: &StateWorkingSet, spans: &[Span]) -> usize {
+    let Some(first) = spans.first() else {
+        return 0;
+    };
+    if working_set.get_span_contents(*first).starts_with(b"[") {
+        return 1;
+    }
+
+    // Signature lexing keeps types with nested angle brackets together and
+    // exposes commas even when there is no whitespace between type pairs.
+    let span = Span::concat(spans);
+    let (tokens, _) = lex_signature(
+        working_set.get_span_contents(span),
+        span.start,
+        b"\n\r",
+        b",",
+        true,
+    );
+
+    let mut remaining = tokens.as_slice();
+    while let [_, _, output, rest @ ..] = remaining {
+        if let [comma, tail @ ..] = rest
+            && working_set.get_span_contents(comma.span) == b","
+        {
+            remaining = tail;
+        } else {
+            return spans.partition_point(|span| span.start < output.span.end);
+        }
+    }
+
+    // Include an incomplete group so the signature parser can diagnose it.
+    spans.len()
+}
+
 pub fn parse_full_signature(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
@@ -495,11 +564,13 @@ pub fn parse_full_signature(
             if let Expression {
                 expr: Expr::Signature(sig),
                 span: expr_span,
+                span_id,
                 ..
             } = &mut arg_signature
             {
                 sig.input_output_types = input_output_types;
-                expr_span.end = Span::concat(&spans[input_output_types_pos..]).end;
+                expr_span.end = spans[spans.len() - 1].end;
+                *span_id = working_set.add_span(*expr_span);
             }
             arg_signature
         }

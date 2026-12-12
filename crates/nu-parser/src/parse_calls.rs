@@ -3,6 +3,7 @@ use crate::{
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, extract_spread_list, extract_spread_record, garbage,
     },
+    parse_signatures::parse_external_signature,
     parse_source::{add_script_arguments, find_dirs_var},
     type_check::type_compatible,
 };
@@ -1005,17 +1006,9 @@ pub fn parse_multispan_value(
         SyntaxShape::ExternalSignature => {
             trace!("parsing: external signature");
 
-            let remaining = &spans[*spans_idx..];
-            if let [params, next, ..] = remaining
-                && !working_set.get_span_contents(*params).ends_with(b":")
-                && working_set.get_span_contents(*next) != b":"
-            {
-                // Without input/output types, leave the next argument to the call parser.
-                crate::parser::parse_signature(working_set, *params, true)
-            } else {
-                *spans_idx = spans.len().saturating_sub(1);
-                crate::parser::parse_full_signature(working_set, remaining, true)
-            }
+            let (signature, consumed) = parse_external_signature(working_set, &spans[*spans_idx..]);
+            *spans_idx += consumed.saturating_sub(1);
+            signature
         }
         SyntaxShape::Keyword(keyword, arg) => {
             trace!(
@@ -1837,10 +1830,14 @@ pub fn parse_internal_call(
             call.add_unknown(arg);
         } else {
             call.add_positional(Expression::garbage(working_set, arg_span));
-            working_set.error(ParseError::ExtraPositional(
-                signature.call_signature(),
-                arg_span,
-            ))
+            let error = if matches!(signature.name.as_str(), "extern" | "export extern")
+                && working_set.get_span_contents(arg_span).starts_with(b"{")
+            {
+                ParseError::ExternBody(arg_span)
+            } else {
+                ParseError::ExtraPositional(signature.call_signature(), arg_span)
+            };
+            working_set.error(error);
         }
 
         spans_idx += 1;

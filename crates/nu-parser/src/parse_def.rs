@@ -6,6 +6,7 @@ use crate::{
     parse_keywords::{find_keyword_decl, is_uncallable_name, reject_parser_keyword_name},
     parse_patterns::check_binding_type,
     parse_pipelines::redirecting_builtin_error,
+    parse_signatures::parse_external_signature,
     parser::{
         ArgumentParsingLevel, CallKind, ParsedInternalCall, compile_block_with_id, parse_attribute,
         parse_full_signature, parse_internal_call, parse_string,
@@ -138,7 +139,12 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) {
     let starting_error_count = working_set.parse_errors.len();
 
     working_set.enter_scope();
-    let sig = parse_full_signature(working_set, &spans[signature_pos..], is_extern);
+    let signature_spans = &spans[signature_pos..];
+    let sig = if is_extern {
+        parse_external_signature(working_set, signature_spans).0
+    } else {
+        parse_full_signature(working_set, signature_spans, false)
+    };
     working_set.parse_errors.truncate(starting_error_count);
     working_set.exit_scope();
 
@@ -810,10 +816,7 @@ fn parse_extern_inner(
 
     let mut result = None;
 
-    let (name_and_sig_exprs, body_expr) = {
-        let mut positional_iter = call.positional_iter();
-        (positional_iter.next_array::<2>(), positional_iter.next())
-    };
+    let name_and_sig_exprs = call.positional_iter().next_array::<2>();
 
     if let Some([name_expr, sig]) = name_and_sig_exprs {
         if let (Some(name), Some(mut signature)) = (&name_expr.as_string(), sig.as_signature()) {
@@ -881,42 +884,22 @@ fn parse_extern_inner(
                 let (attribute_vals, examples) =
                     handle_special_attributes(attributes, working_set, &mut signature);
 
-                let declaration = working_set.get_decl_mut(decl_id);
-
-                if let Some(block_id) = body_expr.and_then(|x| x.as_block()) {
-                    if signature.rest_positional.is_none() {
-                        working_set.error(ParseError::InternalError(
-                            "Extern block must have a rest positional argument".into(),
-                            name_expr.span,
-                        ));
-                    } else {
-                        *declaration = signature.clone().into_block_command(
-                            block_id,
-                            attribute_vals,
-                            examples,
-                        );
-
-                        working_set.get_block_mut(block_id).signature = signature;
-                    }
-                } else {
-                    if signature.rest_positional.is_none() {
-                        *signature = signature.rest(
-                            "args",
-                            SyntaxShape::ExternalArgument,
-                            "All other arguments to the command.",
-                        );
-                    }
-
-                    let decl = KnownExternal {
-                        signature,
-                        attributes: attribute_vals,
-                        examples,
-                        structured,
-                        span: call_span,
-                    };
-
-                    *declaration = Box::new(decl);
+                if signature.rest_positional.is_none() {
+                    *signature = signature.rest(
+                        "args",
+                        SyntaxShape::ExternalArgument,
+                        "All other arguments to the command.",
+                    );
                 }
+
+                let decl = KnownExternal {
+                    signature,
+                    attributes: attribute_vals,
+                    examples,
+                    structured,
+                    span: call_span,
+                };
+                *working_set.get_decl_mut(decl_id) = Box::new(decl);
 
                 result = Some((name.as_bytes().to_vec(), decl_id));
             } else {
