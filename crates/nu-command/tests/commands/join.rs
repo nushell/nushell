@@ -538,7 +538,7 @@ fn right_join_preserves_unmatched_typed_keys() -> Result {
     assert_typed_join_rows(
         "--right",
         "select l r",
-        "[[l, r]; [1, 1], [null, 2], [null, 3], [null, 4]]",
+        "[[l, r]; [1, 1], [null, 2], [null, 3], [null, 4], [null, 5]]",
     )
 }
 
@@ -547,7 +547,7 @@ fn outer_join_preserves_unmatched_typed_keys() -> Result {
     assert_typed_join_rows(
         "--outer",
         "select l r",
-        "[[l, r]; [1, 1], [2, null], [3, null], [null, 2], [null, 3], [null, 4]]",
+        "[[l, r]; [1, 1], [2, null], [3, null], [null, 2], [null, 3], [null, 4], [null, 5]]",
     )
 }
 
@@ -558,9 +558,80 @@ fn anti_join_preserves_unmatched_typed_keys() -> Result {
 
 fn assert_typed_join_rows(join_type: &str, projection: &str, expected: &str) -> Result {
     let left = "[{id: null, l: 1} {id: 1, l: 2} {l: 3}]";
-    let right = r#"[{key: null, r: 1} {key: "", r: 2} {key: "1", r: 3} {r: 4}]"#;
+    let right = r#"[{key: null, r: 1} {key: "", r: 2} {key: "1", r: 3} {key: 2, r: 4} {r: 5}]"#;
     let expr = format!("{left} | join {join_type} {right} id key | {projection} | to nuon");
     assert_join_output(&expr, expected)
+}
+
+#[rstest]
+#[case::csv_string_vs_int(
+    r#""id,item\n1,apple" | from csv"#,
+    "[{id: 1, name: ann}] id",
+    "string",
+    "int",
+    "into int id"
+)]
+#[case::null_plus_string_vs_int(
+    r#"[{id: null}, {id: "1"}]"#,
+    "[{id: 1}] id",
+    "string",
+    "int",
+    "into int id"
+)]
+#[case::glob_vs_string(
+    r#"[{id: ("a*" | into glob)}]"#,
+    r#"[{id: "a*"}] id"#,
+    "glob",
+    "string",
+    "into string id"
+)]
+#[case::int_vs_float_different_columns(
+    "[{a: 1}]",
+    "[{b: 1.0}] a b",
+    "int",
+    "float",
+    "into float a"
+)]
+fn join_errors_on_mismatched_key_types(
+    #[case] left: &str,
+    #[case] right_and_keys: &str,
+    #[case] left_ty: &str,
+    #[case] right_ty: &str,
+    #[case] expected_hint: &str,
+) -> Result {
+    for join_type in ["--inner", "--left", "--right", "--outer", "--anti"] {
+        let code = format!("{left} | join {join_type} {right_and_keys}");
+        let err = match test().run(code).expect_shell_error()? {
+            ShellError::Generic(err) => err,
+            err => panic!("expected a generic error for {join_type}, got {err:?}"),
+        };
+        assert_eq!(err.code, "nu::shell::type_mismatch");
+        assert!(
+            err.msg.contains(left_ty) && err.msg.contains(right_ty),
+            "expected both types ({left_ty}, {right_ty}) in: {}",
+            err.msg
+        );
+        let help = err.help.as_deref().unwrap_or("");
+        assert!(
+            help.contains(expected_hint),
+            "expected help to suggest `{expected_hint}`, got: {help}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn join_allows_range_and_list_keys() -> Result {
+    test()
+        .run("[{id: 1..3}] | join [{id: [1 2 3]}] id | length")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn join_skips_type_check_for_all_null_keys() -> Result {
+    test()
+        .run("[{id: null}] | join [{id: 1}] id | length")
+        .expect_value_eq(0)
 }
 
 // A non-empty table where no row has the join column is an error, for every

@@ -93,7 +93,7 @@ impl Command for Join {
     }
 
     fn extra_description(&self) -> &str {
-        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key. To join a text column with a number column, convert one of them first, for example with `into int <column>`.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
+        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key. If the non-null join keys in each table each have a single type and the two types differ (other than `list` and `range`), the join fails with a type-mismatch error; convert one of the join columns first, for example with `into int <column>`. Columns with mixed key types skip this check.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -149,6 +149,7 @@ impl Command for Join {
             ) => {
                 check_join_column(rows_1, l_key, l_on.span(), "input")?;
                 check_join_column(rows_2, r_key, r_on.span(), "right")?;
+                check_join_key_types(rows_1, rows_2, l_key, r_key, l_on.span().merge(r_on.span()))?;
                 let result = join(rows_1, rows_2, l_key, r_key, join_type, &rename, span);
                 Ok(PipelineData::value(result, metadata))
             }
@@ -460,6 +461,101 @@ fn check_join_column(
             ),
         ))
     }
+}
+
+// Return the single shallow type of all non-null values in `column`, or `None`
+// if the column has no non-null values or mixes multiple types.
+fn single_non_null_key_type(rows: &[Value], column: &str) -> Option<Type> {
+    let mut single: Option<Type> = None;
+    for row in rows {
+        let Value::Record { val: record, .. } = row else {
+            continue;
+        };
+        let Some(val) = record.get(column) else {
+            continue;
+        };
+        if val.is_nothing() {
+            continue;
+        }
+        let ty = val.get_type_shallow();
+        match &single {
+            None => single = Some(ty),
+            Some(existing) if *existing == ty => {}
+            Some(_) => return None,
+        }
+    }
+    single
+}
+
+// Fail loudly when each side's non-null join keys have a single type and the
+// two types cannot match under `Value::strict_eq`. Columns with no non-null
+// values or mixed types skip the check.
+fn check_join_key_types(
+    left_rows: &[Value],
+    right_rows: &[Value],
+    l_key: &str,
+    r_key: &str,
+    span: Span,
+) -> Result<(), ShellError> {
+    let (Some(left_ty), Some(right_ty)) = (
+        single_non_null_key_type(left_rows, l_key),
+        single_non_null_key_type(right_rows, r_key),
+    ) else {
+        return Ok(());
+    };
+    if left_ty == right_ty
+        || matches!(
+            (&left_ty, &right_ty),
+            (Type::Range, Type::List(_)) | (Type::List(_), Type::Range)
+        )
+    {
+        return Ok(());
+    }
+
+    let conversion = match (&left_ty, &right_ty) {
+        (Type::String, Type::Int) => Some(format!("into int {l_key}")),
+        (Type::Int, Type::String) => Some(format!("into int {r_key}")),
+        (Type::String, Type::Float) | (Type::Int, Type::Float) => {
+            Some(format!("into float {l_key}"))
+        }
+        (Type::Float, Type::String) | (Type::Float, Type::Int) => {
+            Some(format!("into float {r_key}"))
+        }
+        (Type::String, Type::Bool) => Some(format!("into bool {l_key}")),
+        (Type::Bool, Type::String) => Some(format!("into bool {r_key}")),
+        (Type::String, Type::Filesize) => Some(format!("into filesize {l_key}")),
+        (Type::Filesize, Type::String) => Some(format!("into filesize {r_key}")),
+        (Type::String, Type::Duration) => Some(format!("into duration {l_key}")),
+        (Type::Duration, Type::String) => Some(format!("into duration {r_key}")),
+        (Type::String, Type::Date) => Some(format!("into datetime {l_key}")),
+        (Type::Date, Type::String) => Some(format!("into datetime {r_key}")),
+        (Type::Glob, Type::String) => Some(format!("into string {l_key}")),
+        (Type::String, Type::Glob) => Some(format!("into string {r_key}")),
+        (_, Type::String) => Some(format!("into string {l_key}")),
+        (Type::String, _) => Some(format!("into string {r_key}")),
+        _ => None,
+    };
+    let help = match conversion {
+        Some(example) => format!(
+            "Convert one of the join columns so both sides have the same type, for example with `{example}`"
+        ),
+        None => {
+            "Convert one of the join columns so both sides have the same type, for example with `into int <column>`"
+                .to_string()
+        }
+    };
+
+    Err(ShellError::Generic(
+        GenericError::new(
+            "Incompatible join key types",
+            format!(
+                "input column '{l_key}' has type {left_ty}, but right column '{r_key}' has type {right_ty}"
+            ),
+            span,
+        )
+        .with_code("nu::shell::type_mismatch")
+        .with_help(help),
+    ))
 }
 
 // Return column names (i.e. ordered keys from the first row; we assume that
