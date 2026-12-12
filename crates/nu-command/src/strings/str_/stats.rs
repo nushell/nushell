@@ -132,106 +132,41 @@ fn stats(
 }
 
 fn count_line_endings(s: &str) -> (u64, bool) {
-    if s.is_ascii() {
-        let bytes = s.as_bytes();
-        let mut endings = 0u64;
-        let mut prev_was_cr = false;
-        for &b in bytes {
-            match b {
-                b'\r' => {
+    let mut endings = 0u64;
+    let mut prev_was_cr = false;
+    let mut ended_with_line_ending = false;
+    for ch in s.chars() {
+        match ch {
+            '\r' => {
+                endings += 1;
+                prev_was_cr = true;
+                ended_with_line_ending = true;
+            }
+            '\n' => {
+                if !prev_was_cr {
                     endings += 1;
-                    prev_was_cr = true;
                 }
-                b'\n' => {
-                    if !prev_was_cr {
-                        endings += 1;
-                    }
-                    prev_was_cr = false;
-                }
-                b'\x0C' => {
-                    endings += 1;
-                    prev_was_cr = false;
-                }
-                _ => prev_was_cr = false,
+                prev_was_cr = false;
+                ended_with_line_ending = true;
+            }
+            '\u{0085}' | '\u{000C}' | '\u{2028}' | '\u{2029}' => {
+                endings += 1;
+                prev_was_cr = false;
+                ended_with_line_ending = true;
+            }
+            _ => {
+                prev_was_cr = false;
+                ended_with_line_ending = false;
             }
         }
-        let ended_with_line_ending = matches!(bytes.last(), Some(b'\n' | b'\r' | b'\x0C'));
-        (endings, ended_with_line_ending)
-    } else {
-        let mut endings = 0u64;
-        let mut prev_was_cr = false;
-        let mut ended_with_line_ending = false;
-        for ch in s.chars() {
-            match ch {
-                '\r' => {
-                    endings += 1;
-                    prev_was_cr = true;
-                    ended_with_line_ending = true;
-                }
-                '\n' => {
-                    if !prev_was_cr {
-                        endings += 1;
-                    }
-                    prev_was_cr = false;
-                    ended_with_line_ending = true;
-                }
-                '\u{0085}' | '\u{000C}' | '\u{2028}' | '\u{2029}' => {
-                    endings += 1;
-                    prev_was_cr = false;
-                    ended_with_line_ending = true;
-                }
-                _ => {
-                    prev_was_cr = false;
-                    ended_with_line_ending = false;
-                }
-            }
-        }
-        (endings, ended_with_line_ending)
     }
-}
-
-fn count_lines(s: &str) -> u64 {
-    if s.is_empty() {
-        return 0;
-    }
-    let (endings, ended_with_line_ending) = count_line_endings(s);
-    if ended_with_line_ending {
-        endings
-    } else {
-        endings + 1
-    }
-}
-
-fn stats_record(
-    lines: u64,
-    words: u64,
-    bytes: u64,
-    chars: u64,
-    graphemes: u64,
-    unicode_width: u64,
-    span: Span,
-) -> Value {
-    let record = record! {
-        "lines" => Value::int(lines as i64, span),
-        "words" => Value::int(words as i64, span),
-        "bytes" => Value::int(bytes as i64, span),
-        "chars" => Value::int(chars as i64, span),
-        "graphemes" => Value::int(graphemes as i64, span),
-        "unicode-width" => Value::int(unicode_width as i64, span),
-    };
-    Value::record(record, span)
+    (endings, ended_with_line_ending)
 }
 
 fn counter(contents: &str, span: Span) -> Value {
-    stats_record(
-        count_lines(contents),
-        contents.unicode_words().count() as u64,
-        contents.len() as u64,
-        contents.chars().count() as u64,
-        contents.graphemes(true).count() as u64,
-        UnicodeWidthStr::width(contents) as u64,
-        span,
-    )
+    let mut acc = StatsAccumulator::new();
+    acc.push_piece(contents);
+    acc.finish(span)
 }
 
 /// Line-buffered streaming accumulator for all six `str stats` counters.
@@ -282,15 +217,15 @@ impl StatsAccumulator {
         } else {
             self.line_endings + 1
         };
-        stats_record(
-            lines,
-            self.words,
-            self.bytes,
-            self.chars,
-            self.graphemes,
-            self.unicode_width,
-            span,
-        )
+        let record = record! {
+            "lines" => Value::int(lines as i64, span),
+            "words" => Value::int(self.words as i64, span),
+            "bytes" => Value::int(self.bytes as i64, span),
+            "chars" => Value::int(self.chars as i64, span),
+            "graphemes" => Value::int(self.graphemes as i64, span),
+            "unicode-width" => Value::int(self.unicode_width as i64, span),
+        };
+        Value::record(record, span)
     }
 }
 

@@ -120,10 +120,6 @@ impl Utf8Validator {
         Self::default()
     }
 
-    pub(crate) fn has_failed(&self) -> bool {
-        self.failure.is_some()
-    }
-
     /// Feed raw bytes into the validator, invoking `on_valid` for each validated UTF-8 slice.
     pub(crate) fn feed(&mut self, chunk: &[u8], mut on_valid: impl FnMut(&str)) {
         if self.failure.is_some() || chunk.is_empty() {
@@ -338,13 +334,10 @@ pub(super) fn stream_utf8_chunks(
     let mut pending_nl = PendingNewline::None;
 
     stream.write_to(ChunkWriter(|bytes: &[u8]| {
-        if validator.has_failed() {
-            return;
-        }
         validator.feed(bytes, |valid| {
             if trim_trailing_newline {
                 emit_with_trim(&mut pending_nl, valid, &mut on_chunk);
-            } else if !valid.is_empty() {
+            } else {
                 on_chunk(valid);
             }
         });
