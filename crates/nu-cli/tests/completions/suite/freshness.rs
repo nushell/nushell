@@ -114,17 +114,24 @@ fn a_shell_that_keeps_nothing_runs_a_source_each_time() {
     assert_eq!(runs(&shell), 2);
 }
 
-/// What a source says is all that has it run again. A file it reads and does not name is not
-/// watched: a source that is costly to run is run when its author said, and no sooner.
+/// A time or the files a source names say how long its rows are good at most: a file its run read
+/// that changes has it run again sooner. `once` keeps them whatever changes.
 #[rstest]
-fn a_source_that_says_when_is_not_run_again_for_a_file_it_read(
-    #[values("@refresh once", "@refresh 1hr", "@refresh --watch [marker]")] refresh: &str,
+#[case::once("@refresh once", 1)]
+#[case::for_a_time("@refresh 1hr", 2)]
+#[case::named("@refresh --watch [marker]", 2)]
+fn a_source_that_says_when_is_run_again_for_a_file_it_read(
+    #[case] refresh: &str,
+    #[case] ran: usize,
 ) {
     let shell = counted(refresh);
     shell.at("tool ⌶").offers(&["v1"]);
     change(&shell);
-    shell.at("tool ⌶").offers(&["v1"]);
-    assert_eq!(runs(&shell), 1);
+    let again = if ran == 1 { "v1" } else { "v2" };
+    until("offered what was read again", || {
+        Asks::Script.tool(&shell) == [again]
+    });
+    assert_eq!(runs(&shell), ran);
 }
 
 /// A file a source names is watched, with a time or without one, and the source is run again
@@ -198,11 +205,11 @@ fn a_source_that_failed_is_run_again_when_the_file_it_wanted_is_there() {
     "0..70 | each { open $'f($in)' }",
     "fresh once"
 )]
-#[case::a_file_is_read_for_a_time("@refresh 1hr", "open ver | lines", "fresh 3600s")]
+#[case::a_file_is_read_for_a_time("@refresh 1hr", "open ver | lines", "fresh 3600s ver")]
 #[case::a_file_is_named(
     "@refresh --watch [marker]",
     "open ver | lines",
-    "fresh --watch [marker] marker"
+    "fresh --watch [marker] ver,marker"
 )]
 fn what_is_kept_says_when_it_is_read_again(
     #[case] refresh: &str,
@@ -233,7 +240,7 @@ fn rows_past_their_time_are_shown_while_they_are_read_again() {
     fs::remove_file(&go).expect("the file was written");
     change(&shell);
     assert_eq!(Asks::Prompt.tool(&shell), ["v1"]);
-    assert_eq!(kept(&shell), "refreshing 1ns");
+    assert_eq!(kept(&shell), "refreshing 1ns ver");
 
     shell.write("go", "");
     until("showed what was read again", || {
