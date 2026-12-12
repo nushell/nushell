@@ -846,6 +846,24 @@ mod tests {
     use crate::Value;
 
     #[test]
+    fn leading_slash_in_unquoted_paths_is_preserved() {
+        let input = "{\n  // paths\n  bin: /usr/bin\n  route: /* endpoint */ /true\n}";
+        let expected = r#"{"bin": "/usr/bin", "route": "/true"}"#;
+        assert_eq!(
+            from_str::<Value>(input).expect("valid Hjson"),
+            from_str::<Value>(expected).expect("valid JSON")
+        );
+    }
+
+    #[test]
+    fn lone_slash_at_end_of_input_is_a_string() {
+        assert_eq!(
+            from_str::<Value>("/").expect("root path"),
+            Value::String("/".into())
+        );
+    }
+
+    #[test]
     fn unclosed_block_comment_is_an_error() {
         for input in ["[1, 2] /* x", "[1, 2] /* x *", "[1, /* x", "/*/"] {
             let err = from_str::<Value>(input).expect_err(input);
