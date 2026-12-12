@@ -10,12 +10,12 @@ pub struct ExportableCompletion<'a> {
     pub temp_working_set: Option<StateWorkingSet<'a>>,
 }
 
-/// If name contains space, wrap it in quotes
-fn wrapped_name(name: String) -> String {
-    if nu_utils::needs_quoting(&name) {
-        nu_utils::escape_quote_string(&name)
+/// Quote an export name for insertion, independently of the text used for matching.
+fn wrapped_name(name: &str) -> String {
+    if nu_utils::needs_quoting(name) {
+        nu_utils::escape_quote_string(name)
     } else {
-        name
+        name.to_owned()
     }
 }
 
@@ -31,12 +31,12 @@ impl Completer for ExportableCompletion<'_> {
         let span = to_reedline_span(ctx.span, ctx.offset);
         // TODO: avoid matching accepted candidates twice with a lazy matcher insertion API.
         let make_suggestion =
-            |value: String,
+            |name: &str,
              description: Option<String>,
              extra: Option<Vec<String>>,
              kind: SuggestionKind| SemanticSuggestion {
                 suggestion: Suggestion {
-                    value,
+                    value: wrapped_name(name),
                     span,
                     description,
                     extra,
@@ -50,22 +50,25 @@ impl Completer for ExportableCompletion<'_> {
         let module = working_set.get_module(self.module_id);
 
         for (name, decl_id) in &module.decls {
-            let name = String::from_utf8_lossy(name).into_owned();
+            let name = String::from_utf8_lossy(name);
             if matcher.check_match(&name).is_none() {
                 continue;
             }
 
             let cmd = working_set.get_decl(*decl_id);
-            matcher.add_semantic_suggestion(make_suggestion(
-                wrapped_name(name),
-                Some(cmd.description().to_string()),
-                None,
-                // `None` here avoids arguments being expanded by snippet edit style for lsp
-                SuggestionKind::Command(cmd.command_type(), None),
-            ));
+            matcher.add(
+                &name,
+                make_suggestion(
+                    &name,
+                    Some(cmd.description().to_string()),
+                    None,
+                    // `None` here avoids arguments being expanded by snippet edit style for lsp
+                    SuggestionKind::Command(cmd.command_type(), None),
+                ),
+            );
         }
         for (name, module_id) in &module.submodules {
-            let name = String::from_utf8_lossy(name).into_owned();
+            let name = String::from_utf8_lossy(name);
             if matcher.check_match(&name).is_none() {
                 continue;
             }
@@ -74,28 +77,34 @@ impl Completer for ExportableCompletion<'_> {
                 .get_module_comments(*module_id)
                 .map(|spans| working_set.build_desc(spans))
                 .unzip();
-            matcher.add_semantic_suggestion(make_suggestion(
-                wrapped_name(name),
-                desc.or_else(|| Some("Submodule".into())),
-                extra.map(|s| vec![s]),
-                SuggestionKind::Module,
-            ));
+            matcher.add(
+                &name,
+                make_suggestion(
+                    &name,
+                    desc.or_else(|| Some("Submodule".into())),
+                    extra.map(|s| vec![s]),
+                    SuggestionKind::Module,
+                ),
+            );
         }
         for (name, var_id) in &module.constants {
-            let name = String::from_utf8_lossy(name).into_owned();
+            let name = String::from_utf8_lossy(name);
             if matcher.check_match(&name).is_none() {
                 continue;
             }
 
             let var = working_set.get_variable(*var_id);
-            matcher.add_semantic_suggestion(make_suggestion(
-                wrapped_name(name),
-                var.const_val
-                    .as_ref()
-                    .and_then(|v| v.clone().coerce_into_string().ok()),
-                None,
-                SuggestionKind::Variable,
-            ));
+            matcher.add(
+                &name,
+                make_suggestion(
+                    &name,
+                    var.const_val
+                        .as_ref()
+                        .and_then(|v| v.clone().coerce_into_string().ok()),
+                    None,
+                    SuggestionKind::Variable,
+                ),
+            );
         }
         Fetched::answering(matcher.suggestion_results())
     }

@@ -2082,6 +2082,28 @@ fn exportable_completions() {
     assert_eq!(suggestions[0].description, Some("meow\nmeow".into()));
 }
 
+#[rstest::rstest]
+#[case::prefix("prefix")]
+#[case::fallback("fallback")]
+fn exportable_completions_match_names_before_escaping(#[case] algorithm: &str) {
+    let (_, _, mut engine, mut stack) = new_engine();
+    let code = format!(
+        r#"
+        $env.config.completions.algorithm = "{algorithm}"
+        module m {{
+            export module 'say"hi' {{}}
+            export module 's-a-y"hi' {{}}
+        }}
+        "#
+    );
+    assert!(support::merge_input(code.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let input = r#"use m 'say"h"#;
+    let suggestions = completer.complete_blocking(input, input.len());
+    match_suggestions(&vec![r#""say\"hi""#], &suggestions);
+}
+
 #[test]
 fn exportable_completions_use_fallback_matching() {
     let (_, _, mut engine, mut stack) = new_engine();
