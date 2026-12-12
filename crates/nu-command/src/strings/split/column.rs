@@ -253,7 +253,9 @@ fn split_column_helper(
                     .map(|x| (x.start(), x.end()))
                     .collect();
                 // get the last `max_split` separators and split `s` with them
-                split(s, sep_bounds.into_iter().rev().take(max_split - 1).rev()).collect()
+                split(s, sep_bounds.into_iter().rev().take(max_split - 1).rev())
+                    .filter(|x| !(collapse_empty && x.is_empty()))
+                    .collect()
             }
             (Some(max_split), false) => separator
                 .splitn(s, max_split)
@@ -329,5 +331,25 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(SplitColumn)
+    }
+
+    #[test]
+    fn collapse_empty_with_number_and_right() {
+        let rows = split_column_helper(
+            &Value::test_string("a,,,b"),
+            &Regex::new(",").unwrap(),
+            &[],
+            true,
+            Some(3),
+            true,
+            Span::test_data(),
+        );
+        assert_eq!(
+            rows[0],
+            Value::test_record(record! {
+                "column0" => Value::test_string("a,"),
+                "column1" => Value::test_string("b"),
+            })
+        );
     }
 }
