@@ -982,49 +982,50 @@ impl Stack {
 
     /// Flatten the env var scope frames into one frame
     pub fn get_env_vars(&self, engine_state: &EngineState) -> HashMap<String, Value> {
-        let mut result = HashMap::new();
+        let mut result: HashMap<EnvName, Value> = HashMap::new();
 
         for active_overlay in self.active_overlays.iter() {
             if let Some(env_vars) = engine_state.env_vars.get(active_overlay) {
-                result.extend(
-                    env_vars
-                        .iter()
-                        .filter(|(k, _)| {
-                            if let Some(env_hidden) = self.env_hidden.get(active_overlay) {
-                                !env_hidden.contains(*k)
-                            } else {
-                                // nothing has been hidden in this overlay
-                                true
-                            }
-                        })
-                        .map(|(k, v)| (k.as_str().to_string(), v.clone()))
-                        .collect::<HashMap<String, Value>>(),
-                );
-            }
-        }
-
-        result.extend(self.get_stack_env_vars());
-
-        result
-    }
-
-    /// Get flattened environment variables only from the stack
-    pub fn get_stack_env_vars(&self) -> HashMap<String, Value> {
-        let mut result = HashMap::new();
-
-        for scope in &self.env_vars {
-            for active_overlay in self.active_overlays.iter() {
-                if let Some(env_vars) = scope.get(active_overlay) {
-                    result.extend(
-                        env_vars
-                            .iter()
-                            .map(|(k, v)| (k.as_str().to_string(), v.clone())),
-                    );
+                for (k, v) in env_vars.iter().filter(|(k, _)| {
+                    if let Some(env_hidden) = self.env_hidden.get(active_overlay) {
+                        !env_hidden.contains(*k)
+                    } else {
+                        // nothing has been hidden in this overlay
+                        true
+                    }
+                }) {
+                    result.remove(k);
+                    result.insert(k.clone(), v.clone());
                 }
             }
         }
 
+        for (k, v) in self.get_env_vars_from_scopes(&self.env_vars) {
+            result.remove(&k);
+            result.insert(k, v);
+        }
+
         result
+            .into_iter()
+            .map(|(k, v)| {
+                // Programs look PATH up by its exact name, so export it under that name
+                // whatever spelling set it.
+                let path = if cfg!(windows) { "Path" } else { "PATH" };
+                if env_var_eq(k.as_str(), path) {
+                    (path.to_string(), v)
+                } else {
+                    (k.into_string(), v)
+                }
+            })
+            .collect()
+    }
+
+    /// Get flattened environment variables only from the stack
+    pub fn get_stack_env_vars(&self) -> HashMap<String, Value> {
+        self.get_env_vars_from_scopes(&self.env_vars)
+            .into_iter()
+            .map(|(k, v)| (k.into_string(), v))
+            .collect()
     }
 
     /// Flatten environment variables from the given stack scopes (outer to inner, bottom overlay
@@ -1099,7 +1100,7 @@ impl Stack {
 
     /// Same as get_env_vars, but returns only the names as a HashSet
     pub fn get_env_var_names(&self, engine_state: &EngineState) -> HashSet<String> {
-        let mut result = HashSet::new();
+        let mut result: HashSet<EnvName> = HashSet::new();
 
         for active_overlay in self.active_overlays.iter() {
             if let Some(env_vars) = engine_state.env_vars.get(active_overlay) {
@@ -1114,8 +1115,8 @@ impl Stack {
                                 true
                             }
                         })
-                        .map(|k| k.as_str().to_string())
-                        .collect::<HashSet<String>>(),
+                        .cloned()
+                        .collect::<HashSet<EnvName>>(),
                 );
             }
         }
@@ -1123,17 +1124,12 @@ impl Stack {
         for scope in &self.env_vars {
             for active_overlay in self.active_overlays.iter() {
                 if let Some(env_vars) = scope.get(active_overlay) {
-                    result.extend(
-                        env_vars
-                            .keys()
-                            .map(|k| k.as_str().to_string())
-                            .collect::<HashSet<String>>(),
-                    );
+                    result.extend(env_vars.keys().cloned().collect::<HashSet<EnvName>>());
                 }
             }
         }
 
-        result
+        result.into_iter().map(|k| k.into_string()).collect()
     }
 
     /// Get an environment variable's existing spelling, if any.
@@ -2147,5 +2143,41 @@ mod test {
         assert!(matches!(guard.stderr(), OutDest::Null));
         assert!(!guard.is_stdout_suppressed());
         assert!(!guard.is_stderr_suppressed());
+    }
+
+    #[test]
+    fn get_env_vars_exports_path_under_its_fixed_name() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("PATH".to_string(), Value::test_string("/usr/bin"));
+        let mut stack = Stack::new();
+        stack.add_env_var("path".to_string(), Value::test_string("/zz"));
+
+        let flattened = stack.get_env_vars(&engine_state);
+        let path = if cfg!(windows) { "Path" } else { "PATH" };
+        assert_eq!(flattened.len(), 1, "got {flattened:?}");
+        assert_eq!(flattened.get(path), Some(&Value::test_string("/zz")));
+    }
+
+    #[test]
+    fn get_env_var_names_is_case_insensitive() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("TEST".to_string(), Value::test_int(1));
+        let mut stack = Stack::new();
+        stack.add_env_var("test".to_string(), Value::test_int(2));
+
+        let names = stack.get_env_var_names(&engine_state);
+        assert_eq!(names.len(), 1, "got {names:?}");
+    }
+
+    #[test]
+    fn get_env_vars_is_case_insensitive() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("Foo".to_string(), Value::test_int(1));
+        let mut stack = Stack::new();
+        stack.add_env_var("FOO".to_string(), Value::test_int(2));
+
+        let flattened = stack.get_env_vars(&engine_state);
+        assert_eq!(flattened.len(), 1, "got {flattened:?}");
+        assert_eq!(flattened.get("FOO"), Some(&Value::test_int(2)));
     }
 }
