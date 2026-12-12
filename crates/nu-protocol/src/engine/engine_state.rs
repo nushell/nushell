@@ -534,10 +534,7 @@ impl EngineState {
                 for item in delta_overlay.decls.into_iter() {
                     existing_overlay.decls.insert(item.0, item.1);
                 }
-                existing_overlay.merge_extern_indices(
-                    delta_overlay.extern_families,
-                    delta_overlay.type_sections,
-                );
+                existing_overlay.merge_extern_families(delta_overlay.extern_families);
                 for item in delta_overlay.vars.into_iter() {
                     existing_overlay.insert_variable(item.0, item.1);
                 }
