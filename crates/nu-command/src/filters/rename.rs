@@ -1,6 +1,7 @@
 use indexmap::IndexMap;
 use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::engine::Closure;
+use std::collections::HashSet;
 
 #[derive(Clone)]
 pub struct Rename;
@@ -137,12 +138,27 @@ fn rename(
     };
     let closure: Option<Closure> = call.get_flag(engine_state, stack, "block")?;
 
-    let mut closure = closure.map(|closure| ClosureEval::new(engine_state, stack, closure));
+    let mut closure = closure
+        .map(|closure| ClosureEval::try_new(engine_state, stack, closure, call.head))
+        .transpose()?;
+
+    // Use the table's zero-based row indices even when all rows share a source span.
+    let mut next_row = (specified_column.is_some()
+        && closure.is_none()
+        && matches!(
+            input,
+            PipelineData::ListStream(..) | PipelineData::Value(Value::List { .. }, _)
+        ))
+    .then_some(0usize);
 
     let metadata = input.take_metadata();
     input
         .map(
             move |item| {
+                let row = next_row;
+                if let Some(next) = &mut next_row {
+                    *next += 1;
+                }
                 let span = item.span();
                 match item {
                     Value::Record { val: record, .. } => {
@@ -188,10 +204,19 @@ fn rename(
 
                                     if let Some(missing) = missing_column {
                                         Err(ShellError::UnsupportedInput {
-                                            msg: format!(
-                                                "The column '{missing}' does not exist in the input"
-                                            ),
-                                            input: "value originated from here".into(),
+                                            msg: format!("cannot rename column '{missing}'"),
+                                            input: match row {
+                                                Some(row) => {
+                                                    format!(
+                                                        "row {row} is missing column '{missing}'"
+                                                    )
+                                                }
+                                                None => {
+                                                    format!(
+                                                        "this record is missing column '{missing}'"
+                                                    )
+                                                }
+                                            },
                                             msg_span: head,
                                             input_span: span,
                                         })
@@ -210,7 +235,10 @@ fn rename(
                             }
                         };
 
-                        match record {
+                        match record.and_then(|record| {
+                            ensure_unique_columns(&record, span)?;
+                            Ok(record)
+                        }) {
                             Ok(record) => Value::record(record, span),
                             Err(err) => Value::error(err, span),
                         }
@@ -233,12 +261,44 @@ fn rename(
         .map(|data| data.set_metadata(metadata))
 }
 
+/// Reject a rename whose result would use the same column name twice
+fn ensure_unique_columns(record: &Record, span: Span) -> Result<(), ShellError> {
+    let mut seen = HashSet::new();
+    for column in record.columns() {
+        if !seen.insert(column) {
+            return Err(ShellError::ColumnDefinedTwice {
+                col_name: column.clone(),
+                second_use: span,
+                first_use: span,
+                help: None,
+            });
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Rename)
+    }
+
+    #[test]
+    fn test_duplicate_column_name_as_input() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("[[a b]; [6 7]] | rename x x")
+            .expect_error_code_eq("nu::shell::column_defined_twice")
+    }
+
+    #[test]
+    fn test_duplicate_column_name_after_eval() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("[[a x]; [6 7]] | rename x")
+            .expect_error_code_eq("nu::shell::column_defined_twice")
     }
 }

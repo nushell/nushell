@@ -1,5 +1,6 @@
-use nu_test_support::{fs::Stub::FileWithContent, prelude::*};
+use nu_test_support::prelude::*;
 use pretty_assertions::assert_eq;
+use rstest::rstest;
 
 #[test]
 fn env_shorthand() -> Result {
@@ -101,6 +102,92 @@ fn load_env_pwd_env_var_fails() -> Result {
 }
 
 #[test]
+fn automatic_env_assignment_is_case_insensitive() -> Result {
+    test()
+        .run("$env.PwD = 'bad'")
+        .expect_error_code_eq("nu::compile::automatic_env_var_set_manually")
+}
+
+#[rstest]
+#[case::load_env("load-env { file_pwd: 'bad' }")]
+#[case::hide_env("hide-env Current_File")]
+#[case::with_env("with-env { pWd: 'bad' } { null }")]
+fn automatic_env_commands_are_case_insensitive(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::automatic_env_var_set_manually")
+}
+
+#[rstest]
+#[case::load_env("load-env { FOO: 'after', PwD: 'bad' }")]
+#[case::hide_env("hide-env FOO PwD")]
+fn protected_env_names_are_checked_before_mutation(#[case] command: &str) -> Result {
+    let code = format!("$env.FOO = 'before'; try {{ {command} }}; $env.FOO");
+    test().run(code).expect_value_eq("before")
+}
+
+#[rstest]
+#[case::hide_env("hide-env CoNfIg", "nu::shell::cannot_hide_config_env_var")]
+#[case::load_env("load-env { CoNfIg: 'bad' }", "nu::shell::invalid_config")]
+fn config_env_validation_errors(#[case] code: &str, #[case] error_code: &str) -> Result {
+    test().run(code).expect_error_code_eq(error_code)
+}
+
+#[rstest]
+#[case::load_env_argument(
+    "
+        load-env { CoNfIg: { show_banner: false } }
+        $env.config.show_banner == false and 'table' in $env.config
+    "
+)]
+#[case::load_env_pipeline(
+    "
+        { CoNfIg: { show_banner: false } } | load-env
+        $env.config.show_banner == false and 'table' in $env.config
+    "
+)]
+#[case::with_env_scoped(
+    "
+        let before = $env.config.show_banner
+        let during = with-env { CoNfIg: { show_banner: false } } {
+            $env.config.show_banner == false and 'table' in $env.config
+        }
+        $during and $env.config.show_banner == $before
+    "
+)]
+#[case::shorthand_record(
+    "
+        let cfg = { show_banner: false }
+        CONFIG=$cfg do {
+            $env.config.show_banner == false and 'table' in $env.config
+        }
+    "
+)]
+fn config_updates(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(true)
+}
+
+#[rstest]
+#[case::load_env(
+    "
+        load-env { CoNfIg: { show_banner: false } }
+        let names = $env | columns | where $it =~ '(?i)^config$'
+        $names == [config] and ($env | get config).show_banner == false
+    "
+)]
+#[case::with_env(
+    "
+        with-env { CoNfIg: { show_banner: false } } {
+            let names = $env | columns | where $it =~ '(?i)^config$'
+            $names == [config] and ($env | get config).show_banner == false
+        }
+    "
+)]
+fn config_update_keeps_one_env_key(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
 #[deps(TESTBIN_ECHO_ENV)]
 fn passes_with_env_env_var_to_external_process() -> Result {
     test()
@@ -116,36 +203,32 @@ fn hides_environment_from_child() -> Result {
         .run(r#"nu -c 'hide-env TEST; nu -c "$env.TEST"' | complete"#)?;
 
     assert!(result.stdout.is_empty());
-    assert!(result.stderr.contains("column_not_found") || result.stderr.contains("name_not_found"));
+    assert!(result.stderr.contains("env_variable_not_found"));
     Ok(())
 }
 
 #[test]
 #[deps(NU)]
-fn has_file_pwd() -> Result {
-    Playground::setup("has_file_pwd", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent("spam.nu", "$env.FILE_PWD")]);
+fn has_file_pwd(playground: Playground) -> Result {
+    playground.file("spam.nu", "$env.FILE_PWD")?;
 
-        test()
-            .cwd(dirs.test())
-            .run("nu spam.nu | to text | str trim")
-            .expect_value_eq(dirs.test().to_string_lossy())
-    })
+    test()
+        .cwd(playground.path())
+        .run("nu spam.nu | to text | str trim")
+        .expect_value_eq(playground.path().to_string_lossy())
 }
 
 #[test]
 #[deps(NU)]
-fn has_file_loc() -> Result {
-    Playground::setup("has_file_loc", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent("spam.nu", "$env.CURRENT_FILE")]);
+fn has_file_loc(playground: Playground) -> Result {
+    playground.file("spam.nu", "$env.CURRENT_FILE")?;
 
-        let actual: String = test()
-            .cwd(dirs.test())
-            .run("nu spam.nu | to text | str trim")?;
+    let actual: String = test()
+        .cwd(playground.path())
+        .run("nu spam.nu | to text | str trim")?;
 
-        assert!(actual.ends_with("spam.nu"));
-        Ok(())
-    })
+    assert!(actual.ends_with("spam.nu"));
+    Ok(())
 }
 
 #[test]
@@ -159,11 +242,42 @@ fn hides_env_in_block() -> Result {
 
     test()
         .run(pipelines.join("; "))
-        .expect_error_code_eq("nu::shell::column_not_found")?;
+        .expect_error_code_eq("nu::shell::env_variable_not_found")?;
 
     test()
         .run_multiple(pipelines)
-        .expect_error_code_eq("nu::shell::column_not_found")
+        .expect_error_code_eq("nu::shell::env_variable_not_found")
+}
+
+#[rstest]
+#[case::plain("$env.FOO", "FOO", "$env.FOO?")]
+#[case::digit("$env.P4PORT", "P4PORT", "$env.P4PORT?")]
+#[case::needs_quoting(r#"$env."MY VAR""#, "MY VAR", r#"$env."MY VAR"?"#)]
+#[case::nested("$env.FOO.bar", "FOO", "$env.FOO?")]
+fn missing_env_var_suggests_optional_access(
+    #[case] code: &str,
+    #[case] name: &str,
+    #[case] suggestion: &str,
+) -> Result {
+    match test().run(code).expect_shell_error()? {
+        ShellError::EnvVarNotFoundAtRuntime {
+            envvar_name,
+            help: Some(help),
+            ..
+        } => {
+            assert_eq!(envvar_name, name);
+            assert!(
+                help.contains(&format!("`{suggestion}`")),
+                "help should suggest {suggestion}, got: {help}"
+            );
+            assert!(
+                help.contains("add `?` after any members that follow it"),
+                "help should cover members after the key, got: {help}"
+            );
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
 }
 
 #[test]
@@ -294,15 +408,13 @@ fn path_is_a_list() -> Result {
 
 #[test]
 #[deps(NU)]
-fn path_is_a_list_in_script() -> Result {
-    Playground::setup("path_is_a_list_in_script", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent("checkpath.nu", "$env.path | describe")]);
+fn path_is_a_list_in_script(playground: Playground) -> Result {
+    playground.file("checkpath.nu", "$env.path | describe")?;
 
-        test()
-            .cwd(dirs.test())
-            .run("nu checkpath.nu | to text | str trim")
-            .expect_value_eq("list<string>")
-    })
+    test()
+        .cwd(playground.path())
+        .run("nu checkpath.nu | to text | str trim")
+        .expect_value_eq("list<string>")
 }
 
 #[test]

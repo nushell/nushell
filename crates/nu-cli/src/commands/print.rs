@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::ByteStreamSource;
+use nu_protocol::OutDest;
 
 #[derive(Clone)]
 pub struct Print;
@@ -40,6 +40,7 @@ impl Command for Print {
 Since this command has no output, there is no point in piping it with other commands.
 
 `print` may be used inside blocks of code (e.g.: hooks) to display text during execution without interfering with the pipeline.
+To display a value while passing it along the pipeline, use `inspect` instead.
 In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep stdout reserved for protocol messages."#
     }
 
@@ -52,14 +53,14 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        mut input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let args: Vec<Value> = call.rest(engine_state, stack, 0)?;
         let no_newline = call.has_flag(engine_state, stack, "no-newline")?;
         let raw = call.has_flag(engine_state, stack, "raw")?;
 
-        // In protocol modes (LSP, MCP), reserve stdout for protocol messages.
-        let to_stderr = if engine_state.is_lsp || engine_state.is_mcp {
+        // In protocol modes (LSP, MCP, DAP), reserve stdout for protocol messages.
+        let to_stderr = if engine_state.is_lsp || engine_state.is_mcp || engine_state.is_dap {
             true
         } else {
             call.has_flag(engine_state, stack, "stderr")?
@@ -81,11 +82,6 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
                 }
             }
         } else if !input.is_nothing() {
-            if let PipelineData::ByteStream(stream, _) = &mut input
-                && let ByteStreamSource::Child(child) = stream.source_mut()
-            {
-                child.ignore_error(true);
-            }
             if raw {
                 input.print_raw(engine_state, no_newline, to_stderr)?;
             } else {
@@ -114,5 +110,11 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
                 result: None,
             },
         ]
+    }
+
+    // Output piped into `print` looks the same as at the terminal, so an extern with
+    // `@structured` runs as written here too.
+    fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
+        (Some(OutDest::PipeRaw), None)
     }
 }

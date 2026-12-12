@@ -1,6 +1,6 @@
 use nu_color_config::TextStyle;
 use nu_engine::column::get_columns;
-use nu_protocol::{Config, Record, ShellError, Value};
+use nu_protocol::{Record, ShellError, Value};
 
 use crate::{
     NuRecordsValue, NuTable, StringResult, TableOpts, TableOutput, TableResult, clean_charset,
@@ -9,7 +9,7 @@ use crate::{
         INDEX_COLUMN_NAME, NuText, check_value, configure_table, error_sign, get_header_style,
         get_index_style, get_value_style, nu_value_to_string_colored,
     },
-    types::has_index,
+    types::{get_table_row_index, has_index, resolve_priority_columns},
 };
 
 pub struct JustTable;
@@ -82,7 +82,9 @@ fn create_table(input: Vec<Value>, opts: &TableOpts<'_>) -> TableResult {
         (false, false) => create_table_with_no_header(input, opts)?,
     };
 
-    let table = table.map(|table| TableOutput::from_table(table, with_header, with_index));
+    let table = table.map(|table| {
+        TableOutput::from_table(table, with_header && !opts.header_remove, with_index)
+    });
 
     Ok(table)
 }
@@ -92,7 +94,8 @@ fn create_table_with_header(
     headers: Vec<String>,
     opts: &TableOpts<'_>,
 ) -> Result<Option<NuTable>, ShellError> {
-    let count_rows = input.len() + 1;
+    let first_row = usize::from(!opts.header_remove);
+    let count_rows = input.len() + first_row;
     let count_columns = headers.len();
     let mut table = NuTable::new(count_rows, count_columns);
     table.set_header_style(get_header_style(&opts.style_computer));
@@ -108,14 +111,16 @@ fn create_table_with_header(
         for (col, header) in headers.iter().enumerate() {
             let (text, style) = get_string_value_with_header(&item, header, opts);
 
-            let pos = (row + 1, col);
+            let pos = (row + first_row, col);
             table.insert(pos, text);
             table.insert_style(pos, style);
         }
     }
 
-    let headers = collect_headers(headers, false);
-    table.set_row(0, headers);
+    if !opts.header_remove {
+        let headers = collect_headers(headers, false);
+        table.set_row(0, headers);
+    }
 
     Ok(Some(table))
 }
@@ -129,7 +134,8 @@ fn create_table_with_header_and_index(
     let priority_columns = resolve_priority_columns(&headers, &opts.width_priority_columns, true);
     let head = collect_headers(headers, true);
 
-    let count_rows = input.len() + 1;
+    let first_row = usize::from(!opts.header_remove);
+    let count_rows = input.len() + first_row;
     let count_columns = head.len();
 
     let mut table = NuTable::new(count_rows, count_columns);
@@ -138,19 +144,21 @@ fn create_table_with_header_and_index(
     table.set_indent(opts.config.table.padding);
     table.set_width_priority_columns(&priority_columns);
 
-    table.set_row(0, head.clone());
+    if !opts.header_remove {
+        table.set_row(0, head.clone());
+    }
 
     for (row, item) in input.into_iter().enumerate() {
         opts.signals.check(&opts.span)?;
         check_value(&item)?;
 
         let text = get_table_row_index(&item, opts.config, row, row_offset);
-        table.insert((row + 1, 0), text);
+        table.insert((row + first_row, 0), text);
 
         for (col, head) in head.iter().enumerate().skip(1) {
             let (text, style) = get_string_value_with_header(&item, head.as_ref(), opts);
 
-            let pos = (row + 1, col);
+            let pos = (row + first_row, col);
             table.insert(pos, text);
             table.insert_style(pos, style);
         }
@@ -228,16 +236,6 @@ fn get_string_value(item: &Value, opts: &TableOpts) -> NuText {
     (text, style)
 }
 
-fn get_table_row_index(item: &Value, config: &Config, row: usize, offset: usize) -> String {
-    match item {
-        Value::Record { val, .. } => val
-            .get(INDEX_COLUMN_NAME)
-            .map(|value| value.to_expanded_string("", config))
-            .unwrap_or_else(|| (row + offset).to_string()),
-        _ => (row + offset).to_string(),
-    }
-}
-
 fn collect_headers(headers: Vec<String>, index: bool) -> Vec<NuRecordsValue> {
     // The header with the INDEX is removed from the table headers since
     // it is added to the natural table index
@@ -263,45 +261,4 @@ fn collect_headers(headers: Vec<String>, index: bool) -> Vec<NuRecordsValue> {
     }
 
     v
-}
-
-/// Resolves configured priority column names into concrete table column indexes.
-///
-/// The returned indexes preserve caller order and contain no duplicates.
-fn resolve_priority_columns(
-    headers: &[String],
-    width_priority_columns: &[String],
-    with_index: bool,
-) -> Vec<usize> {
-    let mut resolved = Vec::new();
-
-    for priority_column in width_priority_columns {
-        let mut resolved_index = None;
-
-        if with_index && priority_column == INDEX_COLUMN_NAME {
-            resolved_index = Some(0);
-        } else {
-            let mut table_index = usize::from(with_index);
-            for header in headers {
-                if header == INDEX_COLUMN_NAME && with_index {
-                    continue;
-                }
-
-                if header == priority_column {
-                    resolved_index = Some(table_index);
-                    break;
-                }
-
-                table_index += 1;
-            }
-        }
-
-        if let Some(index) = resolved_index
-            && !resolved.contains(&index)
-        {
-            resolved.push(index);
-        }
-    }
-
-    resolved
 }

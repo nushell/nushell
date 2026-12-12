@@ -1,6 +1,5 @@
-use nu_test_support::fs::Stub::FileWithContent;
-use nu_test_support::playground::Playground;
 use nu_test_support::prelude::*;
+use pretty_assertions::assert_matches;
 
 #[test]
 fn length_columns_in_cal_table() -> Result {
@@ -22,16 +21,14 @@ fn length_fails_on_echo_record() -> Result {
 }
 
 #[test]
-fn length_byte_stream() -> Result {
-    Playground::setup("length_bytes", |dirs, sandbox| {
-        sandbox.mkdir("length_bytes");
-        sandbox.with_files(&[FileWithContent("data.txt", "😀")]);
+fn length_byte_stream(playground: Playground) -> Result {
+    playground.dir("length_bytes")?;
+    playground.file("data.txt", "😀")?;
 
-        test()
-            .cwd(dirs.test())
-            .run("open data.txt | length")
-            .expect_value_eq(4)
-    })
+    test()
+        .cwd(playground.path())
+        .run("open data.txt | length")
+        .expect_value_eq(4)
 }
 
 #[test]
@@ -43,7 +40,10 @@ fn length_propagates_error_values_in_stream() -> Result {
 
 #[test]
 fn length_propagates_explicit_closures_errors_in_stream() -> Result {
-    test()
+    let err = test()
         .run("1..10 | each {|n| error make { msg: 'boom' } } | length")
-        .expect_error_code_eq("nu::shell::eval_block_with_input")
+        .expect_shell_error()?;
+    assert_matches!(err, ShellError::EvalBlockWithInput(..));
+    assert_eq!(err.into_inner()?.into_labeled()?.msg, "boom");
+    Ok(())
 }
