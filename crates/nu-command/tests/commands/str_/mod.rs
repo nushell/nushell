@@ -514,6 +514,21 @@ fn index_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)
 }
 
+#[rstest]
+#[case::inside_emoji("'👩‍💻X' | str index-of -g '💻'", -1)]
+#[case::inside_flag("'🇯🇵x' | str index-of -g -e '🇵'", -1)]
+#[case::later_match("'👩‍💻X💻' | str index-of -g '💻'", 2)]
+#[case::earlier_match("'💻X👩‍💻' | str index-of -g -e '💻'", 0)]
+#[case::range_starts_inside_flag("'🇯🇵x🇵' | str index-of -g --range 4.. '🇵'", 2)]
+#[case::empty_needle_at_end("'🇯🇵x' | str index-of -g -e ''", 2)]
+#[case::empty_input("'' | str index-of -g ''", 0)]
+#[case::overlapping_match("'🇯🇵🇵🇵' | str index-of -g '🇵🇵'", 1)]
+#[case::empty_window("'🇯🇵x' | str index-of -g --range 8..<8 ''", 1)]
+#[case::byte_index("'🇯🇵x' | str index-of -b '🇵'", 4)]
+fn index_of_grapheme_boundaries(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn index_of_rejects_stepped_range() -> Result {
     test()

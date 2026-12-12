@@ -230,30 +230,31 @@ fn action(
                 (s.as_str(), 0)
             };
 
-            // When the -e flag is present, search using rfind instead of find.s
-            if let Some(result) = if *end {
-                search_str.rfind(&**substring)
+            let index = if *graphemes {
+                // A byte range can start inside a cluster. Use boundaries from the full input
+                // and include the final boundary so an empty needle can match at the end.
+                let range_end = start_index + search_str.len();
+                let mut matches = s
+                    .grapheme_indices(true)
+                    .map(|(offset, _)| offset)
+                    .chain(std::iter::once(s.len()))
+                    .enumerate()
+                    .take_while(|&(_, offset)| offset <= range_end)
+                    .filter(|&(_, offset)| {
+                        offset >= start_index && s[offset..range_end].starts_with(substring)
+                    })
+                    .map(|(index, _)| index);
+
+                if *end { matches.last() } else { matches.next() }
             } else {
-                search_str.find(&**substring)
-            } {
-                let result = result + start_index;
-                Value::int(
-                    if *graphemes {
-                        // Having found the substring's byte index, convert to grapheme index.
-                        // grapheme_indices iterates graphemes alongside their UTF-8 byte indices, so .enumerate()
-                        // is used to get the grapheme index alongside it.
-                        s.grapheme_indices(true)
-                            .enumerate()
-                            .find(|e| e.1.0 >= result)
-                            .map_or(-1, |e| e.0 as i64)
-                    } else {
-                        result as i64
-                    },
-                    head,
-                )
-            } else {
-                Value::int(-1, head)
-            }
+                let index = if *end {
+                    search_str.rfind(substring)
+                } else {
+                    search_str.find(substring)
+                };
+                index.map(|offset| start_index + offset)
+            };
+            Value::int(index.map_or(-1, |i| i as i64), head)
         }
         Value::Error { .. } => input.clone(),
         _ => Value::error(
