@@ -1,6 +1,8 @@
+use super::{LineBuffer, Utf8StreamOutcome, binary_type_error, stream_utf8_chunks};
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::{ByteStream, PipelineMetadata};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -143,12 +145,57 @@ fn run(
     graphemes: bool,
     chars: bool,
 ) -> Result<PipelineData, ShellError> {
+    if cell_paths.is_empty()
+        && let PipelineData::ByteStream(stream, metadata) = input
+    {
+        return stream_str_len(stream, metadata, call.head, graphemes, chars);
+    }
+
     let args = Arguments {
         cell_paths: (!cell_paths.is_empty()).then_some(cell_paths),
         graphemes,
         chars,
     };
     operate(action, args, input, call.head, engine_state.signals())
+}
+
+/// Count string length in bytes, chars, or grapheme clusters by streaming a [`ByteStream`],
+/// preserving legacy `PipelineData::map` + `ByteStream::into_value()` error precedence,
+/// diagnostics, and metadata.
+fn stream_str_len(
+    stream: ByteStream,
+    metadata: Option<PipelineMetadata>,
+    head: Span,
+    graphemes: bool,
+    chars: bool,
+) -> Result<PipelineData, ShellError> {
+    let stream_span = stream.span();
+    let mut total: u64 = 0;
+
+    let outcome = if graphemes {
+        let mut buf = LineBuffer::default();
+        let outcome = stream_utf8_chunks(stream, false, |chunk| {
+            buf.push(chunk, |lines| total += lines.graphemes(true).count() as u64);
+        })?;
+        if matches!(outcome, Utf8StreamOutcome::Valid) {
+            buf.finish(|rest| total += rest.graphemes(true).count() as u64);
+        }
+        outcome
+    } else if chars {
+        stream_utf8_chunks(stream, false, |chunk| total += chunk.chars().count() as u64)?
+    } else {
+        stream_utf8_chunks(stream, false, |chunk| total += chunk.len() as u64)?
+    };
+
+    match outcome {
+        Utf8StreamOutcome::Valid => {
+            Ok(Value::int(total as i64, head).into_pipeline_data_with_metadata(metadata))
+        }
+        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
+        Utf8StreamOutcome::InvalidTaggedString(failure) => {
+            Err(failure.into_shell_error(stream_span))
+        }
+    }
 }
 
 fn action(input: &Value, arg: &Arguments, head: Span) -> Value {
@@ -179,6 +226,9 @@ fn action(input: &Value, arg: &Arguments, head: Span) -> Value {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::strings::str_::ChunkedReader;
+    use nu_protocol::{ByteStreamType, DataSource, Signals};
+    use std::io;
 
     #[test]
     fn use_utf8_bytes() {
@@ -197,5 +247,200 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrLength)
+    }
+
+    #[test]
+    fn streaming_str_len_matches_full_string_across_chunk_sizes() {
+        let samples = [
+            "",
+            "hello",
+            "a\r\nb\r\r\nc\n\u{0301}",
+            "e\u{0301} Ame\u{0301}lie a\u{0301}\u{0302}",
+            "🇯🇵ほげ ふが ぴよ",
+            "👨‍👩‍👧‍👦👨‍👩‍👧‍👦 🏳️\u{200D}🌈 👋🏽",
+            "🇯🇵🇺🇸🇫🇷🇷🇸🇮🇴",
+            "🇯🇵🇯",
+            "🇯🇵\u{0301}🇺🇸",
+            "हिन्दी क्\u{200D}ष क\u{094D}\u{0903}ष क\u{094D}\u{200D}👨",
+            "👨\u{094D}\u{200D}👨",
+            "\u{17D2}\u{034F}\u{1780}\n\u{17D2}\u{034F}\u{1780}",
+            "1\u{FE0F}\u{20E3}#\u{FE0F}\u{20E3}",
+            "\u{1100}\u{1161}\u{11A8}\u{0600}a",
+        ];
+
+        let span = Span::test_data();
+        for sample in samples {
+            for (graphemes, chars, expected) in [
+                (false, false, sample.len() as i64),
+                (false, true, sample.chars().count() as i64),
+                (true, false, sample.graphemes(true).count() as i64),
+            ] {
+                for chunk_size in [1, 2, 3, 7, 13, 64] {
+                    let reader = ChunkedReader {
+                        data: sample.as_bytes().to_vec(),
+                        pos: 0,
+                        chunk_size,
+                    };
+                    let stream =
+                        ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
+                    let out = stream_str_len(stream, None, span, graphemes, chars).unwrap();
+                    let val = out.into_value(span).unwrap().as_int().unwrap();
+                    assert_eq!(
+                        val, expected,
+                        "mismatch for {sample:?} (graphemes={graphemes}, chars={chars}, chunk_size={chunk_size})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_str_len_handles_types_metadata_spans_and_errors() {
+        let src_span = Span::new(10, 20);
+        let call_span = Span::new(30, 40);
+        let md = Some(PipelineMetadata {
+            data_source: DataSource::FilePath("unicode.txt".into()),
+            content_type: Some("text/plain".into()),
+            ..Default::default()
+        });
+
+        // Binary stream returns Ok(Value::Error(OnlySupportsThisInputType { wrong_type: "binary" })) with metadata.
+        let bin = ByteStream::read(
+            io::Cursor::new(b"hello".to_vec()),
+            src_span,
+            Signals::empty(),
+            ByteStreamType::Binary,
+        );
+        let out = stream_str_len(bin, md.clone(), call_span, false, false).unwrap();
+        assert_eq!(out.metadata_ref(), md.as_ref());
+        match out {
+            PipelineData::Value(Value::Error { error, .. }, _) => {
+                assert!(matches!(
+                    *error,
+                    ShellError::OnlySupportsThisInputType {
+                        ref exp_input_type,
+                        ref wrong_type,
+                        dst_span,
+                        src_span: s,
+                    } if exp_input_type == "string"
+                        && wrong_type == "binary"
+                        && dst_span == call_span
+                        && s == src_span
+                ));
+            }
+            other => panic!("expected Value::Error, got {other:?}"),
+        }
+
+        // Valid String and Unknown streams preserve metadata and use call_span.
+        for stream_type in [ByteStreamType::String, ByteStreamType::Unknown] {
+            let data = "🇯🇵ほげ\r\n".as_bytes().to_vec();
+            for (graphemes, chars, expected) in [
+                (false, false, data.len() as i64),
+                (false, true, "🇯🇵ほげ\r\n".chars().count() as i64),
+                (true, false, "🇯🇵ほげ\r\n".graphemes(true).count() as i64),
+            ] {
+                let s = ByteStream::read(
+                    io::Cursor::new(data.clone()),
+                    src_span,
+                    Signals::empty(),
+                    stream_type,
+                );
+                let out = stream_str_len(s, md.clone(), call_span, graphemes, chars).unwrap();
+                assert_eq!(out.metadata_ref(), md.as_ref());
+                let val = out.into_value(call_span).unwrap();
+                assert_eq!(val.span(), call_span);
+                assert_eq!(val.as_int().unwrap(), expected);
+            }
+        }
+
+        // Empty stream returns 0 across all modes.
+        for (graphemes, chars) in [(false, false), (false, true), (true, false)] {
+            let empty = ByteStream::read(
+                io::empty(),
+                src_span,
+                Signals::empty(),
+                ByteStreamType::String,
+            );
+            let val = stream_str_len(empty, None, call_span, graphemes, chars)
+                .unwrap()
+                .into_value(call_span)
+                .unwrap();
+            assert_eq!(val.as_int().unwrap(), 0);
+        }
+
+        // Invalid UTF-8 on Unknown stream returns Value::Error(OnlySupportsThisInputType { wrong_type: "binary" }).
+        let bad = vec![b'a', 0xE0, 0x80, 0xAF];
+        let unk_bad = ByteStream::read(
+            io::Cursor::new(bad.clone()),
+            src_span,
+            Signals::empty(),
+            ByteStreamType::Unknown,
+        );
+        let out = stream_str_len(unk_bad, md.clone(), call_span, false, false).unwrap();
+        assert_eq!(out.metadata_ref(), md.as_ref());
+        match out {
+            PipelineData::Value(Value::Error { error, .. }, _) => {
+                assert!(matches!(
+                    *error,
+                    ShellError::OnlySupportsThisInputType {
+                        ref exp_input_type,
+                        ref wrong_type,
+                        dst_span,
+                        src_span: s,
+                    } if exp_input_type == "string"
+                        && wrong_type == "binary"
+                        && dst_span == call_span
+                        && s == src_span
+                ));
+            }
+            other => panic!("expected Value::Error, got {other:?}"),
+        }
+
+        // Invalid UTF-8 on tagged String stream returns direct Err(NonUtf8Custom) with exact std message.
+        let expected_msg = String::from_utf8(bad.clone()).unwrap_err().to_string();
+        let str_bad = ByteStream::read(
+            io::Cursor::new(bad),
+            src_span,
+            Signals::empty(),
+            ByteStreamType::String,
+        );
+        let err = stream_str_len(str_bad, md, call_span, false, false).unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_msg
+        ));
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn stream_str_len_child_exit_precedes_binary_and_utf8_errors() {
+        use nu_protocol::{ByteStreamSource, process::ChildProcess};
+        use nu_system::ExitStatus;
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        for (payload, ty) in [
+            (b"hello".as_slice(), ByteStreamType::Binary),
+            (b"\xFFrest".as_slice(), ByteStreamType::String),
+            (b"\xFFrest".as_slice(), ByteStreamType::Unknown),
+        ] {
+            let (reader, mut writer) = os_pipe::pipe().unwrap();
+            writer.write_all(payload).unwrap();
+            drop(writer);
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(ExitStatus::Exited(7))).unwrap();
+            let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+            let stream = ByteStream::new(
+                ByteStreamSource::Child(Box::new(child)),
+                Span::test_data(),
+                Signals::empty(),
+                ty,
+            );
+            let err = stream_str_len(stream, None, Span::test_data(), false, false).unwrap_err();
+            assert!(matches!(
+                err,
+                ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7
+            ));
+        }
     }
 }

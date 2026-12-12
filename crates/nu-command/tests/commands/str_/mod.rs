@@ -1,6 +1,8 @@
 mod into_string;
 mod join;
 
+#[cfg(unix)]
+use nu_experimental::PIPE_FAIL;
 use nu_test_support::prelude::*;
 use rstest::rstest;
 
@@ -517,4 +519,149 @@ fn index_of_rejects_stepped_range() -> Result {
     test()
         .run("'abcabc' | str index-of --range 0..2..4 c")
         .expect_error_code_eq("nu::shell::incorrect_value")
+}
+
+#[test]
+fn str_length_and_stats_stream_byte_streams(playground: Playground) -> Result {
+    let content = "Ame\u{0301}lie 🇯🇵\r\n今天天气真好\n";
+    playground.file("unicode.txt", content)?;
+    playground.file("empty.txt", "")?;
+    playground.file("invalid.bin", [0x61u8, 0xFF, 0x62])?;
+
+    let mut tester = test().cwd(playground.path());
+
+    // str length across -b, -c, -g on Unknown (file) and String (str join) byte streams
+    tester
+        .run("open --raw unicode.txt | str length")
+        .expect_value_eq(content.len() as i64)?;
+    tester
+        .run("open --raw unicode.txt | str length --chars")
+        .expect_value_eq(content.chars().count() as i64)?;
+    tester
+        .run("open --raw unicode.txt | str length --grapheme-clusters")
+        .expect_value_eq(16)?;
+    tester
+        .run("open --raw empty.txt | str length")
+        .expect_value_eq(0)?;
+    tester
+        .run("open --raw empty.txt | str length --grapheme-clusters")
+        .expect_value_eq(0)?;
+    tester
+        .run(r#"['hello' 'world'] | str join "\n" | str length"#)
+        .expect_value_eq(11)?;
+
+    // str stats on Unknown (file) byte stream matches in-memory string stats
+    tester
+        .run("let s = open --raw unicode.txt | into string; (open --raw unicode.txt | str stats) == ($s | str stats)")
+        .expect_value_eq(true)?;
+    tester
+        .run("(open --raw empty.txt | str stats) == ('' | str stats)")
+        .expect_value_eq(true)?;
+
+    // PipelineMetadata (file provenance) is preserved for both commands
+    tester
+        .run("(open --raw unicode.txt | str length | metadata | get source) == (open --raw unicode.txt | metadata | get source)")
+        .expect_value_eq(true)?;
+    tester
+        .run("(open --raw unicode.txt | str stats | metadata | get source) == (open --raw unicode.txt | metadata | get source)")
+        .expect_value_eq(true)?;
+
+    // Binary stream rejected at runtime by str length
+    tester
+        .run("do { open --raw unicode.txt | into binary } | str length")
+        .expect_error_code_eq("nu::shell::only_supports_this_input_type")?;
+
+    // Malformed UTF-8 Unknown streams coerce to binary and produce legacy Value::Error
+    for code in [
+        "open --raw invalid.bin | str length",
+        "open --raw invalid.bin | str stats",
+    ] {
+        let val: Value = tester.run(code)?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                ..
+            } if exp_input_type == "string" && wrong_type == "binary"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO, TESTBIN_FAIL)]
+fn str_length_and_stats_external_stream_trim_and_exit() -> Result {
+    let mut tester = test();
+    // External command trailing newline is trimmed (matching ByteStream::into_value)
+    tester
+        .run("cococo 'hello world' | str length")
+        .expect_value_eq(11)?;
+    tester
+        .run("cococo 'hello world' | str stats | get words")
+        .expect_value_eq(2)?;
+    tester
+        .run("cococo 'hello world' | str stats | get bytes")
+        .expect_value_eq(11)?;
+
+    // Non-zero exit code from external command propagates
+    tester
+        .run("fail 3 | str length")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")?;
+    tester
+        .run("fail 3 | str stats")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[cfg(unix)]
+#[test]
+fn str_length_and_stats_child_exit_precedes_utf8_errors() -> Result {
+    let mut tester = test();
+
+    // Child exiting 7 with malformed or valid payload must report exit code 7, not UTF-8/type error.
+    for cmd in [
+        "str length",
+        "str length --chars",
+        "str length --grapheme-clusters",
+        "str stats",
+    ] {
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "hello"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+        // Same malformed payload with normal exit 0 produces legacy Value::Error type mismatch.
+        let val: Value = tester.run(format!(r#"^/bin/sh -c 'printf "\377"' | {cmd}"#))?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                ..
+            } if exp_input_type == "string" && wrong_type == "binary"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+fn str_length_and_stats_child_exit_precedes_errors_pipefail() -> Result {
+    let mut tester = test();
+    for cmd in ["str length", "str length --grapheme-clusters", "str stats"] {
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+    }
+    Ok(())
 }
