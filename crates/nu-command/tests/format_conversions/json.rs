@@ -343,6 +343,21 @@ fn test_from_json_content_type_metadata() -> Result {
 }
 
 #[test]
+fn test_from_json_empty_input_preserves_metadata() -> Result {
+    let code = r#"
+        ""
+        | metadata set --content-type 'application/json' --path-columns [name]
+        | from json
+        | metadata
+        | reject span
+    "#;
+
+    test().run(code).expect_value_eq(test_record! {
+        "path_columns" => vec![Value::test_string("name")]
+    })
+}
+
+#[test]
 fn test_to_json_content_type_metadata() -> Result {
     let code = "
         {a: 1 b: 2}
