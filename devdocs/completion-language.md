@@ -331,11 +331,11 @@ Elements of a sequence are separated by spaces, commas or newlines. Inside a wor
 name is a hole without a name (`[text "." ext: string]`), where among parameters it would be an
 untyped positional. Its holes can't be optional (`name?:`) or rest (`...name:`): the parts that
 may be left out or repeated are groups, `( … )?` and `( … )*`. Between the parts of a sequence, as
-between parameters, a `|` separates
-alternatives: `--indent: ["tabs" | "spaces=" n: int]`. Between types it makes a type that is
-either, wherever a type is written: `--format: string@$FORMATS | string` offers the constant's
-values and takes any other word, under `--strict` too, where the constant alone would be a closed
-set, and `--jobs: int | string@[auto max]` takes a number, `auto` or `max`. A `|` followed by a
+between parameters, a `|` separates alternatives: `--indent: ["tabs" | "spaces=" n: int]`.
+Between types it makes a type that is either, wherever a type is written, a `def`'s parameter
+too, where it is nushell's `oneof<int, string>`: `--format: string@$FORMATS | string` offers the
+constant's values and takes any other word, under `--strict` too, where the constant alone would
+be a closed set, and `--jobs: int | string@[auto max]` takes a number, `auto` or `max`. A `|` followed by a
 type goes on with the type before it; one followed by a parameter (`name:`) or a flag begins an
 alternative, so `(--quiet | --level: string@$LEVELS | string)?` is two alternatives.
 
@@ -564,10 +564,10 @@ the same in an `extern`:
 | A command | `string@git-branches` | what the command returns, as any completer |
 | A constant | `string@$colors` | the items of the list `const colors = […]` |
 
-The completion language adds tables, built-in lists and delegation. A source written after a
-whole `oneof<…>`, nushell's own spelling of a union, only suggests: `oneof<int, string>@[auto max]`
-offers `auto` and `max` and takes any word, where `int | string@[auto max]` takes only a number,
-`auto` or `max`.
+The completion language adds tables, built-in lists and delegation. A source goes on the type
+whose values it lists: `int | string@[auto max]` takes a number, `auto` or `max`, and
+`int | string@[auto max] | string` any word besides. A source after a whole `oneof<…>` is an
+error, since it would say neither.
 
 ### Tables: `@provider.column`
 

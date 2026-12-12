@@ -1010,7 +1010,18 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         };
         let shape_span = self.span(start, self.pos);
-        if self.peek() == Some(b'@') {
+        if self.peek() == Some(b'@') && matches!(shape, SyntaxShape::OneOf(_)) {
+            let at = self.pos;
+            self.skip_completer_token();
+            self.invalid(
+                "A source after a whole union",
+                "a source goes on the type whose values it lists",
+                at,
+                self.pos,
+                "write it on that type, `int | string@[auto max]`; `string@[auto max] | string` \
+                 also takes any other word",
+            );
+        } else if self.peek() == Some(b'@') {
             let at = self.pos;
             if let Some((item, tokens)) = self.parse_source() {
                 let attached = AttachedCompletion {
