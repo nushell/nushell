@@ -1257,7 +1257,7 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
              --c: chan
              --m: ["lim=" n: int ("k" | "m")?]
              --s: [("-")? key: string@[committerdate refname]]
-             n: oneof<int, string>@[foo bar]
+             n: int | string@[foo bar]
            ]"#,
     );
     assert_eq!(shelf.offered("t --o ⌶"), ["a", "b", "x="]);
@@ -1266,6 +1266,9 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
     assert_eq!(shelf.offered("t --m lim=1⌶"), ["k", "m"]);
     assert_eq!(shelf.offered("t --s -comm⌶"), ["committerdate"]);
     assert_eq!(shelf.offered("t ⌶"), ["bar", "foo"]);
+    // A source goes on the type whose values it lists, not after a whole union.
+    let (_, errors) = parse_source("extern bad [n: oneof<int, string>@[foo bar]]");
+    assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
 }
 
 #[test]
@@ -1908,6 +1911,33 @@ fn a_spelling_that_ends_in_an_equals_sign_takes_its_value_attached() {
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(&counts[..2], [0, 1], "{checked:#?}");
     assert!(counts[2] > 0, "{checked:#?}");
+}
+
+/// A `|` between types makes one type that is either, in a `def` as in an extern; a closure's
+/// parameters still end at theirs.
+#[test]
+fn a_pipe_between_types_makes_a_union_in_a_def_too() {
+    let es = parse_ok(
+        "def baz [] { [] }
+         def foo [bar: int | string@baz, ...more: int | bool] {}
+         let f = {|x: int, y: string| $x }",
+    );
+    let signature = decl(&es, "foo").signature();
+    let [bar] = signature.required_positional.as_slice() else {
+        panic!("{:?}", signature.required_positional)
+    };
+    assert_eq!(
+        bar.shape,
+        SyntaxShape::OneOf(vec![SyntaxShape::Int, SyntaxShape::String])
+    );
+    assert!(bar.completion.is_some());
+    assert_eq!(
+        signature.rest_positional.map(|rest| rest.shape),
+        Some(SyntaxShape::OneOf(vec![
+            SyntaxShape::Int,
+            SyntaxShape::Boolean
+        ]))
+    );
 }
 
 #[test]
