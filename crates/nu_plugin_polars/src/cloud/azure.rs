@@ -14,7 +14,7 @@ use polars_io::cloud::{AzureConfigKey, CloudOptions};
 /// * `AZURE_STORAGE_CLIENT_SECRET` → client secret for service principal authorization
 /// * `AZURE_STORAGE_TENANT_ID` → tenant id used in oauth flows
 fn azure_configs_from_env() -> Vec<(AzureConfigKey, String)> {
-    std::env::vars()
+    super::unicode_env_vars()
         .filter_map(|(key, value)| {
             if key.starts_with("AZURE_") {
                 AzureConfigKey::from_str(&key.to_ascii_lowercase())
