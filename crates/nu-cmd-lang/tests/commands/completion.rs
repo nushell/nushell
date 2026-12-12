@@ -44,10 +44,6 @@ impl Declarations for Shelf {
     fn resolve_type(&self, id: TypeAliasId) -> Option<TypeDef<'_>> {
         Some(self.declarations().type_def(id))
     }
-
-    fn type_sections(&self, id: TypeAliasId) -> Vec<Arc<ExternDecl>> {
-        self.declarations().type_sections(id)
-    }
 }
 
 impl Catalog for Shelf {
@@ -374,8 +370,6 @@ fn parse_and_validation_invariants() {
         @expand git-aliases
         extern git []
         extern "git checkout" [branch: string@git-refs.name(kind: branch), --force]
-        extern "ff-output -f mp4" [-movflags: string]
-        type ff-output = [(-f: string)* out: text]
         extern iptables [--table(-t): string, --match(-m)*: string]
         extern "iptables -m state" [--state: list<string@[NEW ESTABLISHED]>]
         extern mytool [--foo]
@@ -537,10 +531,6 @@ fn parse_and_validation_invariants() {
     ));
     assert_eq!(extern_decl(&es, "ps").readings.len(), 2);
     assert!(extern_decl(&es, "iptables -m state").is_section());
-    assert!(matches!(
-        extern_decl(&es, "ff-output -f mp4").route[0],
-        RoutePart::Type(_)
-    ));
     let kube = extern_decl(&es, "kube");
     let reading = &kube.readings[0];
     assert!(reading.prefix && reading.no_terminator && reading.bundle);
@@ -621,10 +611,7 @@ fn parse_and_validation_invariants() {
         ),
         (
             "route_flag_not_declared",
-            &[
-                "extern a [--t: string]; extern \"a -m x\" [--s]",
-                "type f = [(-f: string)* o: text]; extern \"f -x m\" [-k]",
-            ],
+            &["extern a [--t: string]; extern \"a -m x\" [--s]"],
         ),
         (
             "unknown_source_column",

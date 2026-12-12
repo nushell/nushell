@@ -1,7 +1,7 @@
 //! Reading sequences, groups, flags and holes using the shared [`Reader`].
 
 use super::{
-    Level, ends_word, find_route_type, is_commented_out_parameter, is_name_byte,
+    Level, ends_word, find_spread_type, is_commented_out_parameter, is_name_byte,
     type_has_parameters,
 };
 use crate::parse_shape_specs::Reader;
@@ -261,7 +261,7 @@ impl Reader<'_, '_> {
         if self.peek() != Some(b':') {
             let name_bytes = self.src()[name_start..name_end].to_vec();
             let spread_span = self.span(start, name_end);
-            if let Some(id) = find_route_type(self.working_set, &name_bytes) {
+            if let Some(id) = find_spread_type(self.working_set, &name_bytes) {
                 let predecl = self
                     .working_set
                     .is_type_predeclared(id)

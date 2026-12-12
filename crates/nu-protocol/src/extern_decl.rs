@@ -737,7 +737,6 @@ impl ExternDecl {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RoutePart {
     Word(Spanned<String>),
-    Type(Spanned<TypeAliasId>),
     Flag {
         flag: Spanned<String>,
         value: Option<Spanned<String>>,

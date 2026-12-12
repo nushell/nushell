@@ -1336,11 +1336,10 @@ pub fn is_word_level_shape(catalog: &dyn Declarations, shape: &SyntaxShape) -> b
         }
         match shape.strip_completion() {
             SyntaxShape::TypeRef(id) => {
-                !catalog.type_sections(*id).is_empty()
-                    || (seen.insert(*id)
-                        && catalog
-                            .resolve_type(*id)
-                            .is_some_and(|def| inner(catalog, def.shape, seen)))
+                seen.insert(*id)
+                    && catalog
+                        .resolve_type(*id)
+                        .is_some_and(|def| inner(catalog, def.shape, seen))
             }
             SyntaxShape::Sequence(seq) => splice_sequence(catalog, seq)
                 .branches

@@ -12,7 +12,7 @@ pub use check::{WorkingSetCatalog, head_stem};
 pub(crate) use check::{
     check_declaration, check_route_flags, check_type_alias_spreads,
     collect_type_alias_spread_errors, non_sequence_spread_error, report_unique_errors,
-    sequence_declares_flag, sequence_of_type_alias, type_alias_reaches_predeclared,
+    sequence_of_type_alias, type_alias_reaches_predeclared,
 };
 
 use crate::{
@@ -633,10 +633,6 @@ fn route_flag_consumes_word(
     next_word: &str,
     was_quoted: bool,
 ) -> bool {
-    let parent_type = route.iter().find_map(|p| match p {
-        RoutePart::Type(id) => Some(id.item),
-        _ => None,
-    });
     let parent_words: Vec<&str> = route
         .iter()
         .filter_map(|p| match p {
@@ -644,21 +640,17 @@ fn route_flag_consumes_word(
             _ => None,
         })
         .collect();
-    match classify_parent_route_flag(working_set, parent_type, &parent_words, flag) {
+    match classify_parent_route_flag(working_set, &parent_words, flag) {
         Some(ParentFlagKind::Switch) => false,
         Some(ParentFlagKind::TakesValue) => true,
         Some(ParentFlagKind::NotDeclared) | None => {
-            was_quoted
-                || parent_type.is_some()
-                || !is_known_subcommand(working_set, &parent_words, next_word)
+            was_quoted || !is_known_subcommand(working_set, &parent_words, next_word)
         }
     }
 }
 
 /// Parse an `extern`'s name as a route: command and subcommand words, then flags of the parent
-/// with an optional literal value, `<name: TYPE>` holes, and `--`. A first word that names a
-/// sequence `type` (or a predeclared `type` not shadowed by a command) scopes the section to that
-/// type.
+/// with an optional literal value, `<name: TYPE>` holes, and `--`.
 ///
 /// `span` is the span of the name as written, quotes included.
 pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<RoutePart> {
@@ -761,14 +753,6 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
             if let Some(RoutePart::Flag { value, .. }) = route.last_mut() {
                 *value = Some(word);
             }
-        } else if route.is_empty()
-            && !was_quoted
-            && let Some(id) = find_route_type(reader.working_set, word.item.as_bytes())
-        {
-            route.push(RoutePart::Type(Spanned {
-                item: id,
-                span: word.span,
-            }));
         } else {
             route.push(RoutePart::Word(word));
         }
@@ -776,15 +760,15 @@ pub(crate) fn parse_route(working_set: &mut StateWorkingSet, span: Span) -> Vec<
     route
 }
 
-/// If the first word of a route names a sequence `type` (or a predeclared `type` in the same
-/// block when no command of that name exists), return its [`TypeAliasId`].
 /// Whether the `type` `id` is a list of an extern's parameters (`name?:`, `...name:`, `--`),
 /// which is spread at the top of an extern and is no word's shape.
 pub(crate) fn type_has_parameters(working_set: &StateWorkingSet, id: TypeAliasId) -> bool {
     sequence_of_type_alias(working_set, id).is_some_and(Sequence::has_parameters)
 }
 
-pub(super) fn find_route_type(working_set: &StateWorkingSet, name: &[u8]) -> Option<TypeAliasId> {
+/// If `name`, spread as `...name`, names a sequence `type` (or a predeclared `type` in the same
+/// block when no command of that name exists), return its [`TypeAliasId`].
+pub(super) fn find_spread_type(working_set: &StateWorkingSet, name: &[u8]) -> Option<TypeAliasId> {
     if let Some(id) = working_set.find_type_alias(name)
         && (sequence_of_type_alias(working_set, id).is_some()
             || type_alias_reaches_predeclared(working_set, id))
