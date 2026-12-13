@@ -2219,9 +2219,7 @@ impl<'engine> CompletionEngine<'engine> {
                 }
                 Completion::List(list) => StaticCompletion::new(list).fetch(context),
                 // Written only in an `extern` or a `type`, which this completer does not read.
-                Completion::Table(_) | Completion::Delegation(_) => {
-                    Fetched::declining()
-                }
+                Completion::Table(_) | Completion::Delegation(_) => Fetched::declining(),
             };
             if results.absorb(attempt) {
                 return results;
