@@ -127,6 +127,16 @@ impl Command for IntoDuration {
                 )),
             },
             Example {
+                description: "Apply one leading minus sign to the whole duration.",
+                example: "'-1min 59sec' | into duration",
+                result: Some(Value::test_duration(-119 * NS_PER_SEC)),
+            },
+            Example {
+                description: "Use explicit signs to add components with different signs.",
+                example: "'-1min +59sec' | into duration",
+                result: Some(Value::test_duration(-NS_PER_SEC)),
+            },
+            Example {
                 description: "Convert table of duration strings to table of duration values.",
                 example: "[[value]; ['1sec'] ['2min'] ['3hr'] ['4day'] ['5wk']] | into duration value",
                 result: Some(Value::test_list(vec![
@@ -238,8 +248,18 @@ fn parse_string_duration(s: &str, span: Span) -> Result<Value, ShellError> {
 }
 
 pub(crate) fn compound_to_duration(s: &str, span: Span) -> Result<Value, ShellError> {
+    // Nu prints a single minus for the entire duration. If a later part has
+    // its own sign, keep adding the components with their individual signs.
+    let negative = s.trim_start().starts_with('-')
+        && s.split_whitespace()
+            .skip(1)
+            .all(|part| !part.starts_with(['+', '-']));
     let mut parts = split_whitespace_indices(s, span)
-        .map(|(substring, substring_span)| string_to_duration(substring, substring_span))
+        .map(|(substring, substring_span)| {
+            let (unit, count, span) = string_to_duration(substring, substring_span)?;
+            let count = if negative && count > 0 { -count } else { count };
+            Ok((unit, count, span))
+        })
         .peekable();
 
     if parts.peek().is_none() {
