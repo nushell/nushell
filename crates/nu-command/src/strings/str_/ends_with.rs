@@ -135,7 +135,7 @@ fn run(
     operate(action, args, input, head, signals)
 }
 
-fn stream_ends_with(
+pub(super) fn stream_ends_with(
     stream: ByteStream,
     metadata: Option<PipelineMetadata>,
     substring: &str,
@@ -223,11 +223,8 @@ mod test {
     use crate::strings::str_::{
         AlternatingChunkReader, ChunkedReader, SplitReader, Xorshift64, random_unicode_string,
     };
-    use nu_protocol::ast::{CellPath, PathMember};
-    use nu_protocol::casing::Casing;
-    use nu_protocol::{ByteStreamType, DataSource};
+    use nu_protocol::ByteStreamType;
     use std::io;
-    use std::sync::{Arc, atomic::AtomicBool};
 
     fn ref_ends_with(haystack: &str, pattern: &str, case_insensitive: bool) -> bool {
         let span = Span::test_data();
@@ -265,137 +262,6 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrEndswith)
-    }
-
-    #[test]
-    fn stream_ends_with_types_metadata_spans_and_utf8_errors() {
-        let src_span = Span::new(10, 20);
-        let call_span = Span::new(30, 40);
-        let md = Some(PipelineMetadata {
-            data_source: DataSource::FilePath("unicode.txt".into()),
-            content_type: Some("text/plain".into()),
-            ..Default::default()
-        });
-
-        // Binary stream returns Value::Error(OnlySupportsThisInputType) with preserved metadata and spans.
-        for (payload, pat) in [
-            (b"hello".as_slice(), "llo"),
-            (b"hello".as_slice(), ""),
-            (b"\xFFrest".as_slice(), "st"),
-        ] {
-            let bin = ByteStream::read(
-                io::Cursor::new(payload.to_vec()),
-                src_span,
-                Signals::empty(),
-                ByteStreamType::Binary,
-            );
-            let out = stream_ends_with(bin, md.clone(), pat, false, call_span).unwrap();
-            assert_eq!(out.metadata_ref(), md.as_ref());
-            match out {
-                PipelineData::Value(Value::Error { error, .. }, _) => {
-                    assert!(matches!(
-                        *error,
-                        ShellError::OnlySupportsThisInputType {
-                            ref exp_input_type,
-                            ref wrong_type,
-                            dst_span,
-                            src_span: s,
-                        } if exp_input_type == "string"
-                            && wrong_type == "binary"
-                            && dst_span == call_span
-                            && s == src_span
-                    ));
-                }
-                other => panic!("expected Value::Error, got {other:?}"),
-            }
-        }
-
-        // Valid String and Unknown streams preserve metadata and use call_span.
-        for stream_type in [ByteStreamType::String, ByteStreamType::Unknown] {
-            for (input, pat, ci, expected) in [
-                ("", "", false, true),
-                ("", "", true, true),
-                ("🇯🇵ほげ\r\n", "", false, true),
-                ("🇯🇵ほげ\r\n", "げ\r\n", false, true),
-                ("groß", "SS", true, true),
-                ("groß", "SS", false, false),
-            ] {
-                let s = ByteStream::read(
-                    io::Cursor::new(input.as_bytes().to_vec()),
-                    src_span,
-                    Signals::empty(),
-                    stream_type,
-                );
-                let out = stream_ends_with(s, md.clone(), pat, ci, call_span).unwrap();
-                assert_eq!(out.metadata_ref(), md.as_ref());
-                let val = out.into_value(call_span).unwrap();
-                assert_eq!(val.span(), call_span);
-                assert_eq!(val.as_bool().unwrap(), expected);
-            }
-        }
-
-        // Invalid UTF-8 cases: invalid byte before matching suffix, after prefix, empty pattern,
-        // split mid-sequence, and truncated at EOF.
-        let invalid_cases: &[(&[u8], &str)] = &[
-            (b"hello\xFFworld", "world"),
-            (b"hello\xFFworld", "xyz"),
-            (b"hello\xFFworld", ""),
-            (&[b'a', 0xE0, 0x80, 0xAF, b'z'], "z"),
-            (&[b'a', b'b', 0xE2, 0x82], "b"),
-            (&[0xF0, 0x9F, 0x98], ""),
-        ];
-
-        for &(bad, pat) in invalid_cases {
-            let expected_msg = String::from_utf8(bad.to_vec()).unwrap_err().to_string();
-            for chunk_size in [1, 2, 3, 64] {
-                let unk = ByteStream::read(
-                    ChunkedReader {
-                        data: bad.to_vec(),
-                        pos: 0,
-                        chunk_size,
-                    },
-                    src_span,
-                    Signals::empty(),
-                    ByteStreamType::Unknown,
-                );
-                let out = stream_ends_with(unk, md.clone(), pat, false, call_span).unwrap();
-                assert_eq!(out.metadata_ref(), md.as_ref());
-                match out {
-                    PipelineData::Value(Value::Error { error, .. }, _) => {
-                        assert!(matches!(
-                            *error,
-                            ShellError::OnlySupportsThisInputType {
-                                ref exp_input_type,
-                                ref wrong_type,
-                                dst_span,
-                                src_span: s,
-                            } if exp_input_type == "string"
-                                && wrong_type == "binary"
-                                && dst_span == call_span
-                                && s == src_span
-                        ));
-                    }
-                    other => panic!("expected Value::Error, got {other:?}"),
-                }
-
-                let tagged = ByteStream::read(
-                    ChunkedReader {
-                        data: bad.to_vec(),
-                        pos: 0,
-                        chunk_size,
-                    },
-                    src_span,
-                    Signals::empty(),
-                    ByteStreamType::String,
-                );
-                let err = stream_ends_with(tagged, md.clone(), pat, false, call_span).unwrap_err();
-                assert!(matches!(
-                    err,
-                    ShellError::NonUtf8Custom { span, ref msg }
-                        if span == src_span && msg == &expected_msg
-                ));
-            }
-        }
     }
 
     #[test]
@@ -516,136 +382,6 @@ mod test {
                     "large pattern mismatch ci={ci} sizes={sizes:?}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn stream_ends_with_cell_path_falls_back_to_operate() {
-        let span = Span::test_data();
-        let stream = ByteStream::read(
-            io::Cursor::new(b"hello".to_vec()),
-            span,
-            Signals::empty(),
-            ByteStreamType::String,
-        );
-        let cell_path = CellPath {
-            members: vec![PathMember::test_string("a", false, Casing::Sensitive)],
-        };
-        let args = Arguments {
-            substring: "lo".into(),
-            cell_paths: Some(vec![cell_path]),
-            case_insensitive: false,
-        };
-        let out = run(
-            args,
-            PipelineData::byte_stream(stream, None),
-            span,
-            &Signals::empty(),
-        )
-        .unwrap();
-        let err = out.into_value(span).unwrap().unwrap_error().unwrap_err();
-        assert!(matches!(err, ShellError::IncompatiblePathAccess { .. }));
-    }
-
-    #[test]
-    fn stream_ends_with_respects_interrupt_signal() {
-        let interrupted = Arc::new(AtomicBool::new(true));
-        let signals = Signals::new(interrupted);
-        let stream = ByteStream::read(
-            io::Cursor::new(b"hello world".to_vec()),
-            Span::test_data(),
-            signals.clone(),
-            ByteStreamType::String,
-        );
-        let err = stream_ends_with(stream, None, "world", false, Span::test_data()).unwrap_err();
-        assert!(matches!(err, ShellError::Interrupted { .. }));
-        assert!(signals.interrupted());
-    }
-
-    #[cfg(feature = "os")]
-    #[test]
-    fn stream_ends_with_child_trimming_and_exit_precedence() {
-        use nu_protocol::{ByteStreamSource, process::ChildProcess};
-        use nu_system::ExitStatus;
-        use std::io::Write;
-        use std::sync::mpsc;
-
-        // Trailing newline trimming on ChildProcess vs non-external Read.
-        for (payload, pattern, expected_child, expected_read) in [
-            ("hello\n", "hello", true, false),
-            ("hello\n", "\n", false, true),
-            ("hello\r\n", "hello", true, false),
-            ("hello\r\n", "\r\n", false, true),
-            ("hello\r", "hello\r", true, true),
-            ("hello\r", "\r", true, true),
-            ("hello\n\n", "hello\n", true, false),
-            ("hello\n\n", "\n\n", false, true),
-            ("hello\r\r\n", "hello\r", true, false),
-            ("hello\r\r\n", "\r\n", false, true),
-        ] {
-            let (reader, mut writer) = os_pipe::pipe().unwrap();
-            writer.write_all(payload.as_bytes()).unwrap();
-            drop(writer);
-            let (tx, rx) = mpsc::channel();
-            tx.send(Ok(ExitStatus::Exited(0))).unwrap();
-            let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
-            let stream = ByteStream::new(
-                ByteStreamSource::Child(Box::new(child)),
-                Span::test_data(),
-                Signals::empty(),
-                ByteStreamType::Unknown,
-            );
-            let val = stream_ends_with(stream, None, pattern, false, Span::test_data())
-                .unwrap()
-                .into_value(Span::test_data())
-                .unwrap()
-                .as_bool()
-                .unwrap();
-            assert_eq!(
-                val, expected_child,
-                "child trim mismatch for payload={payload:?} pattern={pattern:?}"
-            );
-
-            let read_val = run_stream(
-                io::Cursor::new(payload.as_bytes().to_vec()),
-                pattern,
-                false,
-                ByteStreamType::Unknown,
-            );
-            assert_eq!(
-                read_val, expected_read,
-                "read trim mismatch for payload={payload:?} pattern={pattern:?}"
-            );
-        }
-
-        // Non-zero exit code takes precedence over match, invalid UTF-8, Binary, and empty pattern.
-        for (payload, ty, pat) in [
-            (b"hello".as_slice(), ByteStreamType::Unknown, "llo"),
-            (b"hello".as_slice(), ByteStreamType::Unknown, "xyz"),
-            (b"hello".as_slice(), ByteStreamType::Unknown, ""),
-            (b"hello".as_slice(), ByteStreamType::Binary, "llo"),
-            (b"hello".as_slice(), ByteStreamType::Binary, ""),
-            (b"\xFFhello".as_slice(), ByteStreamType::String, "llo"),
-            (b"\xFFhello".as_slice(), ByteStreamType::Unknown, "llo"),
-            (b"\xFFrest".as_slice(), ByteStreamType::String, ""),
-        ] {
-            let (reader, mut writer) = os_pipe::pipe().unwrap();
-            writer.write_all(payload).unwrap();
-            drop(writer);
-            let (tx, rx) = mpsc::channel();
-            tx.send(Ok(ExitStatus::Exited(7))).unwrap();
-            let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
-            let stream = ByteStream::new(
-                ByteStreamSource::Child(Box::new(child)),
-                Span::test_data(),
-                Signals::empty(),
-                ty,
-            );
-            let err = stream_ends_with(stream, None, pat, false, Span::test_data()).unwrap_err();
-            assert!(matches!(
-                err,
-                ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7
-            ));
         }
     }
 

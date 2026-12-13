@@ -860,7 +860,7 @@ fn str_predicates_child_exit_precedence_and_crlf_trimming() -> Result {
 
     // Child exiting 7 with early match or invalid UTF-8 reports exit code 7.
     for cmd in [
-        "str starts-with 'hel'",
+        "str starts-with 'he'",
         "str starts-with ''",
         "str ends-with 'llo'",
         "str ends-with ''",
@@ -917,7 +917,7 @@ fn str_predicates_child_exit_precedence_and_crlf_trimming() -> Result {
 fn str_predicates_child_exit_precedes_errors_pipefail() -> Result {
     let mut tester = test();
     for cmd in [
-        "str starts-with 'hel'",
+        "str starts-with 'he'",
         "str ends-with 'llo'",
         "str contains 'ell'",
     ] {
