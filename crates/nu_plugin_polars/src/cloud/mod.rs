@@ -50,7 +50,7 @@ mod tests {
                 OsString::from_wide(&[0xd800])
             };
 
-            let status = Command::new(env::current_exe().expect("test executable"))
+            let output = Command::new(env::current_exe().expect("test executable"))
                 .args([
                     "--exact",
                     "cloud::tests::cloud_options_skip_non_unicode_env",
@@ -63,9 +63,15 @@ mod tests {
                 .env("SERVICE_ACCOUNT", "default.json")
                 .env("GOOGLE_SERVICE_ACCOUNT", "override.json")
                 .env("GOOGLE_BUCKET", &invalid)
-                .status()
+                .output()
                 .expect("run the cloud options test with a non-Unicode environment");
-            assert!(status.success());
+            // An unmatched --exact filter also exits successfully.
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
 
