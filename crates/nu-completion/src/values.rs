@@ -617,7 +617,8 @@ pub(crate) fn offer_parse_flags_and_literals(
                     .any(|o| &o.value == text && o.replace == rep)
                 {
                     empty_lit |= range.is_empty();
-                    push_offer(section, atom, &range, text, None, Part::Value);
+                    let description = compiled.literal_description(text).map(str::to_owned);
+                    push_offer(section, atom, &range, text, description, Part::Value);
                     if range.is_empty()
                         && mark_fallback
                         && let Some(o) = section.offers.last_mut()

@@ -640,6 +640,12 @@ pub struct CallView {
 }
 
 impl CallView {
+    /// Whether the command spells flags with one dash and a name (`-csv`, `-name`): a word with
+    /// one dash is then one flag, never letters clustered or a value glued to a letter.
+    pub(crate) fn names_flags(&self) -> bool {
+        (self.options.iter()).any(|o| is_single_dash(&o.leading) && o.leading.chars().count() > 2)
+    }
+
     /// Minimal base [`CallView`] for a route node whose declarations are all flag-keyed sections.
     pub(crate) fn bare(
         route: &[String],
