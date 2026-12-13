@@ -87,7 +87,11 @@ fn gather_env_vars(
     }
 
     let vars: Vec<_> = vars.collect();
-    let has_native_path = vars.iter().any(|(name, _)| name == NATIVE_PATH_ENV_VAR);
+    // Another spelling of PATH can still be used if the native one is dropped entirely.
+    let has_native_path = vars.iter().any(|(name, val)| {
+        name == NATIVE_PATH_ENV_VAR
+            && (val.to_str().is_some() || unicode_path_entries(val).is_some())
+    });
 
     let mut fake_env_file = String::new();
     // Only use lossy conversion to display a name. Never print the variable's value.
@@ -907,6 +911,40 @@ mod test {
             .and_then(|path| path.as_str().ok());
         assert_eq!(path, Some(value(NATIVE_PATH_ENV_VAR).as_str()));
         assert!(!env.contains_key("pAtH"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[rstest::rstest]
+    fn gather_env_vars_prefers_the_native_path_only_if_usable(
+        #[values(true, false)] native_first: bool,
+    ) {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xd800])
+        };
+
+        let mixed = env::join_paths([OsStr::new("native"), &invalid]).unwrap();
+        for (native, expected) in [(invalid, "fallback"), (mixed, "native")] {
+            let mut vars = [
+                (NATIVE_PATH_ENV_VAR.into(), native),
+                ("pAtH".into(), "fallback".into()),
+            ];
+            if !native_first {
+                vars.reverse();
+            }
+            let mut engine_state = EngineState::new();
+            gather_env_vars(vars.into_iter(), &mut engine_state, Path::new("t"));
+            let path = engine_state
+                .get_env_var("PATH")
+                .and_then(|v| v.as_str().ok());
+            assert_eq!(path, Some(expected));
+        }
     }
 
     /// `unlet` on a constant in a nested block hides it only in that block, so the next source
