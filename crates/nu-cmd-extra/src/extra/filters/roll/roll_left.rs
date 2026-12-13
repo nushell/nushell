@@ -80,6 +80,11 @@ impl Command for RollLeft {
                     }),
                 ])),
             },
+            Example::with_result(
+                "Rolls two columns of a record to the left",
+                "{a:1 b:2 c:3 d:4} | roll left --by 2",
+                test_record! { "c" => 3, "d" => 4, "a" => 1, "b" => 2 },
+            ),
         ]
     }
 

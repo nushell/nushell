@@ -158,6 +158,11 @@ impl Command for StrIndexOf {
                 example: " '/this/is/some/path/file.txt' | str index-of '/' -e",
                 result: Some(Value::test_int(18)),
             },
+            Example::with_result(
+                "Return the index counted in UTF-8 bytes.",
+                "'🇯🇵ほげ' | str index-of --utf-8-bytes 'ほ'",
+                8,
+            ),
         ]
     }
 }

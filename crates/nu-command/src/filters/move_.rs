@@ -25,22 +25,28 @@ impl Command for Move {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("move")
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),
             ])
-            .rest("columns", SyntaxShape::String, "The columns to move.")
-            .named(
-                "after",
-                SyntaxShape::String,
-                "The column that will precede the columns moved.",
-                None,
+            .param(
+                PositionalArg::new("columns", SyntaxShape::String)
+                    .desc("The columns to move.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column))
+                    .rest(),
             )
-            .named(
-                "before",
-                SyntaxShape::String,
-                "The column that will be the next after the columns moved.",
-                None,
+            .param(
+                Flag::new("after")
+                    .arg(SyntaxShape::String)
+                    .desc("The column that will precede the columns moved.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column)),
+            )
+            .param(
+                Flag::new("before")
+                    .arg(SyntaxShape::String)
+                    .desc("The column that will be the next after the columns moved.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column)),
             )
             .switch("first", "Makes the columns be the first ones.", None)
             .switch("last", "Makes the columns be the last ones.", None)
@@ -100,6 +106,22 @@ impl Command for Move {
                     "index" => Value::test_int(1),
                 })),
             },
+            Example::with_result(
+                "Move a column to the front.",
+                "[[name value index]; [foo a 1] [bar b 2]] | move index --first",
+                vec![
+                    test_record! { "index" => 1, "name" => "foo", "value" => "a" },
+                    test_record! { "index" => 2, "name" => "bar", "value" => "b" },
+                ],
+            ),
+            Example::with_result(
+                "Move a column to the back.",
+                "[[name value index]; [foo a 1] [bar b 2]] | move name --last",
+                vec![
+                    test_record! { "value" => "a", "index" => 1, "name" => "foo" },
+                    test_record! { "value" => "b", "index" => 2, "name" => "bar" },
+                ],
+            ),
         ]
     }
 

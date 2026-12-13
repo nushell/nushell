@@ -31,7 +31,7 @@ impl SimplePluginCommand for QueryJson {
     fn examples(&self) -> Vec<nu_protocol::Example<'_>> {
         vec![
             Example {
-                description: "Get a list of children from a json object",
+                description: "Read a field that holds a list of values.",
                 example: r#"'{"children": ["Sara","Alex","Jack"]}' | query json children"#,
                 result: Some(Value::test_list(vec![
                     Value::test_string("Sara"),
@@ -40,7 +40,7 @@ impl SimplePluginCommand for QueryJson {
                 ])),
             },
             Example {
-                description: "Get a list of first names of the friends from a json object",
+                description: "Extract one field from every object in an array.",
                 example: r#"'{
   "friends": [
     {"first": "Dale", "last": "Murphy", "age": 44, "nets": ["ig", "fb", "tw"]},
@@ -55,17 +55,17 @@ impl SimplePluginCommand for QueryJson {
                 ])),
             },
             Example {
-                description: "Get the key named last of the name from a json object",
+                description: "Follow a path into a nested object.",
                 example: r#"'{"name": {"first": "Tom", "last": "Anderson"}}' | query json name.last"#,
                 result: Some(Value::test_string("Anderson")),
             },
             Example {
-                description: "Get the count of children from a json object",
+                description: "Count the items in a field with the `#` suffix.",
                 example: r#"'{"children": ["Sara","Alex","Jack"]}' | query json children.#"#,
                 result: Some(Value::test_int(3)),
             },
             Example {
-                description: "Get the first child from the children array in reverse the order using the @reverse modifier from a json object",
+                description: "Reverse an array with the @reverse modifier before picking an element.",
                 example: r#"'{"children": ["Sara","Alex","Jack"]}' | query json "children|@reverse|0""#,
                 result: Some(Value::test_string("Jack")),
             },
@@ -214,5 +214,18 @@ mod tests {
         let json = r#"{ "name": { "first": "Tom", "last": "Anderson" }, "age": 37, "children": ["Sara", "Alex", "Jack"], "friends": [ { "first": "James", "last": "Murphy" }, { "first": "Roger", "last": "Craig" } ] }"#;
         let val: gjValue = gjson::get(json, "friends.#.first");
         assert_eq!(val.str(), r#"["James","Roger"]"#);
+    }
+}
+
+#[cfg(test)]
+// `Result<_, ShellError>` is what plugin example tests return; the workspace allows it too.
+#[allow(clippy::result_large_err)]
+mod test_examples {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> Result<(), nu_protocol::ShellError> {
+        use nu_plugin_test_support::PluginTest;
+        PluginTest::new("query", Query.into())?.test_command_examples(&QueryJson)
     }
 }

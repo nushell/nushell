@@ -59,6 +59,18 @@ impl Command for FromSsv {
                     }),
                 ])),
             },
+            Example::with_result(
+                "Require at least three spaces between columns.",
+                "'FOO   BAR   BAZ
+1     2     3' | from ssv --minimum-spaces 3",
+                vec![test_record! { "FOO" => "1", "BAR" => "2", "BAZ" => "3" }],
+            ),
+            Example::with_result(
+                "Use the header positions to keep runs of spaces inside a value instead of splitting on them.",
+                "'FOO        BAR
+a    b     c' | from ssv --aligned-columns",
+                vec![test_record! { "FOO" => "a    b", "BAR" => "c" }],
+            ),
         ]
     }
 

@@ -214,6 +214,27 @@ impl Command for Join {
                     "y" => Value::test_nothing(),
                 })])),
             },
+            Example::with_result(
+                "Inner join two tables, keeping only rows that match on both sides",
+                "[{id: 1 x: 10}] | join --inner [{id: 1 y: 20} {id: 2 y: 30}] id",
+                vec![test_record! { "id" => 1, "x" => 10, "y" => 20 }],
+            ),
+            Example::with_result(
+                "Right join, keeping rows from the right table even when they have no match",
+                "[{id: 1 x: 10}] | join --right [{id: 1 y: 20} {id: 2 y: 30}] id",
+                vec![
+                    test_record! { "id" => 1, "x" => 10, "y" => 20 },
+                    test_record! { "id" => 2, "x" => (), "y" => 30 },
+                ],
+            ),
+            Example::with_result(
+                "Outer join, keeping unmatched rows from both tables",
+                "[{id: 1 x: 10}] | join --outer [{id: 2 y: 20}] id",
+                vec![
+                    test_record! { "id" => 1, "x" => 10, "y" => () },
+                    test_record! { "id" => 2, "x" => (), "y" => 20 },
+                ],
+            ),
         ]
     }
 }

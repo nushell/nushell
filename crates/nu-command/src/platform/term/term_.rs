@@ -22,6 +22,25 @@ impl Command for Term {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "See the terminal subcommands.",
+                r#"term | str contains "term size""#,
+                true,
+            ),
+            Example::with_result(
+                "Show the type of the record returned by `term size`.",
+                "term size | describe",
+                "record<columns: int, rows: int>",
+            ),
+            Example::plain(
+                "Ask how wide the terminal is in cells.",
+                "(term size).columns",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

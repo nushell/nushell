@@ -30,16 +30,28 @@ impl Command for FromUrl {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "'bread=baguette&cheese=comt%C3%A9&meat=ham&fat=butter' | from url",
-            description: "Convert url encoded string into a record",
-            result: Some(Value::test_record(record! {
-                "bread" =>  Value::test_string("baguette"),
-                "cheese" => Value::test_string("comté"),
-                "meat" =>   Value::test_string("ham"),
-                "fat" =>    Value::test_string("butter"),
-            })),
-        }]
+        vec![
+            Example::with_result(
+                "Convert url encoded string into a record",
+                "'bread=baguette&cheese=comt%C3%A9&meat=ham&fat=butter' | from url",
+                test_record! {
+                    "bread" => "baguette",
+                    "cheese" => "comté",
+                    "meat" => "ham",
+                    "fat" => "butter",
+                },
+            ),
+            Example::with_result(
+                "Decode plus signs as spaces and percent-escaped bytes as UTF-8 text",
+                "'name=John+Doe&city=New%20York' | from url",
+                test_record! { "name" => "John Doe", "city" => "New York" },
+            ),
+            Example::with_result(
+                "Read one decoded field as a number",
+                "'q=nushell&page=2' | from url | get page | into int",
+                2,
+            ),
+        ]
     }
 }
 

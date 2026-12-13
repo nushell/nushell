@@ -39,12 +39,26 @@ impl Command for Du {
 
     fn signature(&self) -> Signature {
         Signature::build("du")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("path", Type::String),
+                        ("apparent", Type::Filesize),
+                        ("physical", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
-            .rest(
-                "path",
-                SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
-                "Starting directory.",
+            .param(
+                PositionalArg::new(
+                    "path",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("Starting directory.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
             )
             .switch(
                 "deref",
@@ -209,11 +223,35 @@ impl Command for Du {
                 example: "du",
                 result: None,
             },
+            Example::plain(
+                "Disk usage of a temporary directory that holds one file.",
+                "let d = (mktemp -d); 'hello' | save ($d | path join a.txt); let usage = (du $d); rm -r $d; $usage",
+            ),
+            Example::plain(
+                "Measure the size of each top-level entry in a directory.",
+                "du --max-depth 1 .",
+            ),
+            Example::plain(
+                "Skip build output while measuring a directory tree.",
+                "du --exclude target",
+            ),
+            Example::plain(
+                "List every file that makes up a directory's size.",
+                "du --long src",
+            ),
             Example {
                 description: "Show only the entries of at least 1 MB.",
                 example: "du | where apparent >= 1MB",
                 result: None,
             },
+            Example::plain(
+                "Measure every top-level entry, including hidden ones.",
+                "du --all *",
+            ),
+            Example::plain(
+                "Follow symbolic links and measure their targets instead of the links.",
+                "du --deref link-to-dir",
+            ),
         ]
     }
 }
@@ -312,7 +350,7 @@ mod tests {
     use super::Du;
 
     #[test]
-    fn examples_work_as_expected() -> nu_test_support::Result {
+    fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Du)
     }
 }

@@ -22,6 +22,23 @@ impl Command for Into {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    #[allow(clippy::approx_constant)]
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Convert a numeric string to an integer.",
+                "'42' | into int",
+                42,
+            ),
+            Example::with_result("Convert an integer to a string.", "42 | into string", "42"),
+            Example::with_result(
+                "Convert a numeric string to a float.",
+                "'3.14' | into float",
+                3.14,
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

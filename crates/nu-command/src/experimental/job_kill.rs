@@ -54,10 +54,19 @@ impl Command for JobKill {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "let id = job spawn { sleep 10sec }; job kill $id",
-            description: "Kill a newly spawned job.",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Kill a newly spawned job.",
+                "let id = job spawn { sleep 10sec }; job kill $id",
+            ),
+            Example::plain(
+                "Kill every background job that is currently listed.",
+                "job list | get id | each {|id| job kill $id }",
+            ),
+            Example::plain(
+                "Kill a job and confirm that it no longer appears in the job list.",
+                "let id = job spawn --auto-kill { loop { sleep 1sec } }; job kill $id; job list | where id == $id | is-empty",
+            ),
+        ]
     }
 }

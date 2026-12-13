@@ -35,6 +35,26 @@ join' subcommand can be used to join the structured path or path parts back into
 the path literal."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Append a filename to a directory path.",
+                "'/home/user' | path join file.txt",
+                format!("/home/user{}file.txt", std::path::MAIN_SEPARATOR),
+            ),
+            Example::with_result(
+                "Get the last component of a path.",
+                "'/home/user/file.txt' | path basename",
+                "file.txt",
+            ),
+            Example::with_result(
+                "Get the directory component of a path.",
+                "'a/b/c' | path dirname",
+                "a/b",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

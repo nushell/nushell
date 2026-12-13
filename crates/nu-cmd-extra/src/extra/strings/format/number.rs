@@ -58,6 +58,20 @@ impl Command for FormatNumber {
                         "octal" =>    Value::test_string("400110753412172702437"),
                 })),
             },
+            Example::with_result(
+                "Format an integer without radix prefixes",
+                "42 | format number --no-prefix",
+                test_record! {
+                    "debug" => "42",
+                    "display" => "42",
+                    "binary" => "101010",
+                    "lowerexp" => "4.2e1",
+                    "upperexp" => "4.2E1",
+                    "lowerhex" => "2a",
+                    "upperhex" => "2A",
+                    "octal" => "52",
+                },
+            ),
         ]
     }
 

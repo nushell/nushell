@@ -76,6 +76,10 @@ the most recent `error make`."
                 example: "error make 'my error message'",
                 result: None,
             },
+            Example::plain(
+                "Create an error without any labels attached to the source.",
+                "error make --unspanned {msg: 'my error message'}",
+            ),
             Example {
                 description: "Create a simple error from an `error_struct` record.",
                 example: "error make {msg: 'my error message'}",

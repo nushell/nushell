@@ -34,11 +34,22 @@ impl Command for IsAdmin {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Return 'iamroot' if nushell is running with admin/root privileges, and 'iamnotroot' if not.",
-            example: r#"if (is-admin) { "iamroot" } else { "iamnotroot" }"#,
-            result: Some(Value::test_string("iamnotroot")),
-        }]
+        vec![
+            // No result: which one it returns depends on the privileges it runs with.
+            Example::plain(
+                "Return 'iamroot' if nushell is running with admin/root privileges, and 'iamnotroot' if not.",
+                r#"if (is-admin) { "iamroot" } else { "iamnotroot" }"#,
+            ),
+            Example::with_result(
+                "Check the type of the privilege flag.",
+                "is-admin | describe",
+                "bool",
+            ),
+            Example::plain(
+                "Abort a script early unless it runs with elevated privileges.",
+                "if (is-admin) { 'continuing' } else { error make { msg: 'need root' } }",
+            ),
+        ]
     }
 }
 

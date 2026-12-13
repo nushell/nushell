@@ -14,7 +14,21 @@ impl Command for SysDisks {
         Signature::build("sys disks")
             .filter()
             .category(Category::System)
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("device", Type::String),
+                        ("type", Type::String),
+                        ("mount", Type::String),
+                        ("total", Type::Filesize),
+                        ("free", Type::Filesize),
+                        ("removable", Type::Bool),
+                        ("kind", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
     }
 
     fn description(&self) -> &str {
@@ -32,11 +46,17 @@ impl Command for SysDisks {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show info about the system disks",
-            example: "sys disks",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show info about the system disks", "sys disks"),
+            Example::plain(
+                "Show the mount point and free space of each disk",
+                "sys disks | select mount free",
+            ),
+            Example::plain(
+                "Show only the removable disks",
+                "sys disks | where removable",
+            ),
+        ]
     }
 }
 

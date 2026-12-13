@@ -66,14 +66,27 @@ In this case, generation also stops when the input stream stops."
                 )),
             },
             Example {
-                example: "generate {|fib| {out: $fib.0, next: [$fib.1, ($fib.0 + $fib.1)]} } [0, 1]",
-                description: "Generate a continuous stream of Fibonacci numbers",
-                result: None,
+                example: "generate {|fib| {out: $fib.0, next: [$fib.1, ($fib.0 + $fib.1)]} } [0, 1] | first 8",
+                description: "Take the first eight Fibonacci numbers from an endless stream.",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(0),
+                    Value::test_int(1),
+                    Value::test_int(1),
+                    Value::test_int(2),
+                    Value::test_int(3),
+                    Value::test_int(5),
+                    Value::test_int(8),
+                    Value::test_int(13),
+                ])),
             },
             Example {
-                example: "generate {|fib=[0, 1]| {out: $fib.0, next: [$fib.1, ($fib.0 + $fib.1)]} }",
-                description: "Generate a continuous stream of Fibonacci numbers, using default parameters",
-                result: None,
+                example: "generate {|i| if $i > 0 { {out: $i, next: ($i - 1)} }} 3",
+                description: "Count down by returning no next value to end the stream.",
+                result: Some(Value::test_list(vec![
+                    Value::test_int(3),
+                    Value::test_int(2),
+                    Value::test_int(1),
+                ])),
             },
             Example {
                 example: "1..5 | generate {|e, sum=0| let sum = $e + $sum; {out: $sum, next: $sum} }",

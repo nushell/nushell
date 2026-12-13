@@ -22,6 +22,26 @@ impl Command for Bytes {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Count the bytes in a binary value.",
+                "0x[01 02 03] | bytes length",
+                3,
+            ),
+            Example::with_result(
+                "Reverse a binary value.",
+                "0x[01 02 03] | bytes reverse",
+                Value::test_binary(vec![0x03, 0x02, 0x01]),
+            ),
+            Example::with_result(
+                "Select a range of bytes.",
+                "0x[01 02 03] | bytes at 1..2",
+                Value::test_binary(vec![0x02, 0x03]),
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

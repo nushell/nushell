@@ -42,11 +42,28 @@ impl Command for TuiLog {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Live log of a slow stream",
-            example: r#"1.. | each {|n| sleep 100ms; $"tick ($n)"} | tui label --titlebar "ticks" | tui log | tui run"#,
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "Live log of a slow stream",
+                example: r#"1.. | each {|n| sleep 100ms; $"tick ($n)"} | tui label --titlebar "ticks" | tui log | tui run"#,
+                result: None,
+            },
+            Example {
+                description: "Log the newest lines of a finite stream (headless)",
+                example: "[a b c] | tui log | tui debug | get screen | str contains c",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Follow the highlighted row of a table with a closure",
+                example: "[{name: a} {name: b}] | tui table | tui log --from table-0 {|row| $row.name } | tui run",
+                result: None,
+            },
+            Example {
+                description: "A bordered, titled log with its own rows, a line cap, and an id (headless)",
+                example: "tui log --data [1 2 3] --max-lines 20 --border rounded --title tail --id log --focus | tui debug | get widgets.0.border",
+                result: Some(Value::test_string("rounded")),
+            },
+        ]
     }
 
     fn run(
@@ -73,5 +90,15 @@ impl Command for TuiLog {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiLog)
     }
 }

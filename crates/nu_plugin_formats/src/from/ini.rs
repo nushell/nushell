@@ -122,7 +122,7 @@ pub fn examples() -> Vec<Example<'static>> {
             example: "'[foo]
 a=1
 b=2' | from ini",
-            description: "Converts ini formatted string to record",
+            description: "Parse an ini file into a record of sections",
             result: Some(Value::test_record(record! {
                 "foo" => Value::test_record(record! {
                     "a" =>  Value::test_string("1"),

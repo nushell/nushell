@@ -14,6 +14,7 @@ impl Command for First {
 
     fn signature(&self) -> Signature {
         Signature::build("first")
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this
@@ -117,6 +118,10 @@ impl Command for First {
                 example: "0x[01 23 45] | first 2b",
                 result: Some(Value::test_binary(vec![0x01, 0x23])),
             },
+            Example::plain(
+                "Error instead of returning null when the input is empty.",
+                "[] | first --strict",
+            ),
         ]
     }
 }

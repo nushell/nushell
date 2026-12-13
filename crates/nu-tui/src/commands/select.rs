@@ -50,12 +50,27 @@ impl Command for TuiSelect {
             Example {
                 description: "Pick one of three options",
                 example: "tui select [small medium large] | tui debug --keys [down enter] | get selected",
+                result: Some(Value::test_string("medium")),
+            },
+            Example {
+                description: "Check several rows by name",
+                example: "[{name: a} {name: b}] | tui select --multi --display name | tui run | get selected.name",
                 result: None,
             },
             Example {
-                description: "Check several files by name",
-                example: "ls | tui select --multi --display name | tui run | get selected.name",
-                result: None,
+                description: "Render the options and look for one (headless)",
+                example: "tui select [small medium large] | tui debug | get screen | str contains medium",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "A titled, bordered list with its own data that starts focused and submits indexes",
+                example: "tui select --data [{name: a} {name: b}] --title pick --border double --index --id s --focus --on-select {|s| null} | tui debug --keys [down enter] | get selected",
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Follow the highlighted row of a table instead of a fixed item list",
+                example: "[{name: a} {name: b}] | tui table --id t | tui select --from t | tui debug --keys [down enter] | get selected.name",
+                result: Some(Value::test_string("b")),
             },
         ]
     }
@@ -100,5 +115,15 @@ impl Command for TuiSelect {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiSelect)
     }
 }

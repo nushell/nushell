@@ -80,33 +80,36 @@ impl Command for RandomUuid {
         vec![
             Example {
                 description: "Generate a random uuid v4 string (default).",
-                example: "random uuid",
-                result: None,
+                example: "random uuid | describe",
+                result: Some(Value::test_string("string")),
             },
             Example {
-                description: "Generate a uuid v1 string (timestamp-based).",
-                example: "random uuid -v 1 -m 00:11:22:33:44:55",
-                result: None,
+                // The 15th character of a uuid is its version digit, so this
+                // stays deterministic even though the rest of the value is random.
+                description: "Generate a uuid v1 (timestamp-based) and check its version digit.",
+                example: "random uuid -v 1 -m 00:11:22:33:44:55 | str substring 14..<15",
+                result: Some(Value::test_string("1")),
             },
             Example {
-                description: "Generate a uuid v3 string (namespace with MD5).",
+                // DNS namespace plus name make v3/v5 uuids fully reproducible.
+                description: "Generate the uuid v3 (MD5) of example.com in the DNS namespace.",
                 example: "random uuid -v 3 -n dns -s example.com",
-                result: None,
+                result: Some(Value::test_string("9073926b-929f-31c2-abc9-fad77ae3e8eb")),
             },
             Example {
-                description: "Generate a uuid v4 string (random).",
-                example: "random uuid -v 4",
-                result: None,
+                description: "Generate a uuid v4 (random) and check its version digit.",
+                example: "random uuid -v 4 | str substring 14..<15",
+                result: Some(Value::test_string("4")),
             },
             Example {
-                description: "Generate a uuid v5 string (namespace with SHA1).",
+                description: "Generate the uuid v5 (SHA1) of example.com in the DNS namespace.",
                 example: "random uuid -v 5 -n dns -s example.com",
-                result: None,
+                result: Some(Value::test_string("cfbff0d1-9375-5685-968c-48ce8b15ae17")),
             },
             Example {
-                description: "Generate a uuid v7 string (timestamp + random).",
-                example: "random uuid -v 7",
-                result: None,
+                description: "Generate a uuid v7 (timestamp + random) and check its version digit.",
+                example: "random uuid -v 7 | str substring 14..<15",
+                result: Some(Value::test_string("7")),
             },
         ]
     }

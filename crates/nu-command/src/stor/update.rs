@@ -54,19 +54,34 @@ impl Command for StorUpdate {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Update the in-memory sqlite database",
-                example: "stor update --table-name nudb --update-record {str1: nushell datetime1: 2020-04-17}",
-                result: None,
+                description: "Update every row of a table.",
+                example: "stor create --table-name update_all --columns {str1: str}; \
+                          [[str1]; [a] [b]] | stor insert --table-name update_all; \
+                          stor update --table-name update_all --update-record {str1: nushell}; \
+                          stor open | query db 'select str1 from update_all' | get str1",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("nushell"),
+                    Value::test_string("nushell"),
+                ])),
             },
             Example {
-                description: "Update the in-memory sqlite database with a where clause",
-                example: "stor update --table-name nudb --update-record {str1: nushell datetime1: 2020-04-17} --where-clause \"bool1 = 1\"",
-                result: None,
+                description: "Update only the rows that match a where clause.",
+                example: "stor create --table-name update_where --columns {str1: str, bool1: bool}; \
+                          [{str1: a, bool1: true} {str1: b, bool1: false}] | stor insert --table-name update_where; \
+                          stor update --table-name update_where --update-record {str1: nushell} --where-clause 'bool1 = 1'; \
+                          stor open | query db 'select str1 from update_where' | get str1",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("nushell"),
+                    Value::test_string("b"),
+                ])),
             },
             Example {
-                description: "Update the in-memory sqlite database through pipeline input",
-                example: "{str1: nushell datetime1: 2020-04-17} | stor update --table-name nudb",
-                result: None,
+                description: "Update through pipeline input.",
+                example: "stor create --table-name update_pipe --columns {str1: str}; \
+                          stor insert --table-name update_pipe --data-record {str1: a}; \
+                          {str1: nushell} | stor update --table-name update_pipe; \
+                          stor open | query db 'select str1 from update_pipe' | get str1.0",
+                result: Some(Value::test_string("nushell")),
             },
         ]
     }

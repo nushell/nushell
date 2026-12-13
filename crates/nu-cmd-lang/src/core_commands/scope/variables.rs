@@ -58,11 +58,22 @@ Adding a reference to `$a` in the closure body captures it so it appears:
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the variables in the current scope.",
-            example: "scope variables",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Show the variables in the current scope.",
+                "scope variables",
+            ),
+            Example::with_result(
+                "Read the value of a variable from the scope.",
+                r#"let x = 1; scope variables | where name == "$x" | get value.0"#,
+                1,
+            ),
+            Example::with_result(
+                "Check whether a variable is mutable.",
+                r#"mut y = 2; scope variables | where name == "$y" | get is_const | first"#,
+                false,
+            ),
+        ]
     }
 }
 
