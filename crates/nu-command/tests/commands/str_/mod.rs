@@ -523,6 +523,9 @@ fn index_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
 #[case::empty_needle_at_end("'🇯🇵x' | str index-of -g -e ''", 2)]
 #[case::empty_input("'' | str index-of -g ''", 0)]
 #[case::overlapping_match("'🇯🇵🇵🇵' | str index-of -g '🇵🇵'", 1)]
+#[case::reverse_overlap("'🇵🇵🇵' | str index-of -g -e '🇵🇵'", 0)]
+#[case::stop_at_range_start("'💻X👩‍💻' | str index-of -g -e --range 4.. '💻'", -1)]
+#[case::stop_at_range_end("'👩‍💻X💻' | str index-of -g --range 7..<12 '💻'", -1)]
 #[case::empty_window("'🇯🇵x' | str index-of -g --range 8..<8 ''", 1)]
 #[case::byte_index("'🇯🇵x' | str index-of -b '🇵'", 4)]
 fn index_of_grapheme_boundaries(#[case] code: &str, #[case] expected: i64) -> Result {
