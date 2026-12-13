@@ -606,6 +606,24 @@ mod parse {
                     // to the bare `char` parser on an unknown escape, which would read that as
                     // a backslash followed by a `0` and hand back a four-character string.
                     '0'.value('\0'),
+                    // `escape_quote_string` writes these control characters as short escapes
+                    // and every other escaped control as `\u{..}`; the reader has to accept
+                    // the same forms so `Display` output round-trips through `FromStr`.
+                    alt((
+                        'a'.value('\u{7}'),
+                        'b'.value('\u{8}'),
+                        'e'.value('\u{1b}'),
+                        preceded(
+                            'u',
+                            delimited('{', take_while(1.., |c: char| c.is_ascii_hexdigit()), '}'),
+                        )
+                        .map(|hex: &str| {
+                            u32::from_str_radix(hex, 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .unwrap_or('\u{fffd}')
+                        }),
+                    )),
                 )),
             )
             .parse_next(input)
@@ -665,6 +683,16 @@ mod parse {
 mod test {
     use super::*;
     use std::cmp::Ordering::Greater;
+
+    #[test]
+    fn display_control_chars_round_trip() {
+        for c in ['\u{7}', '\u{8}', '\u{1b}', '\u{1}'] {
+            let member = PathMember::test_string(format!("a{c}b"), false, Casing::Sensitive);
+            let text = member.to_string();
+            let parsed: PathMember = text.parse().expect("Display output must be parseable");
+            assert_eq!(parsed, member, "round trip failed for {text:?}");
+        }
+    }
 
     #[test]
     fn path_member_partial_ord() {
