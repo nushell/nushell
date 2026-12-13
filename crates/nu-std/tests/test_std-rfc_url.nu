@@ -27,12 +27,16 @@ def url_with_fragment [] {
 }
 
 @test
-def url_fragment_accepts_an_optional_delimiter [] {
+def url_fragment_is_data [] {
     let url = 'https://example.org/docs#old'
-    assert equal ($url | url with-fragment '#intro') 'https://example.org/docs#intro'
+    let fragment = 'https://example.org/a##intro' | url parse | get fragment
+    let expected = 'https://example.org/docs##intro'
+    assert equal ($url | url parse | update fragment $fragment | url join) $expected
+    assert equal ($url | url with-fragment $fragment) $expected
+    assert equal ($url | url replace --fragment $fragment) $expected
     assert equal ($url | url replace --fragment 'intro') 'https://example.org/docs#intro'
-    assert equal ($url | url replace --fragment '##intro') 'https://example.org/docs##intro'
-    assert equal ($url | url with-fragment '#') 'https://example.org/docs#'
+    assert equal ($url | url replace --fragment '##intro') 'https://example.org/docs###intro'
+    assert equal ($url | url with-fragment '#') 'https://example.org/docs##'
     assert equal ($url | url replace --fragment '') 'https://example.org/docs'
 }
 

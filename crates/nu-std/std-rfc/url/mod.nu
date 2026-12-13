@@ -40,27 +40,19 @@ export def with-path [path: string]: string -> string {
     with-field path $path
 }
 
-# A replacement can include the delimiter. A fragment from `url parse`
-# is already data, so keep it as-is when editing other fields.
-def join-with-fragment [fragment: oneof<string, nothing>]: record -> string {
-    let parts = $in
-    if $fragment == null {
-        $parts | url join
-    } else if ($fragment | str starts-with '#') {
-        ($parts | reject fragment | url join) + $fragment
-    } else {
-        $parts | update fragment $fragment | url join
-    }
-}
-
 alias 'url with-fragment' = with-fragment
 
 # Replace the fragment, or anchor, of input url
+#
+# Supply the fragment as returned by `url parse`. A leading '#' is part of the data.
 @example 'Travel to a different section of a Nushell Book chapter' {
     'https://www.nushell.sh/book/types_of_data.html#basic-data-types' | url with-fragment 'types-at-a-glance'
 }
+@example 'Set a fragment that starts with a literal hash' {
+    'https://example.org/docs' | url with-fragment '#intro'
+} --result 'https://example.org/docs##intro'
 export def with-fragment [fragment: string]: string -> string {
-    url parse | join-with-fragment $fragment
+    with-field fragment $fragment
 }
 
 alias 'url with-params' = with-params
@@ -94,13 +86,13 @@ alias 'url replace' = replace
 # See individual `url with-*` commands' help for more information about valid values.
 @example 'Replace a combination of fields of an input url' {
     'https://github.com/nushell/nushell'
-    | url replace --host 'www.nushell.sh' --path 'book/types_of_data.html' --fragment '#integers'
+    | url replace --host 'www.nushell.sh' --path 'book/types_of_data.html' --fragment 'integers'
 } --result 'https://www.nushell.sh/book/types_of_data.html#integers'
 export def replace [
 	--host: string
 	--port: oneof<int, string>
 	--path: string
-	--fragment: string
+	--fragment: string  # Fragment data as returned by `url parse`, including any literal '#'.
 	--params: oneof<record, table<key: string, value: any>>
 ]: string -> string {
     url parse
@@ -109,9 +101,10 @@ export def replace [
 			host: $host
 			port: $port
 			path: $path
+			fragment: $fragment
 			params: $params
 			query: (if $params != null { $params | url build-query })
 		} | compact
 	)
-	| join-with-fragment $fragment
+	| url join
 }
