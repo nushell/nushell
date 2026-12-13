@@ -838,6 +838,9 @@ impl fmt::Display for FormattedFilesize {
         let whole = filesize / bytes;
         let fract = (filesize % bytes).unsigned_abs();
 
+        if filesize < 0 && whole == 0 {
+            f.write_str(locale.minus_sign())?;
+        }
         f.write_formatted(&whole, &locale)
             .map_err(|_| std::fmt::Error)?;
 
@@ -884,6 +887,33 @@ impl fmt::Display for FormattedFilesize {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[rstest]
+    #[case(-1, Some(2), Locale::en, "-0.00 kB")]
+    #[case(-100, Some(2), Locale::en, "-0.10 kB")]
+    #[case(-999, Some(2), Locale::en, "-0.99 kB")]
+    #[case(-1000, Some(2), Locale::en, "-1.00 kB")]
+    #[case(0, Some(2), Locale::en, "0.00 kB")]
+    #[case(100, Some(2), Locale::en, "0.10 kB")]
+    #[case(-100, Some(0), Locale::en, "-0 kB")]
+    #[case(-100, None, Locale::en, "-0.1 kB")]
+    #[case(-100, Some(2), Locale::rm, "\u{2212}0.10 kB")]
+    fn negative_sub_unit_keeps_sign(
+        #[case] bytes: i64,
+        #[case] precision: Option<usize>,
+        #[case] locale: Locale,
+        #[case] exp: &str,
+    ) {
+        assert_eq!(
+            exp,
+            FilesizeFormatter::new()
+                .unit(FilesizeUnit::KB)
+                .precision(precision)
+                .locale(locale)
+                .format(Filesize::new(bytes))
+                .to_string()
+        );
+    }
 
     #[rstest]
     #[case(1024, FilesizeUnit::KB, "1.024 kB")]
