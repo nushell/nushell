@@ -229,6 +229,24 @@ fn detect_columns_combine_multiword_header(#[case] range: &str) -> Result {
 }
 
 #[test]
+fn detect_columns_combine_uses_display_width() -> Result {
+    let input = indoc! {"
+        Filesystem          Size  Used Avail Use% Mounted on
+        devtmpfs            787M     0  787M   0% /dev
+        //nas/Médias        1.8T     0  1.8T   0% /mnt/empty
+        //nas/写真          1.8T  1.2T  600G   1% /mnt/photos
+    "};
+    test()
+        .run_with_data("$in | detect columns -c 5..6", input)
+        .expect_value_eq(test_table![
+            ["Filesystem", "Size", "Used", "Avail", "Use%", "Mounted"];
+            ["devtmpfs", "787M", "0", "787M", "0%", "/dev"],
+            ["//nas/Médias", "1.8T", "0", "1.8T", "0%", "/mnt/empty"],
+            ["//nas/写真", "1.8T", "1.2T", "600G", "1%", "/mnt/photos"]
+        ])
+}
+
+#[test]
 fn detect_columns_combine_header_keeps_following_columns() -> Result {
     test()
         .run_with_data(

@@ -2,6 +2,7 @@ use itertools::Itertools;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, Range};
 use std::{io::Cursor, iter::Peekable, str::CharIndices, sync::Arc};
+use unicode_width::UnicodeWidthStr;
 
 type Input<'t> = Peekable<CharIndices<'t>>;
 
@@ -542,7 +543,8 @@ fn process_standard(
         let mut names = headers.clone();
         names[start].span = headers[start].span.append(headers[end - 1].span);
         names.drain(start + 1..end);
-        Some(names)
+        let columns = display_columns(&header_line, &names).collect::<Vec<_>>();
+        Some((names, columns))
     } else {
         None
     };
@@ -551,13 +553,12 @@ fn process_standard(
         let row = find_columns(&line);
         let matched = if row.len() == headers.len() {
             Some((&headers, args.range.as_ref()))
-        } else if let Some(names) = &combined
+        } else if let Some((names, columns)) = &combined
             && names.len() == row.len()
             && !line.trim().chars().all(is_box_char)
             // The right width alone can hide a missing field or a split date.
-            && names.iter().zip(&row).all(|(h, v)| {
-                v.span.start < h.span.end && h.span.start < v.span.end
-            })
+            && columns.iter().zip(display_columns(&line, &row))
+                .all(|(h, v)| v.start < h.end && h.start < v.end)
         {
             Some((names, None))
         } else {
@@ -588,6 +589,23 @@ fn process_standard(
         }
     });
     Ok(Value::list(values.collect(), name_span).into_pipeline_data())
+}
+
+/// Tools such as `df` pad by display width. Walk the ordered byte spans from
+/// `find_columns` once, measuring both the gaps and the fields in screen columns.
+fn display_columns(
+    line: &str,
+    fields: &[Spanned<String>],
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut byte = 0;
+    let mut column = 0;
+    fields.iter().map(move |field| {
+        let span = field.span;
+        let start = column + line[byte..span.start].width();
+        column = start + line[span.start..span.end].width();
+        byte = span.end;
+        start..column
+    })
 }
 
 pub fn find_columns(input: &str) -> Vec<Spanned<String>> {
