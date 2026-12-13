@@ -10,6 +10,7 @@ impl Command for Prepend {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("prepend")
+            .follows(Follows::Input)
             .input_output_types(vec![(Type::Any, Type::List(Box::new(Type::Any)))])
             .required(
                 "row",

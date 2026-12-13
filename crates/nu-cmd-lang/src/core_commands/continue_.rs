@@ -40,10 +40,22 @@ impl Command for Continue {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Continue a loop from the next iteration.",
-            example: "for i in 1..10 { if $i == 5 { continue }; print $i }",
-            result: None,
-        }]
+        vec![
+            Example::with_result(
+                "Continue a loop from the next iteration.",
+                "for i in 1..10 { if $i == 5 { continue }; print $i }",
+                (),
+            ),
+            Example::with_result(
+                "Skip the odd numbers and sum the even ones.",
+                "mut total = 0; for i in 1..10 { if $i mod 2 == 1 { continue }; $total += $i }; $total",
+                30,
+            ),
+            Example::with_result(
+                "Skip an item in a `while` loop.",
+                "mut n = 0; while $n < 5 { $n += 1; if $n == 3 { continue } }; $n",
+                5,
+            ),
+        ]
     }
 }

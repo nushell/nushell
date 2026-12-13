@@ -16,6 +16,7 @@ impl Command for Inspect {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("inspect")
+            .follows(Follows::Input)
             .input_output_types(vec![(Type::Any, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Debug)
@@ -56,10 +57,22 @@ impl Command for Inspect {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Inspect pipeline results.",
-            example: "ls | inspect | get name | inspect",
-            result: None,
-        }]
+        vec![
+            Example::with_result(
+                "Inspect a list without changing the value that flows on.",
+                "[1 2 3] | inspect | length",
+                3,
+            ),
+            Example::with_result(
+                "Print a value to stderr without changing the value itself.",
+                "[1 2 3] | inspect | math sum",
+                6,
+            ),
+            Example::with_result(
+                "Peek at records produced by a pipeline.",
+                "[{name: Alice} {name: Bob}] | inspect | get name | str join ', '",
+                "Alice, Bob",
+            ),
+        ]
     }
 }

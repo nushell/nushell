@@ -26,11 +26,27 @@ impl Command for SchemaDb {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the schema of a SQLite database.",
-            example: "open foo.db | schema",
-            result: None,
-        }]
+        vec![
+            Example::with_result(
+                "Count the columns of a table created in memory.",
+                "stor create -t schema_a -c {name: str, age: int}; stor open | schema | get tables.schema_a.columns | length",
+                2,
+            ),
+            Example::with_result(
+                "List the column names and SQLite types of an in-memory table.",
+                "stor create -t schema_b -c {id: int, label: str, active: bool}; stor open | schema | get tables.schema_b.columns | select name type",
+                vec![
+                    test_record! { "name" => "id", "type" => "INTEGER" },
+                    test_record! { "name" => "label", "type" => "VARCHAR(255)" },
+                    test_record! { "name" => "active", "type" => "BOOLEAN" },
+                ],
+            ),
+            Example::with_result(
+                "Read a single column name from the schema.",
+                "stor create -t schema_c -c {id: int}; stor open | schema | get tables.schema_c.columns.0.name",
+                "id",
+            ),
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {

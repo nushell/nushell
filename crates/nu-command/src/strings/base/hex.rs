@@ -30,6 +30,11 @@ impl Command for DecodeHex {
                 example: r#""09fd" | decode hex"#,
                 result: Some(Value::test_binary(vec![0x09, 0xFD])),
             },
+            Example::with_result(
+                "Decode a hex string into readable binary data",
+                r#""48656C6C6F" | decode hex"#,
+                Value::test_binary("Hello"),
+            ),
         ]
     }
 

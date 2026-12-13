@@ -74,6 +74,10 @@ impl Command for RegistryQuery {
                 example: r"registry query --hklm 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'",
                 result: None,
             },
+            Example::plain(
+                "Find a specific value in the current user's environment key",
+                "registry query --hkcu environment | where name == Path",
+            ),
         ]
     }
 }

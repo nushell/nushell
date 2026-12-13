@@ -71,7 +71,7 @@ fn known_external_from_module() -> TestResult {
 
 #[test]
 fn known_external_short_flag_batch_arg_allowed() -> TestResult {
-    run_test_contains("extern echo [-a, -b: int]; echo -ab 10", "-b 10")
+    run_test_contains("extern --strict echo [-a, -b: int]; echo -ab 10", "-ab 10")
 }
 
 /// The program reads `b` as the value of `-a`, as `git commit -amf` does (#5923, #19639).
@@ -91,23 +91,26 @@ fn known_external_short_flag_batch_attached_value_with_positionals() -> TestResu
 /// `b` is the value of `-a`, so it must be an int, as in `echo -a b 10`.
 #[test]
 fn known_external_short_flag_batch_attached_value_wrong_type() -> TestResult {
-    fail_test("extern echo [-a: int, -b]; echo -ab 10", "expected int")
+    fail_test(
+        "extern --strict echo [-a: int, -b]; echo -ab 10",
+        "expected int",
+    )
 }
 
 #[test]
 fn known_external_missing_positional() -> TestResult {
-    fail_test("extern echo [a]; echo", "missing_positional")
+    fail_test("extern --strict echo [a]; echo", "missing_positional")
 }
 
 #[test]
 fn known_external_type_mismatch() -> TestResult {
-    fail_test("extern echo [a: int]; echo 1.234", "mismatch")
+    fail_test("extern --strict echo [a: int]; echo 1.234", "expected int")
 }
 
 #[test]
 fn known_external_missing_flag_param() -> TestResult {
     fail_test(
-        "extern echo [--foo: string]; echo --foo",
+        "extern --strict echo [--foo: string]; echo --foo",
         "missing_flag_param",
     )
 }
@@ -190,5 +193,73 @@ fn known_external_arg_internally_quoted_options() -> TestResult {
             echo --option="test"
         "#,
         "--option=test",
+    )
+}
+
+/// A group asks for one of its flags only when every line writes one: not when a branch has no
+/// flag, nor inside a group that a line may leave out or take another branch of.
+#[test]
+fn known_external_group_asks_only_what_every_line_writes() -> TestResult {
+    run_test_contains(
+        "extern --strict echo [(--exclude: string | file: string)+]; echo hi",
+        "hi",
+    )?;
+    run_test_contains(
+        "extern --strict echo [((--a | --b) --x | --c)]; echo --c",
+        "--c",
+    )?;
+    run_test_contains(
+        "extern --strict echo [((--a | --b) --x)?, file: string]; echo hi",
+        "hi",
+    )?;
+    fail_test(
+        "extern --strict echo [((--a | --b) --x)?, file: string]; echo --a --b --x hi",
+        "Incompatible flags",
+    )
+}
+
+/// `--no-x` is one of the choices of a group that holds `--[no-]x`.
+#[test]
+fn known_external_group_counts_a_negation() -> TestResult {
+    run_test_contains(
+        "extern --strict echo [(--[no-]color | --plain)]; echo --no-color",
+        "--no-color",
+    )?;
+    fail_test(
+        "extern --strict echo [(--[no-]color | --plain)]; echo --no-color --plain",
+        "Incompatible flags",
+    )
+}
+
+/// A declaration names a flag with a glued value with or without its `=`.
+#[test]
+fn known_external_names_a_glued_flag_without_its_separator() -> TestResult {
+    run_test(
+        "@at-most-one [--color --plain]
+        extern foo [--color=<when: string>, --plain]
+        extern \"foo --color always\" [x: string]
+        'ok'",
+        "ok",
+    )?;
+    fail_test(
+        "@at-most-one [--color --plain]
+        extern --strict echo [--color=<when: string>, --plain]
+        echo --color=auto --plain",
+        "Incompatible flags",
+    )
+}
+
+/// A call that misses a flag hears which flags would do, and which rule asks for one.
+#[test]
+fn known_external_missing_flag_names_what_would_do() -> TestResult {
+    fail_test(
+        "extern --strict echo [(--a | --b)]; echo",
+        "needs one of --a | --b (exactly-one)",
+    )?;
+    fail_test(
+        "@requires [--a] [--b --c]
+        extern --strict echo [--a, --b, --c]
+        echo --a",
+        "needs one of --b | --c (requires)",
     )
 }

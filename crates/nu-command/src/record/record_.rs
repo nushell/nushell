@@ -22,6 +22,26 @@ impl Command for RecordCommand {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Trim a field with a closure.",
+                "{name: ' alice '} | record apply {name: {str trim}}",
+                test_record! { "name" => "alice" },
+            ),
+            Example::with_result(
+                "Increment every value in a record.",
+                "{a: 1, b: 2} | record each {|key, value| {$key: ($value + 1)}}",
+                test_record! { "a" => 2, "b" => 3 },
+            ),
+            Example::with_result(
+                "Keep only the fields that match a condition.",
+                "{a: 1, b: 2, c: 3} | record where value > 1",
+                test_record! { "b" => 2, "c" => 3 },
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

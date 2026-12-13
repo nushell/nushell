@@ -87,6 +87,11 @@ impl Command for MatrixMap {
                 example: "matrix identity 2 | matrix map {|e| $e + 10} | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[11.0, 10.0], [10.0, 11.0]]")),
             },
+            Example::with_result(
+                "Round each element of a matrix",
+                "[[1.4 2.6] [3.5 4.5]] | into matrix | matrix map {|e| $e | math round } | matrix into-nu | to nuon",
+                "[[1.0, 3.0], [4.0, 5.0]]",
+            ),
         ]
     }
 }

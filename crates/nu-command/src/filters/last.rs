@@ -15,6 +15,7 @@ impl Command for Last {
 
     fn signature(&self) -> Signature {
         Signature::build("last")
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this
@@ -78,6 +79,10 @@ impl Command for Last {
                 description: "Return the last 2 bytes of a binary value, using a filesize argument.",
                 result: Some(Value::test_binary(vec![0x23, 0x45])),
             },
+            Example::plain(
+                "Error instead of returning null when the input is empty.",
+                "[] | last --strict",
+            ),
         ]
     }
 

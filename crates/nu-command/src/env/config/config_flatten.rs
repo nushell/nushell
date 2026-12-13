@@ -21,11 +21,22 @@ impl Command for ConfigFlatten {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the current configuration in a flattened form.",
-            example: "config flatten",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Show the current configuration in a flattened form.",
+                "config flatten",
+            ),
+            Example::with_result(
+                "Read the flattened `use_ansi_coloring` setting.",
+                "config flatten | get use_ansi_coloring",
+                "Auto",
+            ),
+            Example::with_result(
+                "Confirm that the flattened configuration is a flat record.",
+                "config flatten | describe | str starts-with 'record'",
+                true,
+            ),
+        ]
     }
 
     fn run(

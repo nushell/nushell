@@ -54,14 +54,29 @@ impl Command for TuiProgress {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "A static bar at 40%",
-                example: "tui progress --value 0.4 --label copying | tui debug | get screen",
-                result: None,
+                description: "A static bar at 40% (headless)",
+                example: r#"tui progress --value 0.4 --label copying | tui debug | get screen | str contains "40%""#,
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "A bar driven by a stream",
                 example: "1..100 | each {|n| sleep 50ms; $n } | tui progress --total 100 | tui run",
                 result: None,
+            },
+            Example {
+                description: "A full bar reports 100% (headless)",
+                example: r#"tui progress --value 1.0 | tui debug | get screen | str contains "100%""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "A bar with its own data and an id, marked focused (progress is not focusable)",
+                example: r#"tui progress --data 0.5 --id bar --focus | tui debug | get screen | str contains "50%""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Follow the highlighted row of a table",
+                example: r#"[0.25 0.75] | tui table --id t | tui progress --from t | tui debug --keys [down] | get screen | str contains "75%""#,
+                result: Some(Value::test_bool(true)),
             },
         ]
     }
@@ -94,5 +109,15 @@ impl Command for TuiProgress {
                 value.map(|value| ("--value", value.span)),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiProgress)
     }
 }

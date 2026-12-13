@@ -2,8 +2,8 @@ use crate::util::{get_plugin_dirs, modify_plugin_file};
 use nu_engine::command_prelude::*;
 use nu_plugin_engine::{GetPlugin, PersistentPlugin};
 use nu_protocol::{
-    PluginGcConfig, PluginIdentity, PluginRegistryItem, RegisteredPlugin,
-    shell_error::generic::GenericError, shell_error::io::IoError,
+    Completion, PathArg, PluginGcConfig, PluginIdentity, PluginRegistryItem, PositionalArg,
+    RegisteredPlugin, shell_error::generic::GenericError, shell_error::io::IoError,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -31,10 +31,11 @@ impl Command for PluginAdd {
                 "Use an additional shell program (cmd, sh, python, etc.) to run the plugin.",
                 Some('s'),
             )
-            .required(
-                "filename",
-                SyntaxShape::String,
-                "Path to the executable for the plugin.",
+            .param(
+                PositionalArg::new("filename", SyntaxShape::String)
+                    .desc("Path to the executable for the plugin.")
+                    .completion(Completion::path(PathArg::Any))
+                    .required(),
             )
             .category(Category::Plugin)
     }
@@ -69,6 +70,11 @@ apparent the next time `nu` is next launched with that plugin registry file.
             Example {
                 example: "plugin add --plugin-config polars.msgpackz nu_plugin_polars",
                 description: "Run the `nu_plugin_polars` plugin from the current directory or $env.NU_PLUGIN_DIRS, and install its signatures to the \"polars.msgpackz\" plugin registry file.",
+                result: None,
+            },
+            Example {
+                example: "plugin add --shell python3 nu_plugin_python",
+                description: "Run a plugin through an interpreter and install its signatures.",
                 result: None,
             },
         ]

@@ -35,4 +35,23 @@ impl Command for Error {
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::plain(
+                "Raise a custom error with `error make`.",
+                r#"error make {msg: "my custom error"}"#,
+            ),
+            Example::with_result(
+                "Catch an error and turn it into a value.",
+                r#"try { error make {msg: "boom"} } catch { "caught" }"#,
+                "caught",
+            ),
+            Example::with_result(
+                "Read the message of a caught error.",
+                r#"try { error make {msg: "boom"} } catch {|err| $err.msg }"#,
+                "boom",
+            ),
+        ]
+    }
 }

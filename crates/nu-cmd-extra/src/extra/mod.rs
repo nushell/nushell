@@ -94,3 +94,16 @@ pub fn add_extra_command_context(mut engine_state: EngineState) -> EngineState {
 
     engine_state
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_command_examples() -> nu_test_support::Result {
+        let mut t = nu_test_support::test();
+        t.examples(Bits)?;
+        t.examples(filters::Roll)?;
+        t.examples(strings::str_::case::Str)?;
+        Ok(())
+    }
+}

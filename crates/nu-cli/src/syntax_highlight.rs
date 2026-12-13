@@ -833,7 +833,7 @@ fn find_matching_block_end_in_expr<'a>(
             Expr::CellPath(_) => None,
             Expr::ImportPattern(_) => None,
             Expr::Overlay(_) => None,
-            Expr::Signature(_) => None,
+            Expr::Signature(_) | Expr::ExternSignature(_) | Expr::TypeAlias(_) => None,
             Expr::MatchBlock(_) => None,
             Expr::Nothing => None,
             Expr::Garbage => None,

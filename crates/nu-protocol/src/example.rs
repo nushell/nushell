@@ -1,4 +1,4 @@
-use crate::Value;
+use crate::{IntoValue, Span, Value};
 #[cfg(feature = "plugin")]
 use serde::{Deserialize, Serialize};
 
@@ -9,9 +9,24 @@ pub struct Example<'a> {
     pub result: Option<Value>,
 }
 
-// PluginExample is somehow like struct `Example`, but it owned a String for `example`
-// and `description` fields, because these information is fetched from plugin, a third party
-// binary, nushell have no way to construct it directly.
+impl<'a> Example<'a> {
+    pub const fn plain(description: &'a str, example: &'a str) -> Self {
+        Self {
+            description,
+            example,
+            result: None,
+        }
+    }
+
+    pub fn with_result(description: &'a str, example: &'a str, result: impl IntoValue) -> Self {
+        Self {
+            description,
+            example,
+            result: Some(result.into_value(Span::test_data())),
+        }
+    }
+}
+
 #[cfg(feature = "plugin")]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PluginExample {

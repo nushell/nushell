@@ -18,7 +18,7 @@ use crate::{
     TIME_ZONE_NAMES, generate_date_formats_list, generate_strftime_list, parse_date_from_string_in,
 };
 use jiff::{
-    Timestamp, civil,
+    Timestamp,
     tz::{Offset, OffsetConflict, TimeZone},
 };
 use nu_cmd_base::input_handler::{CmdArgument, operate};
@@ -267,14 +267,14 @@ impl Command for IntoDatetime {
                     .map(Value::test_date),
             },
             Example {
-                description: "Convert a relative date.",
-                example: "'tomorrow 10am' | into datetime",
-                result: None,
+                description: "Convert a relative date and read back the time.",
+                example: "'tomorrow 10am' | into datetime | format date '%H:%M'",
+                result: Some(Value::test_string("10:00")),
             },
             Example {
-                description: "List the formats read without --format, with an example of each.",
-                example: "into datetime --formats",
-                result: None,
+                description: "List the first format that is recognized without --format.",
+                example: "into datetime --formats | get Format.0",
+                result: Some(Value::test_string("RFC 3339")),
             },
             Example {
                 description: "Convert non-standard timestamp string, with timezone offset, to \
@@ -284,12 +284,10 @@ impl Command for IntoDatetime {
                 result: example_result_1(1614434140_000000000),
             },
             Example {
-                description: "Convert non-standard timestamp string, without timezone offset, to \
-                              datetime with custom formatting.",
-                example: "'16.11.1984 8:00 am' | into datetime --format '%d.%m.%Y %H:%M %P'",
-                #[allow(clippy::inconsistent_digit_grouping)]
-                result: DateTime::from_civil_local(civil::date(1984, 11, 16).at(8, 0, 0, 0))
-                    .map(Value::test_date),
+                description: "Convert a timestamp without an offset in an explicit time zone.",
+                example: "'16.11.1984 8:00 am' | into datetime --format '%d.%m.%Y %H:%M %P' --timezone UTC \
+                          | format date '%Y-%m-%d %H:%M %z'",
+                result: Some(Value::test_string("1984-11-16 08:00 +0000")),
             },
             Example {
                 description: "Interpret a formatted datetime in the Europe/Berlin timezone.",
@@ -383,6 +381,11 @@ impl Command for IntoDatetime {
                     Span::test_data(),
                 )),
             },
+            Example::with_result(
+                "Look up the first format specifier that --format accepts.",
+                "into datetime --list | get Specification.0",
+                "%Y",
+            ),
         ]
     }
 }
@@ -860,7 +863,7 @@ mod tests {
 
     /// The wall-clock `text` in the system time zone.
     fn local(text: &str) -> Value {
-        let civil: civil::DateTime = text.parse().unwrap();
+        let civil: jiff::civil::DateTime = text.parse().unwrap();
         Value::test_date(DateTime::from_civil_local(civil).unwrap())
     }
 

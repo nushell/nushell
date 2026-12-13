@@ -58,6 +58,7 @@ members = [
   "crates/nu-cmd-lang",
   "crates/nu-cmd-plugin",
   "crates/nu-color-config",
+  "crates/nu-completion",
   "crates/nu-config",
   "crates/nu-command",
   "crates/nu-dap",
@@ -97,6 +98,7 @@ nu-cmd-extra = { path = "crates/nu-cmd-extra", version = "0.117.1", default-feat
 nu-cmd-lang = { path = "crates/nu-cmd-lang", version = "0.117.1", default-features = false }
 nu-cmd-plugin = { path = "crates/nu-cmd-plugin", version = "0.117.1", default-features = false }
 nu-color-config = { path = "crates/nu-color-config", version = "0.117.1", default-features = false }
+nu-completion = { path = "crates/nu-completion", version = "0.117.1", default-features = false }
 nu-command = { path = "crates/nu-command", version = "0.117.1", default-features = false }
 nu-config = { path = "crates/nu-config", version = "0.117.1", default-features = false }
 nu-dap = { path = "crates/nu-dap", version = "0.117.1", default-features = false }

@@ -20,12 +20,21 @@ pub fn add_default_context(mut engine_state: EngineState) -> EngineState {
         bind_command! {
             Alias,
             Attr,
+            AttrAtMostOne,
+            AttrBundle,
             AttrCategory,
             AttrComplete,
             AttrCompleteExternal,
             AttrDeprecated,
             AttrExample,
+            AttrExpand,
             AttrInteractive,
+            AttrGlobal,
+            AttrNoTerminator,
+            AttrOptionsFirst,
+            AttrPrefix,
+            AttrRefresh,
+            AttrRequires,
             AttrSearchTerms,
             AttrStructured,
             Break,
@@ -85,4 +94,38 @@ pub fn add_default_context(mut engine_state: EngineState) -> EngineState {
     }
 
     engine_state
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_command_examples() -> nu_test_support::Result {
+        let mut t = nu_test_support::test();
+        t.examples(Alias)?;
+        t.examples(Attr)?;
+        t.examples(AttrCategory)?;
+        t.examples(AttrDeprecated)?;
+        t.examples(AttrExample)?;
+        t.examples(AttrInteractive)?;
+        t.examples(AttrSearchTerms)?;
+        t.examples(AttrStructured)?;
+        t.examples(Break)?;
+        t.examples(Continue)?;
+        t.examples(Error)?;
+        t.examples(ErrorMake)?;
+        t.examples(ExportCommand)?;
+        t.examples(ExportAlias)?;
+        t.examples(ExportConst)?;
+        t.examples(ExportDef)?;
+        t.examples(ExportExtern)?;
+        t.examples(ExportUse)?;
+        t.examples(Extern)?;
+        t.examples(HideEnv)?;
+        t.examples(Overlay)?;
+        t.examples(OverlayList)?;
+        t.examples(Return)?;
+        t.examples(Scope)?;
+        Ok(())
+    }
 }

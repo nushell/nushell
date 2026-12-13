@@ -46,6 +46,7 @@ impl Command for MathLn {
         input.map(move |value| operate(value, head), engine_state.signals())
     }
 
+    #[allow(clippy::approx_constant)]
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
@@ -62,6 +63,16 @@ impl Command for MathLn {
                 example: "2.7182818 | math ln | math round --precision 4",
                 result: Some(Value::test_float(1.0f64)),
             },
+            Example::with_result(
+                "Get the natural logarithm of one, which is always zero",
+                "1 | math ln",
+                Value::test_float(0.0f64),
+            ),
+            Example::with_result(
+                "Get the natural logarithm of a list of values",
+                "[1 10] | math ln | math round --precision 4",
+                [0.0, 2.3026],
+            ),
         ]
     }
 }

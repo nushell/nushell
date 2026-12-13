@@ -130,7 +130,6 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             Complete,
             External,
             Exec,
-            GenerateCompletions,
             NuCheck,
             NuCheckExamples,
             RunInternal,
@@ -587,4 +586,169 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
     engine_state.table_decl_id = table_decl_id;
 
     engine_state
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::{
+        Example, PipelineData, ShellError, Signature,
+        engine::{Call, Command, Stack},
+    };
+
+    #[derive(Clone)]
+    struct BoxedCmd(Box<dyn Command>);
+
+    impl Command for BoxedCmd {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn signature(&self) -> Signature {
+            self.0.signature()
+        }
+        fn description(&self) -> &str {
+            self.0.description()
+        }
+        fn examples(&self) -> Vec<Example<'_>> {
+            self.0.examples()
+        }
+        fn run(
+            &self,
+            engine_state: &EngineState,
+            stack: &mut Stack,
+            call: &Call,
+            input: PipelineData,
+        ) -> Result<PipelineData, ShellError> {
+            self.0.run(engine_state, stack, call, input)
+        }
+    }
+
+    const ADDED_EXAMPLE_COMMANDS: &[&str] = &[
+        "bytes",
+        "cd",
+        "clear",
+        "clip copy",
+        "clip paste",
+        "complete",
+        "config",
+        "config env",
+        "config flatten",
+        "config nu",
+        "config reset",
+        "config use-colors",
+        "date",
+        "date list-timezone",
+        "date now",
+        "debug env",
+        "debug experimental-options",
+        "debug info",
+        "debug profile",
+        "detect",
+        "exec",
+        "exit",
+        "explain",
+        "format",
+        "from",
+        "from msgpackz",
+        "glob",
+        "hash",
+        "help",
+        "http",
+        "http pool",
+        "idx",
+        "idx dirs",
+        "idx drop",
+        "idx files",
+        "idx find",
+        "idx init",
+        "idx search",
+        "idx status",
+        "idx watch",
+        "inspect",
+        "into",
+        "into sqlite",
+        "into value",
+        "is-admin",
+        "is-redirected",
+        "is-terminal",
+        "job",
+        "job describe",
+        "job flush",
+        "job id",
+        "job kill",
+        "job list",
+        "job recv",
+        "job send",
+        "job spawn",
+        "job unfreeze",
+        "load-env",
+        "ls",
+        "math",
+        "matrix",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "nu-check",
+        "panic",
+        "path",
+        "port",
+        "ps",
+        "query",
+        "random",
+        "record",
+        "registry",
+        "registry query",
+        "run",
+        "run-internal",
+        "save",
+        "schema",
+        "semver",
+        "shuffle",
+        "source",
+        "source-env",
+        "split",
+        "stor",
+        "str",
+        "sys",
+        "sys cpu",
+        "sys disks",
+        "sys host",
+        "sys mem",
+        "sys net",
+        "sys temp",
+        "sys users",
+        "table",
+        "term",
+        "term query",
+        "term size",
+        "to",
+        "to msgpackz",
+        "touch",
+        "ulimit",
+        "umask",
+        "uname",
+        "unlet",
+        "url",
+        "version check",
+        "view",
+        "view blocks",
+        "view files",
+        "view ir",
+        "view span",
+        "watch",
+    ];
+
+    #[test]
+    fn added_command_examples() -> nu_test_support::Result {
+        let base = nu_cmd_lang::create_default_context();
+        let base_decls = base.num_decls();
+        let engine = add_shell_command_context(base);
+        let mut tester = nu_test_support::test();
+        for raw in base_decls..engine.num_decls() {
+            let decl = engine.get_decl(nu_protocol::DeclId::new(raw));
+            if ADDED_EXAMPLE_COMMANDS.contains(&decl.name()) {
+                tester.examples(BoxedCmd(decl.clone_box()))?;
+            }
+        }
+        Ok(())
+    }
 }

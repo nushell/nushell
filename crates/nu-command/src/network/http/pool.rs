@@ -52,6 +52,30 @@ impl Command for HttpPool {
         vec!["network"]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::plain(
+                "Point the shared pool at a local Docker daemon, then list its containers.",
+                "http pool --unix-socket /var/run/docker.sock; http get --pool http://localhost/containers/json",
+            ),
+            Example::plain(
+                "Accept a self-signed certificate for an internal service, then reuse the pool.",
+                "http pool --insecure; http get --pool https://internal.example.com/health",
+            ),
+            Example::plain(
+                "Reset the pool to the default settings after customizing it.",
+                "http pool",
+            ),
+            // NOTE: `--allow-errors` is accepted for parity with the request commands,
+            // but `reset_http_client_pool` does not receive it, so it has no effect on
+            // the pool itself. The example below only relies on `--redirect-mode`.
+            Example::plain(
+                "Make the pool return redirects to the caller, then inspect an error status with allow-errors.",
+                "http pool --redirect-mode manual --allow-errors; http get --pool --allow-errors --full https://api.example.com/missing | get status",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

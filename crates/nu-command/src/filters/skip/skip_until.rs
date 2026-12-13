@@ -12,6 +12,8 @@ impl Command for SkipUntil {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
+            .handed(Handed::Row)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (

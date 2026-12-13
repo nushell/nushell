@@ -50,14 +50,23 @@ impl Command for MetadataAccess {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Access metadata and data from a stream together.",
-            example: "{foo: bar} | to json --raw | metadata access {|meta| {in: $in, content: $meta.content_type}}",
-            result: Some(Value::test_record(record! {
-                "in" => Value::test_string(r#"{"foo":"bar"}"#),
-                "content" => Value::test_string("application/json")
-            })),
-        }]
+        vec![
+            Example::with_result(
+                "Access metadata and data from a stream together.",
+                "{foo: bar} | to json --raw | metadata access {|meta| {in: $in, content: $meta.content_type}}",
+                test_record! { "in" => r#"{"foo":"bar"}"#, "content" => "application/json" },
+            ),
+            Example::with_result(
+                "Count the input elements while ignoring the metadata.",
+                "[1 2 3] | metadata access {|meta| $in | length }",
+                3,
+            ),
+            Example::with_result(
+                "Access a field of the input inside the closure.",
+                "{a: 1} | metadata access {|meta| $in | get a }",
+                1,
+            ),
+        ]
     }
 }
 

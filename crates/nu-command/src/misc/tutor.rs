@@ -53,8 +53,13 @@ impl Command for Tutor {
                 result: None,
             },
             Example {
-                description: "Search a tutorial by phrase.",
-                example: "tutor --find \"$in\"",
+                description: "Search the tutorial topics for a phrase.",
+                example: "tutor --find each",
+                result: None,
+            },
+            Example {
+                description: "List every available tutorial topic.",
+                example: "tutor list",
                 result: None,
             },
         ]

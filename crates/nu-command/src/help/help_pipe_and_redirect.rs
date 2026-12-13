@@ -24,6 +24,26 @@ https://www.nushell.sh/lang-guide/chapters/pipelines.html"
             .allow_variants_without_examples(true)
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "See how a plain pipe is written.",
+                "help pipe-and-redirect | where symbol == '|' | get example.0",
+                "^cmd1 | ^cmd2",
+            ),
+            Example::with_result(
+                "Find the name of the stderr pipe symbol.",
+                "help pipe-and-redirect | where symbol == 'e>|' | get name.0",
+                "stderr pipe",
+            ),
+            Example::with_result(
+                "See how to redirect stdout to a file.",
+                "help pipe-and-redirect | where symbol == 'o>' | get example.0",
+                "^cmd1 o> file.txt",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         _engine_state: &EngineState,

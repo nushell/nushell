@@ -56,7 +56,7 @@ impl SimplePluginCommand for FromEml {
 pub fn examples() -> Vec<Example<'static>> {
     vec![
         Example {
-            description: "Convert eml structured data into record",
+            description: "Parse a message into a record with its headers and body",
             example: "'From: test@email.com
 Subject: Welcome
 To: someone@somewhere.com
@@ -76,12 +76,12 @@ Test' | from eml",
             })),
         },
         Example {
-            description: "Convert eml structured data into record",
+            description: "Preview only the first few bytes of a long body",
             example: "'From: test@email.com
 Subject: Welcome
 To: someone@somewhere.com
 
-Test' | from eml -b 1",
+Hello, this is a long body' | from eml --preview-body 5",
             result: Some(Value::test_record(record! {
                     "Subject" => Value::test_string("Welcome"),
                     "From" =>    Value::test_record(record! {
@@ -92,7 +92,33 @@ Test' | from eml -b 1",
                         "Name" =>        Value::nothing(Span::test_data()),
                         "Address" =>     Value::test_string("someone@somewhere.com"),
                     }),
-                    "Body" => Value::test_string("T"),
+                    "Body" => Value::test_string("Hello"),
+            })),
+        },
+        Example {
+            description: "Parse a message that was sent to several recipients",
+            example: "'From: test@email.com
+Subject: Welcome
+To: one@example.com, two@example.com
+
+Test' | from eml",
+            result: Some(Value::test_record(record! {
+                    "Subject" => Value::test_string("Welcome"),
+                    "From" =>    Value::test_record(record! {
+                        "Name" =>          Value::nothing(Span::test_data()),
+                        "Address" =>       Value::test_string("test@email.com"),
+                    }),
+                    "To" => Value::test_list(vec![
+                        Value::test_record(record! {
+                            "Name" =>        Value::nothing(Span::test_data()),
+                            "Address" =>     Value::test_string("one@example.com"),
+                        }),
+                        Value::test_record(record! {
+                            "Name" =>        Value::nothing(Span::test_data()),
+                            "Address" =>     Value::test_string("two@example.com"),
+                        }),
+                    ]),
+                    "Body" => Value::test_string("Test"),
             })),
         },
     ]

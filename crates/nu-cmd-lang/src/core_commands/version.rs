@@ -106,11 +106,19 @@ impl Command for Version {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Display Nu version.",
-            example: "version",
-            result: None,
-        }]
+        vec![
+            Example::plain("Display Nu version.", "version"),
+            Example::with_result(
+                "Check the major version in a script.",
+                "(version).major >= 0",
+                true,
+            ),
+            Example::with_result(
+                "Select specific fields from the version record.",
+                "version | select version build_os | columns | length",
+                2,
+            ),
+        ]
     }
 }
 

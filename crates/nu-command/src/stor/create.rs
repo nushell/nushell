@@ -42,14 +42,29 @@ impl Command for StorCreate {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Create an in-memory sqlite database with specified table name, column names, and column data types",
-                example: "stor create --table-name nudb --columns {bool1: bool, int1: int, float1: float, str1: str, datetime1: datetime}",
-                result: None,
+                description: "Create a table and list its column names.",
+                example: "stor create --table-name create_demo --columns {bool1: bool, int1: int, float1: float, str1: str, datetime1: datetime}; \
+                          stor open | schema | get tables.create_demo.columns | get name",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("bool1"),
+                    Value::test_string("int1"),
+                    Value::test_string("float1"),
+                    Value::test_string("str1"),
+                    Value::test_string("datetime1"),
+                ])),
             },
             Example {
-                description: "Create an in-memory sqlite database with a json column",
-                example: "stor create --table-name files_with_md --columns {file: str, metadata: jsonb}",
-                result: None,
+                description: "Create a table with a jsonb column and check its SQLite type.",
+                example: "stor create --table-name create_json --columns {file: str, metadata: jsonb}; \
+                          stor open | schema | get tables.create_json.columns | where name == metadata | get type.0",
+                result: Some(Value::test_string("JSONB")),
+            },
+            Example {
+                description: "A datetime column defaults to the current time when rows are inserted.",
+                example: "stor create --table-name create_log --columns {message: str, created: datetime}; \
+                          stor insert --table-name create_log --data-record {message: started}; \
+                          stor open | query db 'select created from create_log' | get created.0 | is-not-empty",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }

@@ -48,11 +48,28 @@ impl Command for Explain {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Explain a command within a closure.",
-            example: "explain {|| ls | sort-by name type --ignore-case | get name } | table --expand",
-            result: None,
-        }]
+        vec![
+            Example::with_result(
+                "Count the commands inside a closure.",
+                "explain {|| ls | sort-by name type --ignore-case | get name } | length",
+                3,
+            ),
+            Example::with_result(
+                "List the commands that a closure is made of.",
+                "explain {|| ls | sort-by name type } | get cmd_name | to nuon",
+                "[ls, sort-by]",
+            ),
+            Example::with_result(
+                "See the result type inferred for an expression.",
+                "explain {|| 1 + 1 } | select cmd_name type | to nuon",
+                "[[cmd_name, type]; [no-op, int]]",
+            ),
+            Example::with_result(
+                "Show the position of each element in the closure's pipeline.",
+                "explain {|| ls | sort-by name type } | get cmd_index | to nuon",
+                "[\"0_0\", \"0_1\"]",
+            ),
+        ]
     }
 }
 

@@ -26,6 +26,26 @@ impl Command for Url {
         vec!["network", "parse"]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Parse a URL and read its host.",
+                "'https://example.com/path' | url parse | get host",
+                "example.com",
+            ),
+            Example::with_result(
+                "Build a URL from a record.",
+                "{scheme: https, host: example.com, path: /a} | url join",
+                "https://example.com/a",
+            ),
+            Example::with_result(
+                "Build a query string from a record.",
+                "{page: 1, q: 'a b'} | url build-query",
+                "page=1&q=a+b",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
