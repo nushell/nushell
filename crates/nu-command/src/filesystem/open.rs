@@ -497,4 +497,37 @@ mod test {
 
     #[test]
     fn test_content_type() {}
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_named_pipe_path_recognition() {
+        use super::is_windows_device_or_pipe_path;
+        use std::path::Path;
+
+        for pipe_path in [
+            r"\\.\pipe\foo",
+            r"\\.\PIPE\foo",
+            r"\\?\pipe\foo",
+            r"\\localhost\pipe\foo",
+            r"\\?\UNC\server\PIPE\foo",
+            "//./pipe/foo",
+            "//localhost/pipe/foo",
+        ] {
+            assert!(
+                is_windows_device_or_pipe_path(Path::new(pipe_path)),
+                "expected {pipe_path} to be recognized as a Windows named pipe"
+            );
+        }
+
+        for non_pipe_path in [
+            r"\\?\C:\pipe\foo",
+            r"\\server\share\pipe\foo",
+            r"C:\pipe\foo",
+        ] {
+            assert!(
+                !is_windows_device_or_pipe_path(Path::new(non_pipe_path)),
+                "expected {non_pipe_path} not to be recognized as a Windows named pipe"
+            );
+        }
+    }
 }

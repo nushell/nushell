@@ -126,29 +126,6 @@ pub struct SQLiteDatabase {
     signals: Signals,
 }
 
-/// Returns `true` when `path` targets the Windows named-pipe namespace via
-/// `\\.\pipe\...`, `\\?\pipe\...`, `\\server\pipe\...`, or `\\?\UNC\server\pipe\...`.
-#[cfg(windows)]
-fn is_windows_named_pipe_path(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-
-    match path.components().next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::DeviceNS(ns)
-            | Prefix::Verbatim(ns)
-            | Prefix::UNC(_, ns)
-            | Prefix::VerbatimUNC(_, ns) => ns.eq_ignore_ascii_case("pipe"),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-#[cfg(not(windows))]
-fn is_windows_named_pipe_path(_path: &Path) -> bool {
-    false
-}
-
 /// Returns `true` when `file` refers to a regular disk file rather than a pipe/FIFO,
 /// socket, device, or directory.
 fn is_regular_file(file: &File) -> bool {
@@ -172,12 +149,12 @@ fn is_regular_file(file: &File) -> bool {
 }
 
 /// Checks whether a regular `file` begins with the 16-byte SQLite header without
-/// advancing its read position when returning `Ok(false)` (or on a read error).
+/// advancing its read position when returning `Ok(false)`.
 ///
-/// When `ignore_read_err` is `true`, header read failures (such as `UnexpectedEof` on
-/// short files or `ESPIPE` on non-seekable `S_IFREG` virtual files) return `Ok(false)`,
-/// while non-Unix rewind failures are still propagated as `Err`.
-fn probe_sqlite_header(file: &File, ignore_read_err: bool) -> std::io::Result<bool> {
+/// Header read failures (such as `UnexpectedEof` on short files or `ESPIPE` on
+/// non-seekable `S_IFREG` virtual files) return `Ok(false)`, while non-Unix rewind
+/// failures are propagated as `Err`.
+fn probe_sqlite_header(file: &File) -> std::io::Result<bool> {
     let mut buf = [0u8; SQLITE_MAGIC_BYTES.len()];
 
     #[cfg(unix)]
@@ -187,11 +164,7 @@ fn probe_sqlite_header(file: &File, ignore_read_err: bool) -> std::io::Result<bo
         // `pread` inspects offset 0 without changing the descriptor's offset (preserving
         // shared offsets on macOS `/dev/fd/N` and failing with ESPIPE before consuming
         // bytes on non-seekable `S_IFREG` virtual files).
-        match file.read_exact_at(&mut buf, 0) {
-            Ok(()) => Ok(buf == SQLITE_MAGIC_BYTES),
-            Err(_) if ignore_read_err => Ok(false),
-            Err(err) => Err(err),
-        }
+        Ok(file.read_exact_at(&mut buf, 0).is_ok() && buf == SQLITE_MAGIC_BYTES)
     }
 
     #[cfg(not(unix))]
@@ -199,16 +172,11 @@ fn probe_sqlite_header(file: &File, ignore_read_err: bool) -> std::io::Result<bo
         use std::io::{Read, Seek, SeekFrom};
 
         let mut file = file;
-        let read_res = file.read_exact(&mut buf);
-        let is_sqlite = read_res.is_ok() && buf == SQLITE_MAGIC_BYTES;
+        let is_sqlite = file.read_exact(&mut buf).is_ok() && buf == SQLITE_MAGIC_BYTES;
         if !is_sqlite {
             file.seek(SeekFrom::Start(0))?;
         }
-        match read_res {
-            Ok(()) => Ok(is_sqlite),
-            Err(_) if ignore_read_err => Ok(false),
-            Err(err) => Err(err),
-        }
+        Ok(is_sqlite)
     }
 }
 
@@ -232,48 +200,12 @@ impl SQLiteDatabase {
             return Ok(None);
         }
 
-        if probe_sqlite_header(file, true)
+        if probe_sqlite_header(file)
             .map_err(|e| ShellError::Io(IoError::new(e, span, PathBuf::from(path))))?
         {
             Ok(Some(SQLiteDatabase::new(path, signals)))
         } else {
             Ok(None)
-        }
-    }
-
-    pub fn try_from_path(path: &Path, span: Span, signals: Signals) -> Result<Self, ShellError> {
-        let not_sqlite = || {
-            ShellError::Generic(GenericError::new(
-                "Not a SQLite file",
-                format!("Could not read '{}' as SQLite file", path.display()),
-                span,
-            ))
-        };
-
-        if nu_path::is_windows_device_path(path) || is_windows_named_pipe_path(path) {
-            return Err(not_sqlite());
-        }
-
-        #[cfg(unix)]
-        {
-            let metadata = std::fs::metadata(path)
-                .map_err(|e| ShellError::Io(IoError::new(e, span, PathBuf::from(path))))?;
-            if !metadata.is_file() {
-                return Err(not_sqlite());
-            }
-        }
-
-        let file = File::open(path).map_err(|e| IoError::new(e, span, PathBuf::from(path)))?;
-        if !is_regular_file(&file) {
-            return Err(not_sqlite());
-        }
-
-        if probe_sqlite_header(&file, false)
-            .map_err(|e| ShellError::Io(IoError::new(e, span, PathBuf::from(path))))?
-        {
-            Ok(SQLiteDatabase::new(path, signals))
-        } else {
-            Err(not_sqlite())
         }
     }
 
@@ -1955,7 +1887,7 @@ mod test {
     }
 
     #[test]
-    fn try_from_file_preserves_offset_and_try_from_path_keeps_io_error_on_short_files() {
+    fn try_from_file_preserves_offset_for_non_sqlite_regular_files() {
         use std::io::{Read, Write};
         use tempfile::NamedTempFile;
 
@@ -1981,54 +1913,6 @@ mod test {
             let mut out = Vec::new();
             file.read_to_end(&mut out).expect("read temp file");
             assert_eq!(out, payload);
-
-            let err = SQLiteDatabase::try_from_path(
-                temp_file.path(),
-                Span::test_data(),
-                Signals::empty(),
-            )
-            .expect_err("non-SQLite regular file should fail try_from_path");
-            if payload.len() < SQLITE_MAGIC_BYTES.len() {
-                assert!(
-                    matches!(err, ShellError::Io(_)),
-                    "expected Io error, got {err:?}"
-                );
-            } else {
-                assert!(
-                    matches!(err, ShellError::Generic(_)),
-                    "expected Generic error, got {err:?}"
-                );
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_named_pipe_path_recognition() {
-        for pipe_path in [
-            r"\\.\pipe\foo",
-            r"\\.\PIPE\foo",
-            r"\\?\pipe\foo",
-            r"\\localhost\pipe\foo",
-            r"\\?\UNC\server\PIPE\foo",
-            "//./pipe/foo",
-            "//localhost/pipe/foo",
-        ] {
-            assert!(
-                is_windows_named_pipe_path(Path::new(pipe_path)),
-                "expected {pipe_path} to be recognized as a Windows named pipe"
-            );
-        }
-
-        for non_pipe_path in [
-            r"\\?\C:\pipe\foo",
-            r"\\server\share\pipe\foo",
-            r"C:\pipe\foo",
-        ] {
-            assert!(
-                !is_windows_named_pipe_path(Path::new(non_pipe_path)),
-                "expected {non_pipe_path} not to be recognized as a Windows named pipe"
-            );
         }
     }
 }

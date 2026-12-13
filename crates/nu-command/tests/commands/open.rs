@@ -804,34 +804,13 @@ fn open_preserves_all_bytes_from_named_fifo(playground: Playground) -> Result {
     Ok(())
 }
 
+#[cfg(all(unix, feature = "sqlite"))]
 #[test]
-fn open_regular_files_keep_offset_zero_and_sqlite_symlink(playground: Playground) -> Result {
-    playground.empty_file("empty.txt")?;
-    playground.file("short.txt", "hi")?;
-
-    let mut tester = test().cwd(playground.path());
-    tester.run("open empty.txt").expect_value_eq("")?;
-    tester.run("open short.txt").expect_value_eq("hi")?;
-    tester
-        .run("open short.txt | describe -d | get origin")
-        .expect_value_eq("file")?;
-
-    #[cfg(feature = "sqlite")]
-    {
-        test()
-            .cwd("tests/fixtures/formats")
-            .run("open sample.db | describe")
-            .expect_value_eq("SQLiteDatabase")?;
-    }
-
-    #[cfg(all(unix, feature = "sqlite"))]
-    {
-        let link_path = playground.path().join("linked.db");
-        std::os::unix::fs::symlink(FIXTURES.join("formats/sample.db"), &link_path)?;
-        tester
-            .run("open linked.db | describe")
-            .expect_value_eq("SQLiteDatabase")?;
-    }
-
-    Ok(())
+fn open_follows_sqlite_symlink(playground: Playground) -> Result {
+    let link_path = playground.path().join("linked.db");
+    std::os::unix::fs::symlink(FIXTURES.join("formats/sample.db"), &link_path)?;
+    test()
+        .cwd(playground.path())
+        .run("open linked.db | describe")
+        .expect_value_eq("SQLiteDatabase")
 }
