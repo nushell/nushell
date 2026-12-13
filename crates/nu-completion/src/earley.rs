@@ -438,10 +438,10 @@ struct TableProds {
     type_nts: HashMap<(Option<u32>, TypeAliasId), u32>,
     start: u32,
     stops: HashMap<(u32, u16), First>,
-    /// What may come right after a literal where it may come first, or right after free text:
-    /// text reads on past a literal that what follows it doesn't follow (`size > 1` of
-    /// `[text (" " k: string@[limit] " " n: int)?]`).
-    then: HashMap<Tok, First>,
+    /// For free text at a place in a rule, what may come right after each literal that may
+    /// follow it there: text reads on past a literal that what follows it doesn't follow (`size
+    /// > 1` of `[text (" " k: string@[limit] " " n: int)?]`).
+    then: HashMap<((u32, u16), Tok), First>,
     /// The literals after which no name can follow, as jj's postfix `-` in `x-`: where one
     /// joins two parts of a name (`sub-main`), it may be inside the hole before it instead.
     joining: BTreeSet<String>,
@@ -505,6 +505,8 @@ pub struct Compiled {
     parts: u32,
     /// The `type`s being compiled, outermost first.
     within: Vec<TypeAliasId>,
+    /// The descriptions written on literals, `"!"  # Not`, each literal's first.
+    literals: Vec<(String, String)>,
 }
 
 impl Compiled {
@@ -625,6 +627,13 @@ impl Compiled {
     pub fn sub_is_inline(&self, id: SubId) -> bool {
         self.tables[id.index()].inline
     }
+    /// The description written on the literal `text`.
+    pub fn literal_description(&self, text: &str) -> Option<&str> {
+        (self.literals.iter())
+            .find(|(literal, _)| literal == text)
+            .map(|(_, description)| description.as_str())
+    }
+
     pub fn flag_description(&self, spelling: &str) -> Option<&str> {
         self.flags
             .iter()
@@ -851,33 +860,50 @@ impl Compiled {
             }
             f
         };
-        while t.prods.iter().fold(false, |mut ch, p| {
-            for (i, sym) in p.rhs.iter().enumerate() {
+        // The places of the terminals that may come first in each rule, and right after it.
+        let (mut begins, mut next) = (vec![BTreeSet::new(); n], vec![BTreeSet::new(); n]);
+        while t.prods.iter().enumerate().fold(false, |ch, (p, prod)| {
+            let (places, _) = places_from(p, &prod.rhs, 0, &begins, &nullable);
+            let before = begins[prod.lhs as usize].len();
+            begins[prod.lhs as usize].extend(places);
+            ch | (begins[prod.lhs as usize].len() != before)
+        }) {}
+        while t.prods.iter().enumerate().fold(false, |mut ch, (p, prod)| {
+            for (i, sym) in prod.rhs.iter().enumerate() {
                 if let Sym::Nt(nt) = sym {
-                    let af = after(p, i, &follows);
+                    let af = after(prod, i, &follows);
                     ch |= follows[*nt as usize].absorb(&af);
+                    let (mut places, null) = places_from(p, &prod.rhs, i + 1, &begins, &nullable);
+                    if null {
+                        places.extend(next[prod.lhs as usize].iter().copied());
+                    }
+                    let before = next[*nt as usize].len();
+                    next[*nt as usize].extend(places);
+                    ch |= next[*nt as usize].len() != before;
                 }
             }
             ch
         }) {}
         let (mut literals, mut named) = (BTreeSet::new(), BTreeSet::new());
         for (p, prod) in t.prods.iter().enumerate() {
-            // Whether the symbol may come first in the production, or right after free text.
-            let mut reach = true;
             for (i, sym) in prod.rhs.iter().enumerate() {
                 let free = matches!(sym, Sym::T(term) if self.free_kind(t.mode, term) == Some(Granularity::Chars));
                 if free {
-                    t.stops
-                        .insert((p as u32, i as u16), after(prod, i, &follows));
-                }
-                if reach && let Sym::T(_) = sym {
-                    let next = after(prod, i, &follows);
-                    let (toks, _) = self.first_of(std::slice::from_ref(sym), &firsts, &nullable);
-                    for tok in toks.toks {
-                        t.then.entry(tok).or_default().absorb(&next);
+                    let at = (p as u32, i as u16);
+                    t.stops.insert(at, after(prod, i, &follows));
+                    let (mut places, null) = places_from(p, &prod.rhs, i + 1, &begins, &nullable);
+                    if null {
+                        places.extend(next[prod.lhs as usize].iter().copied());
+                    }
+                    for (q, k) in places {
+                        let (rule, k) = (&t.prods[q as usize], k as usize);
+                        let (toks, _) = self.first_of(&rule.rhs[k..=k], &firsts, &nullable);
+                        for tok in toks.toks {
+                            let then = t.then.entry((at, tok)).or_default();
+                            then.absorb(&after(rule, k, &follows));
+                        }
                     }
                 }
-                reach = free || (reach && matches!(sym, Sym::Nt(nt) if nullable[*nt as usize]));
                 if let Sym::T(Term::Lit(lit)) = sym {
                     literals.insert(lit);
                     let next = after(prod, i, &follows);
@@ -894,6 +920,33 @@ impl Compiled {
             .cloned()
             .collect();
     }
+}
+
+/// The places (rule, position) of the terminals that may come first in `rhs` from `from` on, the
+/// first places of each rule `begins` holds, and whether all of it may be empty.
+fn places_from(
+    p: usize,
+    rhs: &[Sym],
+    from: usize,
+    begins: &[BTreeSet<(u32, u16)>],
+    nullable: &[bool],
+) -> (BTreeSet<(u32, u16)>, bool) {
+    let mut out = BTreeSet::new();
+    for (k, sym) in rhs.iter().enumerate().skip(from) {
+        match sym {
+            Sym::T(_) => {
+                out.insert((p as u32, k as u16));
+                return (out, false);
+            }
+            Sym::Nt(nt) => {
+                out.extend(begins[*nt as usize].iter().copied());
+                if !nullable[*nt as usize] {
+                    return (out, false);
+                }
+            }
+        }
+    }
+    (out, true)
 }
 
 fn compute_leading_literal(t: &TableProds) -> Option<String> {
@@ -1094,7 +1147,12 @@ impl<'c> Lower<'_, 'c> {
     fn spliced_element(&mut self, el: &SplicedElement) -> Vec<Sym> {
         match &el.kind {
             SplicedKind::Literal(t) if t.is_empty() => Vec::new(),
-            SplicedKind::Literal(t) => vec![Sym::T(Term::Lit(t.clone()))],
+            SplicedKind::Literal(t) => {
+                if !el.description.is_empty() && self.c.literal_description(t).is_none() {
+                    (self.c.literals).push((t.clone(), el.description.clone()));
+                }
+                vec![Sym::T(Term::Lit(t.clone()))]
+            }
             SplicedKind::Hole(h) if h.rest => self.part(|l| l.rest_hole(h)),
             SplicedKind::Hole(h) => self.part(|l| {
                 let name = h.name.as_ref().map(|n| n.item.as_str());
@@ -1838,7 +1896,7 @@ impl<'g, 'i> Chart<'g, 'i> {
                     (self.input.match_lit(end, &tok.text, false, tok.folds)).is_some_and(|after| {
                         !(self.t.joining.contains(&tok.text)
                             && matches!(self.input, Input::Chars(s) if joins_word(s, end, after)))
-                            && (!reads_on || self.then_starts(tok, after))
+                            && (!reads_on || self.then_starts(item, tok, after))
                     })
                 })
         };
@@ -1875,10 +1933,11 @@ impl<'g, 'i> Chart<'g, 'i> {
         ends
     }
 
-    /// Whether what may follow the literal `tok` starts at `at`, or may yet: the end of the word,
-    /// or what is typed there, is no reason for text to read on.
-    fn then_starts(&self, tok: &Tok, at: usize) -> bool {
-        let (Some(then), Input::Chars(s)) = (self.t.then.get(tok), self.input) else {
+    /// Whether what may follow the literal `tok` after the free text of `item` starts at `at`, or
+    /// may yet: the end of the word, or what is typed there, is no reason for text to read on.
+    fn then_starts(&self, item: &Item, tok: &Tok, at: usize) -> bool {
+        let key = ((item.prod, item.dot), tok.clone());
+        let (Some(then), Input::Chars(s)) = (self.t.then.get(&key), self.input) else {
             return true;
         };
         let (rest, typed) = (
