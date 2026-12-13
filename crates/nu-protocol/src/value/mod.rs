@@ -3867,7 +3867,16 @@ impl Value {
                     });
                 }
 
-                if let Some(val) = lhs.checked_pow(*rhsv as u32) {
+                let result = match u32::try_from(*rhsv) {
+                    Ok(exp) => lhs.checked_pow(exp),
+                    // For exponents above u32::MAX, only 0 and ±1 can still fit in i64.
+                    Err(_) => match lhs {
+                        0 | 1 => Some(*lhs),
+                        -1 => Some(if rhsv % 2 == 0 { 1 } else { -1 }),
+                        _ => None,
+                    },
+                };
+                if let Some(val) = result {
                     Ok(Value::int(val, span))
                 } else {
                     Err(ShellError::OperatorOverflow {
