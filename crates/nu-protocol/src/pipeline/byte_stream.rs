@@ -527,8 +527,8 @@ impl ByteStream {
     /// Convert the [`ByteStream`] into a [`Lines`] iterator where each element is a `Result<String, ShellError>`.
     ///
     /// There is no limit on how large each line will be. Ending new lines (`\n` or `\r\n`) are
-    /// stripped from each line. In strict mode, a UTF-8 decoding error affects only the line
-    /// that was read.
+    /// stripped from each line. A file read error ends iteration after yielding the error.
+    /// In strict mode, a UTF-8 decoding error affects only the line that was read.
     ///
     /// If the source of the [`ByteStream`] is [`ByteStreamSource::Child`] and the child has no stdout,
     /// then the stream is considered empty and `None` will be returned.
@@ -1004,7 +1004,21 @@ impl Iterator for Lines {
                     trim_end_newline(&mut string);
                     Some(Ok(string))
                 }
-                Err(err) => Some(Err(ShellErrorBridge::unpack(err, self.span))),
+                Err(err) => {
+                    // A file can return the same error forever. read_until already retries
+                    // Interrupted. Other streams can still yield lines after an error.
+                    let source = self.reader.get_mut();
+                    if matches!(source, SourceReader::File(_)) {
+                        *source = SourceReader::Read(Box::new(io::empty()));
+                    }
+                    // As in ChildProcess::check_exit, a failed stdin feed takes precedence
+                    // over the exit status it may have caused.
+                    #[cfg(feature = "os")]
+                    {
+                        self.exit_status = None;
+                    }
+                    Some(Err(ShellErrorBridge::unpack(err, self.span)))
+                }
             }
         }
     }
@@ -1374,6 +1388,17 @@ where
 mod tests {
     use super::*;
     use nu_utils::SharedCow;
+
+    #[cfg(unix)]
+    #[test]
+    fn lines_end_after_a_file_fails_to_read() {
+        let dir = File::open(".").expect("open directory");
+        let mut lines = ByteStream::file(dir, Span::test_data(), Signals::empty())
+            .lines()
+            .expect("lines");
+        assert!(matches!(lines.next(), Some(Err(_))));
+        assert!(lines.next().is_none());
+    }
 
     #[cfg(feature = "os")]
     #[test]

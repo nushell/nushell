@@ -469,12 +469,16 @@ fn exit_in_the_input_of_an_external_ends_the_process() -> Result {
 
 #[rstest]
 #[case::ssv("failing 1 | to text | relay | from ssv -n")]
+// The feed error takes precedence over the exit status it may have caused.
+#[case::ssv_failing_child(
+    "failing 1 | to text | nu -n --stdin -c '$in | print -n; exit 3' | from ssv -n"
+)]
 #[case::lines("failing 1 | to text | relay | lines")]
 #[case::upstream_non_utf8(
     "open invalid_utf8.txt | lines --strict | skip 1 | to text | relay | from ssv -n"
 )]
 #[nu_test_support::test]
-#[deps(TESTBIN_RELAY)]
+#[deps(NU, TESTBIN_RELAY)]
 fn line_readers_report_a_failed_stdin_feed_once(#[case] pipeline: &str) -> Result {
     // Bound the stream so a repeated error fails the test instead of hanging it.
     test()
