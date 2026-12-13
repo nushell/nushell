@@ -6,7 +6,7 @@ use super::matcher::{
 use crate::Pattern;
 use crate::ancestors::{LazyAncestors, WalkAncestors};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SendError, SyncSender, sync_channel};
@@ -514,10 +514,36 @@ struct WalkState<'a> {
 
 impl WalkState<'_> {
     fn is_excluded(&self, path: &Path, match_path: &Path) -> bool {
-        self.relative_excludes
+        if self
+            .relative_excludes
             .iter()
             .any(|p| p.matches_path(match_path))
-            || self.absolute_excludes.iter().any(|p| p.matches_path(path))
+        {
+            return true;
+        }
+        if self.absolute_excludes.is_empty() {
+            return false;
+        }
+
+        // Fold parents lexically for absolute excludes only. The walk and
+        // relative matching still need the original path, including `..`.
+        let mut normalized;
+        let path = if self.needs_parent_probe {
+            normalized = PathBuf::with_capacity(path.as_os_str().len());
+            for component in path.components() {
+                match component {
+                    Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    Component::CurDir => {}
+                    _ => normalized.push(component),
+                }
+            }
+            normalized.as_path()
+        } else {
+            path
+        };
+        self.absolute_excludes.iter().any(|p| p.matches_path(path))
     }
 
     fn match_path<'p>(&self, path: &'p Path) -> &'p Path {

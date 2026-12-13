@@ -628,14 +628,21 @@ fn run_legacy_glob(
         // Wax's not() sees only the path relative to the walk root.
         // Match rooted patterns against the full path during the walk so
         // an exhaustive exclusion can prune the whole subtree.
+        let fold_parents = !absolute.is_empty()
+            && path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir);
         let glob_results = glob
             .walk_with_behavior(path, make_walk_behavior(folder_depth))
             .not(any(relative).map_err(exclude_error)?)
             .map_err(exclude_error)?
             .filter_entry(move |entry| {
-                absolute.iter().find_map(|(pattern, residue)| {
-                    pattern.is_match(entry.path()).then_some(*residue)
-                })
+                // Keep the original walk path for relative matching and output.
+                let normalized = fold_parents.then(|| nu_path::dots::expand_dots(entry.path()));
+                let path = normalized.as_deref().unwrap_or(entry.path());
+                absolute
+                    .iter()
+                    .find_map(|(pattern, residue)| pattern.is_match(path).then_some(*residue))
             })
             .flatten();
 

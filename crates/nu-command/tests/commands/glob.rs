@@ -936,7 +936,15 @@ fn check_absolute_excludes(playground: &Playground) -> Result {
         .expect_value_eq(["src/keep/b.txt", "src/keep/c.txt"])?;
     tester
         .run(r#"glob 'src/skip/a.txt' -e [($env.PWD | path join src skip a.txt | str replace -a '\' '/')] | length"#)
-        .expect_value_eq(0)
+        .expect_value_eq(0)?;
+
+    let () = tester.run("cd src/keep")?;
+    tester
+        .run("glob '../**/*.txt' -e [$skip] | path basename | sort")
+        .expect_value_eq(["b.txt", "c.txt"])?;
+    tester
+        .run("glob '.../**/*.txt' -e [$skip] | path basename | sort")
+        .expect_value_eq(["b.txt", "c.txt", "d.txt"])
 }
 
 #[test]
