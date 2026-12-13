@@ -35,6 +35,36 @@ fn parses_single_path_stem() -> Result {
 }
 
 #[test]
+fn preserves_trailing_dots_in_the_stem() -> Result {
+    test()
+        .run("'report.' | path parse | get stem")
+        .expect_value_eq("report.")?;
+    test()
+        .run("'report.' | path parse | get extension")
+        .expect_value_eq("")?;
+    test()
+        .run(
+            "
+            let names = ['report.' 'report..' '.env.' 'report.txt' '.env' 'report']
+            ($names | path parse | path join) == $names
+        ",
+        )
+        .expect_value_eq(true)
+}
+
+#[cfg(unix)]
+#[test]
+fn parsed_path_with_a_trailing_dot_opens_the_same_file(playground: Playground) -> Result {
+    playground.file("report.", "dotted")?;
+    playground.file("report", "plain")?;
+
+    test()
+        .cwd(playground.path())
+        .run("open --raw ('report.' | path parse | path join) | into string")
+        .expect_value_eq("dotted")
+}
+
+#[test]
 fn parses_custom_extension_gets_extension() -> Result {
     let code = "
         echo 'home/viking/spam.tar.gz'
