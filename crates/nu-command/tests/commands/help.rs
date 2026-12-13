@@ -539,6 +539,7 @@ fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
 #[rstest]
 #[case::module_command("help first foo")]
 #[case::alias("help ff")]
+#[case::hidden_parent("hide \"first foo\"; help ff")]
 #[case::glob_import("use second *; help first foo")]
 fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result {
     let outcome: String = test().run(format!(
@@ -606,6 +607,48 @@ fn help_lists_visible_alias_without_its_subcommand(#[case] code: &str) -> Result
     let outcome: String = test().run(code)?;
     assert_contains("fb (alias) - Alias for `foo bar`", &outcome);
     assert_contains_not("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::same_name_alias("alias foo = foo; foo --help")]
+#[case::hidden_parent("alias f = foo; hide foo; help f")]
+#[case::revealed_parent("module top { export def foo [] {} }; overlay use top; hide foo; help foo")]
+fn help_lists_subcommands_when_parent_is_shadowed_or_hidden(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"def foo [] {{}}; def "foo bar" [] {{}}; {help} | ansi strip"#
+    ))?;
+    assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_extern_subcommands_through_same_name_alias() -> Result {
+    let outcome: String = test().run(
+        r#"
+        extern jj []
+        extern "jj log" []
+        def "jj mine" [] {}
+        alias jj = jj --no-pager
+        help jj | ansi strip
+        "#,
+    )?;
+    assert_contains("jj log", &outcome);
+    assert_contains("jj mine (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_alias_of_shadowed_builtin_subcommand() -> Result {
+    let outcome: String = test().run(
+        r#"
+        alias st = str trim
+        def "str trim" [] {}
+        help str | ansi strip
+        "#,
+    )?;
+    assert_contains("str trim (custom)", &outcome);
+    assert_contains("st (alias) - Alias for `str trim`", &outcome);
     Ok(())
 }
 

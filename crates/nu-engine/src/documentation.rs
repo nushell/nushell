@@ -331,19 +331,33 @@ fn get_command_documentation(
     //   - https://github.com/nushell/nushell/issues/11447
     let subcommand_prefix = format!("{cmd_name} ");
     let is_parent = |id| std::ptr::addr_eq(engine_state.get_decl(id), command);
-    // Explicit builtin help (`help %str`) works even if an alias shadows the bare name.
-    let bare_matches = command.is_builtin()
-        || engine_state
-            .find_decl(cmd_name.as_bytes(), &[])
-            .is_some_and(is_parent);
-
-    // A visible alias can call a hidden subcommand or one not imported alongside it.
-    // Check the target's registration or export, independently of its visibility.
-    let owns_target = |name: &[u8], id| {
-        (bare_matches
-            && engine_state
+    // Prefer the visible parent: hiding an overlay's command can reveal a lower one.
+    // An alias can still call a hidden parent or shadow the very command it wraps.
+    let names_parent = |name: &[u8]| {
+        let Some(id) = engine_state.find_decl(name, &[]).or_else(|| {
+            engine_state
                 .active_overlays(&[])
-                .any(|overlay| overlay.get_decl(name) == Some(id)))
+                .rev()
+                .find_map(|overlay| overlay.get_decl(name))
+        }) else {
+            return false;
+        };
+        is_parent(id)
+            || engine_state.get_decl(id).as_alias().is_some_and(|alias| {
+                matches!(&alias.wrapped_call.expr, Expr::Call(call) if is_parent(call.decl_id))
+            })
+    };
+    // Explicit builtin help (`help %str`) works even if an alias shadows the bare name.
+    let bare_matches = command.is_builtin() || names_parent(cmd_name.as_bytes());
+
+    // An alias keeps its original builtin target even if a def replaces the name.
+    // Other targets may be hidden or not imported alongside their aliases.
+    let owns_target = |name: &[u8], id| {
+        (command.is_builtin() && engine_state.get_decl(id).is_builtin())
+            || (bare_matches
+                && engine_state
+                    .active_overlays(&[])
+                    .any(|overlay| overlay.get_decl(name) == Some(id)))
             || (0..engine_state.num_modules()).any(|index| {
                 let module = engine_state.get_module(ModuleId::new(index));
                 module.decls.get(name) == Some(&id)
@@ -379,8 +393,7 @@ fn get_command_documentation(
                 .strip_prefix(&subcommand_prefix)
                 .and_then(|suffix| name.strip_suffix(suffix))
                 .and_then(|prefix| prefix.strip_suffix(' '))
-                .and_then(|parent| engine_state.find_decl(parent.as_bytes(), &[]))
-                .is_some_and(is_parent)
+                .is_some_and(|parent| names_parent(parent.as_bytes()))
             {
                 (decl.name().to_owned(), None)
             } else {
