@@ -115,6 +115,7 @@ const RECOVER: &str = "each {|c| try { $c | ignore; $c } catch { 'caught' } }";
 #[case::to_text_is_empty("failing 1 | to text | is-empty")]
 #[case::to_text_is_not_empty("failing 1 | to text | is-not-empty")]
 #[case::to_text_from_csv("failing 2 | to text | from csv")]
+#[case::to_text_from_ssv("failing 2 | to text | from ssv")]
 #[case::to_text_from_json_objects("failing 2 | to text | from json --objects")]
 #[case::to_text_binary_chunks("failing 2 | to text | into binary | each { $in }")]
 #[case::to_text_bytes_split("failing 2 | to text | into binary | bytes split 0x[0a]")]
@@ -190,6 +191,15 @@ fn catch_sees_the_error(#[case] pipeline: &str) -> Result {
 #[case::streams_split_list("failing 3 | split list 2 | first", test_value!([1]))]
 #[case::streams_lines("failing 3 | each { into string } | lines | first", test_value!("1"))]
 #[case::streams_to_text_lines("failing 3 | to text | lines | first", test_value!("1"))]
+#[case::streams_from_ssv_noheaders(
+    "failing 2 | to text | from ssv --noheaders | first",
+    test_value!({column0: "1"})
+)]
+#[case::streams_from_ssv("failing 3 | to text | from ssv | first", test_value!({"1": "2"}))]
+#[case::streams_from_ssv_aligned(
+    "failing 3 | to text | from ssv --aligned-columns | first",
+    test_value!({"1": "2"})
+)]
 #[case::streams_do_ignore_errors("do --ignore-errors { failing 3 } | first", test_value!(1))]
 #[case::streams_do_ignore_errors_to_text(
     "do --ignore-errors { failing 3 | to text } | lines | first",
