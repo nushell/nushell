@@ -463,6 +463,24 @@ fn exit_in_the_input_of_an_external_ends_the_process() -> Result {
 }
 
 #[rstest]
+#[case::empty("let t = (fail 42 | from ssv); $t | length")]
+#[case::partial(
+    r#"let t = (nu -n -c 'print "A  B"; print "1  2"; exit 42' | from ssv); $t | length"#
+)]
+#[case::from_def(
+    r#"def rows [] { nu -n -c 'print "1  2"; exit 42' | from ssv --noheaders }; let t = (rows); $t | length"#
+)]
+#[nu_test_support::test]
+#[deps(NU, TESTBIN_FAIL)]
+fn from_ssv_keeps_external_exit_code_when_collected(#[case] code: &str) -> Result {
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.exit_code, 42);
+    assert_eq!(result.stdout, "");
+    Ok(())
+}
+
+#[rstest]
 #[case::strict_rows("last -s 2")]
 #[case::strict_zero("last -s 0")]
 #[case::strict("last -s")]

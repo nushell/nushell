@@ -232,10 +232,7 @@ fn from_ssv(
             )
         }
     };
-    let lines = stream
-        .lines()
-        .into_iter()
-        .flat_map(|lines| lines.strict(true));
+    let lines = stream.lines_with_exit_check().strict(true);
     let split_at = minimum_spaces.map_or(DEFAULT_MINIMUM_SPACES, |n| n.item);
     let rows = parse_ssv(lines, noheaders, aligned_columns, split_at)?;
     Ok(rows

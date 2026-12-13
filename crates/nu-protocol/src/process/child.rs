@@ -28,7 +28,9 @@ pub fn check_exit_status_future(
     Ok(())
 }
 
-fn check_exit_status_future_ok(exit_status_guard: ExitStatusGuard) -> Result<(), ShellError> {
+pub(crate) fn check_exit_status_future_ok(
+    exit_status_guard: ExitStatusGuard,
+) -> Result<(), ShellError> {
     let ignore_error = {
         let guard = exit_status_guard
             .ignore_error
