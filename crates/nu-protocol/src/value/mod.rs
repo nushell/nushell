@@ -944,7 +944,7 @@ impl Value {
             Value::Bool { val: false, .. } | Value::Int { val: 0, .. } | Value::Nothing { .. } => {
                 Ok(false)
             }
-            Value::Float { val, .. } if val <= &f64::EPSILON => Ok(false),
+            Value::Float { val, .. } if val.abs() <= f64::EPSILON => Ok(false),
             Value::String { val, .. } => match val.trim().to_ascii_lowercase().as_str() {
                 "" | "0" | "false" => Ok(false),
                 _ => Ok(true),
