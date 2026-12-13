@@ -480,7 +480,7 @@ fn coerce_into_string(engine_state: &EngineState, val: Value) -> Result<String, 
 }
 
 /// Performs glob expansion on `arg`. If the expansion found no matches or the pattern
-/// is not a valid glob, then this returns the original string as the expansion result.
+/// is invalid, keep the pattern literal and still expand a leading `~/`.
 ///
 /// Note: This matches the default behavior of Bash, but is known to be
 /// error-prone. We might want to change this behavior in the future.
@@ -497,6 +497,16 @@ fn expand_glob(
         return Ok(vec![path.into()]);
     }
 
+    // An unmatched glob keeps its spelling, but the current user's home
+    // should still expand. A pattern such as `~?` is not a username.
+    let fallback = || {
+        if Path::new(arg).starts_with("~") {
+            expand_tilde(arg).into_os_string()
+        } else {
+            OsString::from(arg)
+        }
+    };
+
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
@@ -509,19 +519,17 @@ fn expand_glob(
                 let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
                 result.push(arg.into());
             } else {
-                result.push(arg.into());
+                result.push(fallback());
             }
         }
 
-        // FIXME: do we want to special-case this further? We might accidentally expand when they don't
-        // intend to
         if result.is_empty() {
-            result.push(arg.into());
+            result.push(fallback());
         }
 
         Ok(result)
     } else {
-        Ok(vec![arg.into()])
+        Ok(vec![fallback()])
     }
 }
 
