@@ -296,9 +296,32 @@ fn into_duration_empty_string(#[case] value: &str) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::negative("-119sec", -119_000_000_000)]
+#[case::minimum("-9223372036854775808 | into duration", i64::MIN)]
+fn negative_duration_string_round_trip(#[case] input: &str, #[case] expected: i64) -> Result {
+    test()
+        .run(format!("{input} | into string | into duration | into int"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn negative_duration_string_respects_max_unit() -> Result {
+    test()
+        .run("$env.config.duration_max_unit = 'sec'; -119123ms | into string")
+        .expect_value_eq("-119sec -123ms")
+}
+
+#[test]
+fn handwritten_duration_still_adds_components() -> Result {
+    test()
+        .run("'-1hr 30min' | into duration | into int")
+        .expect_value_eq(-1_800_000_000_000i64)
+}
+
 #[test]
 fn into_duration_i64_min() -> Result {
     test()
         .run("-9223372036854775808 | into duration | into string")
-        .expect_value_eq("-15250wk 1day 23hr 47min 16sec 854ms 775µs 807ns")
+        .expect_value_eq("-15250wk -1day -23hr -47min -16sec -854ms -775µs -808ns")
 }
