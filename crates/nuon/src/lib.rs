@@ -63,6 +63,32 @@ mod tests {
     }
 
     #[test]
+    fn redirection_words_in_lists_round_trip() {
+        let engine_state = EngineState::new();
+        for word in ["o>", "out>>", "e>", "err>>", "out+err>", "e+o>>"] {
+            let list = Value::test_list(vec![
+                Value::test_string("before"),
+                Value::test_string(word),
+                Value::test_string("after"),
+            ]);
+            let text = to_nuon(&engine_state, &list, ToNuonConfig::default()).unwrap();
+            assert_eq!(from_nuon(&text, None).unwrap(), list, "{text}");
+        }
+    }
+
+    #[test]
+    fn redirection_words_in_table_headers_and_cells() {
+        nuon_end_to_end(
+            "[[name, out>, target]; [cmd, e>>, log]]",
+            Some(Value::test_list(vec![Value::test_record(record!(
+                "name" => Value::test_string("cmd"),
+                "out>" => Value::test_string("e>>"),
+                "target" => Value::test_string("log"),
+            ))])),
+        );
+    }
+
+    #[test]
     fn table() {
         nuon_end_to_end(
             "[[my, columns]; [abc, xyz], [def, ijk]]",

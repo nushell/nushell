@@ -984,17 +984,20 @@ fn lex_item_scan<B: Brackets>(
         );
     }
 
+    // In lists and table rows, file redirection words are data. Otherwise `lite_parse`
+    // would consume both the word and the next item as a redirection.
+    let allow_file_redirection = mode != LexMode::ListItems;
     let mut err = None;
     let output = match &input[(span.start - span_offset)..(span.end - span_offset)] {
         bytes if is_assignment_operator(bytes) => Token {
             contents: TokenContents::AssignmentOperator,
             span,
         },
-        b"out>" | b"o>" => Token {
+        b"out>" | b"o>" if allow_file_redirection => Token {
             contents: TokenContents::OutGreaterThan,
             span,
         },
-        b"out>>" | b"o>>" => Token {
+        b"out>>" | b"o>>" if allow_file_redirection => Token {
             contents: TokenContents::OutGreaterGreaterThan,
             span,
         },
@@ -1009,11 +1012,11 @@ fn lex_item_scan<B: Brackets>(
                 span,
             }
         }
-        b"err>" | b"e>" => Token {
+        b"err>" | b"e>" if allow_file_redirection => Token {
             contents: TokenContents::ErrGreaterThan,
             span,
         },
-        b"err>>" | b"e>>" => Token {
+        b"err>>" | b"e>>" if allow_file_redirection => Token {
             contents: TokenContents::ErrGreaterGreaterThan,
             span,
         },
@@ -1021,11 +1024,11 @@ fn lex_item_scan<B: Brackets>(
             contents: TokenContents::ErrGreaterPipe,
             span,
         },
-        b"out+err>" | b"err+out>" | b"o+e>" | b"e+o>" => Token {
+        b"out+err>" | b"err+out>" | b"o+e>" | b"e+o>" if allow_file_redirection => Token {
             contents: TokenContents::OutErrGreaterThan,
             span,
         },
-        b"out+err>>" | b"err+out>>" | b"o+e>>" | b"e+o>>" => Token {
+        b"out+err>>" | b"err+out>>" | b"o+e>>" | b"e+o>>" if allow_file_redirection => Token {
             contents: TokenContents::OutErrGreaterGreaterThan,
             span,
         },
