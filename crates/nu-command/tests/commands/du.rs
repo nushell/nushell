@@ -125,8 +125,16 @@ fn du_exclude_matches_at_any_depth_dc_glob(playground: Playground) -> Result {
 fn check_du_excludes_directories(playground: &Playground) -> Result {
     playground.file("data/big/nested/payload", "excluded")?;
     playground.file("data/bigger/keep", "kept")?;
+    playground.empty_file("skip_file")?;
     let mut tester = test().cwd(playground.path());
 
+    for command in ["du", "du *", "du skip_file data"] {
+        tester
+            .run(format!(
+                "{command} -x '**/skip*' | get path | path basename"
+            ))
+            .expect_value_eq(["data"])?;
+    }
     tester
         .run("du data -l -x '**/big' | get 0.directories.path | path basename")
         .expect_value_eq(["bigger"])?;
