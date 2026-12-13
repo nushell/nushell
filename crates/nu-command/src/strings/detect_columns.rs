@@ -535,12 +535,28 @@ fn process_standard(
     // Collect remaining lines
     let remaining_lines: Vec<_> = lines.collect();
 
-    // Check if column detection is working: if the first data row doesn't match
-    // the header structure, detection has failed and we should output all lines
-    // in a consistent "data" column to preserve the original data.
-    let detection_failed = remaining_lines
+    // A multi-word header like "Mounted on" can sit above a single field.
+    // Only try a shorter header when the first row would otherwise fail.
+    // Invalid ranges still produce row errors in merge_record.
+    let first = remaining_lines
         .first()
-        .is_some_and(|first_line| find_columns(first_line).len() != headers.len());
+        .map(|line| (line, find_columns(line).len()));
+    let combined = if !args.noheader
+        && let Some((line, width)) = first
+        && width < headers.len()
+        && let Some(range) = &args.range
+        && let Ok(Some((start, end))) = process_range(range, headers.len(), name_span)
+        && width == headers.len() - (end - start) + 1
+        && !line.trim().chars().all(is_box_char)
+    {
+        let mut names = headers.clone();
+        names.drain(start + 1..end);
+        Some(names)
+    } else {
+        None
+    };
+    let detection_failed =
+        combined.is_none() && first.is_some_and(|(_, width)| width != headers.len());
 
     // When detection fails, include ALL original lines (including the first "header" line)
     // When detection succeeds, only include header line if --no-headers was specified
@@ -566,8 +582,12 @@ fn process_standard(
 
                 let mut record = Record::new();
 
-                if !detection_failed && headers.len() == row.len() {
-                    for (header, val) in headers.iter().zip(row.iter()) {
+                let (row_headers, range) = match &combined {
+                    Some(names) if names.len() == row.len() => (names, None),
+                    _ => (&headers, args.range.as_ref()),
+                };
+                if !detection_failed && row_headers.len() == row.len() {
+                    for (header, val) in row_headers.iter().zip(row.iter()) {
                         record.push(&header.item, Value::string(&val.item, name_span));
                     }
                 } else {
@@ -575,7 +595,7 @@ fn process_standard(
                     record.push("data", Value::string(&x, name_span));
                 }
 
-                Ok::<Value, ShellError>(match &args.range {
+                Ok::<Value, ShellError>(match range {
                     Some(range) => merge_record(record, range, name_span),
                     None => Value::record(record, name_span),
                 })

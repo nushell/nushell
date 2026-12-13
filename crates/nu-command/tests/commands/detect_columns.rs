@@ -202,3 +202,75 @@ fn detect_columns_no_panic_with_multibyte_data() -> Result {
         )
         .expect_value_eq("1.0.0-canar…")
 }
+
+// A header such as "Mounted on" can have two words above one value (#17477).
+#[rstest]
+#[case::trailing("2..3")]
+#[case::negative("(-2)..(-1)")]
+#[case::open_ended("2..")]
+fn detect_columns_combine_multiword_header(#[case] range: &str) -> Result {
+    let input = indoc! {"
+        Filesystem Size Mounted on
+        tmpfs 7.7G /dev/shm
+        efivarfs 192K /sys/firmware/efi/efivars
+        /dev/nvme0n1p2 1022M /boot
+    "};
+    test()
+        .run_with_data(
+            format!("$in | detect columns --combine-columns {range}"),
+            input,
+        )
+        .expect_value_eq(test_table![
+            ["Filesystem", "Size", "Mounted"];
+            ["tmpfs", "7.7G", "/dev/shm"],
+            ["efivarfs", "192K", "/sys/firmware/efi/efivars"],
+            ["/dev/nvme0n1p2", "1022M", "/boot"]
+        ])
+}
+
+#[test]
+fn detect_columns_combine_header_keeps_following_columns() -> Result {
+    test()
+        .run_with_data(
+            "$in | detect columns -c 1..2",
+            "Id First name City\n1 Ada London\n2 Grace Murray NewYork",
+        )
+        .expect_value_eq(test_table![
+            ["Id", "First", "City"];
+            ["1", "Ada", "London"],
+            ["2", "Grace Murray", "NewYork"]
+        ])
+}
+
+#[rstest]
+#[case::without_range("detect columns")]
+#[case::no_header("detect columns --no-headers -c 1..2")]
+#[case::wrong_width("detect columns -c 0..2")]
+fn detect_columns_unexplained_mismatch_preserves_input(#[case] command: &str) -> Result {
+    test()
+        .run_with_data(
+            format!("$in | {command} | get data"),
+            "Id First name City\n1 Ada London",
+        )
+        .expect_value_eq(vec!["Id First name City", "1 Ada London"])
+}
+
+#[test]
+fn detect_columns_combine_preserves_separator_lines() -> Result {
+    test()
+        .run_with_data(
+            "$in | detect columns -c 0..1 | get data",
+            "a b\n---+---\n1 2",
+        )
+        .expect_value_eq(vec!["a b", "---+---", "1 2"])
+}
+
+#[test]
+fn detect_columns_combine_preserves_short_row_after_full_row() -> Result {
+    test()
+        .run_with_data(
+            "$in | detect columns -c 1..2 | last | get data",
+            "a b c\n1 2 3\n4 5",
+        )
+        .expect_value_eq("4 5")
+}
