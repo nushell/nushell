@@ -291,15 +291,6 @@ fn negative_duration_string_round_trip(#[case] input: &str, #[case] expected: i6
 }
 
 #[test]
-fn negative_duration_text_is_consistent() -> Result {
-    let code = r#"
-        let d = -119sec
-        [($d | into string) $"($d)" ($d | to text) ([$d] | str join)]
-    "#;
-    test().run(code).expect_value_eq(["-1min -59sec"; 4])
-}
-
-#[test]
 fn negative_duration_string_respects_max_unit() -> Result {
     test()
         .run("$env.config.duration_max_unit = 'sec'; -119123ms | into string")

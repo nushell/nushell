@@ -1,6 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-use nu_protocol::Config;
+use nu_protocol::{Config, format_duration_for_conversion};
 use nu_utils::get_system_locale;
 use num_format::{Grouping, ToFormattedString};
 use std::sync::Arc;
@@ -338,7 +338,10 @@ fn action(input: &Value, args: &Arguments, span: Span) -> Value {
                 Value::string(input.to_expanded_string(", ", config), span)
             }
         }
-        Value::Duration { .. } => Value::string(input.to_expanded_string("", config), span),
+        Value::Duration { val, .. } => Value::string(
+            format_duration_for_conversion(*val, config.duration_max_unit),
+            span,
+        ),
         Value::Nothing { .. } => Value::string("".to_string(), span),
         Value::Record { .. } => Value::error(
             // Watch out for CantConvert's argument order
