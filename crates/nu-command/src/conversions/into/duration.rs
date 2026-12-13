@@ -81,9 +81,7 @@ impl Command for IntoDuration {
     }
 
     fn extra_description(&self) -> &str {
-        "The maximum duration is i64::MAX nanoseconds. The largest time unit is wk (weeks).
-A single leading minus applies to the whole duration. If any later component has
-an explicit + or -, each component keeps its own sign and unsigned components are positive."
+        "Max duration value is i64::MAX nanoseconds; max duration time unit is wk (weeks)."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -127,16 +125,6 @@ an explicit + or -, each component keeps its own sign and unsigned components ar
                 result: Some(Value::test_duration(
                     (((((/* 1 * */24) + 2) * 60) + 3) * 60 + 4) * NS_PER_SEC,
                 )),
-            },
-            Example {
-                description: "Apply one leading minus sign to the whole duration.",
-                example: "'-1min 59sec' | into duration",
-                result: Some(Value::test_duration(-119 * NS_PER_SEC)),
-            },
-            Example {
-                description: "Use explicit signs to add components with different signs.",
-                example: "'-1min +59sec' | into duration",
-                result: Some(Value::test_duration(-NS_PER_SEC)),
             },
             Example {
                 description: "Convert table of duration strings to table of duration values.",
@@ -250,18 +238,8 @@ fn parse_string_duration(s: &str, span: Span) -> Result<Value, ShellError> {
 }
 
 pub(crate) fn compound_to_duration(s: &str, span: Span) -> Result<Value, ShellError> {
-    // Nu prints a single minus for the entire duration. If a later part has
-    // its own sign, keep adding the components with their individual signs.
-    let negative = s.trim_start().starts_with('-')
-        && s.split_whitespace()
-            .skip(1)
-            .all(|part| !part.starts_with(['+', '-']));
     let mut parts = split_whitespace_indices(s, span)
-        .map(|(substring, substring_span)| {
-            let (unit, count, span) = string_to_duration(substring, substring_span)?;
-            let count = if negative && count > 0 { -count } else { count };
-            Ok((unit, count, span))
-        })
+        .map(|(substring, substring_span)| string_to_duration(substring, substring_span))
         .peekable();
 
     if parts.peek().is_none() {

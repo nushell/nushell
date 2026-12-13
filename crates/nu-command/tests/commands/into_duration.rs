@@ -95,19 +95,6 @@ fn into_duration_table_column() -> Result {
 }
 
 #[rstest]
-#[case::round_trip("-119sec | into string | into duration", -119_000_000_000)]
-#[case::detect_type("'-1min 59sec' | detect type", -119_000_000_000)]
-#[case::whitespace("'  -1hr  30min 45sec ' | into duration", -5_445_000_000_000)]
-#[case::zero_first("'-0sec 1ns' | into duration", -1)]
-#[case::mixed_signs("'-1min 1sec -3ms' | into duration", -59_003_000_000)]
-#[case::minimum("'-9223372036854775807ns 1ns' | into duration", i64::MIN)]
-fn into_duration_compound_sign(#[case] code: &str, #[case] expected: i64) -> Result {
-    test()
-        .run(format!("{code} | into int"))
-        .expect_value_eq(expected)
-}
-
-#[rstest]
 #[case::hours_and_minutes("'3:34:00' | into duration", "3hr 34min")]
 #[case::millis("'16:59:58.235' | into duration", "16hr 59min 58sec 235ms")]
 #[case::tenths("'2:45:31.2' | into duration", "2hr 45min 31sec 200ms")]
@@ -294,9 +281,32 @@ fn into_duration_empty_string(#[case] value: &str) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::negative("-119sec", -119_000_000_000)]
+#[case::minimum("-9223372036854775808 | into duration", i64::MIN)]
+fn negative_duration_string_round_trip(#[case] input: &str, #[case] expected: i64) -> Result {
+    test()
+        .run(format!("{input} | into string | into duration | into int"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn negative_duration_string_respects_max_unit() -> Result {
+    test()
+        .run("$env.config.duration_max_unit = 'sec'; -119123ms | into string")
+        .expect_value_eq("-119sec -123ms")
+}
+
+#[test]
+fn handwritten_duration_still_adds_components() -> Result {
+    test()
+        .run("'-1hr 30min' | into duration | into int")
+        .expect_value_eq(-1_800_000_000_000i64)
+}
+
 #[test]
 fn into_duration_i64_min() -> Result {
     test()
         .run("-9223372036854775808 | into duration | into string")
-        .expect_value_eq("-15250wk 1day 23hr 47min 16sec 854ms 775µs 807ns")
+        .expect_value_eq("-15250wk -1day -23hr -47min -16sec -854ms -775µs -808ns")
 }
