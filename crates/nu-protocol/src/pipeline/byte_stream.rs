@@ -527,8 +527,8 @@ impl ByteStream {
     /// Convert the [`ByteStream`] into a [`Lines`] iterator where each element is a `Result<String, ShellError>`.
     ///
     /// There is no limit on how large each line will be. Ending new lines (`\n` or `\r\n`) are
-    /// stripped from each line. A read error is returned once and ends iteration. In strict
-    /// mode, a UTF-8 decoding error affects only the line that was read.
+    /// stripped from each line. In strict mode, a UTF-8 decoding error affects only the line
+    /// that was read.
     ///
     /// If the source of the [`ByteStream`] is [`ByteStreamSource::Child`] and the child has no stdout,
     /// then the stream is considered empty and `None` will be returned.
@@ -932,7 +932,6 @@ impl BufRead for Reader {
 
 pub struct Lines {
     reader: BufReader<SourceReader>,
-    read_failed: bool,
     span: Span,
     signals: Signals,
     #[cfg(feature = "os")]
@@ -952,7 +951,6 @@ impl Lines {
     fn new(reader: SourceReader, span: Span, signals: Signals) -> Self {
         Self {
             reader: BufReader::new(reader),
-            read_failed: false,
             span,
             signals,
             #[cfg(feature = "os")]
@@ -980,7 +978,7 @@ impl Iterator for Lines {
     type Item = Result<String, ShellError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.read_failed || self.signals.interrupted() {
+        if self.signals.interrupted() {
             None
         } else {
             let mut buf = Vec::new();
@@ -1006,11 +1004,7 @@ impl Iterator for Lines {
                     trim_end_newline(&mut string);
                     Some(Ok(string))
                 }
-                Err(err) => {
-                    // A failed stdin feed can return the same error on every read after EOF.
-                    self.read_failed = true;
-                    Some(Err(ShellErrorBridge::unpack(err, self.span)))
-                }
+                Err(err) => Some(Err(ShellErrorBridge::unpack(err, self.span))),
             }
         }
     }

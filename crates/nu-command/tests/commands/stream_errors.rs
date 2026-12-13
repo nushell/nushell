@@ -215,6 +215,11 @@ fn item_that_never_ran_stays_unevaluated(
 }
 
 #[rstest]
+#[case::to_text_lines("failing 2 | to text | lines", test_value!(["1", "caught", "3"]))]
+#[case::to_text_from_ssv(
+    "failing 2 | to text | from ssv -n",
+    test_value!([{column0: "1"}, "caught", {column0: "3"}])
+)]
 // An error from the skipped items doesn't take the place of an item that wasn't skipped.
 #[case::slice("failing 1 | slice 1..2", test_value!(["caught", 2, 3]))]
 #[case::slice_stepped("failing 2 | slice 0..2..2", test_value!([1, "caught", 3]))]
