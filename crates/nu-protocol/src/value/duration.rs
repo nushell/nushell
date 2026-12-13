@@ -43,20 +43,8 @@ impl Display for TimePeriod {
 }
 
 pub fn format_duration(duration: i64, max_unit: DurationMaxUnit) -> String {
-    let (sign, periods) = format_duration_as_timeperiod(duration, max_unit);
-
-    let prefix = if sign < 0 { "-" } else { "" };
-    format!("{prefix}{}", format_periods(periods))
-}
-
-/// Format for `into string`. The duration parser adds the components, so
-/// each component of a negative duration needs its own minus sign.
-pub fn format_duration_for_conversion(duration: i64, max_unit: DurationMaxUnit) -> String {
-    format_periods(split_duration(duration, max_unit))
-}
-
-fn format_periods(periods: Vec<TimePeriod>) -> String {
-    periods
+    // `into duration` adds the components, so each needs its own sign.
+    split_duration(duration, max_unit)
         .into_iter()
         .map(|p| p.to_text().replace(' ', ""))
         .collect::<Vec<_>>()
@@ -71,7 +59,7 @@ pub fn format_duration_as_timeperiod(
     (sign, split_duration(duration.saturating_abs(), max_unit))
 }
 
-// Splitting the signed value directly keeps i64::MIN exact for conversion.
+// Split the signed value directly so even i64::MIN can round-trip as text.
 fn split_duration(duration: i64, max_unit: DurationMaxUnit) -> Vec<TimePeriod> {
     // Current duration doesn't know a date it's based on, weeks is the max time unit it can normalize into.
     // Don't guess or estimate how many years or months it might contain.
