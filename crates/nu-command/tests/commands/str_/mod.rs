@@ -683,3 +683,249 @@ fn str_length_and_stats_child_exit_precedes_errors_pipefail() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn str_predicates_stream_byte_streams(playground: Playground) -> Result {
+    let content = "Straße 🇯🇵\r\n今天天气真好\n";
+    playground.file("unicode.txt", content)?;
+    playground.file("empty.txt", "")?;
+    playground.file("invalid_after_match.bin", b"hello\xFFworld")?;
+
+    let mut tester = test().cwd(playground.path());
+
+    // open --raw (Unknown ByteStream) across starts-with, ends-with, contains with and without -i
+    tester
+        .run("open --raw unicode.txt | str starts-with 'Straße'")
+        .expect_value_eq(true)?;
+    tester
+        .run("open --raw unicode.txt | str starts-with -i 'STRASSE'")
+        .expect_value_eq(true)?;
+    tester
+        .run("open --raw unicode.txt | str starts-with '今天'")
+        .expect_value_eq(false)?;
+    tester
+        .run("open --raw unicode.txt | str ends-with \"真好\n\"")
+        .expect_value_eq(true)?;
+    tester
+        .run("open --raw unicode.txt | str ends-with -i \"真好\n\"")
+        .expect_value_eq(true)?;
+    tester
+        .run("open --raw unicode.txt | str ends-with 'Straße'")
+        .expect_value_eq(false)?;
+    tester
+        .run("open --raw unicode.txt | str contains '🇯🇵'")
+        .expect_value_eq(true)?;
+    tester
+        .run("open --raw unicode.txt | str contains -i 'STRASSE 🇯🇵'")
+        .expect_value_eq(true)?;
+    tester
+        .run("open --raw unicode.txt | str contains 'missing'")
+        .expect_value_eq(false)?;
+
+    // Empty file and empty pattern
+    for cmd in ["str starts-with ''", "str ends-with ''", "str contains ''"] {
+        tester
+            .run(format!("open --raw empty.txt | {cmd}"))
+            .expect_value_eq(true)?;
+        tester
+            .run(format!("open --raw unicode.txt | {cmd}"))
+            .expect_value_eq(true)?;
+    }
+    for cmd in [
+        "str starts-with 'a'",
+        "str ends-with 'a'",
+        "str contains 'a'",
+    ] {
+        tester
+            .run(format!("open --raw empty.txt | {cmd}"))
+            .expect_value_eq(false)?;
+    }
+
+    // String ByteStream via `str join "\n"`
+    tester
+        .run(r#"['Hello' 'Straße' 'World'] | str join "\n" | str starts-with -i 'hello'"#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"['Hello' 'Straße' 'World'] | str join "\n" | str ends-with -i 'WORLD'"#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"['Hello' 'Straße' 'World'] | str join "\n" | str contains -i 'strasse'"#)
+        .expect_value_eq(true)?;
+
+    // Const evaluation (`run_const`) with `str join`
+    tester
+        .run(r#"const x = (['Hello' 'World'] | str join "\n" | str starts-with -i 'hello'); $x"#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"const x = (['Hello' 'World'] | str join "\n" | str ends-with -i 'world'); $x"#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"const x = (['Hello' 'World'] | str join "\n" | str contains -i "o\nw"); $x"#)
+        .expect_value_eq(true)?;
+
+    // PipelineMetadata (file provenance) is preserved
+    for cmd in [
+        "str starts-with 'Straße'",
+        "str ends-with \"真好\n\"",
+        "str contains '🇯🇵'",
+    ] {
+        tester
+            .run(format!(
+                "(open --raw unicode.txt | {cmd} | metadata | get source) == (open --raw unicode.txt | metadata | get source)"
+            ))
+            .expect_value_eq(true)?;
+    }
+
+    // Binary stream rejected at runtime
+    for cmd in [
+        "str starts-with 'Straße'",
+        "str ends-with \"真好\n\"",
+        "str contains '🇯🇵'",
+    ] {
+        tester
+            .run(format!(
+                "do {{ open --raw unicode.txt | into binary }} | {cmd}"
+            ))
+            .expect_error_code_eq("nu::shell::only_supports_this_input_type")?;
+    }
+
+    // Invalid UTF-8 after early prefix/substring match produces legacy Value::Error
+    for cmd in [
+        "str starts-with 'hello'",
+        "str ends-with 'world'",
+        "str contains 'hello'",
+        "str starts-with ''",
+        "str ends-with ''",
+        "str contains ''",
+    ] {
+        let val: Value = tester.run(format!("open --raw invalid_after_match.bin | {cmd}"))?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                ..
+            } if exp_input_type == "string" && wrong_type == "binary"
+        ));
+    }
+
+    // Non-empty cell path on ByteStream falls back to `operate` -> IncompatiblePathAccess
+    for cmd in [
+        "str starts-with 'Straße' a",
+        "str ends-with 'a' a",
+        "str contains 'a' a",
+    ] {
+        let val: Value = tester.run(format!("open --raw unicode.txt | {cmd}"))?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(err, ShellError::IncompatiblePathAccess { .. }));
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO, TESTBIN_FAIL)]
+fn str_predicates_external_stream_trim_and_exit() -> Result {
+    let mut tester = test();
+    // External command trailing newline is trimmed (matching ByteStream::into_value)
+    tester
+        .run("cococo 'hello world' | str starts-with 'hello'")
+        .expect_value_eq(true)?;
+    tester
+        .run("cococo 'hello world' | str ends-with 'world'")
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"cococo 'hello world' | str ends-with "\n""#)
+        .expect_value_eq(false)?;
+    tester
+        .run(r#"cococo 'hello world' | str contains "\n""#)
+        .expect_value_eq(false)?;
+    tester
+        .run("cococo 'hello world' | str contains 'lo wo'")
+        .expect_value_eq(true)?;
+
+    // Non-zero exit code from external command propagates
+    for cmd in ["str starts-with ''", "str ends-with ''", "str contains ''"] {
+        tester
+            .run(format!("fail 3 | {cmd}"))
+            .expect_error_code_eq("nu::shell::non_zero_exit_code")?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn str_predicates_child_exit_precedence_and_crlf_trimming() -> Result {
+    let mut tester = test();
+
+    // Child exiting 7 with early match or invalid UTF-8 reports exit code 7.
+    for cmd in [
+        "str starts-with 'hel'",
+        "str starts-with ''",
+        "str ends-with 'llo'",
+        "str ends-with ''",
+        "str contains 'ell'",
+        "str contains ''",
+    ] {
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "hello\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "hello"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+        let val: Value = tester.run(format!(r#"^/bin/sh -c 'printf "hello\377"' | {cmd}"#))?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                ..
+            } if exp_input_type == "string" && wrong_type == "binary"
+        ));
+    }
+
+    // Trailing `\r\n` is trimmed; lone trailing `\r` is preserved.
+    tester
+        .run(r#"^/bin/sh -c 'printf "hello\r\n"' | str ends-with 'hello'"#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"^/bin/sh -c 'printf "hello\r\n"' | str contains "\r""#)
+        .expect_value_eq(false)?;
+    tester
+        .run(r#"^/bin/sh -c 'printf "hello\r"' | str ends-with "hello\r""#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"^/bin/sh -c 'printf "hello\r"' | str contains "\r""#)
+        .expect_value_eq(true)?;
+    tester
+        .run(r#"^/bin/sh -c 'printf "\r\n"' | str starts-with "\r""#)
+        .expect_value_eq(false)?;
+    tester
+        .run(r#"^/bin/sh -c 'printf "\r"' | str starts-with "\r""#)
+        .expect_value_eq(true)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+fn str_predicates_child_exit_precedes_errors_pipefail() -> Result {
+    let mut tester = test();
+    for cmd in [
+        "str starts-with 'hel'",
+        "str ends-with 'llo'",
+        "str contains 'ell'",
+    ] {
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "hello\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+    }
+    Ok(())
+}

@@ -34,6 +34,8 @@ use nu_protocol::{
     ByteStream, ByteStreamType, IntoPipelineData, PipelineData, PipelineMetadata, ShellError, Span,
     Value,
 };
+use nu_utils::IgnoreCaseExt;
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 /// Passes each chunk [`ByteStream::write_to`] reads to a closure.
@@ -274,6 +276,30 @@ fn emit_with_trim(pending: &mut PendingNewline, mut chunk: &str, on_chunk: &mut 
     }
 }
 
+pub(super) fn maybe_fold_case(s: &str, case_insensitive: bool) -> Cow<'_, str> {
+    if case_insensitive {
+        Cow::Owned(s.to_folded_case())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+pub(super) fn finish_utf8_stream(
+    outcome: Utf8StreamOutcome,
+    head: Span,
+    stream_span: Span,
+    metadata: Option<PipelineMetadata>,
+    on_valid: impl FnOnce() -> Value,
+) -> Result<PipelineData, ShellError> {
+    match outcome {
+        Utf8StreamOutcome::Valid => Ok(on_valid().into_pipeline_data_with_metadata(metadata)),
+        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
+        Utf8StreamOutcome::InvalidTaggedString(failure) => {
+            Err(failure.into_shell_error(stream_span))
+        }
+    }
+}
+
 pub(super) fn binary_type_error(
     head: Span,
     src_span: Span,
@@ -378,6 +404,111 @@ impl io::Read for ChunkedReader {
         self.pos += n;
         Ok(n)
     }
+}
+
+#[cfg(test)]
+pub(super) struct SplitReader {
+    pub(super) data: Vec<u8>,
+    pub(super) split_at: usize,
+    pub(super) stage: u8,
+}
+
+#[cfg(test)]
+impl io::Read for SplitReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let slice = match self.stage {
+            0 => {
+                self.stage = 1;
+                &self.data[..self.split_at]
+            }
+            1 => {
+                self.stage = 2;
+                &self.data[self.split_at..]
+            }
+            _ => return Ok(0),
+        };
+        if slice.is_empty() {
+            return self.read(buf);
+        }
+        let n = buf.len().min(slice.len());
+        buf[..n].copy_from_slice(&slice[..n]);
+        if n < slice.len() {
+            // Rewind split boundary if caller buffer was smaller than the slice.
+            if self.stage == 1 {
+                self.data.drain(..n);
+                self.split_at -= n;
+                self.stage = 0;
+            } else {
+                self.split_at += n;
+                self.stage = 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+pub(super) struct AlternatingChunkReader {
+    pub(super) data: Vec<u8>,
+    pub(super) pos: usize,
+    pub(super) sizes: Vec<usize>,
+    pub(super) idx: usize,
+}
+
+#[cfg(test)]
+impl io::Read for AlternatingChunkReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let rem = self.data.len().saturating_sub(self.pos);
+        if rem == 0 {
+            return Ok(0);
+        }
+        let chunk_size = self.sizes[self.idx % self.sizes.len()].max(1);
+        self.idx += 1;
+        let n = buf.len().min(chunk_size).min(rem);
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+pub(super) struct Xorshift64(u64);
+
+#[cfg(test)]
+impl Xorshift64 {
+    pub(super) fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+
+    pub(super) fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    pub(super) fn next_usize(&mut self, bound: usize) -> usize {
+        (self.next_u64() as usize) % bound
+    }
+}
+
+#[cfg(test)]
+pub(super) const FUZZ_TOKENS: &[&str] = &[
+    "a", "A", "b", "B", "s", "S", "i", "I", "f", "F", "k", "K", "\n", "\r", "\r\n", "ß", "ẞ", "İ",
+    "ı", "Σ", "σ", "ς", "ﬁ", "ﬃ", "ﬆ", "K", "ſ", "ΐ", "Ω", "µ", "é", "É", "😀", "🇯🇵", "\u{0301}",
+    "\u{0307}",
+];
+
+#[cfg(test)]
+pub(super) fn random_unicode_string(rng: &mut Xorshift64, max_tokens: usize) -> String {
+    let count = rng.next_usize(max_tokens + 1);
+    let mut s = String::new();
+    for _ in 0..count {
+        s.push_str(FUZZ_TOKENS[rng.next_usize(FUZZ_TOKENS.len())]);
+    }
+    s
 }
 
 #[cfg(test)]
@@ -555,6 +686,54 @@ mod test {
                 });
                 assert_eq!(reassembled, sample);
             }
+        }
+    }
+
+    #[test]
+    fn to_folded_case_homomorphism_and_invariants_across_tricky_unicode() {
+        let scalars: &[char] = &[
+            'a', 'A', 'z', 'Z', '0', '\n', '\r', 'İ', 'ı', 'ß', 'ẞ', 'Σ', 'σ', 'ς', 'ﬁ', 'ﬃ', 'ﬆ',
+            'K', 'ſ', 'ΐ', 'Ω', 'µ', '😀', '\u{0301}', '\u{0307}', '\u{0308}', '\u{0345}',
+        ];
+
+        // Every ASCII byte folds identically to `to_ascii_lowercase()`.
+        for b in 0u8..=127u8 {
+            let s = (b as char).to_string();
+            let folded = s.to_folded_case();
+            assert_eq!(
+                folded.as_bytes(),
+                &[b.to_ascii_lowercase()],
+                "ASCII fold mismatch for byte {b:#04x}"
+            );
+        }
+
+        // Every tricky scalar folds to at least 1 UTF-8 byte, and folding commutes with concatenation.
+        for &a in scalars {
+            let sa = a.to_string();
+            let fa = sa.to_folded_case();
+            assert!(!fa.is_empty(), "empty fold for scalar {a:?}");
+            for &b in scalars {
+                let sb = b.to_string();
+                let fb = sb.to_folded_case();
+                let combined = format!("{a}{b}");
+                assert_eq!(
+                    combined.to_folded_case(),
+                    format!("{fa}{fb}"),
+                    "homomorphism failed for ({a:?}, {b:?})"
+                );
+            }
+        }
+
+        // Also check multi-scalar sequences split at every char boundary.
+        let sample = "İıßẞΣσςﬁﬃﬆKſΐΩµ😀e\u{0301}I\u{0307}";
+        let full = sample.to_folded_case();
+        for (idx, _) in sample.char_indices() {
+            let (left, right) = sample.split_at(idx);
+            assert_eq!(
+                format!("{}{}", left.to_folded_case(), right.to_folded_case()),
+                full,
+                "split homomorphism failed at byte {idx}"
+            );
         }
     }
 }

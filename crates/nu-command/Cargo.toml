@@ -76,6 +76,7 @@ lscolors = { workspace = true, default-features = false, features = [
 	"nu-ansi-term",
 ] }
 md5 = { workspace = true }
+memchr = { workspace = true }
 mime = { workspace = true }
 mime_guess = { workspace = true }
 mq-markdown = { workspace = true }
