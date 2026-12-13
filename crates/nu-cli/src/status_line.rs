@@ -4,7 +4,7 @@
 use crate::{
     completions::{
         catch_completion_panic, condition,
-        declared::{HighlightCatalog, describe_atoms, extern_help_of},
+        declared::{HighlightCatalog, extern_help_of},
         host::{self, LatestSlot},
         on_demand::{OnDemand, Wait, with_modules},
         rank::nearest,
@@ -15,7 +15,7 @@ use crate::{
 };
 use nu_ansi_term::{Color, Style};
 use nu_color_config::{StyleComputer, get_shape_color};
-use nu_completion::{ActiveSlot, Atom, CallHelp, Declarations, SlotSummary, Stop};
+use nu_completion::{ActiveSlot, CallHelp, Declarations, SlotSummary, Stop};
 use nu_parser::{
     FlatShape, TokenContents,
     cursor::{self, Wants, find_flag, pending_flag_value},
@@ -272,7 +272,12 @@ impl NuStatusLine {
         let ws = parsed.working_set(&self.engine_state);
 
         let mut segments = Vec::new();
-        if let Some(search) = typed.checked_sub(1).map(|i| offset + i) {
+        // While a command's name is typed the menu offers commands: what the call takes and
+        // gives is said once a word follows the name.
+        if let Some(search) = typed.checked_sub(1).map(|i| offset + i)
+            && !find_active_call(&parsed.block, &ws, search, true)
+                .is_some_and(|a| a.in_head && offset + pos <= a.call.head.end)
+        {
             if self.config.signature {
                 segments.extend(self.signature(line, &parsed, &ws, search, offset + pos, paint));
             }
@@ -322,21 +327,14 @@ impl NuStatusLine {
 
     /// Format a bracketed slot (`<name>`, `(name)`, `-t <shape>`) with its active type inside the
     /// closing bracket, preserving UTF-8 character boundaries via `char_indices().next_back()`.
-    fn typed_slot(
-        &self,
-        part: String,
-        shape: Option<&str>,
-        in_head: bool,
-        strip_name: bool,
-    ) -> Segments {
-        if in_head {
-            return vec![(self.styles.text, part)];
-        }
+    fn typed_slot(&self, part: String, shape: Option<&str>, strip_name: bool) -> Segments {
         let (open, close) = part.split_at(part.char_indices().next_back().map_or(0, |(at, _)| at));
         let mut segments = vec![(self.styles.active, open.to_owned())];
         let named = open.trim_start_matches(['<', '(', '{', '.']);
+        // A choice of more values than the line spells out is the menu's to list.
         if let Some(ty) = shape.filter(|ty| {
             !ty.is_empty()
+                && ty.matches('|').count() < MAX_CHOICES
                 && !(if strip_name {
                     *ty == named
                 } else {
@@ -350,25 +348,13 @@ impl NuStatusLine {
         segments
     }
 
-    fn fit_with_desc(
-        &self,
-        parts: Vec<Segments>,
-        in_head: bool,
-        desc: Option<String>,
-        paint: Paint,
-    ) -> Segments {
-        let description = (!in_head && !paint.noted)
-            .then(|| desc?.lines().next().map(str::to_owned))
+    fn fit_with_desc(&self, parts: Vec<Segments>, desc: Option<String>, paint: Paint) -> Segments {
+        let description = (!paint.noted)
+            .then(|| desc?.lines().next().map(first_sentence))
             .flatten()
             .filter(|l| !l.is_empty());
         let budget = usize::from(paint.columns).saturating_sub(3);
-        fit(
-            parts,
-            (!in_head).then_some(0),
-            description,
-            budget,
-            self.styles.text,
-        )
+        fit(parts, Some(0), description, budget, self.styles.text)
     }
 
     fn signature(
@@ -383,7 +369,7 @@ impl NuStatusLine {
         let (block, offset) = (&parsed.block, parsed.global_span_offset);
         let site = cursor::analyze(ws, block, Span::new(offset, offset + line.len()), cursor);
         if let Some(help) = extern_help_of(&site.wants, ws, cursor, offset) {
-            return self.extern_signature(&help, ws, false, paint);
+            return self.extern_signature(&help, ws, paint);
         }
         let active = find_active_call(block, ws, search, true);
         if innermost_external(block, ws, search).is_some_and(|(ext_span, prog)| {
@@ -407,19 +393,7 @@ impl NuStatusLine {
         }
         let Some(active) = active else { return vec![] };
         let decl = ws.get_decl(active.call.decl_id);
-        let in_head = active.in_head && cursor <= active.call.head.end;
         if decl.as_extern().is_some() {
-            if in_head {
-                let (mut atoms, _, _) =
-                    cursor::native_atoms(ws, active.call, active.call.head.end, offset);
-                let hole = atoms.len();
-                atoms.push(Atom::bare("", cursor..cursor));
-                if let Some(help) =
-                    describe_atoms(ws, &atoms, hole, 0).filter(|h| !h.readings.is_empty())
-                {
-                    return self.extern_signature(&help, ws, true, paint);
-                }
-            }
             return vec![];
         }
 
@@ -444,34 +418,30 @@ impl NuStatusLine {
             return segments;
         }
         let index = active.positionals_before(cursor);
-        if !in_head {
-            if let Some(arg) = active.positional_at(cursor) {
-                match &arg.expr {
-                    Expr::Keyword(_) => return vec![],
-                    Expr::Closure(_) | Expr::Block(_) => {
-                        let open = !ws.get_span_contents(arg.span).ends_with(b"}");
-                        return if open || cursor < arg.span.end {
-                            self.given_to_closure(active.call, block, ws)
-                        } else {
-                            vec![]
-                        };
-                    }
-                    _ => {}
+        if let Some(arg) = active.positional_at(cursor) {
+            match &arg.expr {
+                Expr::Keyword(_) => return vec![],
+                Expr::Closure(_) | Expr::Block(_) => {
+                    let open = !ws.get_span_contents(arg.span).ends_with(b"}");
+                    return if open || cursor < arg.span.end {
+                        self.given_to_closure(active.call, block, ws)
+                    } else {
+                        vec![]
+                    };
                 }
+                _ => {}
             }
-            if index > signature.required_positional.len() + signature.optional_positional.len() {
-                return vec![];
-            }
+        }
+        if index > signature.required_positional.len() + signature.optional_positional.len() {
+            return vec![];
         }
 
         let label = SignatureLabel::new(&signature);
-        let Some(first) = label.positional_part(if in_head { 0 } else { index }) else {
+        let Some(first) = label.positional_part(index) else {
             return vec![];
         };
-        let param = (!in_head)
-            .then(|| signature.get_positional(index))
-            .flatten()
-            .map(|a| (shape_label(&a.shape), a.desc.clone()));
+        let param =
+            (signature.get_positional(index)).map(|a| (shape_label(&a.shape), a.desc.clone()));
         let ty = param.as_ref().and_then(|(t, _)| t.as_deref());
         let parts = label
             .parts
@@ -479,22 +449,16 @@ impl NuStatusLine {
             .enumerate()
             .skip(first)
             .map(|(at, part)| {
-                if at == first && !in_head {
-                    self.typed_slot(part, ty, false, true)
+                if at == first {
+                    self.typed_slot(part, ty, true)
                 } else {
                     vec![(self.styles.text, part)]
                 }
             });
-        self.fit_with_desc(parts.collect(), in_head, param.map(|(_, d)| d), paint)
+        self.fit_with_desc(parts.collect(), param.map(|(_, d)| d), paint)
     }
 
-    fn extern_signature(
-        &self,
-        help: &CallHelp,
-        ws: &StateWorkingSet,
-        in_head: bool,
-        paint: Paint,
-    ) -> Segments {
+    fn extern_signature(&self, help: &CallHelp, ws: &StateWorkingSet, paint: Paint) -> Segments {
         let route_name = help.route.join(" ");
         if let Some(ActiveSlot::Unexpected { word, option }) =
             help.readings.first().map(|r| &r.active)
@@ -523,11 +487,7 @@ impl NuStatusLine {
         };
         let text_part = |t: String| vec![(self.styles.text, t)];
         let plain = |s: &Segments| s.iter().map(|(_, t)| t.as_str()).collect::<String>();
-        let active = if in_head {
-            self.styles.text
-        } else {
-            self.styles.active
-        };
+        let active = self.styles.active;
         let choosing = help
             .readings
             .iter()
@@ -539,7 +499,7 @@ impl NuStatusLine {
             }
             let (mut parts, desc) = match &reading.active {
                 ActiveSlot::Positional(a) => {
-                    let slot = self.typed_slot(slot_text(a), Some(&a.shape), in_head, false);
+                    let slot = self.typed_slot(slot_text(a), Some(&a.shape), false);
                     (vec![slot], a.description.clone())
                 }
                 ActiveSlot::FlagValue {
@@ -555,7 +515,7 @@ impl NuStatusLine {
                         None => format!(" <{named}>"),
                     };
                     let mut segs = text_part(spelling.clone());
-                    segs.extend(self.typed_slot(val, Some(shape), in_head, false));
+                    segs.extend(self.typed_slot(val, Some(shape), false));
                     (vec![segs], description.clone())
                 }
                 ActiveSlot::Sequence {
@@ -582,8 +542,7 @@ impl NuStatusLine {
                     ..
                 } if expected.len() > MAX_CHOICES => {
                     // The menu lists the choices; the status line names the slot.
-                    let slot =
-                        self.typed_slot(format!("<{slot_name}>"), Some(shape), in_head, false);
+                    let slot = self.typed_slot(format!("<{slot_name}>"), Some(shape), false);
                     (vec![slot], description.clone())
                 }
                 ActiveSlot::Sequence {
@@ -601,14 +560,14 @@ impl NuStatusLine {
                     description,
                     ..
                 } => {
-                    let rest = self.typed_slot("...(arguments)".to_owned(), None, in_head, false);
+                    let rest = self.typed_slot("...(arguments)".to_owned(), None, false);
                     (
                         vec![text_part(slot_name.clone()), rest],
                         description.clone(),
                     )
                 }
                 ActiveSlot::Subcommand { choices } if !choices.is_empty() => (
-                    vec![self.typed_slot("<subcommand>".to_owned(), None, in_head, false)],
+                    vec![self.typed_slot("<subcommand>".to_owned(), None, false)],
                     None,
                 ),
                 // An option being typed: the menu lists them, and the line shows where they stand
@@ -622,9 +581,14 @@ impl NuStatusLine {
                 _ => continue,
             };
             parts.extend(reading.remaining.iter().map(|r| text_part(slot_text(r))));
+            // What the command does, when the readings left agree on it.
             let description = desc.filter(|d| !d.is_empty()).or_else(|| {
-                (!matches!(reading.active, ActiveSlot::Subcommand { .. }))
-                    .then(|| reading.description.clone())
+                (!matches!(reading.active, ActiveSlot::Subcommand { .. })
+                    && help
+                        .readings
+                        .iter()
+                        .all(|r| r.description == reading.description))
+                .then(|| reading.description.clone())
             });
             let key = parts.iter().map(plain).collect::<Vec<_>>().join(" ");
             let extends = |l: &str, s: &str| l == s || l.starts_with(&format!("{s} "));
@@ -636,14 +600,25 @@ impl NuStatusLine {
         let Some((mut parts, _, desc)) = said.first().cloned() else {
             return vec![];
         };
-        if let Some((alt_parts, _, _)) = said.get(1) {
-            parts.push(text_part("│".to_owned()));
-            parts.extend(alt_parts.iter().map(|a| text_part(plain(a))));
-            if said.len() > 2 {
-                parts.push(text_part(format!("│ +{} more", said.len() - 2)));
+        // The readings left are said as far as they agree; where they part, the menu tells them
+        // apart.
+        if let [_, others @ ..] = said.as_slice()
+            && !others.is_empty()
+        {
+            let shared = (0..parts.len())
+                .take_while(|&i| {
+                    (others.iter())
+                        .all(|(other, _, _)| other.get(i).map(plain) == Some(plain(&parts[i])))
+                })
+                .count();
+            if shared > 0 {
+                parts.truncate(shared);
+                parts.push(text_part("…".to_owned()));
+            } else {
+                parts.push(text_part(format!("│ +{} more", others.len())));
             }
         }
-        self.fit_with_desc(parts, in_head, desc, paint)
+        self.fit_with_desc(parts, desc, paint)
     }
 
     /// The rows piped into `call`, as what comes before it says their type is.
@@ -1220,6 +1195,14 @@ fn output_type<'a>(
     (!matches!(el.expr.ty, Type::Any | Type::Nothing)).then_some((el.expr.span, &el.expr.ty))
 }
 
+/// The first sentence of `text`: up to a `. ` before a capital letter.
+fn first_sentence(text: &str) -> String {
+    let end = (text.match_indices(". "))
+        .find(|(at, _)| text[at + 2..].starts_with(|c: char| c.is_uppercase()))
+        .map_or(text.len(), |(at, _)| at);
+    text[..end].to_owned()
+}
+
 /// Strip ANSI CSI/OSC escape sequences while preserving tabs and non-escape control characters.
 fn strip_ansi_sgr(text: &str) -> Cow<'_, str> {
     if !text.contains('\x1b') {
@@ -1603,7 +1586,7 @@ mod tests {
             ("str substring ", "<range>"), ("str replace ", "<find: string> <replace>"),
             ("str replace a ", "<replace: string | closure>"),
             ("ls | first ", "(rows: int | filesize)"),
-            ("ls | select ", "...(rest: cell-path)"), ("sort-by", "...(comparator)"),
+            ("ls | select ", "...(rest: cell-path)"), ("sort-by ", "...(comparator:"),
         ];
         for (line, start) in starts {
             let said = shown(&mut sl, line);
@@ -1615,7 +1598,7 @@ mod tests {
 
         #[rustfmt::skip]
         let exact = [
-            ("ls | select name type ", ""), ("cargo build", ""),
+            ("ls | select name type ", ""), ("cargo build", ""), ("sort-by", ""),
             ("ls | each {|f| $f.name | cargo", ""), ("let x = ", ""),
             ("ls --al", ""), ("ls --all", ""), ("ls | length ", ""),
             ("[[a b]; [1 2]] | ", "table<a, b>"), ("{a: 1, b: 2} | ", "record<a, b>"),
@@ -1736,22 +1719,25 @@ mod tests {
         let mut sl_type = status_line(only("type"));
         let ls_ty = "→ table<name: string, type: string, size: filesize, modified: datetime>";
         let type_cases = [
-            ("[1 2 3] | math sum", "", "→ number"),
+            ("[1 2 3] | math sum ", "", "→ number"),
+            ("[1 2 3] | math sum", "", ""),
             ("[1 2 3]; ", "", ""),
             ("[1 2 3] # a;b", "", "→ list<int>"),
             ("ls | ", "", ls_ty),
             ("ls | get name", "", ""),
             ("ls | update name {|r| [1 2] | math sum }", "", ""),
-            ("ls | update name {|r| [1 2] | math sum", " }", "→ number"),
-            ("ls | update name {|r| [1 2] | math sum", "", "→ number"),
+            ("ls | update name {|r| [1 2] | math sum ", " }", "→ number"),
+            ("ls | update name {|r| [1 2] | math sum ", "", "→ number"),
+            ("ls | update name {|r| [1 2] | math sum", "", ""),
             ("ls | update name {|r| [1 2] | ", "}", "→ list<int>"),
-            ("([1 2] | math sum", " | into string)", "→ number"),
-            ("let x = [1 2] | math sum", "", "→ number"),
+            ("([1 2] | math sum ", "| into string)", "→ number"),
+            ("let x = [1 2] | math sum ", "", "→ number"),
         ];
         for (before, after, want) in type_cases {
             assert_eq!(
                 shown_at(&mut sl_type, &format!("{before}{after}"), before.len()),
-                want
+                want,
+                "{before:?}"
             );
         }
 
@@ -1964,6 +1950,14 @@ mod tests {
         extern pair [one: string two: string]
         # Run a command; end with `;` or `+`
         extern runner [-exec: string@(command --until [";" "+"])]
+        # Print help or the version
+        extern arch [(--help | --version)]
+        # Create or extract archives
+        extern arch [(-c | -x), -f: path]
+        # Pick a mode. The rest is said elsewhere.
+        extern pick [mode: string@[one two three four], ...rest: string]
+        extern verb [a: string, "then", ...chain: string]
+        extern verb [a: string, "+", ...plus: string]
     "#;
 
     #[test]
@@ -1974,13 +1968,13 @@ mod tests {
         let extern_cases = [
             ("git annotate ", "(revision: string) <file>   The revision to annotate at"),
             ("git annotate HEAD~1 ", "<file: path>   The file to annotate"),
-            ("git annotate", "(revision) <file>"), ("tmux attach-session", "[options]"),
+            ("git annotate", ""), ("tmux attach-session", ""),
             ("tmux attach-session ", "[options]   Attach to a session"),
             ("tmux attach-session -t ", "-t <target-session>   Session to attach to"),
             ("tmux attach -t ", "-t <target-session>   Session to attach to"),
             ("ssh ", "<destination: ssh-target>   Remote destination"),
             ("ssh bob@", "destination: [<user>@]<host>   Remote destination"),
-            ("mycp ", "<source: path> <dest> │ ...(sources: path)   Source file"),
+            ("mycp ", "<source: path> <dest> │ +1 more   Source file"),
             ("git annotate HEAD file ", "[options]   Annotate file lines with commit information"),
             ("git annotate HEAD file extra ", extra_err),
             ("git annotate --hepl ", "✗ `--hepl` is no option of `git annotate`"),
@@ -1989,6 +1983,8 @@ mod tests {
             ("co ma", "target: <rev>[(~|^)[<int>]]…   The revision"), ("git ", "<subcommand>"),
             ("runner -exec ", "-exec: <command>   Run a command; end with `;` or `+`"),
             ("runner -exec rm ", "-exec ...(arguments)   Run a command; end with `;` or `+`"),
+            ("arch ", "[options]"), ("arch -c ", "[options]   Create or extract archives"),
+            ("pick ", "<mode> ...(rest)   Pick a mode"), ("verb ", "<a: string> …"),
         ];
         for (line, expected) in extern_cases {
             let said = shown(&mut sl, line);
@@ -2026,7 +2022,7 @@ mod tests {
         for (part, line, anchor) in [
             ("signature", "ls | first ", 11),
             ("signature", "ls | first 3", 11),
-            ("type", "ls | length", 5),
+            ("type", "ls | length ", 5),
             ("preview", "1 + 2", 0),
         ] {
             let (segs, at) = status_line(only(part)).segments(line, line.len(), Paint::default());
@@ -2105,8 +2101,7 @@ mod tests {
         let arab = render(&[(Style::new(), lam_alef.repeat(2))], 0, 5, false);
         assert_eq!(arab, format!("  {lam_alef}…"));
 
-        let substr_plain = "<range> ...(rest)   The range of indexes to take. A negative end counts \
-                            back from the end of the string.";
+        let substr_plain = "<range> ...(rest)   The range of indexes to take";
         for (part, l, plain) in [
             ("signature", "str substring ", substr_plain),
             ("preview", r#"(ansi red) + "hot""#, "= hot"),
