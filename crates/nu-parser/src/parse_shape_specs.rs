@@ -11,7 +11,8 @@ use crate::{
     lex::lex_signature,
     parse_sequence::{
         check_declaration, collect_type_alias_spread_errors, ends_word, is_name_byte, is_separator,
-        non_sequence_spread_error, report_unique_errors, sequence_of_type_alias, spread_kind_error,
+        lists_parameters, non_sequence_spread_error, parameters_in_word, report_unique_errors,
+        sequence_of_type_alias, spread_kind_error,
     },
     parser::parse_value,
 };
@@ -682,12 +683,16 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    /// Skip whitespace, commas and comments, returning `(comment, standalone_line)` pairs.
+    /// Skip whitespace, commas and comments, returning `(comment, standalone_line)` pairs for
+    /// the comments that describe what came before them: those up to a blank line.
     pub(crate) fn skip_trivia(&mut self) -> Vec<(String, bool)> {
-        let mut comments = vec![];
+        let (mut comments, mut newlines) = (vec![], 0);
         loop {
             match self.peek() {
-                Some(b) if is_separator(b) => self.pos += 1,
+                Some(b) if is_separator(b) => {
+                    newlines += usize::from(b == b'\n');
+                    self.pos += 1;
+                }
                 Some(b'#') => {
                     let start = self.pos;
                     let standalone = self.src()[..start]
@@ -697,10 +702,13 @@ impl<'a, 'b> Reader<'a, 'b> {
                     while self.peek().is_some_and(|b| b != b'\n') {
                         self.pos += 1;
                     }
-                    comments.push((
-                        self.text(start + 1, self.pos).trim().to_string(),
-                        standalone,
-                    ));
+                    if newlines < 2 {
+                        comments.push((
+                            self.text(start + 1, self.pos).trim().to_string(),
+                            standalone,
+                        ));
+                        newlines = 0;
+                    }
                 }
                 _ => return comments,
             }
@@ -1725,6 +1733,10 @@ pub(crate) fn check_block_types(working_set: &mut StateWorkingSet) {
                     errors.push(spread_kind_error(&name, forward.use_span, words))
                 }
                 Some(_) => {}
+            }
+        } else if forward.used_as == TypeUse::Part {
+            if lists_parameters(working_set, &SyntaxShape::TypeRef(forward.id)) {
+                errors.push(parameters_in_word(forward.use_span));
             }
         } else if forward.def_span.contains_span(forward.use_span) {
             if !matches!(alias.shape.strip_completion(), SyntaxShape::Sequence(_)) {

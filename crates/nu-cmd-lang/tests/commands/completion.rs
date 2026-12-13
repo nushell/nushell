@@ -1273,19 +1273,23 @@ fn a_structured_value_is_offered_from_where_it_is_typed() {
 
 #[test]
 fn a_double_dash_among_a_flag_s_words_ends_the_options() {
-    let declarations = "extern --strict R [--vanilla, --args?: (--, ...args: string), file?: path]";
+    let declarations = "extern --strict R [--vanilla, --args?: (--, ...args: string), file?: path]
+        extern --strict tcsh [-f, -b: (--, script: path, ...args: string), script?: path]";
     let checked = strict_errors(
         declarations,
         &[
             "R --vanilla --args --foo bar -x",
             "R --args",
             "R --vanilla --bogus",
+            "tcsh -f -b run.csh -v -x",
+            "tcsh -b",
         ],
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
-    assert_eq!(counts, [0, 0, 1], "{checked:#?}");
+    assert_eq!(counts, [0, 0, 1, 0, 1], "{checked:#?}");
     let shelf = Shelf::of(declarations);
     assert!(shelf.offered("R --args --x -⌶").is_empty());
+    assert!(shelf.offered("tcsh -b run.csh -⌶").is_empty());
     assert_eq!(shelf.offered("R --va⌶"), ["--vanilla"]);
     let (_, errors) = parse_source("extern bad [--run: (main: string, --)]");
     assert!(has_error(&errors, "invalid_sequence"), "{errors:?}");
@@ -2200,4 +2204,52 @@ fn a_rest_repeated_once_or_more_needs_a_word() {
     );
     let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
     assert_eq!(counts, [1, 0, 1, 0], "{checked:#?}");
+}
+
+/// A word's parts never list parameters, whether its type does so itself, through a choice, or
+/// through a type declared further on; a recursive grammar of words names its holes instead.
+#[test]
+fn a_word_reaches_no_parameters_through_a_choice_or_a_later_type() {
+    for source in [
+        "type opt = (-x | -y: int)
+         type term = [\"!\" opt] | opt
+         type expr = [term (\",\" term)*]",
+        "type expr = [term (\",\" term)*]
+         type term = [\"!\"] | opt
+         type opt = (-x | -y: int)",
+    ] {
+        let (_, errors) = parse_source(source);
+        assert!(
+            has_error(&errors, "invalid_sequence"),
+            "{source}: {errors:?}"
+        );
+    }
+    let shelf = Shelf::of(
+        "type expr = (term: term ((-o | -a)? term: term)*)
+         type term = (\"!\" term: term | \"(\" expr: expr \")\" | -x | -name: glob)
+         extern --strict search [...expr: expr]",
+    );
+    assert_eq!(shelf.offered("search -x -⌶"), ["-a", "-name", "-o", "-x"]);
+    assert_eq!(
+        shelf.offered("search ( -x ⌶"),
+        ["!", "(", ")", "-a", "-name", "-o", "-x"]
+    );
+}
+
+/// A comment after a blank line heads what follows it, and describes nothing before it.
+#[test]
+fn a_comment_after_a_blank_line_describes_nothing_before_it() {
+    let es = parse_ok(
+        "extern foo [
+            --a  # Flag a
+            # more about a
+
+            # Output options
+            --b  # Flag b
+        ]",
+    );
+    let descriptions: Vec<&str> = (body(&es, "foo").iter())
+        .map(|e| e.description.as_str())
+        .collect();
+    assert_eq!(descriptions, ["Flag a\nmore about a", "Flag b"]);
 }

@@ -340,6 +340,8 @@ pub enum TypeUse {
     Spread { words: bool },
     /// `name`, as the type of a value.
     Shape,
+    /// `name` inside `[ … ]`, as the type of a part of a word.
+    Part,
 }
 
 #[derive(Debug, Clone)]
