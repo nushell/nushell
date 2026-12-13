@@ -279,7 +279,8 @@ option, and the last may be a rest, as `pwsh -File script.ps1 a b` reads
 it says the options end there, as they do on the line after a `--`: haxe's
 `--run: (main: string, --, ...args: string)` and R's `--args?: (--, ...args: string)` take every
 word after them, so `R --args --verbose` gives `--verbose` to the script, and nothing of R's is
-offered after `--args`. A `[ … ]` after a flag is the shape of its one word (see
+offered after `--args`. Words may follow the `--` before the rest, as tcsh's script does:
+`-b: (--, script: path, ...args: string)`. A `[ … ]` after a flag is the shape of its one word (see
 [sequences](#the-shape-of-one-word-sequences)).
 
 The AWS CLI takes a list after one flag, up to the next flag:
@@ -469,7 +470,7 @@ extern find [...start: path, ...expr: find-expr]
 
 `find . -name x -o -` offers `-exec`, `-name`, `-print` and `-type`. A list of parameters spreads
 only among parameters, and the shape of a word only into a word: `...` of the other kind is an
-error.
+error, as is a part of a word whose type lists parameters, itself or as one of its choices.
 
 In a `def`, `...name` is a rest parameter, as it always was; there is no spread.
 

@@ -437,6 +437,20 @@ impl Reader<'_, '_> {
         if level == Level::Word && !typed {
             self.pos = start;
             let parsed = self.parse_type(true);
+            // A `type` declared further on is checked once the block is parsed.
+            if let SyntaxShape::TypeRef(id) = parsed.item {
+                let name = self.src()[name_start..name_end].to_vec();
+                let def_span = (self.working_set.find_type_predecls(&name))
+                    .find_map(|(predecl, span)| (predecl == id).then_some(span));
+                if let Some(def_span) = def_span {
+                    (self.working_set).record_forward_type_ref(
+                        id,
+                        TypeUse::Part,
+                        parsed.span,
+                        def_span,
+                    );
+                }
+            }
             return ElementKind::Hole(Hole {
                 name: None,
                 optional: false,
@@ -878,7 +892,8 @@ impl Reader<'_, '_> {
 
     /// The words a flag takes, written as the parameters they are: `--arg: (name: T, value: U)`,
     /// `--callers-of: (pattern: T, depth?: int)`, `--cmd: (script: path, ...args: string)`, and
-    /// where a `--` among them ends the options, `--run: (main: string, --, ...args: string)`.
+    /// where a `--` among them ends the options, `--run: (main: string, --, ...args: string)` or
+    /// `-b: (--, script: path, ...args: string)`: a rest then takes the words that are left.
     fn parse_word_list(&mut self) -> (FlagValue, Option<Span>) {
         let open = self.pos;
         let body = self.parse_parameters();
@@ -899,13 +914,6 @@ impl Reader<'_, '_> {
                 ElementKind::Terminator if ends_options.is_none() => {
                     ends_options = Some(element.span);
                 }
-                ElementKind::Hole(hole) if ends_options.is_some() && !hole.rest => self.invalid(
-                    "A word a flag takes after `--` that is no rest",
-                    "",
-                    start,
-                    end,
-                    "after a `--`, a rest takes the words that follow: `(--, ...args: T)`",
-                ),
                 ElementKind::Hole(hole) if hole.name.is_some() && !follows(&hole) => {
                     self.invalid(
                         "A word a flag must have after one it may leave out",

@@ -105,6 +105,41 @@ pub(crate) fn spread_kind_error(name: &str, span: Span, words: bool) -> ParseErr
     }
 }
 
+/// The error of a part of a word whose type lists parameters, at `span`, the type.
+pub(crate) fn parameters_in_word(span: Span) -> ParseError {
+    ParseError::InvalidSequence(
+        "Parameters inside a word".into(),
+        span,
+        "this type lists parameters, words of their own".into(),
+        Some(
+            "a word's parts are written `[ … ]`; parameters go among the parameters, as \
+             `name: TYPE` or `...name`"
+                .into(),
+        ),
+    )
+}
+
+/// Whether a hole of `shape` reads words of its own: its type, or a type it is a choice of,
+/// lists parameters, `( … )`. A `type` still to be declared lists none yet.
+pub(crate) fn lists_parameters(working_set: &StateWorkingSet, shape: &SyntaxShape) -> bool {
+    let mut seen = HashSet::new();
+    let mut pending = vec![shape];
+    while let Some(shape) = pending.pop() {
+        match shape {
+            SyntaxShape::WithCompletion(inner, _) => pending.push(inner),
+            SyntaxShape::TypeRef(id)
+                if seen.insert(*id) && !working_set.is_type_predeclared(*id) =>
+            {
+                pending.push(&working_set.get_type_alias(*id).shape);
+            }
+            SyntaxShape::Sequence(sequence) if sequence.words => return true,
+            SyntaxShape::OneOf(shapes) => pending.extend(shapes),
+            _ => {}
+        }
+    }
+    false
+}
+
 fn classify_flag_specs<'a>(
     specs: impl IntoIterator<Item = &'a FlagSpec>,
     flag: &str,
@@ -623,25 +658,10 @@ fn word_errors(working_set: &StateWorkingSet, elements: &[Element]) -> Vec<Parse
         }
     }
     for element in elements {
-        match &element.kind {
-            ElementKind::Hole(hole)
-                if matches!(
-                    resolved(working_set, &hole.shape).0,
-                    SyntaxShape::Sequence(sequence) if sequence.words
-                ) =>
-            {
-                errors.push(ParseError::InvalidSequence(
-                    "Parameters inside a word".into(),
-                    hole.shape_span,
-                    "this type lists parameters, words of their own".into(),
-                    Some(
-                        "a word's parts are written `[ … ]`; parameters go among the \
-                         parameters, as `name: TYPE` or `...name`"
-                            .into(),
-                    ),
-                ));
-            }
-            _ => {}
+        if let ElementKind::Hole(hole) = &element.kind
+            && lists_parameters(working_set, &hole.shape)
+        {
+            errors.push(parameters_in_word(hole.shape_span));
         }
     }
     errors
