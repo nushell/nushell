@@ -331,33 +331,66 @@ fn get_command_documentation(
     //   - https://github.com/nushell/nushell/issues/11447
     let subcommand_prefix = format!("{cmd_name} ");
     let is_parent = |id| std::ptr::addr_eq(engine_state.get_decl(id), command);
-    // Prefer the visible parent: hiding an overlay's command can reveal a lower one.
-    // An alias can still call a hidden parent or shadow the very command it wraps.
-    let names_parent = |name: &[u8]| {
-        let Some(id) = engine_state.find_decl(name, &[]).or_else(|| {
-            engine_state
-                .active_overlays(&[])
-                .rev()
-                .find_map(|overlay| overlay.get_decl(name))
-        }) else {
+    let lookup_including_hidden = |name: &[u8]| {
+        engine_state
+            .active_overlays(&[])
+            .rev()
+            .find_map(|overlay| overlay.get_decl(name))
+    };
+    // Look for the parent where the child was registered. Hiding an overlay's
+    // parent can reveal a different command below it while an alias still calls it.
+    let owns_child = |parent: &str, name: &[u8], child_id| {
+        let Some(overlay) = engine_state
+            .active_overlays(&[])
+            .rev()
+            .find(|overlay| overlay.get_decl(name) == Some(child_id))
+        else {
             return false;
         };
-        is_parent(id)
-            || engine_state.get_decl(id).as_alias().is_some_and(|alias| {
-                matches!(&alias.wrapped_call.expr, Expr::Call(call) if is_parent(call.decl_id))
-            })
+        // Explicit builtin help (`help %str`) works even when an alias shadows it.
+        if command.is_builtin() && parent == cmd_name {
+            return true;
+        }
+        // An overlay can add subcommands to a parent in another overlay.
+        let Some(mut id) = overlay
+            .get_decl(parent.as_bytes())
+            .or_else(|| lookup_including_hidden(parent.as_bytes()))
+        else {
+            return false;
+        };
+        if is_parent(id) {
+            return true;
+        }
+        // A self-shadowing alias can also reach its parent via an intermediate
+        // alias. A shortcut to a separately named command (`alias foo = first foo`)
+        // must not give that command another module's children.
+        while let Some(alias) = engine_state.get_decl(id).as_alias()
+            && let Expr::Call(call) = &alias.wrapped_call.expr
+            && is_parent(call.decl_id)
+        {
+            let head = engine_state.get_span_contents(call.head);
+            if String::from_utf8_lossy(head)
+                .split_ascii_whitespace()
+                .eq(parent.split_ascii_whitespace())
+            {
+                return true;
+            }
+            // Only earlier aliases could have been used in this definition.
+            // This also prevents following a cycle after a name is rebound.
+            let Some(previous) = lookup_including_hidden(head).filter(|prev| prev.get() < id.get())
+            else {
+                break;
+            };
+            id = previous;
+        }
+        false
     };
-    // Explicit builtin help (`help %str`) works even if an alias shadows the bare name.
-    let bare_matches = command.is_builtin() || names_parent(cmd_name.as_bytes());
 
     // An alias keeps its original builtin target even if a def replaces the name.
     // Other targets may be hidden or not imported alongside their aliases.
     let owns_target = |name: &[u8], id| {
         (command.is_builtin() && engine_state.get_decl(id).is_builtin())
-            || (bare_matches
-                && engine_state
-                    .active_overlays(&[])
-                    .any(|overlay| overlay.get_decl(name) == Some(id)))
+            || owns_child(cmd_name, name, id)
             || (0..engine_state.num_modules()).any(|index| {
                 let module = engine_state.get_module(ModuleId::new(index));
                 module.decls.get(name) == Some(&id)
@@ -386,14 +419,16 @@ fn get_command_documentation(
             // alias sorts right after it. That name comes from the wrapped declaration, not from
             // the alias's signature, which is a copy taken before a script's `main bar` was
             // renamed to `script.nu bar`.
-            let (name_to_print, wraps) = if bare_matches && name.starts_with(&subcommand_prefix) {
+            let (name_to_print, wraps) = if name.starts_with(&subcommand_prefix)
+                && owns_child(cmd_name, &overlay_name, decl_id)
+            {
                 (name.into_owned(), None)
             } else if decl
                 .name()
                 .strip_prefix(&subcommand_prefix)
                 .and_then(|suffix| name.strip_suffix(suffix))
                 .and_then(|prefix| prefix.strip_suffix(' '))
-                .is_some_and(|parent| names_parent(parent.as_bytes()))
+                .is_some_and(|parent| owns_child(parent, &overlay_name, decl_id))
             {
                 (decl.name().to_owned(), None)
             } else {

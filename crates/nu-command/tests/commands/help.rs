@@ -526,6 +526,7 @@ fn help_subcommands_list_alias_after_wrapped_subcommand(
 #[case::help_command("help str")]
 #[case::help_flag("str --help")]
 #[case::shadowed_builtin("alias str = print; help %str")]
+#[case::unrelated_alias(r#"alias "std assert str" = str; help str"#)]
 fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
     let outcome: String = test().run(format!(
         "use std; alias sc = std assert str contains; {help} | ansi strip"
@@ -541,6 +542,15 @@ fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
 #[case::alias("help ff")]
 #[case::hidden_parent("hide \"first foo\"; help ff")]
 #[case::glob_import("use second *; help first foo")]
+#[case::short_alias("use second *; alias foo = first foo; help first foo")]
+#[case::hidden_alias_target(r#"use second *; alias foo = first foo; hide "first foo"; help foo"#)]
+#[case::rebound_target(
+    r#"use second *; alias foo = first foo; alias "first foo" = foo; help first foo"#
+)]
+#[case::indirect_alias(
+    r#"use first [foo]; alias f = first foo; alias "first foo" = f; help first foo"#
+)]
+#[case::same_name_alias(r#"alias "first foo" = first foo; help first foo"#)]
 fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result {
     let outcome: String = test().run(format!(
         r#"
@@ -612,13 +622,56 @@ fn help_lists_visible_alias_without_its_subcommand(#[case] code: &str) -> Result
 
 #[rstest]
 #[case::same_name_alias("alias foo = foo; foo --help")]
+#[case::indirect_alias("alias f = foo; alias foo = f; help foo")]
 #[case::hidden_parent("alias f = foo; hide foo; help f")]
-#[case::revealed_parent("module top { export def foo [] {} }; overlay use top; hide foo; help foo")]
 fn help_lists_subcommands_when_parent_is_shadowed_or_hidden(#[case] help: &str) -> Result {
     let outcome: String = test().run(format!(
         r#"def foo [] {{}}; def "foo bar" [] {{}}; {help} | ansi strip"#
     ))?;
     assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::revealed_parent("help foo", "foo lower", "foo upper")]
+#[case::hidden_parent("help f", "foo upper", "foo lower")]
+fn help_matches_subcommands_to_their_overlay(
+    #[case] help: &str,
+    #[case] included: &str,
+    #[case] excluded: &str,
+) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        def foo [] {{}}
+        def "foo lower" [] {{}}
+        module top {{
+            export def foo [] {{}}
+            export def "foo upper" [] {{}}
+        }}
+        overlay use top
+        alias f = foo
+        hide foo
+        {help} | ansi strip
+        "#,
+    ))?;
+    assert_contains(included, &outcome);
+    assert_contains_not(excluded, &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_overlay_extension_of_hidden_parent() -> Result {
+    let outcome: String = test().run(
+        r#"
+        def foo [] {}
+        module top { export def "foo upper" [] {} }
+        overlay use top
+        alias f = foo
+        hide foo
+        help f | ansi strip
+        "#,
+    )?;
+    assert_contains("foo upper (custom)", &outcome);
     Ok(())
 }
 
