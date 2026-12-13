@@ -113,18 +113,15 @@ pub fn string_display_width(text: &str) -> usize {
     string_width(&text.replace(LAMS, "l"))
 }
 
-/// Only intact, single-line plain table cells retain this width. Wrapping,
-/// truncation, multiline, expanded and collapsed tables are not covered.
-pub(crate) fn single_line_lam_width(text: &str) -> Option<usize> {
-    (text.contains(LAMS) && !text.contains('\n')).then(|| string_display_width(text))
-}
-
 /// Keeps the original cell text and adjusts only its cached single-line width.
+/// Wrapping, truncation, multiline, expanded and collapsed tables are not covered.
 pub fn make_cell(text: String) -> Text<String> {
-    match single_line_lam_width(&text) {
-        Some(width) => Text::exact(text, width, Vec::new()),
-        None => Text::new(text),
+    if !text.contains(LAMS) || text.contains('\n') {
+        return Text::new(text);
     }
+
+    let width = string_display_width(&text);
+    Text::exact(text, width, Vec::new())
 }
 
 pub fn colorize_space(data: &mut [Vec<Text<String>>], style_computer: &StyleComputer<'_>) {

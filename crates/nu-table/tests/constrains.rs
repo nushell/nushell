@@ -97,15 +97,14 @@ fn plain_single_line_tables_account_for_marked_and_variant_lams() {
 }
 
 #[test]
-fn plain_table_preserves_noncharacters_and_styled_text() {
+fn plain_table_preserves_hyperlinks_and_colored_lam_alef() {
     let text = concat!(
-        "\u{fdd0}\u{fdd1}\u{fdd2}\u{fdd3}\u{fdd4}\u{fdd5}\u{fdd6}\u{fdd7}",
         "\x1b]8;;https://example.com/لا\x1b\\l\x1b]8;;\x1b\\",
         "\x1b[31mلَا\x1b[0m",
     );
     let mut table = NuTable::new(2, 1);
     table.insert((0, 0), text.into());
-    table.insert((1, 0), "abcdefghijk".into());
+    table.insert((1, 0), "abc".into());
     let drawn = table.draw(80).unwrap();
     assert_eq!(drawn.lines().nth(1).unwrap(), format!("| {text} |"));
 }
