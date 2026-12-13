@@ -47,12 +47,28 @@ impl Command for AttrSearchTerms {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Add search terms to a custom command.",
-            example: "# Double numbers
+        vec![
+            Example {
+                description: "Add search terms to a custom command.",
+                example: "# Double numbers
     @search-terms multiply times
     def double []: [number -> number] { $in * 2 }",
-            result: None,
-        }]
+                result: None,
+            },
+            Example::with_result(
+                "Add search terms to a summing command and call it.",
+                "@search-terms add sum plus
+def total [] { $in | math sum }
+[1 2 3] | total",
+                6,
+            ),
+            Example::with_result(
+                "Add search terms to a string command.",
+                r#"@search-terms upper shout
+def yell [] { $in | str uppercase }
+"hi" | yell"#,
+                "HI",
+            ),
+        ]
     }
 }

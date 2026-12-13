@@ -26,6 +26,26 @@ impl Command for Random {
         vec!["generate", "generator"]
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "A boolean bias of 0 always produces false.",
+                "random bool --bias 0.0",
+                false,
+            ),
+            Example::with_result(
+                "A boolean bias of 1 always produces true.",
+                "random bool --bias 1.0",
+                true,
+            ),
+            Example::with_result(
+                "Generate an integer from a range with a single value.",
+                "random int 5..5",
+                5,
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

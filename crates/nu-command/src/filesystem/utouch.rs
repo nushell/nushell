@@ -357,6 +357,14 @@ impl Command for UTouch {
                 example: r#"touch -r fixture.json -d "-1 month" a"#,
                 result: None,
             },
+            Example::plain(
+                "Update a file's timestamps, failing instead of creating it when it does not exist.",
+                "touch --no-create fixture.json",
+            ),
+            Example::plain(
+                "Update the timestamp of a symbolic link itself rather than its target.",
+                "touch --no-deref link-to-file",
+            ),
         ]
     }
 }

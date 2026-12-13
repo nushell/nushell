@@ -70,4 +70,25 @@ impl Command for DebugExperimentalOptions {
             None,
         ))
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::with_result(
+                "Show the shape of the experimental options table.",
+                "debug experimental-options | describe",
+                Value::test_string(
+                    "table<identifier: string, enabled: bool, status: string, description: string, since: string, issue: string>",
+                ),
+            ),
+            Example::with_result(
+                "List the columns reported for each experimental option.",
+                "debug experimental-options | columns | to nuon",
+                Value::test_string("[identifier, enabled, status, description, since, issue]"),
+            ),
+            Example::with_result(
+                "Look at the identifier of the first experimental option.",
+                "debug experimental-options | first | get identifier | describe",
+                "string",
+            ),
+        ]
+    }
 }

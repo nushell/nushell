@@ -42,4 +42,39 @@ For more information on input and keybindings, check:
         )
         .into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Find out what Ctrl+L does by default.",
+                example: r#"keybindings default | where mode == emacs | where modifier == "KeyModifiers(CONTROL)" | where code == "Char('l')" | get event | first"#,
+                result: Some(Value::test_string("ClearScreen")),
+            },
+            Example {
+                description: "See the fields of one default binding.",
+                example: "keybindings default | first",
+                result: Some(Value::test_record(record! {
+                    "mode" => Value::test_string("emacs"),
+                    "modifier" => Value::test_string("KeyModifiers(0x0)"),
+                    "code" => Value::test_string("Backspace"),
+                    "event" => Value::test_string("Edit([Backspace])"),
+                })),
+            },
+            Example {
+                description: "Count the modifier names that `keybindings list` offers.",
+                example: "keybindings list --modifiers | length",
+                result: Some(Value::test_int(12)),
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(Keybindings)
+    }
 }

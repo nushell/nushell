@@ -144,17 +144,17 @@ meant for REPL sessions only"#
         vec![
             Example {
                 example: r#"job spawn { sleep 1sec; commandline set-prompt $"(ansi green)me> (ansi reset)" }"#,
-                description: "Replace the left prompt with a freshly rendered string.",
+                description: "Show a colored left prompt as soon as it is ready.",
                 result: None,
             },
             Example {
-                example: r#"job spawn { sleep 1sec; commandline set-prompt --right $"right (date now | format date '%H:%M:%S')" }"#,
-                description: "Replace the right prompt.",
+                example: "job spawn { sleep 1sec; commandline set-prompt --right (date now | format date '%H:%M:%S') }",
+                description: "Put a clock in the right prompt.",
                 result: None,
             },
             Example {
-                example: r#"job spawn { sleep 1sec; commandline set-prompt --indicator $" (char prompt)" }"#,
-                description: "Replace the default/emacs indicator.",
+                example: "job spawn { sleep 1sec; commandline set-prompt --indicator (char prompt) }",
+                description: "Use a different character for the default/emacs indicator.",
                 result: None,
             },
             Example {
@@ -164,19 +164,29 @@ meant for REPL sessions only"#
             },
             Example {
                 example: r#"job spawn { sleep 1sec; commandline set-prompt --multiline "... " }"#,
-                description: "Replace the multiline continuation indicator.",
+                description: "Change the multiline continuation indicator.",
                 result: None,
             },
             Example {
-                example: r#"job spawn { sleep 1sec; commandline set-prompt --right "67" --indicator "69" }"#,
-                description: "Replace multiple prompt segments in one call.",
+                example: r#"job spawn { sleep 1sec; commandline set-prompt --right "12:00" --indicator "❯ " }"#,
+                description: "Update several prompt segments in one repaint.",
                 result: None,
             },
             Example {
-                example: r#"job spawn { sleep 1sec; commandline set-prompt $"(git branch --show-current) > " }"#,
+                example: r#"job spawn { sleep 1sec; commandline set-prompt $"($env.PWD | path basename) > " }"#,
                 description: "Stream a slow prompt segment in from a background job.",
                 result: None,
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(CommandlineSetPrompt)
     }
 }

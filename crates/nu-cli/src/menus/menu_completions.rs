@@ -1,14 +1,14 @@
 use crate::{
     completions::{
-        CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, TerminalTaken,
-        bind_declared_inputs, block_is_interactive, catch_completion_panic, map_value_completions,
+        CompletionEngine, DeclaredInputs, Kinds, LegacyInputs, Returned, SpanClamp, TerminalTaken,
+        bind_declared_inputs, block_is_interactive, catch_completion_panic, map_menu_completions,
         panic_to_shell_error, report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
 use nu_engine::eval_block;
 use nu_protocol::{
-    BlockId, IntoPipelineData, Span, Value,
+    BlockId, Config, IntoPipelineData, Span, Value,
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
 };
@@ -77,7 +77,7 @@ impl Completer for NuMenuCompleter {
         // Reedline finds the selector in the text it supplied. Only a Diff
         // fragment starts at an offset into the original buffer.
         let selector = if matches!(self.mode, SourceMode::List { .. }) {
-            parsed.marker.and_then(|marker| {
+            parsed.marker().and_then(|marker| {
                 let input_start = if diff {
                     pos.checked_sub(line.len())?
                 } else {
@@ -130,8 +130,11 @@ impl Completer for NuMenuCompleter {
         .map_err(|payload| panic_to_shell_error(&payload, self.span))
         .and_then(|result| result);
 
+        let config = self.stack.get_config(&self.engine_state);
         let mut suggestions = match res.and_then(|data| data.into_value(self.span)) {
-            Ok(value) => convert_to_suggestions(value, replacing, &source_buffer[..cursor]),
+            Ok(value) => {
+                convert_to_suggestions(value, replacing, &source_buffer[..cursor], &config)
+            }
             Err(err) => {
                 report(format!("failed to eval menu source: {err}"));
                 Vec::new()
@@ -192,21 +195,27 @@ fn include_selector(suggestion: &mut Suggestion, buffer: &str, selector: reedlin
 }
 
 /// Read a menu source's output the way a completer's is read: same accepted shapes and span
-/// handling, clamped against `seen`. The `options` of the record form are dropped — reedline
-/// filters and sorts its own list.
-fn convert_to_suggestions(value: Value, default: reedline::Span, seen: &str) -> Vec<Suggestion> {
+/// handling, clamped against `seen`, and shown as `config` shows a completer's. The `options`
+/// of the record form are dropped — reedline filters and sorts its own list.
+fn convert_to_suggestions(
+    value: Value,
+    default: reedline::Span,
+    seen: &str,
+    config: &Config,
+) -> Vec<Suggestion> {
     // `null` declines. A menu has no next source to fall through to, so it shows nothing.
     let Some(returned) = Returned::read(value) else {
         return Vec::new();
     };
 
-    map_value_completions(
+    let kinds = Kinds::new(config);
+    map_menu_completions(
         returned.completions.into_iter(),
         default,
         SpanClamp::within(seen),
     )
     .into_iter()
-    .map(|semantic| semantic.suggestion)
+    .map(|item| item.into_suggestion(&kinds, config))
     .collect()
 }
 

@@ -22,6 +22,14 @@ impl Command for Bits {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result("Apply a bitwise AND to two numbers.", "2 | bits and 3", 2),
+            Example::with_result("Apply a bitwise OR to two numbers.", "2 | bits or 3", 3),
+            Example::with_result("Apply a bitwise XOR to two numbers.", "2 | bits xor 3", 1),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

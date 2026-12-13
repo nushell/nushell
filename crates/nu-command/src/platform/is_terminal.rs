@@ -49,13 +49,17 @@ Nushell (pretty output vs structured data), use `is-redirected` instead."
             Example {
                 description: r#"Return "terminal attached" if standard input is attached to a terminal, and "no terminal" if not."#,
                 example: r#"if (is-terminal --stdin) { "terminal attached" } else { "no terminal" }"#,
-                result: Some(Value::test_string("terminal attached")),
+                result: None,
             },
             Example {
                 description: "Choose formatting based on process stdout being a TTY (works inside `if`).",
                 example: r#"if (is-terminal --stdout) { "human" } else { "piped" }"#,
                 result: None,
             },
+            Example::plain(
+                r#"Return "terminal attached" if standard error is attached to a terminal, and "no terminal" if not."#,
+                r#"if (is-terminal --stderr) { "terminal attached" } else { "no terminal" }"#,
+            ),
         ]
     }
 

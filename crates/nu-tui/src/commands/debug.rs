@@ -72,24 +72,34 @@ impl Command for TuiDebug {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Paint a title and status bar",
-                example: r#"tui label --titlebar "Demo" | tui label --status "ready" | tui debug | get screen"#,
-                result: None,
+                description: "Paint a title and status bar and look for the title text",
+                example: r#"tui label --titlebar "Demo" | tui label --status "ready" | tui debug | get screen | str contains Demo"#,
+                result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "Replay keys and read the selection",
                 example: "[{name: a}, {name: b}] | tui table | tui debug --keys [down enter] | get selected.name",
-                result: None,
+                result: Some(Value::test_string("b")),
             },
             Example {
                 description: "See where each widget landed",
-                example: "ls | tui split [(tui table) (tui preview)] | tui debug | get widgets.0.children | select id rect",
-                result: None,
+                example: "[[name size]; [a 1] [b 2]] | tui split [(tui table) (tui preview)] | tui debug | get widgets.0.children.0.rect",
+                result: Some(Value::test_record(record! {
+                    "x" => Value::test_int(0),
+                    "y" => Value::test_int(0),
+                    "width" => Value::test_int(40),
+                    "height" => Value::test_int(24),
+                })),
             },
             Example {
                 description: "Stop replaying once a condition holds",
                 example: "[a b c] | tui table | tui debug --keys [down down down] --until {|s| $s.values.table-0.index == 1 } | get values.table-0.index",
-                result: None,
+                result: Some(Value::test_int(1)),
+            },
+            Example {
+                description: "Paint a dialog popup at a fixed size",
+                example: r#"tui label --titlebar "Hi" | tui debug --dialog --size [40 10] | get screen | lines | length"#,
+                result: Some(Value::test_int(10)),
             },
         ]
     }
@@ -125,5 +135,15 @@ impl Command for TuiDebug {
             opts,
             session_cwd(engine_state, stack),
         )
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiDebug)
     }
 }

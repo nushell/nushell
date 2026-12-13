@@ -19,11 +19,23 @@ impl Command for HistorySession {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "history session",
-            description: "Get current history session",
-            result: None,
-        }]
+        vec![
+            Example {
+                example: "history session",
+                description: "Get current history session",
+                result: None,
+            },
+            Example {
+                example: "history session | describe",
+                description: "Check the type of the history session id",
+                result: Some(Value::test_string("int")),
+            },
+            Example {
+                example: "(history session) >= 0",
+                description: "Check that the session id is not negative",
+                result: Some(Value::test_bool(true)),
+            },
+        ]
     }
 
     fn run(
@@ -47,5 +59,15 @@ impl Command for HistorySession {
             0
         };
         Ok(Value::int(session_id, call.head).into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(HistorySession)
     }
 }

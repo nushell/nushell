@@ -19,11 +19,36 @@ impl SimplePluginCommand for IntoPlist {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: "{ a: 3 } | to plist",
-            description: "Convert a table into a plist file",
-            result: None,
-        }]
+        vec![
+            Example {
+                example: "{ a: 3 } | to plist",
+                description: "Encode a record as an XML plist",
+                result: Some(NuValue::test_string(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>a</key>
+	<integer>3</integer>
+</dict>
+</plist>"#,
+                )),
+            },
+            Example {
+                example: "{ a: 3 } | to plist | from plist",
+                description: "Round-trip a record through the XML representation",
+                result: Some(NuValue::test_record(nu_protocol::record! {
+                    "a" => NuValue::test_int(3),
+                })),
+            },
+            Example {
+                example: "{ a: 3 } | to plist --binary | from plist",
+                description: "Round-trip a record through the binary representation",
+                result: Some(NuValue::test_record(nu_protocol::record! {
+                    "a" => NuValue::test_int(3),
+                })),
+            },
+        ]
     }
 
     fn signature(&self) -> Signature {

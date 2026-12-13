@@ -84,6 +84,10 @@ The `prefix` is not included in the output."
                 example: "term query $'(ansi osc)52;c;?(ansi st)' --prefix $'(ansi osc)52;c;' --terminator (ansi st)",
                 result: None,
             },
+            Example::plain(
+                "Get cursor position and keep the prefix and terminator in the output.",
+                "term query (ansi cursor_position) --prefix (ansi csi) --terminator 'R' --keep",
+            ),
         ]
     }
 

@@ -59,7 +59,7 @@ fn await_ready(completer: &mut NuCompleter, timeout: Duration) {
     loop {
         match completer.poll_completion() {
             CompletionStatus::Ready | CompletionStatus::Idle => return,
-            CompletionStatus::Pending => {
+            CompletionStatus::Pending | CompletionStatus::WillWake => {
                 assert!(
                     Instant::now() < deadline,
                     "timed out waiting for completion worker to become Ready"

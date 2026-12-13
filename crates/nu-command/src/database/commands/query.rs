@@ -22,6 +22,26 @@ impl Command for Query {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Run a SQL query against the in-memory SQLite database.",
+                r#"stor open | query db "SELECT 1 AS one""#,
+                vec![test_record! { "one" => 1 }],
+            ),
+            Example::with_result(
+                "Select several columns in one query.",
+                r#"stor open | query db "SELECT 1 AS one, 2 AS two""#,
+                vec![test_record! { "one" => 1, "two" => 2 }],
+            ),
+            Example::with_result(
+                "Pass a named parameter to the query.",
+                r#"stor open | query db "SELECT :n AS n" -p {n: 42}"#,
+                vec![test_record! { "n" => 42 }],
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

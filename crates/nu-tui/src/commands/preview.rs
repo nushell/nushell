@@ -82,9 +82,19 @@ impl Command for TuiPreview {
                 result: None,
             },
             Example {
-                description: "Preview a value from the row instead of a file",
-                example: "$env.config.keybindings | tui split [(tui table) (tui preview {|row| $row.event | to nuon })] | tui run",
-                result: None,
+                description: "Preview a computed value from the selected row instead of reading a file",
+                example: r#"[[event]; [keydown]] | tui split [(tui table --id t) (tui preview --from t {|row| $"event: ($row.event)"})] | tui debug | get screen | str contains "event: keydown""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Say so when there is no row to preview",
+                example: r#"tui preview | tui debug | get screen | str contains "nothing to preview""#,
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "Name the source, title and border, cap the read, and give the preview an id (headless)",
+                example: "[{name: Cargo.toml}] | tui split [(tui table --id t) (tui preview --from t --title src --border rounded --max-bytes 200 --id p --focus)] | tui debug | get widgets.0.children.1.id",
+                result: Some(Value::test_string("p")),
             },
             Example {
                 description: "Images at most half the pane wide, never scaled up",
@@ -128,5 +138,15 @@ impl Command for TuiPreview {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiPreview)
     }
 }

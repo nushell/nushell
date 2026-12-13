@@ -45,19 +45,19 @@ impl Command for RandomChars {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Generate a string with 25 random chars.",
-                example: "random chars",
-                result: None,
+                description: "Generate a string of 25 random chars (the default length).",
+                example: "random chars | str length",
+                result: Some(Value::test_int(25)),
             },
             Example {
-                description: "Generate random chars with specified length.",
-                example: "random chars --length 20",
-                result: None,
+                description: "Generate random chars with a specified length.",
+                example: "random chars --length 20 | str length",
+                result: Some(Value::test_int(20)),
             },
             Example {
                 description: "Generate one kilobyte of random chars.",
-                example: "random chars --length 1kb",
-                result: None,
+                example: "random chars --length 1kb | str length",
+                result: Some(Value::test_int(1000)),
             },
         ]
     }

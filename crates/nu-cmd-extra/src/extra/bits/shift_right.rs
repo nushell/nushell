@@ -110,6 +110,11 @@ impl Command for BitsShr {
                 example: "0x[4f f4] | bits shr 4",
                 result: Some(Value::binary(vec![0x04, 0xff], Span::test_data())),
             },
+            Example::with_result(
+                "Shift right a negative number as a signed 4-byte integer",
+                "-17 | bits shr 2 --signed --number-bytes 4",
+                -5,
+            ),
         ]
     }
 }

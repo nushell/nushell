@@ -4,6 +4,8 @@ use std::{borrow::Cow, fmt::Write};
 
 use crate::{
     Id, LanguageServer,
+    ast::find_id,
+    language,
     signature::{display_flag, doc_for_arg, get_signature_label},
 };
 
@@ -125,8 +127,8 @@ impl LanguageServer {
     pub(crate) fn hover(&mut self, params: &HoverParams) -> Option<Hover> {
         let path_uri = &params.text_document_position_params.text_document.uri;
         let mut engine_state = self.new_engine_state(Some(path_uri));
-        let (working_set, id, _, _) = self
-            .parse_and_find(
+        let (working_set, block, location, _) = self
+            .parse_at(
                 &mut engine_state,
                 path_uri,
                 params.text_document_position_params.position,
@@ -143,6 +145,11 @@ impl LanguageServer {
                 range: None,
             })
         };
+
+        if let Some((part, _)) = language::part_at(&working_set, &block, location) {
+            return markdown_hover(language::hover(&working_set, &part));
+        }
+        let (id, _) = find_id(&block, &working_set, &location)?;
 
         match id {
             Id::Variable(var_id, _) => {
@@ -232,7 +239,8 @@ mod hover_tests {
     use crate::{
         path_to_uri,
         tests::{
-            initialize_language_server, open_unchecked, result_from_message, send_hover_request,
+            initialize_language_server, open, open_unchecked, result_from_message,
+            send_hover_request,
         },
     };
     use assert_json_diff::assert_json_eq;
@@ -240,7 +248,11 @@ mod hover_tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case::variable("var.nu", (2, 0), "```\ntable\n``` \n---\nimmutable")]
+    #[case::variable(
+        "var.nu",
+        (2, 0),
+        "```\ntable<name: string, type: string, size: filesize, modified: datetime>\n``` \n---\nimmutable"
+    )]
     #[case::custom_command(
         "command.nu", (3, 0),
         "Renders some greeting message\n\n---\n### Usage \n```nu\n  hello {flags}\n```\n\n### Flags\n\n  `-h`, `--help` - Display the help message for this command\n\n"
@@ -251,7 +263,7 @@ mod hover_tests {
     )]
     #[case::str_join(
         "command.nu", (5, 8),
-        "Concatenate multiple strings into a single string, with an optional separator between each.\n\n---\n### Usage \n```nu\n  str join {flags} (separator)\n```\n\n### Flags\n\n  `-h`, `--help` - Display the help message for this command\n\n\n### Parameters\n\n  `separator`: `<string>` - Optional separator to use when creating string. (optional)\n\n\n### Input/output types\n\n```nu\n list<any> | string\n string | string\n\n```\n### Example(s)\n  Create a string from input.\n```nu\n  ['nu', 'shell'] | str join\n```\n  Create a string from input with a separator.\n```nu\n  ['nu', 'shell'] | str join '-'\n```\n"
+        "Concatenate multiple strings into a single string, with an optional separator between each.\n\n---\n### Usage \n```nu\n  str join {flags} (separator)\n```\n\n### Flags\n\n  `-h`, `--help` - Display the help message for this command\n\n\n### Parameters\n\n  `separator`: `<string>` - Optional separator to use when creating string. (optional)\n\n\n### Input/output types\n\n```nu\n list<any> | string\n string | string\n\n```\n### Example(s)\n  Create a string from input.\n```nu\n  ['nu', 'shell'] | str join\n```\n  Create a string from input with a separator.\n```nu\n  ['nu', 'shell'] | str join '-'\n```\n  Join values that are not strings, converting each one to text.\n```nu\n  [1 2 3] | str join ','\n```\n"
     )]
     #[case::cell_path1("use.nu", (2, 3), "```\nlist<oneof<int, record<bar: int>>>\n```")]
     #[case::cell_path2("use.nu", (2, 7), "```\nrecord<bar: int>\n```")]
@@ -278,6 +290,70 @@ mod hover_tests {
         assert_json_eq!(
             result_from_message(resp)["contents"]["value"],
             serde_json::json!(expected)
+        );
+    }
+
+    #[test]
+    fn hover_on_the_completion_language_and_spreads() {
+        let (client, _recv) = initialize_language_server(None, None);
+        let spec = path_to_uri(FIXTURES.join("lsp/language/spec.nu"));
+        open_unchecked(&client, spec.clone());
+        let ssh_doc = "```nu\ntype ssh-target = [(user: string \"@\")? host: string]\n```\n---\nReads the characters of one word where a word is taken (a flag's value, a positional, a hole), and whole words as a rest (`...name: ssh-target`). Its parts come in the order written.";
+        for ((line, ch), expected) in [
+            ((2, 8), ssh_doc),
+            ((6, 26), ssh_doc),
+            (
+                (5, 38),
+                "Source `git-refs` (provider)\n\n```nu\ntable<name: string, kind: string>\n```\n\nOffers `name`, where `kind` = `branch`.",
+            ),
+            (
+                (7, 28),
+                "Source `$modes` (const table)\n\n```nu\ntable<name: string, kind: string>\n```\n\nOffers its only column, or the one named like the hole.",
+            ),
+            (
+                (8, 8),
+                "```nu\nextern \"ps\"\n```\n---\nCommand `ps`. Reading 1 of 2: all readings stay live until the line rules one out. Flags come in any order, positionals in sequence.",
+            ),
+            (
+                (9, 8),
+                "```nu\nextern \"ps\"\n```\n---\nCommand `ps`. Reading 2 of 2: all readings stay live until the line rules one out. Flags come in any order, positionals in sequence.",
+            ),
+            (
+                (5, 98),
+                "Source `$modes` (const table)\n\n```nu\ntable<name: string, kind: string>\n```\n\nOffers `name`.\n\nRows narrow to the values the line gives `kind`.",
+            ),
+            (
+                (4, 17),
+                "Section of `iptables`, opened by its flag `--match`.",
+            ),
+            (
+                (4, 9),
+                "```nu\nextern \"iptables -m state\"\n```\n---\nSection of `iptables`, opened by `-m state`: its flags join the parent's once the line gives it. Flags come in any order, positionals in sequence.",
+            ),
+            (
+                (6, 45),
+                "```nu\n--track, --no-track, -t\n```\n---\nnegatable: the last of the pair wins.",
+            ),
+        ] {
+            let resp = send_hover_request(&client, spec.clone(), line, ch);
+            let actual = result_from_message(resp)["contents"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .replace('\r', "");
+            assert_eq!(actual, expected);
+        }
+
+        let spread = path_to_uri(FIXTURES.join("lsp/language/spread_virtual.nu"));
+        let _ = open(&client, spread.clone(), Some("# Output format options\ntype fmt-opts = ((--json | --yaml))\nextern mycmd [...fmt-opts, --verbose]\n".into()));
+        let actual =
+            result_from_message(send_hover_request(&client, spread, 2, 18))["contents"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .replace('\r', "");
+        assert!(
+            actual.contains("type fmt-opts = ((--json | --yaml))")
+                && actual.contains("Output format options")
+                && actual.contains("`...fmt-opts`")
         );
     }
 

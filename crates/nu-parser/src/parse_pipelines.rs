@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{
     Token,
     lite_parser::{LiteCommand, LitePipeline, LiteRedirection, LiteRedirectionTarget, lite_parse},
-    parse_expressions::is_env_variable_name,
+    parse_expressions::is_env_shorthand,
     parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
     parse_keywords::parse_def_predecl,
     parser::{
@@ -121,14 +121,9 @@ pub fn parse_pipeline(
             // `parse_expression`), `while` and `loop` can't be part of a pipeline. The head is
             // the first part after any `NAME=value` environment shorthands, as there.
             for command in &pipeline.commands {
-                let is_env_shorthand = |part: &&Span| {
-                    let bytes = working_set.get_span_contents(**part);
-                    bytes
-                        .iter()
-                        .position(|&b| b == b'=')
-                        .is_some_and(|equals| is_env_variable_name(&bytes[..equals]))
-                };
-                if let Some(&head) = command.parts.iter().find(|part| !is_env_shorthand(part))
+                let sets_env =
+                    |part: &&Span| is_env_shorthand(working_set.get_span_contents(**part));
+                if let Some(&head) = command.parts.iter().find(|part| !sets_env(part))
                     && let keyword @ (b"while" | b"loop") = working_set.get_span_contents(head)
                 {
                     let keyword = String::from_utf8_lossy(keyword).into_owned();
@@ -184,6 +179,7 @@ pub fn parse_block(
 
     trace!("parsing block: {lite_block:?}");
 
+    let had_outer_type_predecls = !scoped && working_set.has_pending_type_predecls();
     if scoped {
         working_set.enter_scope();
     }
@@ -211,6 +207,10 @@ pub fn parse_block(
             let pipeline = parse_pipeline(working_set, lite_pipeline, None);
             block.pipelines.push(pipeline);
         }
+    }
+
+    if !had_outer_type_predecls {
+        crate::parse_shape_specs::check_block_types(working_set);
     }
 
     // If this is not a subexpression and there are any pipelines where the first element has $in,

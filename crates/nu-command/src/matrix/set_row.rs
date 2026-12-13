@@ -123,6 +123,11 @@ impl Command for MatrixSetRow {
                 example: "matrix zeros 2 2 | matrix set-row 1 [4.0 5.0] | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[0.0, 0.0], [4.0, 5.0]]")),
             },
+            Example::with_result(
+                "Replace the middle row of an identity matrix",
+                "matrix identity 3 | matrix set-row 1 [7 8 9] | matrix into-nu | to nuon",
+                Value::test_string("[[1.0, 0.0, 0.0], [7.0, 8.0, 9.0], [0.0, 0.0, 1.0]]"),
+            ),
         ]
     }
 }

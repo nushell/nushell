@@ -34,11 +34,22 @@ impl Command for ScopeEngineStats {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the stats on the current engine state (includes last_result size limit and memory use).",
-            example: "scope engine-stats",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Show the stats on the current engine state (includes last_result size limit and memory use).",
+                "scope engine-stats",
+            ),
+            Example::with_result(
+                "Count the fields reported by the engine.",
+                "scope engine-stats | columns | length",
+                7,
+            ),
+            Example::with_result(
+                "Check that the engine has declared any commands.",
+                "(scope engine-stats).num_decls > 0",
+                true,
+            ),
+        ]
     }
 }
 

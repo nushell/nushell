@@ -22,6 +22,26 @@ impl Command for Format {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Show the display form of a number.",
+                "1234 | format number | get display",
+                "1234",
+            ),
+            Example::with_result(
+                "Format a filesize in megabytes.",
+                "4GB | format filesize MB",
+                "4000 MB",
+            ),
+            Example::with_result(
+                "Format a duration in seconds.",
+                "1000000µs | format duration sec",
+                "1 sec",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

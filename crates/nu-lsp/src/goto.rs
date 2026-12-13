@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{Id, LanguageServer, path_to_uri, span_to_range};
+use crate::{Id, LanguageServer, ast::find_id, language, path_to_uri, span_to_range};
 use lsp_textdocument::FullTextDocument;
 use lsp_types::{GotoDefinitionParams, GotoDefinitionResponse, Location};
 use nu_protocol::Span;
@@ -90,18 +90,24 @@ impl LanguageServer {
     ) -> Option<GotoDefinitionResponse> {
         let path_uri = &params.text_document_position_params.text_document.uri;
         let mut engine_state = self.new_engine_state(Some(path_uri));
-        let (working_set, id, _, _) = self
-            .parse_and_find(
+        let (working_set, block, location, _) = self
+            .parse_at(
                 &mut engine_state,
                 path_uri,
                 params.text_document_position_params.position,
             )
             .ok()?;
 
-        Some(GotoDefinitionResponse::Scalar(self.get_location_by_span(
-            working_set.files(),
-            &Self::find_definition_span_by_id(&working_set, &id)?,
-        )?))
+        let span = match language::part_at(&working_set, &block, location) {
+            Some((part, _)) => language::definition(&working_set, &part)?,
+            None => Self::find_definition_span_by_id(
+                &working_set,
+                &find_id(&block, &working_set, &location)?.0,
+            )?,
+        };
+        Some(GotoDefinitionResponse::Scalar(
+            self.get_location_by_span(working_set.files(), &span)?,
+        ))
     }
 }
 
@@ -176,6 +182,10 @@ mod tests {
     #[case::overlay_third("goto/use_module.nu", (2, 30), Some("goto/module.nu"), (0, 0), None)]
     #[case::cell_path_first("hover/use.nu", (2, 7), Some("hover/cell_path.nu"), (1, 10), None)]
     #[case::cell_path_second("hover/use.nu", (2, 9), Some("hover/cell_path.nu"), (1, 17), None)]
+    #[case::spec_provider("language/spec.nu", (5, 38), None, (0, 62), None)]
+    #[case::spec_const_table("language/spec.nu", (5, 98), None, (1, 6), None)]
+    #[case::spec_type("language/spec.nu", (6, 26), None, (2, 0), None)]
+    #[case::spec_route_flag("language/spec.nu", (4, 17), None, (3, 17), Some((3, 29)))]
     fn goto_definition_single_request(
         #[case] filename: &str,
         #[case] cursor_position: (u32, u32),
@@ -268,6 +278,26 @@ mod tests {
                 );
             }
             _ => panic!("Unexpected message!"),
+        }
+    }
+
+    #[test]
+    fn goto_definition_on_type_spread_in_extern_and_nested_type() {
+        let (client, _recv) = initialize_language_server(None, None);
+        let script = path_to_uri(FIXTURES.join("lsp/language/spread_goto_virtual.nu"));
+        let content = "type base-opts = (--json, --yaml)\ntype all-opts = [...base-opts, --verbose]\nextern mycmd [...all-opts]\n";
+        let _ = open(&client, script.clone(), Some(content.into()));
+        for ((line, ch), expected_line) in [((1, 22), 0), ((2, 18), 1)] {
+            let res = result_from_message(send_goto_definition_request(
+                &client,
+                script.clone(),
+                line,
+                ch,
+            ));
+            assert_json_eq!(
+                res["range"]["start"],
+                serde_json::json!({ "line": expected_line, "character": 0 })
+            );
         }
     }
 }

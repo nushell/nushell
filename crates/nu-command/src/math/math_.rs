@@ -22,6 +22,22 @@ impl Command for MathCommand {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result("Sum a list of numbers.", "[1 2 3] | math sum", 6),
+            Example::with_result(
+                "Find the average of a list of numbers.",
+                "[1 2 3] | math avg",
+                2.0,
+            ),
+            Example::with_result(
+                "Find the largest number in a list.",
+                "[1 5 2] | math max",
+                5,
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

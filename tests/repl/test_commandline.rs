@@ -154,7 +154,9 @@ fn commandline_test_accepted_command() -> TestResult {
 #[test]
 fn commandline_test_complete_input() -> TestResult {
     run_test(
-        "def test-bar [] {}\n\
+        "$env.config.completions.algorithm = 'prefix'\n\
+        $env.config.completions.external.enable = false\n\
+        def test-bar [] {}\n\
         def test-baz [] {}\n\
         'test-' | commandline complete | to nuon",
         "[test-bar, test-baz]",
@@ -164,7 +166,9 @@ fn commandline_test_complete_input() -> TestResult {
 #[test]
 fn commandline_test_complete_no_input() -> TestResult {
     run_test(
-        "def test-bar [] {}\n\
+        "$env.config.completions.algorithm = 'prefix'\n\
+        $env.config.completions.external.enable = false\n\
+        def test-bar [] {}\n\
         def test-baz [] {}\n\
         commandline edit --replace 'test-'\n\
         commandline complete | to nuon",
@@ -173,11 +177,23 @@ fn commandline_test_complete_no_input() -> TestResult {
 }
 
 #[test]
+fn commandline_test_complete_waits_for_a_slow_provider() -> TestResult {
+    // The editor gives up on a provider after 300 ms; a script asking waits for it.
+    run_test(
+        "def slow-tags [] { sleep 600ms; [late] }\n\
+        extern slow [tag: string@slow-tags.value]\n\
+        'slow ' | commandline complete | to nuon",
+        "[late]",
+    )
+}
+
+#[test]
 fn commandline_test_complete_flags() -> TestResult {
     run_test(
         "def cmd [ --flag: string, --switch(-s) ] {}\n\
         'cmd -' | commandline complete | to nuon",
-        "[--flag, --help, --switch, -h, -s]",
+        // Each flag once: its short form is drawn beside it.
+        "[--flag, --help, --switch]",
     )
 }
 
@@ -202,11 +218,11 @@ fn commandline_test_complete_reentrant() -> TestResult {
 )]
 #[case::int(
     "test-cmd --int ",
-    r#"{value: "1", span: {start: 15, end: 15}, kind: value, type: int}"#
+    r#"{value: "1", span: {start: 15, end: 15}, append_whitespace: true, kind: value, type: int}"#
 )]
 #[case::string(
     "test-cmd --string ",
-    "{value: a, span: {start: 18, end: 18}, kind: value, type: string}"
+    "{value: a, span: {start: 18, end: 18}, append_whitespace: true, kind: value, type: string}"
 )]
 fn commandline_test_complete_detailed(#[case] cmd: &str, #[case] expected: &str) -> TestResult {
     run_test(
@@ -230,7 +246,7 @@ fn commandline_test_complete_detailed(#[case] cmd: &str, #[case] expected: &str)
     "commandline complete --type foo",
     "one of directory, path, glob, command, variable, env-var"
 )]
-// `--input` returns the completer input record, not completions; reject flags that shape output.
+// `--input` rejects the flags that shape completions.
 #[case::input_with_detailed(
     "'ls ' | commandline complete --input --detailed",
     "cannot be used with --input"
@@ -244,6 +260,51 @@ fn commandline_test_complete_invalid_input(
     #[case] expected_err: &str,
 ) -> TestResult {
     fail_test(cmd, expected_err)
+}
+
+/// `debug complete` names the source of each completion it shows and the terms of its score.
+#[rstest]
+#[case::command(
+    "'zzq-ba' | debug complete | get shown | first | select value kind source", // spellchecker:disable-line
+    "{value: zzq-bar, kind: command, source: command}"
+)]
+#[case::flag(
+    "'zzq-bar -' | debug complete | get shown | first | select value kind source",
+    "{value: --flag, kind: flag, source: flag}"
+)]
+#[case::custom_completer(
+    "'zzq-bar --flag a' | debug complete | get shown | first | select value source",
+    "{value: apple, source: \"custom: nu-complete-fruit\"}"
+)]
+#[case::list(
+    "'zzq-bar --list r' | debug complete | get shown | first | select value source",
+    "{value: red, source: list}"
+)]
+// The terms of `why` are the nonzero ones, and they add up to `score`.
+#[case::why_adds_up(
+    "'zzq-ba' | debug complete | get shown | all {|r| ($r.why | values | math sum) == $r.score}", // spellchecker:disable-line
+    "true"
+)]
+#[case::why_has_only_nonzero_terms(
+    "'zzq-ba' | debug complete | get shown | first | get why | values | all {|v| $v != 0}", // spellchecker:disable-line
+    "true"
+)]
+// A completion that nothing ranked has no score.
+#[case::unranked(
+    "'zzq-bar --unfiltered ' | debug complete | get shown | first | select score why",
+    "{score: null, why: null}"
+)]
+fn debug_complete_explains_what_it_shows(#[case] cmd: &str, #[case] expected: &str) -> TestResult {
+    run_test(
+        &format!(
+            "def nu-complete-fruit [] {{ [apple banana] }}\n\
+            def nu-complete-unfiltered [] {{ {{completions: [one two], options: {{filter: false}}}} }}\n\
+            def zzq-bar [--flag: string@nu-complete-fruit, --list: string@[red green], \
+                --unfiltered: string@nu-complete-unfiltered] {{}}\n\
+            {cmd} | to nuon"
+        ),
+        expected,
+    )
 }
 
 /// `--input` reports the resolved cursor and declared shape.
@@ -270,7 +331,7 @@ fn commandline_test_complete_input_cursor(#[case] cmd: &str, #[case] expected: &
             ] {{}}\n\
             \n\
             '{cmd}' | commandline complete --input \
-            | get place | reject cursor target command | to nuon"
+            | get place | reject --optional cursor target command arguments input | to nuon"
         ),
         expected,
     )
@@ -284,8 +345,8 @@ fn commandline_test_complete_input_record() -> TestResult {
         "def test-cmd [first?: string] {}\n\
         'test-cmd ab' | commandline complete --input | to nuon",
         "{token: {text: ab, kind: value, span: {start: 9, end: 11}}, \
-place: {cursor: 11, target: {start: 9, end: 11}, kind: positional, index: 0, shape: string, \
-command: [test-cmd, ab]}, buffer: \"test-cmd ab\"}",
+place: {cursor: 11, target: {start: 9, end: 11}, kind: positional, index: 0, shape: string, arguments: {}, \
+command: [test-cmd, ab], input: {type: nothing}}, buffer: \"test-cmd ab\"}",
     )
 }
 
@@ -385,8 +446,8 @@ fn commandline_test_complete_input_place_command_self_shadowing_alias() -> TestR
 fn commandline_test_complete_input_buffer() -> TestResult {
     run_test(
         "def test-cmd [first?: string] {}\n\
-        'ignored | each { test-cmd ab' | commandline complete --input | reject token place.command | to nuon",
-        "{place: {cursor: 28, target: {start: 26, end: 28}, kind: positional, index: 0, shape: string}, \
+        'ignored | each { test-cmd ab' | commandline complete --input | reject token place.command place.input | to nuon",
+        "{place: {cursor: 28, target: {start: 26, end: 28}, kind: positional, index: 0, shape: string, arguments: {}}, \
 buffer: \"ignored | each { test-cmd ab\"}",
     )
 }
@@ -410,7 +471,8 @@ fn commandline_test_complete_input_buffer_survives_a_semicolon() -> TestResult {
 fn commandline_test_complete_alias_as_completer(#[case] completer: &str) -> TestResult {
     run_test(
         &format!(
-            "def \"nu-complete a\" [input] {{ [alpha beta] }}\n\
+            "$env.config.completions.algorithm = 'prefix'\n\
+            def \"nu-complete a\" [input] {{ [alpha beta] }}\n\
             alias comp-alias = nu-complete a\n\
             alias comp-nested = comp-alias\n\
             def foo [x: string@\"{completer}\"] {{}}\n\
@@ -472,16 +534,23 @@ fn commandline_test_complete_input_last_token(
 /// trailing gap must not land on whitespace: `each { ls ⌶` is completing `ls`'s first
 /// argument, an empty slot, and never the space before it.
 #[rstest]
-#[case::closure("each { ls ")]
-#[case::nested_closure("do { each { ls ")]
-#[case::past_a_pipe("ls | each { ls ")]
-fn commandline_test_complete_input_skips_whitespace_tokens(#[case] line: &str) -> TestResult {
+#[case::closure("each { ls ", "{type: nothing}")]
+#[case::nested_closure("do { each { ls ", "{type: nothing}")]
+#[case::past_a_pipe(
+    "ls | each { ls ",
+    "{type: \"record<name: string, type: string, size: filesize, modified: datetime>\", \
+columns: [[name, type]; [name, string], [type, string], [size, filesize], [modified, datetime]]}"
+)]
+fn commandline_test_complete_input_skips_whitespace_tokens(
+    #[case] line: &str,
+    #[case] input: &str,
+) -> TestResult {
     run_test(
         &format!("'{line}' | commandline complete --input | to nuon"),
         &format!(
             "{{token: {{text: \"\", kind: value, span: {{start: {cursor}, end: {cursor}}}}}, \
 place: {{cursor: {cursor}, target: {{start: {cursor}, end: {cursor}}}, \
-kind: positional, index: 0, shape: \"oneof<glob, string>\", command: [ls, \"\"]}}, \
+kind: positional, index: 0, shape: \"oneof<glob, string>\", arguments: {{}}, command: [ls, \"\"], input: {input}}}, \
 buffer: \"{line}\"}}",
             cursor = line.len()
         ),
@@ -507,7 +576,7 @@ fn commandline_test_complete_input_gap_resolves_inside_the_closure() -> TestResu
 fn commandline_test_complete_input_resolves_deep_in_subexpressions() -> TestResult {
     run_test(
         "'ls | where a == (^ext ' | commandline complete --input\n\
-        | {buffer: $in.buffer, place: ($in.place | reject cursor target command)} | to nuon",
+        | {buffer: $in.buffer, place: ($in.place | reject cursor target command input)} | to nuon",
         "{buffer: \"ls | where a == (^ext \", place: {kind: external-arg, index: 0}}",
     )
 }
@@ -530,7 +599,7 @@ fn commandline_test_complete_input_empty_line() -> TestResult {
     run_test(
         "'' | commandline complete --input | to nuon",
         "{token: {text: \"\", kind: head, span: {start: 0, end: 0}}, \
-place: {cursor: 0, target: {start: 0, end: 0}, kind: command, command: [\"\"]}, buffer: \"\"}",
+place: {cursor: 0, target: {start: 0, end: 0}, kind: command, command: [\"\"], input: {type: nothing}}, buffer: \"\"}",
     )
 }
 

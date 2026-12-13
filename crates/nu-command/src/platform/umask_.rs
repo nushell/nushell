@@ -118,14 +118,24 @@ impl Command for UMask {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Print current default file creation permissions.",
+                description: "Print the current file creation mask.",
                 example: "umask",
                 result: None,
             },
             Example {
-                description: "Make new files read-only to group and inaccessible to others.",
-                example: "umask rwxr-x---",
-                result: None,
+                description: "Keep new files private to you, confirm the mask, and restore the old one.",
+                example: "let old = (umask); umask rwx------; let now = (umask); umask $old; $now",
+                result: Some(Value::test_string("rwx------")),
+            },
+            Example::with_result(
+                "Let group members write to new files, confirm the mask, and restore the old one.",
+                "let old = (umask); umask rwxrwx---; let now = (umask); umask $old; $now",
+                "rwxrwx---",
+            ),
+            Example {
+                description: "Use the usual 022 mask, confirm it, and restore the old one.",
+                example: "let old = (umask); umask rwxr-xr-x; let now = (umask); umask $old; $now",
+                result: Some(Value::test_string("rwxr-xr-x")),
             },
         ]
     }

@@ -14,7 +14,54 @@ impl Command for Ps {
 
     fn signature(&self) -> Signature {
         Signature::build("ps")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .flag_output(
+                "long",
+                Type::Table(
+                    [
+                        ("pid", Type::Int),
+                        ("ppid", Type::Int),
+                        ("name", Type::String),
+                        ("user", Type::String),
+                        ("status", Type::String),
+                        ("cpu", Type::Float),
+                        ("cpu_time", Type::Duration),
+                        ("mem", Type::Filesize),
+                        ("virtual", Type::Filesize),
+                        ("private", Type::Filesize),
+                        ("command", Type::String),
+                        ("exe", Type::String),
+                        ("start_time", Type::Date),
+                        ("user_id", Type::Any),
+                        ("process_group_id", Type::Int),
+                        ("session_id", Type::Int),
+                        ("priority", Type::Int),
+                        ("nice", Type::Int),
+                        ("threads", Type::Int),
+                        ("read", Type::Filesize),
+                        ("written", Type::Filesize),
+                        ("cwd", Type::String),
+                        ("environment", Type::List(Box::new(Type::String))),
+                    ]
+                    .into(),
+                ),
+            )
+            // `--long` adds columns.
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("pid", Type::Int),
+                        ("ppid", Type::Int),
+                        ("name", Type::String),
+                        ("user", Type::String),
+                        ("status", Type::String),
+                        ("cpu", Type::Float),
+                        ("cpu_time", Type::Duration),
+                        ("mem", Type::Filesize),
+                    ]
+                    .into(),
+                ),
+            )])
             .switch(
                 "long",
                 "List all available columns for each entry.",
@@ -60,8 +107,13 @@ A column is null when the operating system doesn't make that value available for
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "List the system processes",
-                example: "ps",
+                description: "Check that the process list is not empty.",
+                example: "(ps | length) > 0",
+                result: Some(Value::test_bool(true)),
+            },
+            Example {
+                description: "List the system processes with all available columns",
+                example: "ps --long",
                 result: None,
             },
             Example {
@@ -85,9 +137,9 @@ A column is null when the operating system doesn't make that value available for
                 result: None,
             },
             Example {
-                description: "Get the parent process id of the current nu process",
-                example: "ps | where pid == $nu.pid | get ppid",
-                result: None,
+                description: "Get the parent process id of the current nu process.",
+                example: "ps | where pid == $nu.pid | get ppid | length",
+                result: Some(Value::test_int(1)),
             },
         ]
     }

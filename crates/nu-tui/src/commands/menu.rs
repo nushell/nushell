@@ -42,12 +42,22 @@ impl Command for TuiMenu {
             Example {
                 description: "A plain bar; Enter submits the item name",
                 example: r#"tui label --titlebar "Editor" | tui menu ["&File" "&Edit" "&View"] | tui table | tui debug --keys "alt+e,enter" | get selected"#,
-                result: None,
+                result: Some(Value::test_string("Edit")),
             },
             Example {
                 description: "Dropdowns with actions that reload the table, and a Quit entry that submits",
-                example: r#"ls | tui menu [{name: "&File", items: [{name: "&Reload", action: {|| ls }} "&Quit"]} {name: "&View", items: [{name: "&Sizes", action: {|| ls | sort-by size }}]}] | tui table | tui run"#,
+                example: r#"[{name: a, size: 2} {name: b, size: 1}] | tui menu [{name: "&File", items: [{name: "&Reload", action: {|| [{name: a, size: 2} {name: b, size: 1}] }} "&Quit"]} {name: "&View", items: [{name: "&By size", action: {|| [{name: b, size: 1} {name: a, size: 2}] }}]}] | tui table | tui run"#,
                 result: None,
+            },
+            Example {
+                description: "Open a menu with its mnemonic and read the selection (headless)",
+                example: r#"tui menu ["&File" "&Edit"] | tui debug --keys "alt+f" | get selected"#,
+                result: Some(Value::test_string("File")),
+            },
+            Example {
+                description: "A bordered menu with an id that starts focused; Alt+E opens Edit",
+                example: r#"tui menu --border double --id bar --focus ["&File" "&Edit"] | tui debug --keys "alt+e" | get selected"#,
+                result: Some(Value::test_string("Edit")),
             },
         ]
     }
@@ -127,4 +137,14 @@ fn menu_items(value: Value) -> Result<Vec<MenuItem>, ShellError> {
             }),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiMenu)
+    }
 }

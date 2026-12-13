@@ -90,7 +90,15 @@ impl Command for Rm {
                     ),
                 ),
             ])
-            .rest("paths", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "The file paths(s) to remove.")
+            .param(
+                PositionalArg::new(
+                    "paths",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The file paths(s) to remove.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
+            )
             .switch(
                 "trash",
                 "Move to the platform's trash instead of permanently deleting. not used on android and ios.",
@@ -155,6 +163,31 @@ impl Command for Rm {
             example: "ls | where size == 0KB and type == file | each { rm $in.name } | null",
             result: None,
         });
+        examples.push(Example::plain(
+            "Delete a directory and everything in it.",
+            "rm --recursive dir_a",
+        ));
+        examples.push(Example::plain(
+            "Delete a file and report what was removed.",
+            "rm --verbose file.txt",
+        ));
+        examples.push(Example::with_result(
+            "Delete a temporary file and confirm it is gone.",
+            "let f = (mktemp); rm --force $f; $f | path exists",
+            false,
+        ));
+        examples.push(Example::plain(
+            "Ask for confirmation before deleting each file.",
+            "rm --interactive file.txt",
+        ));
+        examples.push(Example::plain(
+            "Ask once for confirmation, then delete the remaining files without asking again.",
+            "rm --interactive-once *.txt",
+        ));
+        examples.push(Example::plain(
+            "Delete every file matched by a glob, including hidden ones.",
+            "rm --all *",
+        ));
         examples
     }
 }
@@ -672,5 +705,9 @@ mod tests {
     #[test]
     fn not_found_on_first_call_is_an_error() {
         assert_eq!(run(&[Err(NotFound)]), (Err(NotFound), 1));
+    }
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(super::Rm)
     }
 }

@@ -50,11 +50,22 @@ impl Command for While {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Loop while a condition is true.",
-            example: "mut x = 0; while $x < 10 { $x = $x + 1 }",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Loop while a condition is true.",
+                "mut x = 0; while $x < 10 { $x = $x + 1 }",
+            ),
+            Example::with_result(
+                "Count up to five.",
+                "mut x = 0; while $x < 5 { $x += 1 }; $x",
+                5,
+            ),
+            Example::with_result(
+                "Count down by three.",
+                "mut n = 10; while $n > 0 { $n -= 3 }; $n",
+                -2,
+            ),
+        ]
     }
 }
 

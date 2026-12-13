@@ -35,4 +35,17 @@ impl Command for Job {
         )
         .into_pipeline_data())
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::plain(
+                "Spawn a background job and get its id.",
+                "job spawn { sleep 10sec }",
+            ),
+            Example::plain("List the currently running background jobs.", "job list"),
+            Example::plain(
+                "Send a message to a job and then read it back.",
+                "let id = job spawn { job recv }; 'hello' | job send $id; job recv",
+            ),
+        ]
+    }
 }

@@ -640,6 +640,8 @@ fn find_id_in_expr(
         | Expr::Int(_)
         | Expr::Nothing
         | Expr::RawString(_)
+        | Expr::ExternSignature(_)
+        | Expr::TypeAlias(_)
         | Expr::String(_) => ControlFlow::Break(Some((Id::Value(expr.ty.clone()), span))),
         _ => ControlFlow::Continue(()),
     }

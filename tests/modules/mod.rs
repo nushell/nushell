@@ -902,6 +902,23 @@ fn deleted_type_alias_goes_away_on_reload(playground: Playground) -> Result {
 }
 
 #[test]
+fn deleted_declared_extern_goes_away_on_reload(playground: Playground) -> Result {
+    playground.file(
+        "spam.nu",
+        "export extern bat [--[no-]color]\nexport extern cat [--[no-]color]",
+    )?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("use spam.nu *")?;
+    // The commands whose declared externs completion reads.
+    let declared = "[bat cat] | where {|c| ($'($c) --' | debug complete | get declared) != null } | str join ','";
+    tester.run(declared).expect_value_eq("bat,cat")?;
+    let () = tester.run(r#""export extern bat [--[no-]color]" | save -f spam.nu"#)?;
+    let () = tester.run("use spam.nu *")?;
+    tester.run(declared).expect_value_eq("bat")
+}
+
+#[test]
 fn reload_keeps_a_command_redefined_since_the_import(playground: Playground) -> Result {
     playground.file(
         "spam.nu",

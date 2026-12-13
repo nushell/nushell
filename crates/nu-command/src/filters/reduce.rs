@@ -12,6 +12,8 @@ impl Command for Reduce {
 
     fn signature(&self) -> Signature {
         Signature::build("reduce")
+            .handed(Handed::Fold)
+            .follows(Follows::Closure)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::Any),
                 (Type::table(), Type::Any),

@@ -18,14 +18,22 @@ impl Command for Which {
 
     fn signature(&self) -> Signature {
         Signature::build("which")
-            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .input_output_types(vec![(
+                Type::Nothing,
+                Type::Table(
+                    [
+                        ("command", Type::String),
+                        ("path", Type::String),
+                        ("type", Type::String),
+                    ]
+                    .into(),
+                ),
+            )])
             .allow_variants_without_examples(true)
             .param(Parameter::Rest(
                 PositionalArg::new("applications", SyntaxShape::String)
                     .desc("Application(s).")
-                    .completion(Completion::Builtin(BuiltinCompletion::Command {
-                        internal_only: false,
-                    })),
+                    .completion(Completion::commands(CommandNames::All)),
             ))
             .switch("all", "List all executables.", Some('a'))
             .category(Category::System)
@@ -59,14 +67,19 @@ impl Command for Which {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Find if the 'myapp' application is available",
-                example: "which myapp",
-                result: None,
+                description: "Check the type of a built-in command.",
+                example: "which ls | get 0.type",
+                result: Some(Value::test_string("built-in")),
             },
             Example {
-                description: "Find all executables across all paths without deduplication",
-                example: "which -a",
-                result: None,
+                description: "Confirm that an unknown command is not available.",
+                example: "which definitely-not-a-real-command | length",
+                result: Some(Value::test_int(0)),
+            },
+            Example {
+                description: "Find every match on PATH without deduplication.",
+                example: "(which -a ls | length) >= 1",
+                result: Some(Value::test_bool(true)),
             },
         ]
     }

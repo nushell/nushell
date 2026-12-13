@@ -188,6 +188,10 @@ impl Command for Glob {
                 example: r#"glob "**/*.txt" --follow-symlinks"#,
                 result: None,
             },
+            Example::plain(
+                "Search for files only, skipping directories.",
+                r#"glob "**/*" --no-dir"#,
+            ),
         ]
     }
 
@@ -312,6 +316,12 @@ impl Command for Glob {
                 )
                 .with_help("add characters to the glob pattern"),
             ));
+        }
+
+        if engine_state.is_watching_file_reads()
+            && let Ok(cwd) = engine_state.cwd(Some(stack))
+        {
+            super::util::record_glob_read(engine_state, cwd.as_std_path(), &glob_pattern);
         }
 
         match nu_experimental::DC_GLOB.get() {
