@@ -589,7 +589,8 @@ fn spelled(view: &CallView, catalog: &dyn Declarations, s: &str) -> Option<Spell
             None,
         ));
     }
-    if !s.starts_with('-') || s.starts_with("--") {
+    // Where flags have names, `-stats` is one, unknown, and no `-s` with `tats` glued to it.
+    if !s.starts_with('-') || s.starts_with("--") || view.names_flags() {
         return None;
     }
     let mut out = Vec::new();

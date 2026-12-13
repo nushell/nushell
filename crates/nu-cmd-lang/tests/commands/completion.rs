@@ -2253,3 +2253,63 @@ fn a_comment_after_a_blank_line_describes_nothing_before_it() {
         .collect();
     assert_eq!(descriptions, ["Flag a\nmore about a", "Flag b"]);
 }
+
+/// A literal is offered with the description written on it, as a flag is.
+#[test]
+fn a_literal_is_offered_with_its_description() {
+    let shelf = Shelf::of(
+        "extern --strict calc [a: int (
+            \"x\"  # Multiply
+            | \"/\"  # Divide
+        ) b: int]",
+    );
+    let mut offered: Vec<(String, Option<String>)> = (shelf.answer("calc 2 ⌶").0.offers())
+        .map(|(_, o)| (o.value.clone(), o.description.clone()))
+        .collect();
+    offered.sort();
+    assert_eq!(
+        offered,
+        [
+            ("/".to_owned(), Some("Divide".to_owned())),
+            ("x".to_owned(), Some("Multiply".to_owned()))
+        ]
+    );
+}
+
+/// Where a command's flags have names (`-csv`), a word with one dash is one flag: `-stats` is no
+/// `-s` with `tats` glued to it. Letters still cluster where no flag has a name.
+#[test]
+fn a_command_that_names_its_flags_does_not_cluster_them() {
+    let checked = strict_errors(
+        "extern --strict duck [-csv, -s: string, -c: string]
+         extern --strict tarr [-c, -v, -f: path]",
+        &[
+            "duck -stats",
+            "duck -s x -csv",
+            "tarr -cvf a.tar",
+            "tarr -cvfa.tar",
+        ],
+    );
+    assert_eq!(
+        checked,
+        [
+            vec!["The `duck` command doesn't have flag `-stats`.".to_owned()],
+            vec![],
+            vec![],
+            vec![],
+        ]
+    );
+}
+
+/// Text reads on past a literal that what follows it there doesn't follow, though the literal is
+/// written again elsewhere before what does: ` depth` of `a depth` is text, as only `by` follows
+/// the space after it.
+#[test]
+fn text_reads_on_by_what_follows_a_literal_where_it_is_written() {
+    let checked = strict_errors(
+        r#"extern --strict t [query: [r: text (" " string@[by] " " g: string@[size] (" " h: string@[depth])*)?]]"#,
+        &["t 'a depth'", "t 'a by size depth'", "t 'a by size'"],
+    );
+    let counts: Vec<usize> = checked.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 0, 0], "{checked:#?}");
+}

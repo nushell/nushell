@@ -598,8 +598,7 @@ fn unknown_flag(view: &CallView, word: &str, span: Span) -> ParseError {
     }
     // The letter of a cluster that is no option, as `main` reports it; where the command spells
     // flags with one dash and a name (`-name`), a word whose first letter is none is a name.
-    let names = (view.options.iter())
-        .any(|o| !o.leading.starts_with("--") && o.leading.chars().count() > 2);
+    let names = view.names_flags();
     let mut bad = word.to_owned();
     if let Some(rest) = word.strip_prefix('-') {
         for (at, ch) in rest.chars().enumerate() {

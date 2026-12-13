@@ -69,7 +69,9 @@ constant (`@$names`). All of it means the same as before, a default value too: `
 takes a value and `target = main` may be left out, as in a `def`. A flag's parentheses may hold its other
 spellings too, which mean the same flag: `--hotkey-file(--hf)`, `--screen-mode(-sm)` (Go's
 single-dash names), `--fixed-strings(-F -s --string-mode)`. The first one-letter `-s` is its short
-form, which joins clusters (`-vs`); an alias is offered where only it fits what is typed.
+form, which joins clusters (`-vs`); an alias is offered where only it fits what is typed. Where
+one of a command's flags has a name after one dash (`-csv`), each word with one dash is one
+flag: `-stats` is then no `-s` with `tats` after it.
 
 A value's type says what is offered when it names no source: `path` and `glob` offer files,
 `directory` directories, and `bool` `true` and `false`. `string`, `int` and the other value types
