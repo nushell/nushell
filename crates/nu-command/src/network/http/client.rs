@@ -262,7 +262,10 @@ pub fn http_parse_url(
     let mut requested_url = raw_url.coerce_into_string()?;
     if requested_url.starts_with(':') {
         requested_url = format!("http://localhost{requested_url}");
-    } else if !requested_url.contains("://") {
+    } else if !requested_url
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+    {
         requested_url = format!("http://{requested_url}");
     }
 
@@ -1731,6 +1734,23 @@ mod test {
         let expanded = expand_unix_socket_path(with_tilde, &cwd).unwrap();
         assert!(expanded.is_absolute());
         assert!(!expanded.to_string_lossy().contains('~'));
+    }
+
+    #[test]
+    fn test_http_parse_url_scheme_not_in_query() {
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
+        let span = Span::test_data();
+        for (raw, expected) in [
+            ("example.com", "http://example.com"),
+            ("localhost:8080", "http://localhost:8080"),
+            (
+                "example.com/?next=https://other.com",
+                "http://example.com/?next=https://other.com",
+            ),
+        ] {
+            let parsed = http_parse_url(&call, span, Value::test_string(raw)).unwrap();
+            assert_eq!(parsed.item, expected);
+        }
     }
 
     #[test]
