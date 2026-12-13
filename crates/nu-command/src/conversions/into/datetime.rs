@@ -1,7 +1,7 @@
 //! `into datetime`: strings, ints, durations and records to dates.
 //!
 //! Each value takes two steps. [`convert`] reads it as a [`Reading`]: an instant when the input
-//! has an offset or counts nanoseconds, or a wall-clock date and time when it has no offset.
+//! has an offset or is a Unix timestamp, or a wall-clock date and time when it has no offset.
 //! [`Reading::place`] then makes the date. An instant is shown in the zone `--timezone` or
 //! `--offset` names, and a wall-clock time is read in that zone, or in local time without one.
 //!
@@ -10,6 +10,7 @@
 //!   which tries RFC 3339 and then the layouts in `date/formats.rs`. Those need the zone for
 //!   today's date and for relative dates, so they place the date themselves. A string of digits
 //!   is nanoseconds.
+//! - An int with `--unit` counts the given units since the Unix epoch.
 //! - A string or int with `--format` goes to [`read_with_format`], on nu-protocol's
 //!   `ParsedDate`.
 //! - A record goes to [`merge_record`]. It names its own offset, so it takes no flags.
@@ -23,8 +24,11 @@ use jiff::{
 };
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-use nu_protocol::{DateParseError, DateTime, ParsedDate, time_zone_named};
+use nu_protocol::{DateParseError, DateTime, ParsedDate, Unit, time_zone_named};
 use std::{ops::Deref, sync::LazyLock};
+
+/// Unix timestamp units, using the spellings accepted by `into duration`.
+const TIMESTAMP_UNITS: [&str; 5] = ["sec", "ms", "us", "µs", "ns"];
 
 /// The columns a record can have: the units of a date and time, biggest first, then its time
 /// zone and offset.
@@ -51,6 +55,8 @@ struct Arguments {
     keep_zone: bool,
     /// The `--format` strings and ints are read with.
     format: Option<Spanned<String>>,
+    /// The number of nanoseconds in the explicit `--unit`, for integer input only.
+    nanos_per_unit: Option<Spanned<i128>>,
     cell_paths: Option<Vec<CellPath>>,
 }
 
@@ -58,6 +64,23 @@ impl CmdArgument for Arguments {
     fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
         self.cell_paths.take()
     }
+}
+
+/// Resolve the unit once, before reading any input, including an empty list.
+fn unit_flag(unit: Spanned<String>) -> Result<Spanned<i128>, ShellError> {
+    let nanos = match unit.item.parse() {
+        Ok(Unit::Second) => 1_000_000_000,
+        Ok(Unit::Millisecond) => 1_000_000,
+        Ok(Unit::Microsecond) => 1_000,
+        Ok(Unit::Nanosecond) => 1,
+        _ => {
+            return Err(ShellError::InvalidUnit {
+                span: unit.span,
+                supported_units: TIMESTAMP_UNITS.join(", "),
+            });
+        }
+    };
+    Ok(nanos.into_spanned(unit.span))
 }
 
 /// The zone `--offset` or `--timezone` names, and whether the dates made keep it (an IANA name's
@@ -159,6 +182,15 @@ impl Command for IntoDatetime {
                 "Specify the timezone as hours from UTC, like '+8', '-4'. It works like --timezone and takes precedence over it.",
                 Some('o'),
             )
+            .param(
+                Flag::new("unit")
+                    .short('u')
+                    .arg(SyntaxShape::String)
+                    .desc(
+                        "Read integer Unix timestamps in sec, ms, us (µs) or ns (default). Cannot be combined with --format.",
+                    )
+                    .completion(Completion::new_list(&TIMESTAMP_UNITS)),
+            )
             .named(
                 "format",
                 SyntaxShape::String,
@@ -202,10 +234,24 @@ impl Command for IntoDatetime {
                 call.get_flag(engine_state, stack, "offset")?,
                 call.get_flag(engine_state, stack, "timezone")?,
             )?;
+            let format = call.get_flag::<Spanned<String>>(engine_state, stack, "format")?;
+            let nanos_per_unit = call
+                .get_flag(engine_state, stack, "unit")?
+                .map(unit_flag)
+                .transpose()?;
+            if let (Some(unit), Some(format)) = (nanos_per_unit, &format) {
+                return Err(ShellError::IncompatibleParameters {
+                    left_message: "specified a timestamp unit".into(),
+                    left_span: unit.span,
+                    right_message: "cannot use --format with --unit".into(),
+                    right_span: format.span,
+                });
+            }
             let args = Arguments {
                 keep_zone: zone.as_ref().is_some_and(|(_, keep)| *keep),
                 zone: zone.map(|(zone, _)| zone),
-                format: call.get_flag(engine_state, stack, "format")?,
+                format,
+                nanos_per_unit,
                 cell_paths,
             };
             operate(action, args, input, call.head, engine_state.signals())
@@ -220,7 +266,8 @@ impl Command for IntoDatetime {
         "Without --format, a string is a date, a time, or a date with a time after T, a space or \
          a comma, and an offset or time zone can follow the time. Parts left out come from today, \
          and a time without an offset is local time, or in the zone --timezone or --offset names. \
-         An int, or a string of digits, is nanoseconds since 1970-01-01 UTC. Run \
+         By default, an int or a string of digits counts nanoseconds since 1970-01-01 UTC. \
+         Use --unit to change the unit of integer timestamps. Run \
          `into datetime --formats` to list each format with an example."
     }
 
@@ -314,7 +361,12 @@ impl Command for IntoDatetime {
                 result: example_result_1(1614434140_000000000),
             },
             Example {
-                description: "Convert unix milliseconds timestamp to a UTC datetime.",
+                description: "Convert a Unix timestamp in milliseconds to a UTC datetime.",
+                example: "1614434140123 | into datetime --unit ms",
+                result: example_result_1(1_614_434_140_123_000_000),
+            },
+            Example {
+                description: "Convert a duration since the Unix epoch to a UTC datetime.",
                 example: "1614434140123 | into duration --unit ms | into datetime",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_123000000),
@@ -392,8 +444,8 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     convert(input, args, head).unwrap_or_else(|error| error)
 }
 
-/// Reads `input` and places the reading in the flag's zone. A datetime or an error passes
-/// through, and a record rejects the flags.
+/// Reads `input` and places the reading in the flag's zone. Without `--unit`, a datetime
+/// passes through. An error always passes through, and a record rejects the flags.
 fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> {
     let span = input.span();
     let zone = args.zone.as_ref().map(|zone| &zone.item);
@@ -401,14 +453,38 @@ fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> 
         read_with_format(text, &format.item, zone)
             .map_err(|reason| format_error(&format.item, reason, head))
     };
-    let reading = match (input, &args.format) {
-        (Value::Date { .. } | Value::Error { .. }, _) => return Ok(input.clone()),
-        (Value::Record { val, .. }, _) => return read_record(val, args, head, span),
-        (Value::String { val, .. }, None) => read_text(val, zone, span)?,
-        (Value::Int { val, .. } | Value::Duration { val, .. }, None) => Reading::Nanos(*val),
-        (Value::String { val, .. }, Some(format)) => with_format(val, format)?,
-        (Value::Int { val, .. }, Some(format)) => with_format(&val.to_string(), format)?,
-        (Value::Duration { .. }, Some(format)) => {
+    let reading = match (input, args.nanos_per_unit, &args.format) {
+        (Value::Error { .. }, ..) => return Ok(input.clone()),
+        (Value::Int { val, .. }, Some(unit), _) => {
+            // Even i64::MIN seconds fits in i128 nanoseconds. The date itself can be out of range.
+            let nanos = i128::from(*val) * unit.item;
+            let date = DateTime::from_unix_nanos(nanos, Offset::UTC).ok_or_else(|| {
+                Value::error(
+                    ShellError::IncorrectValue {
+                        msg: format!("Unix timestamp {val} is out of range for the given unit"),
+                        val_span: span,
+                        call_span: head,
+                    },
+                    span,
+                )
+            })?;
+            Reading::Instant(date)
+        }
+        (_, Some(unit), _) => {
+            return Err(incompatible_flag(
+                &format!("got {} as input", input.get_type()),
+                "--unit requires an integer timestamp",
+                unit.span,
+                span,
+            ));
+        }
+        (Value::Date { .. }, ..) => return Ok(input.clone()),
+        (Value::Record { val, .. }, ..) => return read_record(val, args, head, span),
+        (Value::String { val, .. }, _, None) => read_text(val, zone, span)?,
+        (Value::Int { val, .. } | Value::Duration { val, .. }, _, None) => Reading::Nanos(*val),
+        (Value::String { val, .. }, _, Some(format)) => with_format(val, format)?,
+        (Value::Int { val, .. }, _, Some(format)) => with_format(&val.to_string(), format)?,
+        (Value::Duration { .. }, _, Some(format)) => {
             return Err(incompatible_flag(
                 "got a duration as input",
                 "cannot be used with durations",
@@ -416,7 +492,7 @@ fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> 
                 head,
             ));
         }
-        (other, _) => return Err(unsupported_type(other, head)),
+        (other, ..) => return Err(unsupported_type(other, head)),
     };
     match reading.place(zone) {
         Some(date) => Ok(Value::date(
@@ -826,6 +902,7 @@ mod tests {
             zone,
             keep_zone: false,
             format: format.map(|format| format.to_string().into_spanned(Span::test_data())),
+            nanos_per_unit: None,
             cell_paths: None,
         };
         action(&input, &args, Span::test_data())
@@ -1149,6 +1226,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn timestamp_unit_millisecond_bounds_and_spans() {
+        let input = Span::new(1, 2);
+        let head = Span::new(3, 4);
+        let args = Arguments {
+            zone: None,
+            keep_zone: false,
+            format: None,
+            nanos_per_unit: Some(
+                unit_flag("ms".to_string().into_spanned(Span::new(5, 6))).unwrap(),
+            ),
+            cell_paths: None,
+        };
+        let convert = |ms| action(&Value::int(ms, input), &args, head);
+        for (limit, step) in [(Timestamp::MIN, -1), (Timestamp::MAX, 1)] {
+            let ms = limit.as_millisecond();
+            let date = convert(ms);
+            assert_eq!(date.span(), input);
+            assert_eq!(
+                date.as_date().unwrap().unix_nanos(),
+                i128::from(ms) * 1_000_000
+            );
+
+            assert!(matches!(
+                convert(ms + step).unwrap_error(),
+                Err(ShellError::IncorrectValue { val_span, call_span, .. })
+                    if val_span == input && call_span == head
+            ));
+        }
+    }
+
     /// Every path gives the date the input's span, with or without a zone flag, not the flag's
     /// or the command's.
     #[test]
@@ -1177,6 +1285,7 @@ mod tests {
                     zone,
                     keep_zone: false,
                     format: format.clone(),
+                    nanos_per_unit: None,
                     cell_paths: None,
                 };
                 let actual = action(&input, &args, head);
