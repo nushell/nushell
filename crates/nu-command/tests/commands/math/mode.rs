@@ -9,6 +9,20 @@ fn const_avg() -> Result {
 }
 
 #[test]
+fn mode_counts_signed_zeros_together() -> Result {
+    test()
+        .run("[-0.0 -0.0 0.0 0.0 1.0 1.0 1.0] | math mode")
+        .expect_value_eq(test_value!([0.0]))
+}
+
+#[test]
+fn mode_includes_zero_once_in_a_tie() -> Result {
+    test()
+        .run("[-0.0 0.0 1.0 1.0] | math mode")
+        .expect_value_eq(test_value!([0.0, 1.0]))
+}
+
+#[test]
 fn mode_table_cell_path_gives_column_modes() -> Result {
     // The mode of a column is a list, so the record holds a list per column.
     test()
