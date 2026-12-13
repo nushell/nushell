@@ -943,6 +943,12 @@ mod test {
         let expected: Vec<OsString> = vec![home.join("foo.txt").into()];
         assert_eq!(actual, expected);
 
+        for name in ["[", "nu-test-missing-?.txt"] {
+            let pattern = format!("~/{name}");
+            let actual = expand_glob(&pattern, cwd, Span::test_data(), Signals::empty()).unwrap();
+            assert_eq!(actual, [home.join(name).into_os_string()]);
+        }
+
         Ok(())
     }
 

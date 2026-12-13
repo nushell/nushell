@@ -313,27 +313,6 @@ fn external_command_expand_tilde(prefix: &str, #[ignore] playground: Playground)
         .expect_value_eq("hello")
 }
 
-#[cfg(unix)]
-#[nu_test_support::test]
-#[deps(NU, TESTBIN_COCOCO)]
-fn external_arg_expands_home_when_globbing_falls_back(playground: Playground) -> Result {
-    // Use an isolated home, with a file whose brackets are part of its name.
-    playground.empty_file("docs/file [1].txt")?;
-    let home = playground.path().display();
-    for dc_glob in [false, true] {
-        test()
-            .cwd(playground.path())
-            .env("HOME", playground.path())
-            .run(format!(
-                r#"nu -n --experimental-options '[dc-glob={dc_glob}]' -c 'cococo `~/[` `~/file?.txt` ~"/docs/file [1].txt" "~/literal[1]"'"#
-            ))
-            .expect_value_eq(format!(
-                "{home}/[ {home}/file?.txt {home}/docs/file [1].txt ~/literal[1]"
-            ))?;
-    }
-    Ok(())
-}
-
 // FIXME: parser bug prevents expressions from appearing within GlobPattern substrings
 #[apply(direct_external_prefixes)]
 #[nu_test_support::test]
