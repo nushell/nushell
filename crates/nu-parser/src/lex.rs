@@ -984,24 +984,24 @@ fn lex_item_scan<B: Brackets>(
         );
     }
 
-    // In lists and table rows, file redirection words are data. Otherwise `lite_parse`
-    // would consume both the word and the next item as a redirection.
-    let allow_file_redirection = mode != LexMode::ListItems;
+    // In lists and table rows, redirection words are data. Otherwise `lite_parse`
+    // would consume the word (and for file redirections, the next item) as a redirection.
+    let allow_redirection = mode != LexMode::ListItems;
     let mut err = None;
     let output = match &input[(span.start - span_offset)..(span.end - span_offset)] {
         bytes if is_assignment_operator(bytes) => Token {
             contents: TokenContents::AssignmentOperator,
             span,
         },
-        b"out>" | b"o>" if allow_file_redirection => Token {
+        b"out>" | b"o>" if allow_redirection => Token {
             contents: TokenContents::OutGreaterThan,
             span,
         },
-        b"out>>" | b"o>>" if allow_file_redirection => Token {
+        b"out>>" | b"o>>" if allow_redirection => Token {
             contents: TokenContents::OutGreaterGreaterThan,
             span,
         },
-        b"out>|" | b"o>|" => {
+        b"out>|" | b"o>|" if allow_redirection => {
             err = Some(ParseError::Expected(
                 "`|`.  Redirecting stdout to a pipe is the same as normal piping.",
                 span,
@@ -1012,27 +1012,27 @@ fn lex_item_scan<B: Brackets>(
                 span,
             }
         }
-        b"err>" | b"e>" if allow_file_redirection => Token {
+        b"err>" | b"e>" if allow_redirection => Token {
             contents: TokenContents::ErrGreaterThan,
             span,
         },
-        b"err>>" | b"e>>" if allow_file_redirection => Token {
+        b"err>>" | b"e>>" if allow_redirection => Token {
             contents: TokenContents::ErrGreaterGreaterThan,
             span,
         },
-        b"err>|" | b"e>|" => Token {
+        b"err>|" | b"e>|" if allow_redirection => Token {
             contents: TokenContents::ErrGreaterPipe,
             span,
         },
-        b"out+err>" | b"err+out>" | b"o+e>" | b"e+o>" if allow_file_redirection => Token {
+        b"out+err>" | b"err+out>" | b"o+e>" | b"e+o>" if allow_redirection => Token {
             contents: TokenContents::OutErrGreaterThan,
             span,
         },
-        b"out+err>>" | b"err+out>>" | b"o+e>>" | b"e+o>>" if allow_file_redirection => Token {
+        b"out+err>>" | b"err+out>>" | b"o+e>>" | b"e+o>>" if allow_redirection => Token {
             contents: TokenContents::OutErrGreaterGreaterThan,
             span,
         },
-        b"out+err>|" | b"err+out>|" | b"o+e>|" | b"e+o>|" => Token {
+        b"out+err>|" | b"err+out>|" | b"o+e>|" | b"e+o>|" if allow_redirection => Token {
             contents: TokenContents::OutErrGreaterPipe,
             span,
         },
@@ -1044,7 +1044,7 @@ fn lex_item_scan<B: Brackets>(
                 span,
             }
         }
-        b"2>" => {
+        b"2>" if allow_redirection => {
             err = Some(ParseError::ShellErrRedirect(span));
             Token {
                 // HACK: For more accurate parsing aligned with user intention
@@ -1052,7 +1052,7 @@ fn lex_item_scan<B: Brackets>(
                 span,
             }
         }
-        b"2>&1" => {
+        b"2>&1" if allow_redirection => {
             err = Some(ParseError::ShellOutErrRedirect(span));
             Token {
                 // HACK: For more accurate parsing aligned with user intention

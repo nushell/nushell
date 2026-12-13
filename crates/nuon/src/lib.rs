@@ -65,12 +65,16 @@ mod tests {
     #[test]
     fn redirection_words_in_lists_round_trip() {
         let engine_state = EngineState::new();
-        for word in ["o>", "out>>", "e>", "err>>", "out+err>", "e+o>>"] {
+        for word in [
+            "o>", "out>>", "o>|", "e>", "err>>", "e>|", "out+err>", "e+o>>", "o+e>|", "2>", "2>&1",
+        ] {
             let list = Value::test_list(vec![
                 Value::test_string("before"),
                 Value::test_string(word),
                 Value::test_string("after"),
             ]);
+            let bare = format!("[before {word} after]");
+            assert_eq!(from_nuon(&bare, None).unwrap(), list, "{bare}");
             let text = to_nuon(&engine_state, &list, ToNuonConfig::default()).unwrap();
             assert_eq!(from_nuon(&text, None).unwrap(), list, "{text}");
         }
