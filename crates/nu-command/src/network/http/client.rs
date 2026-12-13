@@ -1638,8 +1638,8 @@ fn retrieve_credential_from_authority(
 ) -> (Option<&str>, Option<&str>) {
     let s = authority.as_str();
     let user_info = s.rfind('@').map(|i| &s[..i]);
-    let username = user_info.map(|a| a.rfind(':').map(|i| &a[..i]).unwrap_or(a));
-    let password = user_info.and_then(|a| a.rfind(':').map(|i| &a[i + 1..]));
+    let username = user_info.map(|a| a.find(':').map(|i| &a[..i]).unwrap_or(a));
+    let password = user_info.and_then(|a| a.find(':').map(|i| &a[i + 1..]));
     (username, password)
 }
 
@@ -1673,6 +1673,15 @@ mod test {
         let authority = uri.authority().unwrap();
         let (user, pass) = retrieve_credential_from_authority(authority);
         assert_eq!((user, pass), (None, None));
+    }
+
+    #[test]
+    fn credentials_with_colon_in_password() {
+        let uri = "http://alice:pa:ss@proxy:8080"
+            .parse::<http::Uri>()
+            .unwrap();
+        let (user, pass) = retrieve_credential_from_authority(uri.authority().unwrap());
+        assert_eq!((user, pass), (Some("alice"), Some("pa:ss")));
     }
 
     #[test]
