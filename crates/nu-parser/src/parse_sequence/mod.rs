@@ -11,8 +11,9 @@ use check::{ParentFlagKind, classify_parent_route_flag};
 pub use check::{WorkingSetCatalog, head_stem};
 pub(crate) use check::{
     check_declaration, check_route_flags, check_type_alias_spreads,
-    collect_type_alias_spread_errors, non_sequence_spread_error, report_unique_errors,
-    sequence_of_type_alias, spread_kind_error, type_alias_reaches_predeclared,
+    collect_type_alias_spread_errors, lists_parameters, non_sequence_spread_error,
+    parameters_in_word, report_unique_errors, sequence_of_type_alias, spread_kind_error,
+    type_alias_reaches_predeclared,
 };
 
 use crate::{
