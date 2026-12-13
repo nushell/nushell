@@ -525,16 +525,21 @@ fn help_subcommands_list_alias_after_wrapped_subcommand(
 #[rstest]
 #[case::help_command("help str")]
 #[case::help_flag("str --help")]
+#[case::shadowed_builtin("alias str = print; help %str")]
 fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
-    let outcome: String = test().run(format!("use std; {help} | ansi strip"))?;
+    let outcome: String = test().run(format!(
+        "use std; alias sc = std assert str contains; {help} | ansi strip"
+    ))?;
     assert_contains("str contains - ", &outcome);
     assert_contains_not("str contains (custom)", &outcome);
+    assert_contains_not("sc (alias)", &outcome);
     Ok(())
 }
 
 #[rstest]
 #[case::module_command("help first foo")]
 #[case::alias("help ff")]
+#[case::glob_import("use second *; help first foo")]
 fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result {
     let outcome: String = test().run(format!(
         r#"
@@ -549,11 +554,74 @@ fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result
         use first
         use second
         alias ff = first foo
+        alias fo = first foo own
+        alias so = second foo other
         {help} | ansi strip
         "#
     ))?;
     assert_contains("foo own (custom)", &outcome);
+    assert_contains("fo (alias)", &outcome);
     assert_contains_not("foo other (custom)", &outcome);
+    assert_contains_not("so (alias)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_alias_of_module_extern_lists_its_subcommands() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module gc {
+            export extern git []
+            export extern "git push" []
+            export def "git mine" [] {}
+        }
+        use gc
+        alias g = gc git
+        help g | ansi strip
+        "#,
+    )?;
+    assert_contains("git push", &outcome);
+    assert_contains("git mine (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::hidden(
+    r#"
+        def foo [] {}
+        def "foo bar" [] {}
+        alias fb = foo bar
+        hide "foo bar"
+        help foo | ansi strip
+    "#
+)]
+#[case::selective_import(
+    r#"
+        module m { export def foo [] {}; export def "foo bar" [] {}; export alias fb = foo bar }
+        use m [foo fb]
+        help foo | ansi strip
+    "#
+)]
+fn help_lists_visible_alias_without_its_subcommand(#[case] code: &str) -> Result {
+    let outcome: String = test().run(code)?;
+    assert_contains("fb (alias) - Alias for `foo bar`", &outcome);
+    assert_contains_not("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_alias_when_overlay_subcommand_is_hidden() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module temp { export def "str trim" [] {} }
+        alias st = str trim
+        overlay use temp
+        hide "str trim"
+        help str | ansi strip
+        "#,
+    )?;
+    assert_contains("str trim - ", &outcome);
+    assert_contains("st (alias)", &outcome);
     Ok(())
 }
 

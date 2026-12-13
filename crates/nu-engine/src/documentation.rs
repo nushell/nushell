@@ -1,8 +1,8 @@
 use crate::eval_ir_call;
 use fancy_regex::{Captures, Regex};
 use nu_protocol::{
-    Alias, Category, Config, IntoPipelineData, PipelineData, PositionalArg, Record, Signature,
-    Span, SyntaxShape, Value,
+    Alias, Category, Config, IntoPipelineData, ModuleId, PipelineData, PositionalArg, Record,
+    Signature, Span, SyntaxShape, Value,
     ast::Expr,
     engine::CommandType,
     engine::{Command, EngineState, Stack},
@@ -111,8 +111,13 @@ pub fn get_full_help(
         long_desc
     };
 
-    if let Some(cmd) = command.as_alias().and_then(|alias| alias.command.as_ref()) {
-        let nested_help = get_full_help(cmd.as_ref(), engine_state, stack, head);
+    // Use the original declaration, not the alias's copy, when matching module parents.
+    if let Some(alias) = command.as_alias()
+        && alias.command.is_some()
+        && let Expr::Call(call) = &alias.wrapped_call.expr
+    {
+        let target = engine_state.get_decl(call.decl_id);
+        let nested_help = get_full_help(target, engine_state, stack, head);
         if !nested_help.is_empty() {
             final_help.push_str("\n\n");
             final_help.push_str(&nested_help);
@@ -325,13 +330,29 @@ fn get_command_documentation(
     // - Subcommands are included violating module scoping
     //   - https://github.com/nushell/nushell/issues/11447
     let subcommand_prefix = format!("{cmd_name} ");
-    let is_documented_command = |parent_id| {
-        let parent = engine_state.get_decl(parent_id);
-        // An alias can keep a copy of the command, but its block still identifies the definition.
-        std::ptr::eq(parent, command)
-            || command
-                .block_id()
-                .is_some_and(|block_id| parent.block_id() == Some(block_id))
+    let is_parent = |id| std::ptr::addr_eq(engine_state.get_decl(id), command);
+    // Explicit builtin help (`help %str`) works even if an alias shadows the bare name.
+    let bare_matches = command.is_builtin()
+        || engine_state
+            .find_decl(cmd_name.as_bytes(), &[])
+            .is_some_and(is_parent);
+
+    // A visible alias can call a hidden subcommand or one not imported alongside it.
+    // Check the target's registration or export, independently of its visibility.
+    let owns_target = |name: &[u8], id| {
+        (bare_matches
+            && engine_state
+                .active_overlays(&[])
+                .any(|overlay| overlay.get_decl(name) == Some(id)))
+            || (0..engine_state.num_modules()).any(|index| {
+                let module = engine_state.get_module(ModuleId::new(index));
+                module.decls.get(name) == Some(&id)
+                    && module
+                        .decls
+                        .get(cmd_name.as_bytes())
+                        .copied()
+                        .is_some_and(is_parent)
+            })
     };
     // Every name in scope that lists a declaration as a subcommand, with the name to print and,
     // for an alias of a subcommand, the name of the subcommand it runs. A declaration can be
@@ -351,7 +372,7 @@ fn get_command_documentation(
             // alias sorts right after it. That name comes from the wrapped declaration, not from
             // the alias's signature, which is a copy taken before a script's `main bar` was
             // renamed to `script.nu bar`.
-            let (name_to_print, wraps) = if name.starts_with(&subcommand_prefix) {
+            let (name_to_print, wraps) = if bare_matches && name.starts_with(&subcommand_prefix) {
                 (name.into_owned(), None)
             } else if decl
                 .name()
@@ -359,7 +380,7 @@ fn get_command_documentation(
                 .and_then(|suffix| name.strip_suffix(suffix))
                 .and_then(|prefix| prefix.strip_suffix(' '))
                 .and_then(|parent| engine_state.find_decl(parent.as_bytes(), &[]))
-                .is_some_and(is_documented_command)
+                .is_some_and(is_parent)
             {
                 (decl.name().to_owned(), None)
             } else {
@@ -369,7 +390,9 @@ fn get_command_documentation(
                 let wrapped = engine_state
                     .get_signature(engine_state.get_decl(call.decl_id))
                     .name;
-                if !wrapped.starts_with(&subcommand_prefix) {
+                if !wrapped.starts_with(&subcommand_prefix)
+                    || !owns_target(wrapped.as_bytes(), call.decl_id)
+                {
                     return None;
                 }
                 (name.into_owned(), Some(wrapped))
