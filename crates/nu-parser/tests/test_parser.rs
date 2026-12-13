@@ -277,6 +277,37 @@ pub fn parse_int_with_underscores() {
     assert_eq!(element.expr.expr, Expr::Int(420692023));
 }
 
+#[rstest]
+#[case("1", "sec", FlatShape::Int)]
+#[case("1_000", "kB", FlatShape::Int)]
+#[case("1", "EB", FlatShape::Int)]
+#[case("1.", "sec", FlatShape::Float)]
+#[case(".1", "sec", FlatShape::Float)]
+#[case("1.", "MB", FlatShape::Float)]
+#[case(".1", "KiB", FlatShape::Float)]
+#[case("-1.25", "MiB", FlatShape::Float)]
+#[case("1e2", "ms", FlatShape::Float)]
+#[case("1E-1", "MB", FlatShape::Float)]
+fn flatten_number_with_unit(#[case] number: &str, #[case] unit: &str, #[case] expected: FlatShape) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let source = format!("{number}{unit}");
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(working_set.parse_errors.is_empty());
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| (working_set.get_span_contents(span), shape))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (number.as_bytes(), expected),
+            (unit.as_bytes(), FlatShape::String)
+        ]
+    );
+}
+
 #[test]
 pub fn parse_filesize() {
     let engine_state = EngineState::new();
