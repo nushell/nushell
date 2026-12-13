@@ -33,11 +33,22 @@ impl Command for ScopeExterns {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the known externals in the current scope.",
-            example: "scope externs",
-            result: None,
-        }]
+        vec![
+            Example::plain(
+                "Show the known externals in the current scope.",
+                "scope externs",
+            ),
+            Example::with_result(
+                "Look up a declared external by name.",
+                "extern grep [pattern: string]; scope externs | where name == grep | get name | first",
+                "grep",
+            ),
+            Example::with_result(
+                "Find an external signature that contains a space.",
+                r#"extern "git status" [--short(-s)]; scope externs | where name == "git status" | get name | first"#,
+                "git status",
+            ),
+        ]
     }
 }
 

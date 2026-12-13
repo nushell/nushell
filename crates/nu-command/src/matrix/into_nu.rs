@@ -67,6 +67,11 @@ impl Command for MatrixIntoNu {
                     "[[\"col0\", \"col1\"]; [1.0, 0.0], [0.0, 1.0]]",
                 )),
             },
+            Example::with_result(
+                "Convert a table-backed matrix back into nested lists",
+                "[[1 2] [3 4]] | into matrix | matrix into-nu | to nuon",
+                "[[1.0, 2.0], [3.0, 4.0]]",
+            ),
         ]
     }
 }

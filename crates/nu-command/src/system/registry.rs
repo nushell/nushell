@@ -35,4 +35,20 @@ impl Command for Registry {
         )
         .into_pipeline_data())
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::plain(
+                "Query the current user's environment variables from the registry.",
+                "registry query --hkcu environment",
+            ),
+            Example::plain(
+                "Query machine-wide environment variables from the registry.",
+                r"registry query --hklm 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'",
+            ),
+            Example::plain(
+                "Read a value without expanding `%VAR%` placeholders.",
+                "registry query --hkcu environment --no-expand | where name == Path",
+            ),
+        ]
+    }
 }

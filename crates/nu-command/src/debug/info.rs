@@ -46,11 +46,23 @@ impl Command for DebugInfo {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "View process information.",
-            example: "debug info",
-            result: None,
-        }]
+        vec![
+            Example::plain("View process information.", "debug info"),
+            Example::with_result(
+                "Check the type of the current process ID.",
+                "debug info | get pid | describe",
+                "int",
+            ),
+            Example::with_result(
+                "List the fields reported for system memory.",
+                "debug info | get system | columns | to nuon",
+                Value::test_string("[total_memory, free_memory, used_memory, available_memory]"),
+            ),
+            Example::plain(
+                "Read the memory used by the current process.",
+                "debug info | get process.memory",
+            ),
+        ]
     }
 }
 

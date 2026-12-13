@@ -63,16 +63,38 @@ from `commandline complete --input`."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Drive a terminal picker from a completer, then attach it to an argument.",
-            example: "\
+        vec![
+            Example {
+                description: "Drive a terminal picker from a completer, then attach it to an argument.",
+                example: "\
                 @interactive\n\
                 def pick-file [token: record] {\n    \
                     ls | get name | to text | ^fzf --query $token.text | lines\n\
                 }\n\n\
                 def open-file [path: string@pick-file] { open $path }\
             ",
-            result: None,
-        }]
+                result: None,
+            },
+            Example::with_result(
+                "Pick a string from a fixed list and pass it to a command.",
+                "\
+                @interactive\n\
+                def pick [] { [\"a\" \"b\"] }\n\
+                def use-pick [x: string@pick] { $x }\n\
+                use-pick a\
+            ",
+                "a",
+            ),
+            Example::with_result(
+                "Pick an integer and transform it in the command body.",
+                "\
+                @interactive\n\
+                def pick-num [token: record] { 1..3 | each {|n| $n } }\n\
+                def choose [n: int@pick-num] { $n * 10 }\n\
+                choose 2\
+            ",
+                20,
+            ),
+        ]
     }
 }

@@ -4,10 +4,38 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode},
 };
+use nu_protocol::engine::EngineState;
 use std::{
     error::Error,
     io::{self, Write},
+    path::{Path, PathBuf},
 };
+
+/// Note, for whoever watches what a run reads (completion's providers), the directory a glob
+/// `pattern` lists from: its leading components without glob characters, under `cwd`. A
+/// pattern that matches below that directory (`**`, `*/x`) reads the tree below it, any other
+/// only what the directory holds.
+pub fn record_glob_read(engine_state: &EngineState, cwd: &Path, pattern: &str) {
+    if !engine_state.is_watching_file_reads() {
+        return;
+    }
+    let mut base = PathBuf::new();
+    let mut components = Path::new(pattern).components();
+    let mut deep = false;
+    while let Some(component) = components.next() {
+        let text = component.as_os_str().to_string_lossy();
+        if nu_glob::is_glob(&text) {
+            deep = text.contains("**") || components.next().is_some();
+            break;
+        }
+        base.push(component);
+    }
+    let base = nu_path::expand_path_with(base, cwd, true);
+    match deep {
+        true => engine_state.record_tree_read(&base),
+        false => engine_state.record_file_read(&base),
+    }
+}
 
 pub fn try_interaction(
     interactive: bool,
@@ -95,5 +123,34 @@ fn get_interactive_confirmation(prompt: String) -> Result<bool, Box<dyn Error>> 
                 _ => {}
             }
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_glob_read_is_noted_only_while_watched_and_deep_only_when_it_descends() {
+        let mut engine_state = EngineState::new();
+        let cwd = Path::new("/work");
+        record_glob_read(&engine_state, cwd, "*.rs");
+        assert!(!engine_state.is_watching_file_reads());
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&reads);
+        engine_state.watch_file_reads(Arc::new(move |path, deep| {
+            noted
+                .lock()
+                .expect("unpoisoned")
+                .push((path.to_owned(), deep));
+        }));
+        record_glob_read(&engine_state, cwd, "src/*.rs");
+        record_glob_read(&engine_state, cwd, "crates/**/*.toml");
+        record_glob_read(&engine_state, cwd, "docs/*/index.md");
+        let read = |path: &str, deep| (cwd.join(path), deep);
+        assert_eq!(
+            *reads.lock().expect("unpoisoned"),
+            vec![read("src", false), read("crates", true), read("docs", true)]
+        );
     }
 }

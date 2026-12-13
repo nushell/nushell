@@ -156,6 +156,11 @@ impl Command for ToMd {
                     "| a | b |\n| --- | --- |\n| p | &lt;p&gt;Welcome to nushell&lt;&#x2f;p&gt; |",
                 )),
             },
+            Example::with_result(
+                "Escape both Markdown and HTML special characters.",
+                r#"[ {a: "_1_", b: "<b>"}] | to md --escape-all"#,
+                Value::test_string("| a | b |\n| --- | --- |\n| \\_1\\_ | &lt;b&gt; |"),
+            ),
             Example {
                 description: "Render a list as an ordered markdown list.",
                 example: "[one two three] | to md --list ordered",

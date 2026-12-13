@@ -8,6 +8,22 @@ use std::collections::HashSet;
 
 use roxmltree::{NodeType, ParsingOptions, TextPos};
 
+fn xml_tag(tag: &str, attrs: Record, kids: Vec<Value>) -> Value {
+    Value::test_record(record! {
+        COLUMN_TAG_NAME => Value::test_string(tag),
+        COLUMN_ATTRS_NAME => Value::test_record(attrs),
+        COLUMN_CONTENT_NAME => Value::test_list(kids),
+    })
+}
+
+fn xml_leaf(tag: Option<&str>, content: &str) -> Value {
+    Value::test_record(record! {
+        COLUMN_TAG_NAME => tag.map_or_else(Value::test_nothing, Value::test_string),
+        COLUMN_ATTRS_NAME => Value::test_nothing(),
+        COLUMN_CONTENT_NAME => Value::test_string(content),
+    })
+}
+
 #[derive(Clone)]
 pub struct FromXml;
 
@@ -131,6 +147,32 @@ string. This way content of every tag is always a table and is easier to parse"#
                     ),
                 })),
             },
+            Example::with_result(
+                "Attributes are collected into the attributes record.",
+                r#"'<root id="1"><item>a</item></root>' | from xml"#,
+                xml_tag(
+                    "root",
+                    record! { "id" => Value::test_string("1") },
+                    vec![xml_tag("item", Record::new(), vec![xml_leaf(None, "a")])],
+                ),
+            ),
+            Example::with_result(
+                "Keep comment nodes instead of discarding them.",
+                "'<a><!-- hi --></a>' | from xml --keep-comments",
+                xml_tag("a", Record::new(), vec![xml_leaf(Some("!"), " hi ")]),
+            ),
+            Example::with_result(
+                "Allow a document with a DTD and keep its processing instruction nodes.",
+                "'<!DOCTYPE note SYSTEM \"note.dtd\">\n<note><?target data?><to>Alice</to></note>' | from xml --allow-dtd --keep-pi",
+                xml_tag(
+                    "note",
+                    Record::new(),
+                    vec![
+                        xml_leaf(Some("?target"), "data"),
+                        xml_tag("to", Record::new(), vec![xml_leaf(None, "Alice")]),
+                    ],
+                ),
+            ),
         ]
     }
 }
@@ -586,6 +628,11 @@ mod tests {
     use indexmap::indexmap;
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
 
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(FromXml)
+    }
+
     fn string(input: impl Into<String>) -> Value {
         Value::test_string(input)
     }
@@ -743,11 +790,6 @@ mod tests {
         );
 
         Ok(())
-    }
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(FromXml)
     }
 
     #[test]

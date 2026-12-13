@@ -69,7 +69,8 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("semver-range", str("cyan_bold")),
         ("block", str("default")),
         ("hints", str("dark_gray")),
-        // `status_line` has no default: unset, the status line takes the `hints` style.
+        // `status_line` and `status_line_type` have no default: unset, the status line is blue,
+        // apart from `hints`, and the types it names take `shape_type`'s color.
         ("status_line_error", str("red")),
         (
             "search_result",
@@ -119,6 +120,11 @@ pub fn default_color_config() -> HashMap<String, Value> {
         ("shape_variable", str("purple")),
         ("shape_vardecl", str("purple")),
         ("shape_raw_string", str("light_purple")),
+        // Values and syntax that the parser flattens as another shape.
+        ("shape_filesize", str("light_red")),
+        ("shape_duration", str("light_cyan")),
+        ("shape_cell_path", str("light_blue")),
+        ("shape_type", str("light_green")),
         (
             "shape_garbage",
             rec(record! {
@@ -424,6 +430,21 @@ pub fn default_keybindings() -> Vec<ParsedKeybinding> {
             until(vec![send("menupageprevious"), edit("undo")]),
         ),
         keybinding("help_menu", "none", "f1", send_menu("help_menu")),
+        // Close the menu if one is open, and open it again with what completion kept of the
+        // line fetched again.
+        keybinding(
+            "refresh_completions",
+            "none",
+            "f5",
+            list(vec![
+                send("esc"),
+                rec(record! {
+                    "send" => str("menu"),
+                    "name" => str("completion_menu"),
+                    "refresh" => bool(true),
+                }),
+            ]),
+        ),
         keybinding("search_history", "control", "char_q", send("searchhistory")),
     ]
 }

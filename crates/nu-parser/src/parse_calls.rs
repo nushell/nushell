@@ -1,6 +1,7 @@
 use crate::{
     lex::is_assignment_operator,
     lite_parser::LiteCommand,
+    parse_expressions::operator_from_bytes,
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, extract_spread_list, extract_spread_record, garbage,
     },
@@ -129,21 +130,6 @@ fn parse_unknown_arg(
     };
 
     crate::parser::parse_value(working_set, span, &shape, None)
-}
-
-/// Whether `extern --strict` still forwards a flag its signature doesn't declare. `--help`
-/// reaches every command, a flag spelled at run time (`-$x`, `--(expr)`) can't be checked when
-/// parsing, and `-10` (as in `git log -10`) is a count rather than a cluster of short flags.
-fn strict_extern_forwards(word: &[u8]) -> bool {
-    match word {
-        [b'-', b'-', b'$' | b'(', ..] | [b'-', b'$' | b'(', ..] => true,
-        [b'-', b'-', flag @ ..] => flag
-            .split(|byte| *byte == b'=')
-            .next()
-            .is_some_and(|name| name == b"help"),
-        [b'-', count @ ..] => !count.is_empty() && count.iter().all(u8::is_ascii_digit),
-        _ => false,
-    }
 }
 
 fn parse_external_string(working_set: &mut StateWorkingSet, span: Span) -> Expression {
@@ -786,17 +772,51 @@ fn calculate_end_span(
         } else {
             // Make space for the remaining require positionals, if we can
             // spans_idx < spans.len() is an invariant
-            let remaining_spans = spans.len() - (spans_idx + 1);
+            let rest = &spans[spans_idx + 1..];
             // positional_idx can be larger than required_positional.len() if we have optional args
             let remaining_positional = signature
                 .required_positional
                 .len()
                 .saturating_sub(positional_idx + 1);
+            // The block that ends the required positionals is the last word that starts one, and
+            // the words after it are nobody's. Text that has no block yet, as text being written
+            // has not, still ends with a word, and that word is not the block when it is part of
+            // an unfinished expression: the condition of `if not (ls | is-empty)` is all of it.
+            let ends_with_block = remaining_positional > 0
+                && matches!(
+                    signature.required_positional.last(),
+                    Some(PositionalArg {
+                        shape: SyntaxShape::Block,
+                        ..
+                    })
+                );
+            let word = |span: &Span| working_set.get_span_contents(*span);
+            let written_block =
+                ends_with_block.then(|| rest.iter().rposition(|span| word(span).starts_with(b"{")));
+            let (remaining_spans, remaining_positional) = match written_block {
+                Some(Some(block)) => (block + 1, remaining_positional),
+                Some(None)
+                    if spans[spans_idx..]
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .any(|span| continues_expression(word(span))) =>
+                {
+                    (rest.len(), remaining_positional - 1)
+                }
+                _ => (rest.len(), remaining_positional),
+            };
             // Saturates to 0 when we have too few args
             let extra_spans = remaining_spans.saturating_sub(remaining_positional);
             spans_idx + 1 + extra_spans
         }
     }
+}
+
+/// Whether `word` makes the expression it is in go on to the next word: an operator, which wants
+/// its right-hand side, or `not`.
+fn continues_expression(word: &[u8]) -> bool {
+    word == b"not" || operator_from_bytes(word).is_some()
 }
 
 /// Check if a syntax shape accepts nearly any bare word without error. `string`, `path` and
@@ -894,7 +914,7 @@ fn brace_attempt_for_shape(
     multispan: bool,
     has_assignment_op: bool,
 ) -> Option<BraceAttempt> {
-    if brace_kind == BraceKind::Empty {
+    if matches!(brace_kind, BraceKind::Empty | BraceKind::OpenEmpty) {
         return None;
     }
 
@@ -1470,6 +1490,19 @@ pub fn parse_internal_call(
 
     // After alias resolution, call.decl_id names the aliased command.
     let is_known_external = working_set.get_decl(call.decl_id).is_known_external();
+    if is_known_external {
+        if signature.creates_scope {
+            working_set.exit_scope();
+        }
+        return parse_known_external_call(
+            working_set,
+            call,
+            &spans[spans_idx..],
+            &signature,
+            deprecation,
+            output,
+        );
+    }
     let allow_null_flag_value = !is_known_external;
     let mut end_of_options = false;
 
@@ -1486,10 +1519,10 @@ pub fn parse_internal_call(
 
     // Commands that pass unknown arguments through (extern, def --wrapped, exec, etc.) forward
     // a flag the signature doesn't declare to the program instead of reporting it.
-    // `extern --strict` reports it, except for the words `strict_extern_forwards` accepts.
+    // `extern --strict` reports it, except for the words it leaves for the program.
     let forwards_unknown_flag = |word: &[u8]| {
         signature.allows_unknown_args
-            && (!signature.rejects_unknown_flags || strict_extern_forwards(word))
+            && (!signature.rejects_unknown_flags || nu_completion::check::forwarded(word))
     };
 
     while spans_idx < spans.len() {
@@ -1512,6 +1545,7 @@ pub fn parse_internal_call(
                 LongFlagParseResult::EndOfOptions => {
                     // Switch to positional-only mode so subsequent flags aren't parsed.
                     end_of_options = true;
+                    call.end_of_options = Some(arg_span);
 
                     if signature.allows_unknown_args {
                         // For commands that pass through unknown args (extern, def --wrapped,
@@ -2059,6 +2093,51 @@ pub fn parse_internal_call(
         call: Box::new(call),
         output,
         call_kind,
+    }
+}
+
+/// Parse a `KnownExternal` call purely verbatim (exactly like `^cmd`), checking it against its
+/// family's declarations when the command it reaches is declared with `--strict`.
+fn parse_known_external_call(
+    working_set: &mut StateWorkingSet,
+    mut call: Call,
+    arg_spans: &[Span],
+    signature: &Signature,
+    deprecation: Vec<nu_protocol::DeprecationEntry>,
+    output: Type,
+) -> ParsedInternalCall {
+    for &span in arg_spans {
+        if call.end_of_options.is_none() && working_set.get_span_contents(span) == b"--" {
+            call.end_of_options = Some(span);
+        }
+        match parse_external_arg(working_set, span) {
+            ExternalArgument::Regular(arg) => call.add_unknown(arg),
+            ExternalArgument::Spread(list) => call.add_spread(list),
+        }
+    }
+
+    let errors = {
+        let atoms = crate::cursor::native_words(working_set, &call, 0);
+        nu_completion::check(
+            &crate::parse_sequence::WorkingSetCatalog(working_set),
+            &atoms,
+        )
+    };
+    for error in errors {
+        working_set.error(error);
+    }
+
+    deprecation
+        .into_iter()
+        .filter_map(|entry| entry.parse_warning(&signature.name, &call))
+        .for_each(|warning| {
+            working_set.warning(warning);
+        });
+
+    ParsedInternalCall {
+        call: Box::new(call),
+        output,
+        call_kind: CallKind::Valid,
     }
 }
 

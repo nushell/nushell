@@ -19,11 +19,26 @@ impl Command for AbbreviationsList {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "List all abbreviations",
-            example: "abbr list",
-            result: None,
-        }]
+        vec![
+            Example {
+                description: "List an empty config as an empty list.",
+                example: "$env.config.abbreviations = {}; abbr list | length",
+                result: Some(Value::test_int(0)),
+            },
+            Example {
+                description: "List a configured abbreviation.",
+                example: r#"$env.config.abbreviations = {gco: "git checkout"}; abbr list"#,
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "name" => Value::test_string("gco"),
+                    "expansion" => Value::test_string("git checkout"),
+                })])),
+            },
+            Example {
+                description: "Count the configured abbreviations.",
+                example: r#"$env.config.abbreviations = {gco: "git checkout", gs: "git status"}; abbr list | length"#,
+                result: Some(Value::test_int(2)),
+            },
+        ]
     }
 
     fn run(
@@ -53,5 +68,15 @@ impl Command for AbbreviationsList {
             .collect();
 
         Ok(Value::list(records, span).into_pipeline_data())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(AbbreviationsList)
     }
 }

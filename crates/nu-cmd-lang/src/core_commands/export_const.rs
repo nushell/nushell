@@ -50,15 +50,27 @@ impl Command for ExportConst {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Re-export a constant from another module.",
-            example: "module spam { export const foo = 3; }
+        vec![
+            Example {
+                description: "Re-export a constant from another module.",
+                example: "module spam { export const foo = 3; }
     module eggs { export use spam foo }
     use eggs foo
-    foo
+    $foo
             ",
-            result: Some(Value::test_int(3)),
-        }]
+                result: Some(Value::test_int(3)),
+            },
+            Example::with_result(
+                "Export a string constant and use it after importing.",
+                r#"module spam { export const greeting = "hello" }; use spam greeting; $greeting"#,
+                "hello",
+            ),
+            Example::with_result(
+                "Use an exported constant in an expression.",
+                "module spam { export const answer = 42 }; use spam answer; $answer + 1",
+                43,
+            ),
+        ]
     }
 
     fn search_terms(&self) -> Vec<&str> {

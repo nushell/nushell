@@ -72,4 +72,49 @@ impl Command for CommandlineEdit {
 
         Ok(Value::nothing(call.head).into_pipeline_data())
     }
+
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example {
+                description: "Replace the current command line buffer.",
+                example: r#"commandline edit "ls -l"; commandline"#,
+                result: Some(Value::test_string("ls -l")),
+            },
+            Example {
+                description: "Append to the end of the buffer.",
+                example: r#"commandline edit "ls"; commandline edit --append " -l"; commandline"#,
+                result: Some(Value::test_string("ls -l")),
+            },
+            Example {
+                description: "Replace the whole buffer by editing again.",
+                example: r#"commandline edit "hello"; commandline edit "world"; commandline"#,
+                result: Some(Value::test_string("world")),
+            },
+            Example {
+                description: "Insert at the cursor position.",
+                example: r#"commandline edit "ab"; commandline set-cursor 1; commandline edit --insert "x"; commandline"#,
+                result: Some(Value::test_string("axb")),
+            },
+            Example {
+                description: "Replace the buffer explicitly.",
+                example: r#"commandline edit "a"; commandline edit --replace "b"; commandline"#,
+                result: Some(Value::test_string("b")),
+            },
+            Example {
+                description: "Accept the edited buffer so the line editor runs it.",
+                example: r#"commandline edit --accept "ls""#,
+                result: None,
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(CommandlineEdit)
+    }
 }

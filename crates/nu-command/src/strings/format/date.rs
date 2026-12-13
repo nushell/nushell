@@ -112,6 +112,10 @@ impl Command for FormatDate {
                     Span::test_data(),
                 )),
             },
+            Example::plain(
+                "List the strftime format specifiers that can be used in the format string.",
+                "format date --list",
+            ),
         ]
     }
 

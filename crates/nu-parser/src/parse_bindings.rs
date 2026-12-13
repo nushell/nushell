@@ -109,6 +109,7 @@ pub fn parse_let(
                         decl_id,
                         head: spans[0],
                         arguments: vec![Argument::Positional(lvalue), Argument::Positional(rvalue)],
+                        end_of_options: None,
                         parser_info: HashMap::new(),
                     });
 
@@ -280,6 +281,7 @@ pub fn parse_const(
                             Argument::Positional(lvalue.clone()),
                             Argument::Positional(rvalue),
                         ],
+                        end_of_options: None,
                         parser_info: HashMap::new(),
                     });
 
@@ -444,6 +446,7 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
                         decl_id,
                         head: spans[0],
                         arguments: vec![Argument::Positional(lvalue), Argument::Positional(rvalue)],
+                        end_of_options: None,
                         parser_info: HashMap::new(),
                     });
 

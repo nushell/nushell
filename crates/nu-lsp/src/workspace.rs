@@ -137,8 +137,12 @@ impl LanguageServer {
             self.parse_file(&mut engine_state, path_uri, false)?;
         let docs = &self.docs.lock().ok()?;
         let file = docs.get_document(path_uri)?;
-        let location = file.offset_at(params.text_document_position_params.position) as usize
-            + file_span.start;
+        let content = file.get_content(None);
+        let offset = content.floor_char_boundary(
+            (file.offset_at(params.text_document_position_params.position) as usize)
+                .min(content.len()),
+        );
+        let location = offset + file_span.start;
         let (id, cursor_span) = find_id(&block, &working_set, &location)?;
         let mut refs = find_reference_by_id(&block, &working_set, &id);
         let definition_span = Self::find_definition_span_by_id(&working_set, &id);

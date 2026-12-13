@@ -22,6 +22,26 @@ impl Command for Split {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Split a comma-separated string into rows.",
+                "'a,b,c' | split row ','",
+                ["a", "b", "c"],
+            ),
+            Example::with_result(
+                "Split a sentence into words.",
+                "'hello world' | split words",
+                ["hello", "world"],
+            ),
+            Example::with_result(
+                "Split a string into individual characters.",
+                "'a1b2' | split chars",
+                ["a", "1", "b", "2"],
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

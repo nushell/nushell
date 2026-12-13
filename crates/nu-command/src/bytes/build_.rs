@@ -38,6 +38,11 @@ impl Command for BytesBuild {
                 description: "Builds binary data from byte numbers.",
                 result: Some(Value::test_binary(vec![0xff, 0xfe, 0xfd, 0xfc])),
             },
+            Example::with_result(
+                "Builds binary data from ASCII byte numbers and decodes it.",
+                "bytes build 72 105 | decode utf-8",
+                "Hi",
+            ),
         ]
     }
 

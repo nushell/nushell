@@ -72,6 +72,11 @@ impl Command for StrJoin {
                 example: "['nu', 'shell'] | str join '-'",
                 result: Some(Value::test_string("nu-shell")),
             },
+            Example::with_result(
+                "Join values that are not strings, converting each one to text.",
+                "[1 2 3] | str join ','",
+                "1,2,3",
+            ),
         ]
     }
 }

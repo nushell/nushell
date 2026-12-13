@@ -69,7 +69,15 @@ impl Command for UCp {
             )
             .switch("debug", "Explain how a file is copied. Implies -v.", None)
             .switch("all", "Let glob patterns match hidden names (those starting with '.') at any depth.", Some('a'))
-            .rest("paths", SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]), "Copy SRC file/s to DEST.")
+            .param(
+                PositionalArg::new(
+                    "paths",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("Copy SRC file/s to DEST.")
+                .completion(Completion::path(PathArg::SourcesThenTarget))
+                .rest(),
+            )
             .allow_variants_without_examples(true)
             .category(Category::FileSystem)
     }
@@ -126,6 +134,35 @@ impl Command for UCp {
                 example: "cp myfile ....",
                 result: None,
             },
+            Example::with_result(
+                "Copy a file to a new name and read the copy.",
+                "let d = (mktemp -d); let src = ($d | path join a.txt); 'hello' | save $src; cp $src ($d | path join b.txt); let copied = (open ($d | path join b.txt)); rm -r $d; $copied",
+                "hello",
+            ),
+            Example::plain(
+                "Copy a file, overwriting an existing destination without asking.",
+                "cp --force myfile dir_b",
+            ),
+            Example::plain(
+                "Copy a file, asking before overwriting an existing destination.",
+                "cp --interactive myfile dir_b",
+            ),
+            Example::plain(
+                "Copy a file, showing a progress bar.",
+                "cp --progress myfile dir_b",
+            ),
+            Example::plain(
+                "Copy a file only when the destination does not exist yet.",
+                "cp --no-clobber myfile dir_b",
+            ),
+            Example::plain(
+                "Explain how each file is copied (implies --verbose).",
+                "cp --debug myfile dir_b",
+            ),
+            Example::plain(
+                "Copy every file matched by a glob, including hidden names.",
+                "cp --all * dir_b",
+            ),
         ]
     }
 

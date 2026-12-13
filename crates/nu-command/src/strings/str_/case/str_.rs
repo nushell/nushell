@@ -22,6 +22,26 @@ impl Command for Str {
         "You must use one of the following subcommands. Using this command as-is will only produce this help message."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Lowercase a string.",
+                "'Hello World' | str downcase",
+                "hello world",
+            ),
+            Example::with_result(
+                "Capitalize the first character of a string.",
+                "'hello' | str capitalize",
+                "Hello",
+            ),
+            Example::with_result(
+                "Join a list of strings with a separator.",
+                "['a' 'b'] | str join '-'",
+                "a-b",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

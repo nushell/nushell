@@ -12,6 +12,8 @@ impl Command for UniqBy {
 
     fn signature(&self) -> Signature {
         Signature::build("uniq-by")
+            .handed(Handed::Row)
+            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),
                 (
@@ -19,7 +21,12 @@ impl Command for UniqBy {
                     Type::List(Box::new(Type::Any)),
                 ),
             ])
-            .rest("columns", SyntaxShape::Any, "The column(s) to filter by.")
+            .param(
+                PositionalArg::new("columns", SyntaxShape::Any)
+                    .desc("The column(s) to filter by.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Column))
+                    .rest(),
+            )
             .switch(
                 "count",
                 "Return a table containing the distinct input values together with their counts.",
@@ -123,6 +130,38 @@ impl Command for UniqBy {
                     }),
                 ])),
             },
+            Example::with_result(
+                "Get the rows whose column value occurs more than once.",
+                "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --repeated",
+                vec![test_record! { "fruit" => "apple", "count" => 9 }],
+            ),
+            Example::with_result(
+                "Count how many times each distinct value occurs.",
+                "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --count",
+                vec![
+                    test_record! {
+                        "value" => test_record! { "fruit" => "apple", "count" => 9 },
+                        "count" => 2,
+                    },
+                    test_record! {
+                        "value" => test_record! { "fruit" => "pear", "count" => 3 },
+                        "count" => 1,
+                    },
+                ],
+            ),
+            Example::with_result(
+                "Treat values that differ only in case as duplicates.",
+                "[[fruit count]; [apple 9] [Apple 2] [pear 3]] | uniq-by fruit --ignore-case",
+                vec![
+                    test_record! { "fruit" => "apple", "count" => 9 },
+                    test_record! { "fruit" => "pear", "count" => 3 },
+                ],
+            ),
+            Example::with_result(
+                "Return only the values that occur once.",
+                "[[fruit count]; [apple 9] [apple 2] [pear 3]] | uniq-by fruit --unique",
+                vec![test_record! { "fruit" => "pear", "count" => 3 }],
+            ),
         ]
     }
 }

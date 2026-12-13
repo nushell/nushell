@@ -33,11 +33,19 @@ impl Command for ScopeAliases {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Show the aliases in the current scope.",
-            example: "scope aliases",
-            result: None,
-        }]
+        vec![
+            Example::plain("Show the aliases in the current scope.", "scope aliases"),
+            Example::with_result(
+                "Look up the expansion of a specific alias.",
+                "alias ll = ls -l; scope aliases | where name == ll | get expansion | first",
+                "ls -l",
+            ),
+            Example::with_result(
+                "Count the aliases defined so far.",
+                "alias ll = ls -l; alias gs = git status; scope aliases | length",
+                2,
+            ),
+        ]
     }
 }
 

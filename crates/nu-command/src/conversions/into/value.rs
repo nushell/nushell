@@ -31,7 +31,19 @@ impl Command for IntoValue {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![]
+        vec![
+            Example::with_result("Base values pass through unchanged.", "42 | into value", 42),
+            Example::with_result(
+                "Strings are already base values.",
+                "'hello' | into value",
+                "hello",
+            ),
+            Example::with_result(
+                "Lists of base values pass through unchanged.",
+                "[1 2 3] | into value",
+                [1, 2, 3],
+            ),
+        ]
     }
 
     fn run(

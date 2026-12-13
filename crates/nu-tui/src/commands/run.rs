@@ -75,18 +75,23 @@ impl Command for TuiRun {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Pick a file",
-                example: r#"ls | tui label --titlebar "files" | tui table | tui run | get selected.name"#,
+                description: "Pick a row and read its name after the TUI closes",
+                example: r#"[{name: README.md} {name: Cargo.toml}] | tui label --titlebar "files" | tui table | tui run | get selected.name"#,
                 result: None,
             },
             Example {
-                description: "Refresh a file list every second, in a popup",
-                example: "ls | tui table | tui run --dialog --refresh 1sec { ls }",
+                description: "Refresh a file list every second, in a fixed-size popup without mouse capture",
+                example: "ls | tui table | tui run --dialog --size [60 18] --no-mouse --refresh 1sec { ls }",
                 result: None,
             },
             Example {
                 description: "Read a text box by id after submit",
                 example: "tui textbox --id name | tui run | get values.name",
+                result: None,
+            },
+            Example {
+                description: "Submit a form and read the text box contents when it closes",
+                example: "tui textbox --id name | tui button Done {|s| {action: submit, selected: $s.values.name} } | tui run | get selected",
                 result: None,
             },
         ]
@@ -123,5 +128,15 @@ impl Command for TuiRun {
             opts,
             session_cwd(engine_state, stack),
         )
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_examples() -> nu_test_support::Result {
+        nu_test_support::test().examples(TuiRun)
     }
 }

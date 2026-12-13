@@ -42,4 +42,23 @@ impl Command for ConfigUseColors {
             None,
         ))
     }
+    fn examples(&self) -> Vec<Example<'static>> {
+        vec![
+            Example::with_result(
+                "Check the type of the color output setting.",
+                "config use-colors | describe",
+                "bool",
+            ),
+            Example::with_result(
+                "Disabling ANSI coloring makes this report false.",
+                "$env.config.use_ansi_coloring = false; config use-colors",
+                false,
+            ),
+            Example::with_result(
+                "Enabling ANSI coloring makes this report true.",
+                "$env.config.use_ansi_coloring = true; config use-colors",
+                true,
+            ),
+        ]
+    }
 }

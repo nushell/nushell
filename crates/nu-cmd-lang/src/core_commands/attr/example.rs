@@ -41,6 +41,12 @@ impl Command for AttrExample {
                 "Expected output of example.",
                 None,
             )
+            .named(
+                "for",
+                SyntaxShape::List(Box::new(SyntaxShape::String)),
+                "The flags and parameters the example is about, such as `[--branch target]`: completion shows it where they are typed.",
+                None,
+            )
             .category(Category::Core)
     }
 
@@ -57,6 +63,7 @@ impl Command for AttrExample {
     ) -> Result<PipelineData, ShellError> {
         let description: Spanned<String> = call.req(engine_state, stack, 0)?;
         let result: Option<Value> = call.get_flag(engine_state, stack, "result")?;
+        let about: Option<Value> = call.get_flag(engine_state, stack, "for")?;
         let example_arg: Value = call.req(engine_state, stack, 1)?;
 
         let working_set = StateWorkingSet::new(engine_state);
@@ -69,6 +76,7 @@ impl Command for AttrExample {
             example_content,
             example_span,
             result,
+            about,
         )
     }
 
@@ -81,6 +89,7 @@ impl Command for AttrExample {
     ) -> Result<PipelineData, ShellError> {
         let description: Spanned<String> = call.req_const(stack, 0)?;
         let result: Option<Value> = call.get_flag_const(stack, "result")?;
+        let about: Option<Value> = call.get_flag_const(stack, "for")?;
         let example_arg: Value = call.req_const(stack, 1)?;
 
         let (example_content, example_span) =
@@ -92,6 +101,7 @@ impl Command for AttrExample {
             example_content,
             example_span,
             result,
+            about,
         )
     }
 
@@ -100,14 +110,37 @@ impl Command for AttrExample {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Add examples to custom command.",
-            example: r###"# Double numbers
+        vec![
+            Example {
+                description: "Add examples to custom command.",
+                example: r###"# Double numbers
     @example "double an int" { 2 | double } --result 4
     @example "double a float" { 0.25 | double } --result 0.5
     def double []: [number -> number] { $in * 2 }"###,
-            result: None,
-        }]
+                result: None,
+            },
+            Example::with_result(
+                "Attach an example to a command and call the command.",
+                r#"@example "add two ints" { add 1 2 } --result 3
+    def add [a: int, b: int] { $a + $b }
+    add 2 3"#,
+                5,
+            ),
+            Example::with_result(
+                "Give an example that returns a string.",
+                r#"@example "greet nu" { greet nu } --result "hi nu"
+    def greet [name: string] { $"hi ($name)" }
+    greet nu"#,
+                "hi nu",
+            ),
+            Example::with_result(
+                "Attach an example to the flags it demonstrates.",
+                r#"@example "list a branch" { branches --branch main } --result [main] --for [--branch]
+    def branches [--branch: string] { [$branch] }
+    branches --branch main"#,
+                ["main"],
+            ),
+        ]
     }
 }
 
@@ -168,6 +201,7 @@ fn attr_example_record(
     example_content: String,
     example_span: Span,
     result: Option<Value>,
+    about: Option<Value>,
 ) -> Result<PipelineData, ShellError> {
     let mut rec = record! {
         "description" => Value::string(description.item, description.span),
@@ -175,6 +209,9 @@ fn attr_example_record(
     };
     if let Some(result) = result {
         rec.push("result", result);
+    }
+    if let Some(about) = about {
+        rec.push("for", about);
     }
 
     Ok(Value::record(rec, head).into_pipeline_data())

@@ -48,6 +48,36 @@ impl Command for ToMsgpackz {
         "This is the format used by the plugin registry file ($nu.plugin-path)."
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![
+            Example::with_result(
+                "Encode a record as brotli-compressed MessagePack binary data.",
+                "{a: 1} | to msgpackz | describe",
+                "binary",
+            ),
+            Example::with_result(
+                "Round-trip a record through `to msgpackz` and `from msgpackz`.",
+                "{a: 1} | to msgpackz | from msgpackz",
+                test_record! { "a" => 1 },
+            ),
+            Example::with_result(
+                "Encode a list using a fast compression quality level.",
+                "[1 2 3] | to msgpackz --quality 1 | from msgpackz",
+                [1, 2, 3],
+            ),
+            Example::with_result(
+                "Encode with a larger compression window for better ratios on big values.",
+                "{a: 1} | to msgpackz --window-size 22 | from msgpackz",
+                test_record! { "a" => 1 },
+            ),
+            Example::with_result(
+                "Serialize a value that has no MessagePack equivalent, such as a closure.",
+                "{f: {|| 1 + 1}} | to msgpackz --serialize | from msgpackz | get f",
+                "{|| 1 + 1}",
+            ),
+        ]
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,

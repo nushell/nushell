@@ -23,8 +23,9 @@ impl SimplePluginCommand for FromPlist {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            example: r#"'<?xml version="1.0" encoding="UTF-8"?>
+        vec![
+            Example {
+                example: r#"'<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -32,9 +33,27 @@ impl SimplePluginCommand for FromPlist {
         <integer>3</integer>
 </dict>
 </plist>' | from plist"#,
-            description: "Convert a table into a plist file",
-            result: Some(NuValue::test_record(record!( "a" => NuValue::test_int(3)))),
-        }]
+                description: "Parse an XML plist dictionary into a record",
+                result: Some(NuValue::test_record(record!( "a" => NuValue::test_int(3)))),
+            },
+            Example {
+                example: r#"'<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<array><integer>1</integer><string>two</string></array>
+</plist>' | from plist"#,
+                description: "Convert a plist array into a list",
+                result: Some(NuValue::test_list(vec![
+                    NuValue::test_int(1),
+                    NuValue::test_string("two"),
+                ])),
+            },
+            Example {
+                example: r#"'<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><true/></plist>' | from plist"#,
+                description: "Convert a plist boolean into a boolean",
+                result: Some(NuValue::test_bool(true)),
+            },
+        ]
     }
 
     fn signature(&self) -> Signature {

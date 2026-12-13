@@ -28,8 +28,10 @@ fn documented_completer_examples_declare_a_typed_token() -> Result {
         "no completer examples found at all — has the query gone stale?"
     );
 
+    // Only a completer declares one: `[token` or `|token`. `get inputs.token` reads one.
     let untyped: Vec<&String> = examples
         .iter()
+        .filter(|example| example.contains("[token") || example.contains("|token"))
         .filter(|example| !example.contains("token: record"))
         .collect();
 
@@ -109,7 +111,8 @@ fn commandline_complete_uses_config_set_in_the_same_script() -> Result {
         "git che" | commandline complete
     "#;
 
-    assert_eq!(test().run::<Vec<String>>(source)?, ["checkout "]);
+    // The space a completer ends a value with is the one that follows it, not part of it.
+    assert_eq!(test().run::<Vec<String>>(source)?, ["checkout"]);
     Ok(())
 }
 
@@ -122,34 +125,19 @@ fn a_bare_value_is_read_as_one_suggestion() -> Result {
     Ok(())
 }
 
-/// Legacy positional bridge warns once.
+/// A completer of the positional interface (`[context: string, pos: int]`) is called as completers
+/// always were, and nothing is said of it.
 #[test]
-fn the_legacy_positional_bridge_warns_once_without_a_log_level() -> Result {
-    let complete = "'use-it a' | commandline complete | ignore";
+fn a_positional_completer_is_called_as_it_always_was() -> Result {
+    let defined = "def comp [context: string, pos: int] { [alpha] }\n\
+                   def use-it [arg: string@comp] { $arg }";
+    let offered = format!("{defined}\n'use-it a' | commandline complete");
+    assert_eq!(test().run::<Vec<String>>(&offered)?, ["alpha"]);
     let stderr = completion_stderr(
-        &format!(
-            "def comp [context: string, pos: int] {{ [alpha] }}\n\
-             def use-it [arg: string@comp] {{ $arg }}\n\
-             {complete}\n{complete}"
-        ),
+        &format!("{defined}\n'use-it a' | commandline complete | ignore"),
         &[],
     )?;
-
-    assert!(
-        stderr.contains("Positional completer input deprecated"),
-        "the bridge warned silently: {stderr}"
-    );
-    assert!(
-        stderr.contains("`context`, `pos`"),
-        "the warning never named the parameters to migrate: {stderr}"
-    );
-    assert_eq!(
-        stderr
-            .matches("Positional completer input deprecated")
-            .count(),
-        1,
-        "a completer must not warn again on every use: {stderr}"
-    );
+    assert!(!stderr.contains("deprecated"), "{stderr}");
     Ok(())
 }
 
