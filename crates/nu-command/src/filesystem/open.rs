@@ -451,13 +451,14 @@ fn extract_extensions(filename: &str) -> Vec<String> {
 fn detect_content_type(extension: &str) -> Option<String> {
     // This will allow the overriding of metadata to be consistent with
     // the content type
-    match extension {
+    let extension = extension.to_ascii_lowercase();
+    match extension.as_str() {
         // Per RFC-9512, application/yaml should be used
         "yaml" | "yml" => Some("application/yaml".to_string()),
         "nu" => Some("application/x-nuscript".to_string()),
         "json" | "jsonl" | "ndjson" => Some("application/json".to_string()),
         "nuon" => Some("application/x-nuon".to_string()),
-        _ => mime_guess::from_ext(extension)
+        _ => mime_guess::from_ext(&extension)
             .first()
             .map(|mime| mime.to_string()),
     }
@@ -465,7 +466,15 @@ fn detect_content_type(extension: &str) -> Option<String> {
 
 #[cfg(test)]
 mod test {
+    use super::*;
 
     #[test]
-    fn test_content_type() {}
+    fn test_content_type_with_uppercase_extension() {
+        assert_eq!(detect_content_type("YML"), Some("application/yaml".into()));
+        assert_eq!(
+            detect_content_type("NU"),
+            Some("application/x-nuscript".into())
+        );
+        assert_eq!(detect_content_type("CSV"), Some("text/csv".into()));
+    }
 }
