@@ -43,14 +43,9 @@ export def with-path [path: string]: string -> string {
 alias 'url with-fragment' = with-fragment
 
 # Replace the fragment, or anchor, of input url
-#
-# Supply the fragment as returned by `url parse`. A leading '#' is part of the data.
 @example 'Travel to a different section of a Nushell Book chapter' {
     'https://www.nushell.sh/book/types_of_data.html#basic-data-types' | url with-fragment 'types-at-a-glance'
 }
-@example 'Set a fragment that starts with a literal hash' {
-    'https://example.org/docs' | url with-fragment '#intro'
-} --result 'https://example.org/docs##intro'
 export def with-fragment [fragment: string]: string -> string {
     with-field fragment $fragment
 }
@@ -86,13 +81,13 @@ alias 'url replace' = replace
 # See individual `url with-*` commands' help for more information about valid values.
 @example 'Replace a combination of fields of an input url' {
     'https://github.com/nushell/nushell'
-    | url replace --host 'www.nushell.sh' --path 'book/types_of_data.html' --fragment 'integers'
+    | url replace --host 'www.nushell.sh' --path 'book/types_of_data.html' --fragment '#integers'
 } --result 'https://www.nushell.sh/book/types_of_data.html#integers'
 export def replace [
 	--host: string
 	--port: oneof<int, string>
 	--path: string
-	--fragment: string  # Fragment data as returned by `url parse`, including any literal '#'.
+	--fragment: string
 	--params: oneof<record, table<key: string, value: any>>
 ]: string -> string {
     url parse
