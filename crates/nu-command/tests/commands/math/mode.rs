@@ -11,15 +11,22 @@ fn const_avg() -> Result {
 #[test]
 fn mode_counts_signed_zeros_together() -> Result {
     test()
-        .run("[-0.0 -0.0 0.0 0.0 1.0 1.0 1.0] | math mode")
-        .expect_value_eq(test_value!([0.0]))
+        .run("[-0.0 -0.0 0.0 0.0 1.0 1.0 1.0] | math mode | to nuon")
+        .expect_value_eq("[0.0]")
+}
+
+#[test]
+fn mode_normalizes_negative_zero() -> Result {
+    test()
+        .run("[-0.0 -0.0] | math mode | to nuon")
+        .expect_value_eq("[0.0]")
 }
 
 #[test]
 fn mode_includes_zero_once_in_a_tie() -> Result {
     test()
-        .run("[-0.0 0.0 1.0 1.0] | math mode")
-        .expect_value_eq(test_value!([0.0, 1.0]))
+        .run("[-0.0 0.0 1.0 1.0] | math mode | to nuon")
+        .expect_value_eq("[0.0, 1.0]")
 }
 
 #[test]
