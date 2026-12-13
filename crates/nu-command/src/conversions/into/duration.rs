@@ -81,7 +81,9 @@ impl Command for IntoDuration {
     }
 
     fn extra_description(&self) -> &str {
-        "Max duration value is i64::MAX nanoseconds; max duration time unit is wk (weeks)."
+        "The maximum duration is i64::MAX nanoseconds. The largest time unit is wk (weeks).
+A single leading minus applies to the whole duration. If any later component has
+an explicit + or -, each component keeps its own sign and unsigned components are positive."
     }
 
     fn search_terms(&self) -> Vec<&str> {
