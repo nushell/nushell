@@ -96,5 +96,6 @@ fn from_ssv_checks_utf8_as_rows_are_read() -> Result {
         .run("open invalid_utf8.txt | from ssv --noheaders")
         .expect_shell_error()?;
     assert!(matches!(err, ShellError::NonUtf8 { .. }));
-    Ok(())
+    nu.run("do -i { open invalid_utf8.txt | from ssv --noheaders } | last | get column0")
+        .expect_value_eq("last line")
 }

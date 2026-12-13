@@ -463,6 +463,24 @@ fn exit_in_the_input_of_an_external_ends_the_process() -> Result {
 }
 
 #[rstest]
+#[case::ssv("failing 1 | to text | relay | from ssv -n")]
+#[case::lines("failing 1 | to text | relay | lines")]
+#[case::upstream_non_utf8(
+    "open invalid_utf8.txt | lines --strict | skip 1 | to text | relay | from ssv -n"
+)]
+#[nu_test_support::test]
+#[deps(TESTBIN_RELAY)]
+fn line_readers_report_a_failed_stdin_feed_once(#[case] pipeline: &str) -> Result {
+    // Bound the stream so a repeated error fails the test instead of hanging it.
+    test()
+        .cwd("tests/fixtures/formats")
+        .run(format!(
+            "{STREAMS}\ndo -i {{ {pipeline} }} | take 2 | length"
+        ))
+        .expect_value_eq(1)
+}
+
+#[rstest]
 #[case::empty("let t = (fail 42 | from ssv); $t | length")]
 #[case::partial(
     r#"let t = (nu -n -c 'print "A  B"; print "1  2"; exit 42' | from ssv); $t | length"#
