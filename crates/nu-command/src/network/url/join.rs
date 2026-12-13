@@ -92,6 +92,11 @@ impl Command for UrlJoin {
     } | url join"#,
                 result: Some(Value::test_string("http://www.pixiv.net:1234/user#frag")),
             },
+            Example {
+                description: "Join a URL whose fragment starts with a literal '#'.",
+                example: "{scheme: 'https', host: 'example.org', path: '/docs', fragment: '#intro'} | url join",
+                result: Some(Value::test_string("https://example.org/docs##intro")),
+            },
         ]
     }
 
@@ -304,11 +309,8 @@ impl UrlComponents {
                 })
             }
             "fragment" => Ok(Self {
-                fragment: Some(if s.starts_with('#') {
-                    s
-                } else {
-                    format!("#{s}")
-                }),
+                // `url parse` already removes the delimiter. A leading '#' is part of the data.
+                fragment: Some(format!("#{s}")),
                 ..self
             }),
             _ => {

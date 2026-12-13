@@ -408,6 +408,18 @@ fn url_join_with_missing_host() -> Result {
     }
 }
 
+#[rstest::rstest]
+#[case::leading_hash("https://example.org/docs##intro")]
+#[case::only_hash("https://example.org/docs##")]
+#[case::multiple_hashes("https://example.org/docs?q=1###intro")]
+#[case::internal_hash("https://example.org/docs#part#intro")]
+#[case::encoded_hash("https://example.org/docs#%23intro")]
+fn url_parse_then_join_keeps_fragment(#[case] url: &str) -> Result {
+    test()
+        .run_with_data("url parse | url join", url)
+        .expect_value_eq(url)
+}
+
 #[test]
 fn url_join_with_fragment() -> Result {
     let code = r#"
