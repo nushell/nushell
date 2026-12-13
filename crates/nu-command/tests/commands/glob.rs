@@ -899,3 +899,70 @@ fn check_glob_relative_paths(playground: &Playground) -> Result {
 
     Ok(())
 }
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn glob_absolute_excludes_legacy(playground: Playground) -> Result {
+    check_absolute_excludes(&playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn glob_absolute_excludes_dc_glob(playground: Playground) -> Result {
+    check_absolute_excludes(&playground)?;
+    test()
+        .cwd(playground.path())
+        .run(
+            r#"let pair = '{' + ($env.PWD | str replace -a '\' '/') + '/other/skip,src/skip}/**'
+            glob '**/*.txt' -e [$pair] | path basename | sort"#,
+        )
+        .expect_value_eq(["b.txt", "c.txt"])
+}
+
+// Absolute excludes refer to the same files regardless of the search prefix or output mode.
+fn check_absolute_excludes(playground: &Playground) -> Result {
+    playground.empty_file("src/skip/a.txt")?;
+    playground.empty_file("src/keep/b.txt")?;
+    playground.empty_file("src/keep/c.txt")?;
+    playground.empty_file("other/skip/d.txt")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run(r#"let skip = ($env.PWD | str replace -a '\' '/') + '/src/skip/**'"#)?;
+    tester
+        .run("glob '**/*.txt' -e [$skip '**/c.txt'] | path basename | sort")
+        .expect_value_eq(["b.txt", "d.txt"])?;
+    tester
+        .run(r#"glob -r 'src/**/*.txt' -e [$skip] | str replace -a '\' '/' | sort"#)
+        .expect_value_eq(["src/keep/b.txt", "src/keep/c.txt"])?;
+    tester
+        .run(r#"glob 'src/skip/a.txt' -e [($env.PWD | path join src skip a.txt | str replace -a '\' '/')] | length"#)
+        .expect_value_eq(0)?;
+
+    let () = tester.run("cd src/keep")?;
+    tester
+        .run("glob '../**/*.txt' -e [$skip] | path basename | sort")
+        .expect_value_eq(["b.txt", "c.txt"])?;
+    tester
+        .run("glob '.../**/*.txt' -e [$skip] | path basename | sort")
+        .expect_value_eq(["b.txt", "c.txt", "d.txt"])
+}
+
+#[test]
+#[cfg(unix)]
+#[deps(NU)]
+fn glob_tilde_excludes(playground: Playground) -> Result {
+    // Give the subprocess a literal home directory that contains glob metacharacters.
+    let home = playground.dir("home[1]")?;
+    playground.empty_file("home[1]/skip/a.txt")?;
+    playground.empty_file("home[1]/keep/b.txt")?;
+    for dc_glob in [false, true] {
+        test()
+            .cwd(&home)
+            .env("HOME", home.as_path())
+            .run(format!(
+                "nu -n --experimental-options '[dc-glob={dc_glob}]' -c 'glob **/*.txt -e [~/skip/**] | path basename | to json -r' | from json"
+            ))
+            .expect_value_eq(["b.txt"])?;
+    }
+    Ok(())
+}
