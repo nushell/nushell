@@ -3,7 +3,7 @@ use super::compiler::{Instruction, Program};
 use super::matcher::{
     Continuations, MatchResult, continuation_positions, is_hidden, path_matches, path_matches_from,
 };
-use crate::MatchOptions;
+use crate::Pattern;
 use crate::ancestors::{LazyAncestors, WalkAncestors};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,13 +95,21 @@ pub fn glob_with_options(
             .iter()
             .any(|instruction| matches!(instruction, Instruction::ParentDir));
 
+        // A brace group can mix absolute and relative patterns. Choose the
+        // candidate for each alternative once, before walking the tree.
+        let has_excludes = !exclude_patterns.is_empty();
+        let (absolute_excludes, relative_excludes): (Vec<_>, Vec<_>) = exclude_patterns
+            .into_iter()
+            .flat_map(|exclude| exclude.choices)
+            .partition(|choice| Path::new(choice.as_str()).is_absolute());
         let state = WalkState {
             tx: &tx,
             interrupt: &interrupt,
             match_relative_to,
             options,
-            exclude_patterns: &exclude_patterns,
-            has_excludes: !exclude_patterns.is_empty(),
+            absolute_excludes: &absolute_excludes,
+            relative_excludes: &relative_excludes,
+            has_excludes,
             needs_parent_probe,
             literal_prefix_depth: left_to_matcher,
             program: &program,
@@ -145,13 +153,7 @@ fn maybe_emit_start(current_dir: &Path, state: &WalkState<'_>) {
         return;
     }
 
-    let match_options = MatchOptions::default();
-    let excluded = state.has_excludes
-        && state
-            .exclude_patterns
-            .iter()
-            .any(|exclude| exclude.matches_path_with(&match_path, match_options));
-    if excluded {
+    if state.is_excluded(current_dir, &match_path) {
         return;
     }
 
@@ -499,7 +501,8 @@ struct WalkState<'a> {
     interrupt: &'a InterruptFlag,
     match_relative_to: &'a Path,
     options: TraversalOptions,
-    exclude_patterns: &'a [DcPattern],
+    absolute_excludes: &'a [Pattern],
+    relative_excludes: &'a [Pattern],
     has_excludes: bool,
     needs_parent_probe: bool,
     // Case-insensitive literal components are discovered by the matcher. Each
@@ -510,6 +513,13 @@ struct WalkState<'a> {
 }
 
 impl WalkState<'_> {
+    fn is_excluded(&self, path: &Path, match_path: &Path) -> bool {
+        self.relative_excludes
+            .iter()
+            .any(|p| p.matches_path(match_path))
+            || self.absolute_excludes.iter().any(|p| p.matches_path(path))
+    }
+
     fn match_path<'p>(&self, path: &'p Path) -> &'p Path {
         path.strip_prefix(self.match_relative_to).unwrap_or(path)
     }
@@ -622,8 +632,6 @@ fn handle_path_candidate<'a>(
     scope: &rayon::Scope<'a>,
 ) -> Result<(), SendError<anyhow::Result<PathBuf>>> {
     let options = state.options;
-    let exclude_patterns = state.exclude_patterns;
-    let has_excludes = state.has_excludes;
     let program = state.program;
     let fast_path = state.fast_path.filter(|_| !program.case_insensitive);
 
@@ -675,19 +683,10 @@ fn handle_path_candidate<'a>(
     } else {
         path_matches(match_path_candidate, is_dir, program)
     };
-    let match_options = MatchOptions::default();
-
-    let excluded = has_excludes
-        && exclude_patterns
-            .iter()
-            .any(|exclude| exclude.matches_path_with(match_path_candidate, match_options));
-
-    let should_prune = if is_dir && has_excludes {
-        let probe_candidate = match_path_candidate.join("__dc_glob_probe__");
-        excluded
-            || exclude_patterns
-                .iter()
-                .any(|exclude| exclude.matches_path_with(&probe_candidate, match_options))
+    let excluded = state.is_excluded(path, match_path_candidate);
+    let should_prune = if is_dir && state.has_excludes && !excluded {
+        let probe = path.join("__dc_glob_probe__");
+        state.is_excluded(&probe, state.match_path(&probe))
     } else {
         excluded
     };

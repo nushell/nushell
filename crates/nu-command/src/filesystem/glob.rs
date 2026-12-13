@@ -1,8 +1,11 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::{ListStream, Signals, shell_error::generic::GenericError};
 use wax::{
-    Glob as WaxGlob, any, walk::DepthBehavior, walk::DepthMax, walk::Entry, walk::FileIterator,
-    walk::GlobEntry, walk::LinkBehavior, walk::WalkBehavior,
+    Glob as WaxGlob, Program as _, any,
+    walk::{
+        DepthBehavior, DepthMax, Entry, EntryResidue, FileIterator, GlobEntry, LinkBehavior,
+        WalkBehavior,
+    },
 };
 
 #[derive(Clone)]
@@ -55,7 +58,7 @@ impl Command for Glob {
             .named(
                 "exclude",
                 SyntaxShape::List(Box::new(SyntaxShape::String)),
-                "Patterns to exclude from the search: `glob` will not walk the inside of directories matching the excluded patterns.",
+                "Patterns to exclude from the search. Absolute paths and patterns starting with ~/ match the full path. Excluded directory trees are skipped.",
                 Some('e'),
             )
             .category(Category::FileSystem);
@@ -413,6 +416,27 @@ fn allows_relative_paths(path: &str) -> bool {
             ))
 }
 
+/// Expand only the leading home component. The home directory is literal,
+/// even if its name contains glob syntax. The suffix stays a pattern.
+fn home_exclude(pattern: &str, escape: impl FnOnce(&str) -> String) -> Option<String> {
+    let suffix = pattern.strip_prefix('~')?;
+    if !suffix.is_empty() && !suffix.starts_with(std::path::is_separator) {
+        return None;
+    }
+    let home = nu_path::home_dir()?;
+    let home = home.to_string_lossy();
+    #[cfg(windows)]
+    let home = home.replace('\\', "/");
+    let mut expanded = escape(&home);
+    if !suffix.is_empty() {
+        if !expanded.ends_with('/') {
+            expanded.push('/');
+        }
+        expanded.push_str(suffix.trim_start_matches(std::path::is_separator));
+    }
+    Some(expanded)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_dc_glob(
     engine_state: &EngineState,
@@ -436,10 +460,10 @@ fn run_dc_glob(
     let options = nu_glob::dc_glob::GlobWalkOptions {
         max_depth: (folder_depth != usize::MAX).then_some(folder_depth),
         follow_symlinks,
-        // Excludes match the same relative paths as the pattern, so `...` must mean the same.
         excludes: not_patterns
             .iter()
             .map(|exclude| expand_ndots_in_literal_prefix(exclude))
+            .map(|pattern| home_exclude(&pattern, nu_glob::dc_glob::escape).unwrap_or(pattern))
             .collect(),
         interrupt: engine_state.signals().interrupt_flag(),
         ignore_case,
@@ -572,39 +596,47 @@ fn run_legacy_glob(
     };
 
     let result = if !not_patterns.is_empty() {
-        let patterns: Vec<WaxGlob<'static>> = not_patterns
-            .into_iter()
-            .map(|pattern| {
-                WaxGlob::new(&pattern)
-                    .map_err(|err| {
-                        ShellError::Generic(GenericError::new(
-                            "error with glob's not pattern",
-                            format!("{err}"),
-                            not_pattern_span,
-                        ))
-                    })
-                    .map(|g| g.into_owned())
-            })
-            .collect::<Result<_, _>>()?;
-
-        let any_pattern = any(patterns).map_err(|err| {
+        let exclude_error = |err: wax::BuildError| {
             ShellError::Generic(GenericError::new(
                 "error with glob's not pattern",
                 format!("{err}"),
                 not_pattern_span,
             ))
-        })?;
+        };
+        let mut relative = Vec::new();
+        let mut absolute = Vec::new();
+        for pattern in not_patterns {
+            let home = home_exclude(&pattern, |s| wax::escape(s).into_owned());
+            let rooted = home.is_some() || std::path::Path::new(&pattern).is_absolute();
+            #[cfg(windows)]
+            let pattern = patch_windows_glob_pattern(pattern, not_pattern_span)?;
+            let exclude = WaxGlob::new(home.as_deref().unwrap_or(&pattern))
+                .map_err(exclude_error)?
+                .into_owned();
+            if rooted {
+                let residue = if exclude.is_exhaustive().is_always() {
+                    EntryResidue::Tree
+                } else {
+                    EntryResidue::File
+                };
+                absolute.push((exclude, residue));
+            } else {
+                relative.push(exclude);
+            }
+        }
 
+        // Wax's not() sees only the path relative to the walk root.
+        // Match rooted patterns against the full path during the walk so
+        // an exhaustive exclusion can prune the whole subtree.
         let glob_results = glob
             .walk_with_behavior(path, make_walk_behavior(folder_depth))
-            .not(any_pattern)
-            .map_err(|err| {
-                ShellError::Generic(GenericError::new(
-                    "error with glob's not pattern",
-                    format!("{err}"),
-                    not_pattern_span,
-                ))
-            })?
+            .not(any(relative).map_err(exclude_error)?)
+            .map_err(exclude_error)?
+            .filter_entry(move |entry| {
+                absolute.iter().find_map(|(pattern, residue)| {
+                    pattern.is_match(entry.path()).then_some(*residue)
+                })
+            })
             .flatten();
 
         glob_to_value(
