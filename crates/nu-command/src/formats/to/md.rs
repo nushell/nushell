@@ -561,8 +561,12 @@ fn table(
                 }
             }
             p => {
-                let value_string =
-                    escape_value(p.to_abbreviated_string(config), escape_md, true, true);
+                let value_string = escape_value(
+                    p.to_abbreviated_string(config),
+                    escape_md,
+                    escape_html,
+                    true,
+                );
                 escaped_row.push(value_string);
             }
         }
@@ -1481,6 +1485,50 @@ mod tests {
             | a<br>b | c\\_d | g |
             |:---:|:---:| --- |
             | 1 | 2 | 4 |
+            ")
+        );
+    }
+
+    #[test]
+    fn test_escape_html_respects_flag_for_non_record_rows() {
+        let value = || {
+            Value::test_list(vec![
+                Value::test_record(record! { "a" => Value::test_int(1) }),
+                Value::test_string("<b>"),
+            ])
+        };
+
+        assert_eq!(
+            table(
+                value().into_pipeline_data(),
+                false,
+                &None,
+                false,
+                false,
+                &Config::default()
+            ),
+            one("
+            | a |
+            | --- |
+            | 1 |
+            | <b> |
+            ")
+        );
+
+        assert_eq!(
+            table(
+                value().into_pipeline_data(),
+                false,
+                &None,
+                false,
+                true,
+                &Config::default()
+            ),
+            one("
+            | a |
+            | --- |
+            | 1 |
+            | &lt;b&gt; |
             ")
         );
     }
