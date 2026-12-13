@@ -103,9 +103,10 @@ impl Command for Open {
             let arg_span = path.span;
             // let path_no_whitespace = &path.item.trim_end_matches(|x| matches!(x, '\x09'..='\x0d'));
 
+            let raw_path = path.item.to_string();
             let matches: Box<dyn Iterator<Item = Result<PathBuf, ShellError>> + Send> =
-                if is_windows_device_path(Path::new(&path.item.to_string())) {
-                    Box::new(vec![Ok(PathBuf::from(path.item.to_string()))].into_iter())
+                if is_windows_device_or_pipe_path(Path::new(&raw_path)) {
+                    Box::new(std::iter::once(Ok(PathBuf::from(raw_path))))
                 } else {
                     nu_engine::glob_from(
                         &path,
@@ -153,21 +154,7 @@ impl Command for Open {
 
                     return Err(err.into());
                 } else {
-                    #[cfg(feature = "sqlite")]
-                    if !raw {
-                        let res = SQLiteDatabase::try_from_path(
-                            path,
-                            arg_span,
-                            engine_state.signals().clone(),
-                        )
-                        .map(|db| db.into_value(call.head).into_pipeline_data());
-
-                        if res.is_ok() {
-                            return res;
-                        }
-                    }
-
-                    if path.is_dir() {
+                    if !is_windows_device_or_pipe_path(path) && path.is_dir() {
                         // At least under windows this check ensures that we don't get a
                         // permission denied error on directories
                         return Err(ShellError::Io(IoError::new(
@@ -183,6 +170,18 @@ impl Command for Open {
 
                     let file = std::fs::File::open(path)
                         .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
+
+                    #[cfg(feature = "sqlite")]
+                    if !raw
+                        && let Some(db) = SQLiteDatabase::try_from_file(
+                            &file,
+                            path,
+                            arg_span,
+                            engine_state.signals().clone(),
+                        )?
+                    {
+                        return Ok(db.into_value(call.head).into_pipeline_data());
+                    }
 
                     // No content_type by default - Is added later if no converter is found
                     let stream = PipelineData::byte_stream(
@@ -418,6 +417,36 @@ impl Read for ChainedReaders {
                 }
             }
         }
+    }
+}
+
+/// Returns `true` when `path` targets a Windows device path or the Windows named-pipe
+/// namespace (`\\.\pipe\...`, `\\?\pipe\...`, `\\server\pipe\...`, or
+/// `\\?\UNC\server\pipe\...`).
+fn is_windows_device_or_pipe_path(path: &Path) -> bool {
+    if is_windows_device_path(path) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(
+                    prefix.kind(),
+                    Prefix::DeviceNS(ns)
+                        | Prefix::Verbatim(ns)
+                        | Prefix::UNC(_, ns)
+                        | Prefix::VerbatimUNC(_, ns)
+                        if ns.eq_ignore_ascii_case("pipe")
+                )
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
