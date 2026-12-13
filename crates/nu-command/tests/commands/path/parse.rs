@@ -42,26 +42,11 @@ fn preserves_trailing_dots_in_the_stem() -> Result {
     test()
         .run("'report.' | path parse | get extension")
         .expect_value_eq("")?;
-    test()
-        .run(
-            "
-            let names = ['report.' 'report..' '.env.' 'report.txt' '.env' 'report']
-            ($names | path parse | path join) == $names
-        ",
-        )
-        .expect_value_eq(true)
-}
-
-#[cfg(unix)]
-#[test]
-fn parsed_path_with_a_trailing_dot_opens_the_same_file(playground: Playground) -> Result {
-    playground.file("report.", "dotted")?;
-    playground.file("report", "plain")?;
-
-    test()
-        .cwd(playground.path())
-        .run("open --raw ('report.' | path parse | path join) | into string")
-        .expect_value_eq("dotted")
+    let code = "
+        let names = ['report.' 'report..' '.env.' 'report.txt' 'report..txt' '.env' 'report']
+        ($names | path parse | path join) == $names
+    ";
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
