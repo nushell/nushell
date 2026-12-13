@@ -158,6 +158,8 @@ fn hide_env_twice_errors_and_ignore_errors_succeeds() -> Result {
     test().run(twice_ignored).expect_value_eq(false)
 }
 
+/// Windows ignores case in names, so there all three spellings are one variable.
+#[cfg(windows)]
 #[test]
 fn hide_env_case_insensitive_in_def_env_after_assignment() -> Result {
     let code = "

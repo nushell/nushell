@@ -1586,6 +1586,7 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
         "HTTP_PROXY",
         "https_proxy",
         "HTTPS_PROXY",
+        "all_proxy",
         "ALL_PROXY",
     ]
     .iter()

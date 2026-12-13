@@ -360,6 +360,14 @@ fn parse_clock_duration(s: &str, span: Span) -> Result<Option<Value>, ShellError
     .map(Some)
 }
 
+fn duration_too_large(span: Span) -> ShellError {
+    ShellError::Generic(GenericError::new(
+        "duration too large",
+        "duration too large",
+        span,
+    ))
+}
+
 fn string_to_duration(s: &str, span: Span) -> Result<DurationPart, ShellError> {
     match parse_unit_value(
         s.as_bytes(),
@@ -376,11 +384,7 @@ fn string_to_duration(s: &str, span: Span) -> Result<DurationPart, ShellError> {
             }
         }
         Some(Err(mk_err)) if matches!(mk_err("duration"), ParseError::LiteralTooLarge(..)) => {
-            return Err(ShellError::Generic(GenericError::new(
-                "duration too large",
-                "duration too large",
-                span,
-            )));
+            return Err(duration_too_large(span));
         }
         _ => {}
     }
@@ -414,6 +418,11 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
         None => &Unit::Nanosecond,
     };
 
+    let int_to_duration = |n| {
+        unit.build_value(n, head)
+            .unwrap_or_else(|e| Value::error(e, head))
+    };
+
     let float_to_duration = |f: f64| {
         unit.build_value(1, head)
             .and_then(|val| val.mul(head, &Value::float(f, head), head))
@@ -426,7 +435,16 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
             merge_record(val, head, value_span).unwrap_or_else(|e| Value::error(e, value_span))
         }
         Value::String { val, .. } => {
-            if let Ok(num) = val.trim().parse::<f64>() {
+            let text = val.trim();
+            let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+            // Integer strings must stay exact, even above 2^53. Don't let an
+            // overflowing integer fall through to the floating-point conversion.
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                text.parse::<i64>().map_or_else(
+                    |_| Value::error(duration_too_large(value_span), head),
+                    int_to_duration,
+                )
+            } else if let Ok(num) = text.parse::<f64>() {
                 float_to_duration(num)
             } else {
                 parse_string_duration(val, value_span)
@@ -435,9 +453,7 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
             }
         }
         Value::Float { val, .. } => float_to_duration(*val),
-        Value::Int { val, .. } => unit
-            .build_value(*val, head)
-            .unwrap_or_else(|e| Value::error(e, head)),
+        Value::Int { val, .. } => int_to_duration(*val),
         // Propagate errors by explicitly matching them before the final case.
         Value::Error { .. } => input.clone(),
         other => Value::error(

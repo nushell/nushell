@@ -21,7 +21,7 @@ use nu_protocol::{
 #[cfg(windows)]
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
-use nu_utils::{escape_quote_string, perf};
+use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
 use std::{
     ffi::{OsStr, OsString},
     io::Read,
@@ -86,6 +86,9 @@ fn gather_env_vars(
         std::env::join_paths(paths).ok()?.into_string().ok()
     }
 
+    let vars: Vec<_> = vars.collect();
+    let has_native_path = vars.iter().any(|(name, _)| name == NATIVE_PATH_ENV_VAR);
+
     let mut fake_env_file = String::new();
     // Only use lossy conversion to display a name. Never print the variable's value.
     for (name, val) in vars {
@@ -97,11 +100,15 @@ fn gather_env_vars(
             );
             continue;
         };
+        // Preserve Nu's own records and prefer the native spelling of PATH.
+        let is_own = env_var_eq("config", name) || env_var_eq("ENV_CONVERSIONS", name);
+        let is_path = env_var_eq(name, NATIVE_PATH_ENV_VAR);
+        if is_own || (has_native_path && is_path && name != NATIVE_PATH_ENV_VAR) {
+            continue;
+        }
         if let Some(val) = val.to_str() {
             put_env_to_fake_file(name, val, &mut fake_env_file);
-        } else if env_var_eq(name, nu_engine::var::PATH)
-            && let Some(path) = unicode_path_entries(&val)
-        {
+        } else if is_path && let Some(path) = unicode_path_entries(&val) {
             report_shell_error(
                 None,
                 engine_state,
@@ -869,6 +876,37 @@ mod test {
         assert!(matches!(env.get(symbols), Some(&Value::String { val, .. }) if val == "symbols"));
         assert!(env.contains_key("PWD"));
         assert_eq!(env.len(), 4);
+    }
+
+    /// A parent's `config` or `ENV_CONVERSIONS` can't replace nushell's own records, and another
+    /// spelling of `PATH` can't replace the real one, whichever comes first.
+    #[rstest::rstest]
+    #[case::native_first([NATIVE_PATH_ENV_VAR, "pAtH"])]
+    #[case::native_last(["pAtH", NATIVE_PATH_ENV_VAR])]
+    fn gather_env_vars_leaves_out_what_nushell_cant_take(#[case] path_names: [&str; 2]) {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("config".into(), Value::test_int(1));
+
+        let value = |name: &str| format!("value of {name}");
+        let names = ["config", "ENV_CONVERSIONS", "CONFIGS"];
+        gather_env_vars(
+            names
+                .into_iter()
+                .chain(path_names)
+                .map(|name| (name.into(), value(name).into())),
+            &mut engine_state,
+            Path::new("t"),
+        );
+
+        let env = engine_state.render_env_vars();
+        assert_eq!(env.get("config"), Some(&&Value::test_int(1)));
+        assert_eq!(env.get("ENV_CONVERSIONS"), None);
+        assert!(env.contains_key("CONFIGS"));
+        let path = env
+            .get(NATIVE_PATH_ENV_VAR)
+            .and_then(|path| path.as_str().ok());
+        assert_eq!(path, Some(value(NATIVE_PATH_ENV_VAR).as_str()));
+        assert!(!env.contains_key("pAtH"));
     }
 
     /// `unlet` on a constant in a nested block hides it only in that block, so the next source

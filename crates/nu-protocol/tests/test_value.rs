@@ -3,8 +3,25 @@ use nu_protocol::{
     engine::{EngineState, Stack},
     record,
 };
+use nu_test_support::prelude::{Result, TestResultExt, test};
 use rstest::rstest;
 use std::cmp::Ordering;
+
+#[rstest]
+#[case("0 ** (2 ** 32)", 0)]
+#[case("1 ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32 + 1)", -1)]
+fn integer_power_with_large_exponent(#[case] input: &str, #[case] expected: i64) -> Result {
+    test().run(input).expect_value_eq(expected)
+}
+
+#[test]
+fn integer_power_with_large_exponent_overflows() -> Result {
+    test()
+        .run("2 ** (2 ** 32)")
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
 
 #[test]
 fn test_comparison_nothing() {

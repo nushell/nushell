@@ -409,6 +409,13 @@ fn url_join_with_missing_host() -> Result {
 }
 
 #[test]
+fn url_join_accepts_a_leading_fragment_delimiter() -> Result {
+    test()
+        .run("{scheme: 'https', host: 'example.org', path: '/docs', fragment: '#intro'} | url join")
+        .expect_value_eq("https://example.org/docs#intro")
+}
+
+#[test]
 fn url_join_with_fragment() -> Result {
     let code = r#"
             {

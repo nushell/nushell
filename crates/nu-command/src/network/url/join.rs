@@ -22,6 +22,13 @@ impl Command for UrlJoin {
         "Convert a record to a URL string."
     }
 
+    fn extra_description(&self) -> &str {
+        "A leading '#' in `fragment` is the delimiter. Both 'intro' and '#intro' produce '#intro'.
+Use '##intro' for a fragment whose data starts with '#'.
+
+`url parse` removes the delimiter, so `url parse | url join` drops one '#' when the fragment data starts with '#'."
+    }
+
     fn search_terms(&self) -> Vec<&str> {
         vec![
             "scheme", "username", "password", "hostname", "port", "path", "query", "fragment",
@@ -91,6 +98,11 @@ impl Command for UrlJoin {
         "fragment": "frag"
     } | url join"#,
                 result: Some(Value::test_string("http://www.pixiv.net:1234/user#frag")),
+            },
+            Example {
+                description: "Use the first '#' as the delimiter and the second as part of the fragment.",
+                example: "{scheme: 'https', host: 'example.org', path: '/docs', fragment: '##intro'} | url join",
+                result: Some(Value::test_string("https://example.org/docs##intro")),
             },
         ]
     }
