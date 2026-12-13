@@ -27,6 +27,22 @@ def url_with_fragment [] {
 }
 
 @test
+def url_fragment_accepts_an_optional_delimiter [] {
+    let url = 'https://example.org/docs#old'
+    assert equal ($url | url with-fragment '#intro') 'https://example.org/docs#intro'
+    assert equal ($url | url replace --fragment 'intro') 'https://example.org/docs#intro'
+    assert equal ($url | url replace --fragment '##intro') 'https://example.org/docs##intro'
+    assert equal ($url | url with-fragment '#') 'https://example.org/docs#'
+    assert equal ($url | url replace --fragment '') 'https://example.org/docs'
+}
+
+@test
+def url_replace_keeps_an_existing_fragment_with_a_leading_hash [] {
+    let url = 'https://example.org/docs##intro'
+    assert equal ($url | url replace --path 'book') 'https://example.org/book##intro'
+}
+
+@test
 def url_with_params_record [] {
     let new_url = 'https://github.com/nushell/nushell/pulls?q=is%3Aopen' | url with-params {q: 'is:closed'}
     assert equal $new_url 'https://github.com/nushell/nushell/pulls?q=is%3Aclosed'

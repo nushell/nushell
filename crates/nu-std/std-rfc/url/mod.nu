@@ -40,6 +40,19 @@ export def with-path [path: string]: string -> string {
     with-field path $path
 }
 
+# A replacement can include the delimiter. A fragment from `url parse`
+# is already data, so keep it as-is when editing other fields.
+def join-with-fragment [fragment: oneof<string, nothing>]: record -> string {
+    let parts = $in
+    if $fragment == null {
+        $parts | url join
+    } else if ($fragment | str starts-with '#') {
+        ($parts | reject fragment | url join) + $fragment
+    } else {
+        $parts | update fragment $fragment | url join
+    }
+}
+
 alias 'url with-fragment' = with-fragment
 
 # Replace the fragment, or anchor, of input url
@@ -47,7 +60,7 @@ alias 'url with-fragment' = with-fragment
     'https://www.nushell.sh/book/types_of_data.html#basic-data-types' | url with-fragment 'types-at-a-glance'
 }
 export def with-fragment [fragment: string]: string -> string {
-    with-field fragment $fragment
+    url parse | join-with-fragment $fragment
 }
 
 alias 'url with-params' = with-params
@@ -96,10 +109,9 @@ export def replace [
 			host: $host
 			port: $port
 			path: $path
-			fragment: $fragment
 			params: $params
 			query: (if $params != null { $params | url build-query })
 		} | compact
 	)
-	| url join
+	| join-with-fragment $fragment
 }
