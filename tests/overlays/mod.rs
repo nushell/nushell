@@ -328,8 +328,34 @@ fn hide_last_overlay() -> Result {
         "foo",
     ];
 
-    test().run(commands.join("; ")).expect_parse_error()?;
+    test().run(commands.join("; ")).expect_shell_error()?;
     test().run_multiple(commands).expect_shell_error()?;
+    Ok(())
+}
+
+#[test]
+fn hide_last_overlay_in_block() -> Result {
+    let commands = [
+        r#"module spam { export def foo [] { "foo" } }"#,
+        "overlay use spam",
+        "do { overlay hide; foo }",
+    ];
+
+    test().run(commands.join("; ")).expect_shell_error()?;
+    test().run_multiple(commands).expect_shell_error()?;
+    Ok(())
+}
+
+#[test]
+fn hide_overlay_in_block_keeps_block_names() -> Result {
+    let commands = [
+        r#"module spam { export def foo [] { "foo" } }"#,
+        "overlay use spam",
+        "do { let x = 5; overlay hide spam; $x }",
+    ];
+
+    test().run(commands.join("; ")).expect_value_eq(5)?;
+    test().run_multiple(commands).expect_value_eq(5)?;
     Ok(())
 }
 
