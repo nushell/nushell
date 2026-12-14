@@ -1623,7 +1623,7 @@ fn proxy_builder_from_env(
 
     if let Some(val) = stack
         .get_env_var(engine_state, "no_proxy")
-        .or(stack.get_env_var(engine_state, "NO_PROXY"))
+        .or_else(|| stack.get_env_var(engine_state, "NO_PROXY"))
         && let Ok(no_proxy) = val.as_str()
     {
         for proxy in no_proxy.split(',') {
@@ -1653,15 +1653,45 @@ mod test {
     fn pool_client_respects_no_proxy() {
         crate::network::tls::CRYPTO_PROVIDER.default();
         let engine_state = EngineState::new();
-        let mut stack = Stack::new();
-        stack.add_env_var(
-            "http_proxy".into(),
-            Value::test_string("http://proxy.example:8080"),
-        );
-        stack.add_env_var("no_proxy".into(), Value::test_string("localhost"));
-        let agent = http_client_pool(&engine_state, &mut stack).unwrap();
-        let uri: http::Uri = "http://localhost/".parse().unwrap();
-        assert!(agent.config().proxy().is_some_and(|p| p.is_no_proxy(&uri)));
+        let localhost: http::Uri = "http://localhost/".parse().unwrap();
+        let internal: http::Uri = "http://internal.example/".parse().unwrap();
+
+        for var_name in ["no_proxy", "NO_PROXY"] {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "http_proxy".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var(var_name.into(), Value::test_string("localhost"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            assert!(
+                agent
+                    .config()
+                    .proxy()
+                    .is_some_and(|p| p.is_no_proxy(&localhost))
+            );
+        }
+
+        // On case-sensitive platforms (#19817), `no_proxy` and `NO_PROXY` can coexist and
+        // `no_proxy` takes precedence, matching `retrieve_http_proxy_from_env`.
+        #[cfg(not(windows))]
+        {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "HTTP_PROXY".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var("no_proxy".into(), Value::test_string("localhost"));
+            stack.add_env_var("NO_PROXY".into(), Value::test_string("internal.example"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            let proxy = agent.config().proxy().expect("proxy should be configured");
+            assert!(proxy.is_no_proxy(&localhost));
+            assert!(!proxy.is_no_proxy(&internal));
+        }
+        #[cfg(windows)]
+        let _ = internal;
     }
 
     #[test]
