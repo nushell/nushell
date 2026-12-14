@@ -1,33 +1,30 @@
 //! A host outside nu-cli builds the keybinding tables `nu`'s line editor uses.
 
 use nu_cli::{KeybindingsMode, create_keybindings};
-use nu_protocol::{Config, EditBindings, ParsedKeybinding, ShellError, Value, record};
+use nu_protocol::{Config, EditBindings, ParsedKeybinding};
+use nu_test_support::prelude::*;
 use reedline::{KeyCode, KeyModifiers, ReedlineEvent};
 
-fn emacs_binding(modifier: &str, keycode: &str, event: Value) -> ParsedKeybinding {
-    ParsedKeybinding {
-        name: None,
-        modifier: Value::test_string(modifier),
-        keycode: Value::test_string(keycode),
-        event,
-        mode: Value::test_string("emacs"),
-    }
-}
-
 #[test]
-fn config_keybindings_change_the_emacs_table() -> Result<(), ShellError> {
+fn config_keybindings_change_the_emacs_table() -> Result {
     let mut config = Config::default();
-    config.keybindings.push(emacs_binding(
-        "none",
-        "f5",
-        Value::test_record(record! {
-            "send" => Value::test_string("executehostcommand"),
-            "cmd" => Value::test_string("source $nu.config-path"),
-        }),
-    ));
-    config
-        .keybindings
-        .push(emacs_binding("control", "char_a", Value::test_nothing()));
+    config.keybindings.push(ParsedKeybinding {
+        name: None,
+        modifier: Value::test_string("none"),
+        keycode: Value::test_string("f5"),
+        event: test_record! {
+            "send" => "executehostcommand",
+            "cmd" => "source $nu.config-path",
+        },
+        mode: Value::test_string("emacs"),
+    });
+    config.keybindings.push(ParsedKeybinding {
+        name: None,
+        modifier: Value::test_string("control"),
+        keycode: Value::test_string("char_a"),
+        event: Value::test_nothing(),
+        mode: Value::test_string("emacs"),
+    });
 
     let KeybindingsMode::Emacs(keybindings) = create_keybindings(&config)? else {
         panic!("the default edit mode is emacs");
@@ -47,7 +44,7 @@ fn config_keybindings_change_the_emacs_table() -> Result<(), ShellError> {
 }
 
 #[test]
-fn vi_edit_mode_builds_the_vi_tables() -> Result<(), ShellError> {
+fn vi_edit_mode_builds_the_vi_tables() -> Result {
     let config = Config {
         edit_mode: EditBindings::Vi,
         ..Config::default()
