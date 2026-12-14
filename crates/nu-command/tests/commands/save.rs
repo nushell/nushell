@@ -448,6 +448,16 @@ fn save_list_stream(playground: Playground) -> Result {
 }
 
 #[test]
+fn save_empty_list_as_raw(playground: Playground) -> Result {
+    let () = test()
+        .cwd(playground.path())
+        .run("[] | save --raw empty.txt")?;
+
+    assert_eq!(fs::read_to_string(playground.path().join("empty.txt"))?, "");
+    Ok(())
+}
+
+#[test]
 fn writes_out_range(playground: Playground) -> Result {
     let expected_file = playground.path().join("list_sample.json");
 

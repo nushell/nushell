@@ -409,11 +409,10 @@ fn value_to_bytes(value: Value, span: Span) -> Result<Vec<u8>, ShellError> {
                 .map(|val| {
                     let (ty, val_span) = (val.get_type(), val.span());
                     val.coerce_into_string()
+                        .map(|line| line + "\n")
                         .map_err(|_| cant_serialize_to_file(ty, val_span, span))
                 })
-                .collect::<Result<Vec<String>, ShellError>>()?
-                .join("\n")
-                + "\n";
+                .collect::<Result<String, ShellError>>()?;
 
             Ok(val.into_bytes())
         }
