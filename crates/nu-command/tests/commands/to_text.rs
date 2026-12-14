@@ -58,3 +58,44 @@ fn keeps_metadata_on_materialized_values() -> Result {
         .run("[a b] | metadata set --path-columns [name] | to text | metadata | get path_columns.0")
         .expect_value_eq("name")
 }
+
+#[test]
+fn can_save_back_to_the_input_file(playground: Playground) -> Result {
+    playground.file("d.json", r#"[{"a": 1}, {"a": 2}]"#)?;
+
+    test()
+        .cwd(playground.path())
+        .run("open d.json | to text | split row (char nl) | save -f d.json | describe")
+        .expect_value_eq("nothing")
+}
+
+#[test]
+fn keeps_metadata_on_a_range() -> Result {
+    let code = "
+        1..3
+        | metadata set --path-columns [x]
+        | to text
+        | metadata
+        | reject span
+    ";
+
+    test().run(code).expect_value_eq(nu_protocol::test_record! {
+        "path_columns" => vec![Value::test_string("x")],
+        "content_type" => "text/plain",
+    })
+}
+
+#[test]
+fn drops_the_kdl_format_hint() -> Result {
+    let code = "
+        'a 1; b x=2'
+        | from kdl
+        | to text
+        | split row (char nl)
+        | wrap title
+        | to kdl
+        | str contains 'title=\"name: a'
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
