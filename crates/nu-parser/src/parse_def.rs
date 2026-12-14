@@ -6,6 +6,8 @@ use crate::{
     parse_keywords::{find_keyword_decl, is_uncallable_name, reject_parser_keyword_name},
     parse_patterns::check_binding_type,
     parse_pipelines::redirecting_builtin_error,
+    parse_shape_specs::BUILTIN_TYPE_NAMES,
+    parse_type_alias::is_valid_type_alias_name,
     parser::{
         ArgumentParsingLevel, CallKind, ParsedInternalCall, compile_block_with_id, parse_attribute,
         parse_full_signature, parse_internal_call, parse_string,
@@ -72,13 +74,18 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
             b"def" => false,
             b"extern" => true,
             b"type" => {
-                // Only the name and position of a type alias are recorded, so that a use above
-                // the definition can be reported as such. Its type is parsed in order.
+                // Each `type` statement reserves its alias ahead of the block, so that a use above
+                // the definition can be reported as such; the statement fills its type in, in
+                // order.
                 if let [name, equals, ..] = spans[pos..]
                     && working_set.get_span_contents(equals) == b"="
                 {
                     let name = working_set.get_span_contents(name).to_vec();
-                    working_set.add_type_predecl(name, Span::concat(spans));
+                    if is_valid_type_alias_name(&name)
+                        && !BUILTIN_TYPE_NAMES.contains(&name.as_slice())
+                    {
+                        working_set.add_type_predecl(name, Span::concat(spans));
+                    }
                 }
                 return None;
             }
@@ -695,9 +702,10 @@ rest.name
 
             let declaration = working_set.get_decl_mut(decl_id);
 
-            *declaration = signature
-                .clone()
-                .into_block_command(block_id, attribute_vals, examples);
+            *declaration =
+                signature
+                    .clone()
+                    .into_block_command(block_id, attribute_vals, examples, None);
 
             let block = working_set.get_block_mut(block_id);
             block.signature = signature;
@@ -893,6 +901,7 @@ fn parse_extern_inner(
                             block_id,
                             attribute_vals,
                             examples,
+                            None,
                         );
 
                         working_set.get_block_mut(block_id).signature = signature;

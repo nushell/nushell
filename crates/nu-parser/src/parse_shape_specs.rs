@@ -148,6 +148,7 @@ fn expand_type_alias(working_set: &mut StateWorkingSet, bytes: &[u8], span: Span
     // a use before the definition, or a use inside it.
     let definition = working_set
         .find_type_predecls(name)
+        .map(|(_, definition)| definition)
         .find(|definition| definition.end > span.start);
     let error = match definition {
         Some(definition) if definition.contains_span(span) => {

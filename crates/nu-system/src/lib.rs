@@ -41,6 +41,7 @@ pub use self::foreground::prepare_background_command;
 pub use self::foreground::stdin_fd;
 pub use self::foreground::{
     ForegroundChild, ForegroundGuard, ForegroundState, ForegroundWaitStatus, UnfreezeHandle,
+    settle_before_fork,
 };
 
 pub use self::util::*;
