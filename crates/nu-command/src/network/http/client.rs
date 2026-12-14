@@ -29,7 +29,6 @@ use nu_protocol::{
     },
 };
 use serde_json::Value as JsonValue;
-use std::convert::TryInto;
 use std::{
     collections::HashMap,
     io::{self, Cursor, Read},
@@ -40,7 +39,7 @@ use std::{
     time::Duration,
 };
 use ureq::{
-    Agent, Body, Error, Proxy, ProxyBuilder, ProxyProtocol, RequestBuilder, ResponseExt, SendBody,
+    Agent, Body, Error, Proxy, ProxyBuilder, RequestBuilder, ResponseExt, SendBody,
     typestate::{WithBody, WithoutBody},
     unversioned::transport::{ConnectProxyConnector, Connector, SocksConnector},
 };
@@ -141,39 +140,14 @@ pub fn http_client_pool(
             return Ok(Arc::clone(client));
         }
     }
-    let mut config_builder = ureq::config::Config::builder()
-        .user_agent("nushell")
-        .save_redirect_history(true)
-        .http_status_as_error(false)
-        .max_redirects_will_error(false);
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)
-            .and_then(|builder| builder.build().ok())
-    {
-        config_builder = config_builder.proxy(Some(proxy));
-    };
-
-    // Apply TLS configuration with certificate verification enabled by default.
-    // This matches the behavior of http_client() to ensure pooled connections
-    // are secure. Users must explicitly use `http pool --insecure` to disable.
-    config_builder = config_builder.tls_config(tls_config(false)?);
-
-    // Like the DefaultConnector, we chain a SocksConnector, then a ConnextProxyConnector, then
-    // some tcp connector and finally some tls connector.
-    let connector = ().chain(SocksConnector::default()).chain(ConnectProxyConnector::default());
-
-    let on_connect = engine_state.signal_handlers.as_ref().map(make_on_connect);
-    let connector = connector.chain(InterruptibleTcpConnector::new(on_connect));
-
-    #[cfg(feature = "rustls-tls")]
-    let connector = connector.chain(RustlsConnector::default());
-    #[cfg(feature = "native-tls")]
-    let connector = connector.chain(NativeTlsConnector::default());
-
-    let resolver = DnsLookupResolver;
-    let agent = ureq::Agent::with_parts(config_builder.build(), connector, resolver);
-
-    let arc_agent = Arc::new(agent);
+    // Certificate checks stay on; `http pool --insecure` turns them off.
+    let arc_agent = Arc::new(http_client(
+        false,
+        RedirectMode::Follow,
+        None,
+        engine_state,
+        stack,
+    )?);
     let mut guard = GLOBAL_CLIENT.write().expect("the lock should be valid");
     *guard = Some(Arc::clone(&arc_agent));
     Ok(arc_agent)
@@ -1602,21 +1576,15 @@ fn proxy_builder_from_env(
     engine_state: &EngineState,
     stack: &mut Stack,
 ) -> Option<ProxyBuilder> {
-    let uri = http_proxy.parse::<http::Uri>().ok()?;
-    let authority = uri.authority()?;
-    let scheme = uri.scheme_str().unwrap_or("http");
-    let proto: ProxyProtocol = scheme.try_into().ok()?;
+    // `Proxy::new` decodes the userinfo and splits it at the first `:`.
+    let proxy = Proxy::new(&http_proxy).ok()?;
+    let mut builder = Proxy::builder(proxy.protocol())
+        .host(proxy.host())
+        .port(proxy.port());
 
-    let mut builder = Proxy::builder(proto).host(authority.host());
-
-    if let Some(port) = uri.port() {
-        builder = builder.port(port.as_u16());
-    }
-
-    let (username, password) = retrieve_credential_from_authority(authority);
-    if let Some(username) = username {
+    if let Some(username) = proxy.username() {
         builder = builder.username(username);
-        if let Some(password) = password {
+        if let Some(password) = proxy.password() {
             builder = builder.password(password);
         }
     }
@@ -1634,16 +1602,6 @@ fn proxy_builder_from_env(
     Some(builder)
 }
 
-fn retrieve_credential_from_authority(
-    authority: &http::uri::Authority,
-) -> (Option<&str>, Option<&str>) {
-    let s = authority.as_str();
-    let user_info = s.rfind('@').map(|i| &s[..i]);
-    let username = user_info.map(|a| a.rfind(':').map(|i| &a[..i]).unwrap_or(a));
-    let password = user_info.and_then(|a| a.rfind(':').map(|i| &a[i + 1..]));
-    (username, password)
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1651,6 +1609,7 @@ mod test {
 
     #[test]
     fn pool_client_respects_no_proxy() {
+        #[cfg(feature = "rustls-tls")]
         crate::network::tls::CRYPTO_PROVIDER.default();
         let engine_state = EngineState::new();
         let localhost: http::Uri = "http://localhost/".parse().unwrap();
@@ -1695,30 +1654,20 @@ mod test {
     }
 
     #[test]
-    fn test_retrieving_credentials_from_authority() {
-        // user and password
-        let uri = "http://user:pass@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("pass")));
-
-        // user and empty password
-        let uri = "http://user:@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("")));
-
-        // user only, no password
-        let uri = "http://user@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), None));
-
-        // no user, no password
-        let uri = "http://host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (None, None));
+    fn proxy_credentials_are_decoded() {
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        let proxy = proxy_builder_from_env(
+            "http://dom%5Cuser:p%40:ss@proxy.example:8080".into(),
+            &engine_state,
+            &mut stack,
+        )
+        .and_then(|builder| builder.build().ok())
+        .expect("proxy should build");
+        assert_eq!(
+            (proxy.username(), proxy.password()),
+            (Some("dom\\user"), Some("p@:ss"))
+        );
     }
 
     #[test]
