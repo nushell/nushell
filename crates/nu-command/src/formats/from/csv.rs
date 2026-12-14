@@ -179,34 +179,59 @@ fn from_csv(
         });
     }
 
-    let separator = match call.get_flag::<String>(engine_state, stack, "separator")? {
-        Some(sep) => {
-            if sep.len() == 1 {
-                sep.chars().next().unwrap_or(',')
-            } else if sep.len() == 4 {
-                let unicode_sep = u32::from_str_radix(&sep, 16);
-                char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
-            } else {
-                return Err(ShellError::NonUtf8Custom {
-                    msg: "separator should be a single char or a 4-byte unicode".into(),
-                    span: call.span(),
-                });
-            }
+    let separator = match call.get_flag::<Spanned<String>>(engine_state, stack, "separator")? {
+        Some(Spanned { item: sep, span }) => {
+            let mut chars = sep.chars();
+            let item = match (chars.next(), chars.next()) {
+                (Some(ch), None) => ch,
+                _ if sep.len() == 4 => {
+                    let unicode_sep = u32::from_str_radix(&sep, 16);
+                    char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
+                }
+                _ => {
+                    return Err(ShellError::NonUtf8Custom {
+                        msg: "separator should be a single char or a 4-byte unicode".into(),
+                        span,
+                    });
+                }
+            };
+            Spanned { item, span }
         }
-        None => ',',
+        None => Spanned {
+            item: ',',
+            span: call.head,
+        },
     };
     let comment = call
         .get_flag(engine_state, stack, "comment")?
-        .map(|v: Value| v.as_char())
+        .map(|v: Value| {
+            Ok::<_, ShellError>(Spanned {
+                item: v.as_char()?,
+                span: v.span(),
+            })
+        })
         .transpose()?;
     let quote = call
         .get_flag(engine_state, stack, "quote")?
-        .map(|v: Value| v.as_char())
+        .map(|v: Value| {
+            Ok::<_, ShellError>(Spanned {
+                item: v.as_char()?,
+                span: v.span(),
+            })
+        })
         .transpose()?
-        .unwrap_or('"');
+        .unwrap_or(Spanned {
+            item: '"',
+            span: call.head,
+        });
     let escape = call
         .get_flag(engine_state, stack, "escape")?
-        .map(|v: Value| v.as_char())
+        .map(|v: Value| {
+            Ok::<_, ShellError>(Spanned {
+                item: v.as_char()?,
+                span: v.span(),
+            })
+        })
         .transpose()?;
 
     // The underlying csv reader works on bytes, so a non-ASCII delimiter would
@@ -218,11 +243,11 @@ fn from_csv(
         (escape, "escape"),
     ] {
         if let Some(value) = value
-            && !value.is_ascii()
+            && !value.item.is_ascii()
         {
             return Err(ShellError::IncorrectValue {
                 msg: format!("{flag_name} must be an ASCII character"),
-                val_span: call.span(),
+                val_span: value.span,
                 call_span: call.head,
             });
         }
@@ -234,10 +259,10 @@ fn from_csv(
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
 
     let config = DelimitedReaderConfig {
-        separator,
-        comment,
-        quote,
-        escape,
+        separator: separator.item,
+        comment: comment.map(|c| c.item),
+        quote: quote.item,
+        escape: escape.map(|c| c.item),
         noheaders,
         flexible,
         infer,
@@ -356,13 +381,18 @@ mod test {
 
     #[test]
     fn test_non_ascii_separator_is_rejected() -> nu_test_support::Result {
-        let err = nu_test_support::test()
-            .run(r#""aéb\ncéd" | from csv --separator "00E9""#)
-            .expect_shell_error()?;
-        assert!(
-            matches!(err, ShellError::IncorrectValue { .. }),
-            "expected IncorrectValue, got {err:?}"
-        );
+        for code in [
+            r#""aéb\ncéd" | from csv --separator "é""#,
+            r#""aéb\ncéd" | from csv --separator "00E9""#,
+        ] {
+            let err = nu_test_support::test().run(code).expect_shell_error()?;
+            match err {
+                ShellError::IncorrectValue { msg, .. } => {
+                    assert!(msg.contains("ASCII"), "expected ASCII message, got {msg:?}");
+                }
+                other => panic!("expected IncorrectValue, got {other:?}"),
+            }
+        }
         Ok(())
     }
 
