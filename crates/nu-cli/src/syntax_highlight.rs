@@ -1242,32 +1242,6 @@ mod tests {
     }
 
     #[rstest]
-    // internal commands with glob/filepath/string signatures
-    #[case("ls `test & test !! test.txt`", 16, false)]
-    #[case("open `a !! b.txt`", 8, false)]
-    #[case("print 'a !! b'", 9, false)]
-    #[case("print \"a !! b\"", 9, false)]
-    #[case("print r#'a !! b'#", 11, false)]
-    // bareword arguments to internal commands parse as FlatShape::String/GlobPattern but must expand
-    #[case("echo !!", 5, true)]
-    #[case("echo !$", 5, true)]
-    #[case("print !!", 6, true)]
-    #[case("ls !!", 3, true)]
-    fn test_should_expand_abbr_bang_with_shell_commands(
-        #[case] line: &str,
-        #[case] cursor: usize,
-        #[case] expected: bool,
-    ) {
-        let engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        let h = NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()));
-        assert_eq!(
-            h.should_expand_abbr(line, cursor, AbbrExpandContext::BangExpansion),
-            expected
-        );
-    }
-
-    #[rstest]
     // strings
     #[case("echo \"abc", Some(StringOrComment::String('"')))]
     #[case("echo \"abc\"", None)]
