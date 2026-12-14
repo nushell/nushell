@@ -775,6 +775,7 @@ impl FilesizeFormatter {
     /// assert_eq!(formatter.format(filesize).to_string(), "-4194.3 kB");
     /// assert_eq!(formatter.locale(Locale::en).format(filesize).to_string(), "-4,194.3 kB");
     /// assert_eq!(formatter.locale(Locale::rm).format(filesize).to_string(), "\u{2212}4’194.3 kB");
+    /// assert_eq!(formatter.locale(Locale::rm).format(Filesize::new(-100)).to_string(), "\u{2212}0.1 kB");
     /// let filesize = Filesize::from_unit(-4, FilesizeUnit::GiB).unwrap();
     /// assert_eq!(formatter.locale(Locale::ta).format(filesize).to_string(), "-42,94,967.2 kB");
     /// ```
@@ -838,6 +839,9 @@ impl fmt::Display for FormattedFilesize {
         let whole = filesize / bytes;
         let fract = (filesize % bytes).unsigned_abs();
 
+        if filesize < 0 && whole == 0 {
+            f.write_str(locale.minus_sign())?;
+        }
         f.write_formatted(&whole, &locale)
             .map_err(|_| std::fmt::Error)?;
 
@@ -886,6 +890,7 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
+    #[case(-100, FilesizeUnit::KB, "-0.1 kB")]
     #[case(1024, FilesizeUnit::KB, "1.024 kB")]
     #[case(1024, FilesizeUnit::B, "1024 B")]
     #[case(1024, FilesizeUnit::KiB, "1 KiB")]

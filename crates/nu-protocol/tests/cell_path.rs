@@ -86,15 +86,18 @@ fn rejects_invalid_cell_paths(#[case] input: &str) {
 }
 
 #[rstest]
-// `PathMember`'s `Display` escapes a NUL as `\0`. The reader used to have no arm for that
-// escape, and `alt` fell through to the bare-character parser, which read the backslash and
-// the `0` as two ordinary characters — so the path parsed fine and came back as the four
-// characters `a\0b`.
+// `PathMember`'s `Display` escapes NUL and other control characters (`\0`, `\a`, `\b`, `\e`,
+// `\u{..}`). Without matching arms in the reader, `alt` falls through to the bare-character
+// parser and reads the backslash and escape text literally instead of round-tripping.
 #[case(r#"$."a\0b""#)]
 #[case(r#"$."a\0b"."c\0d""#)]
 #[case(r#"$."""#)]
 #[case(r#"$."\0""#)]
-fn a_nul_in_a_member_round_trips(#[case] input: &str) {
+#[case(r#"$."a\ab""#)]
+#[case(r#"$."a\bb""#)]
+#[case(r#"$."a\eb""#)]
+#[case(r#"$."a\u{1}b""#)]
+fn an_escaped_control_in_a_member_round_trips(#[case] input: &str) {
     let parsed: CellPath = input.parse().expect("cell path parses");
     assert_eq!(
         parsed.to_string(),
