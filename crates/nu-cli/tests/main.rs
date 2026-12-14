@@ -5,7 +5,6 @@ mod completions;
 mod display_output_hook;
 mod editor_owned_output;
 mod highlight_use;
-mod keybindings;
 mod last_result;
 mod validate_line;
 
