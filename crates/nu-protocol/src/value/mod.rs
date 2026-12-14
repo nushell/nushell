@@ -1228,7 +1228,14 @@ impl Value {
             Value::Record { val, .. } => format!(
                 "{{{}}}",
                 val.iter()
-                    .map(|(x, y)| format!("{}: {}", x, y.to_parsable_string(", ", config)))
+                    .map(|(x, y)| {
+                        let key = if x.contains('\'') {
+                            nu_utils::escape_quote_string(x)
+                        } else {
+                            x.clone()
+                        };
+                        format!("{key}: {}", y.to_parsable_string(", ", config))
+                    })
                     .collect::<Vec<_>>()
                     .join(separator)
             ),

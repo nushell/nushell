@@ -316,4 +316,12 @@ fn to_parsable_string_escapes_single_quote() {
         Value::test_string("it's").to_parsable_string(", ", &config),
         r#""it's""#
     );
+    let rec = Value::test_record(record! {
+        "it's" => Value::test_string("it's"),
+        "a1" => Value::test_int(1),
+    });
+    assert_eq!(
+        rec.to_parsable_string(", ", &config),
+        r#"{"it's": "it's", a1: 1}"#
+    );
 }
