@@ -343,10 +343,7 @@ pub fn boolean_fold(
 
     for value in input {
         engine_state.signals().check(&head)?;
-        // An error value is not a boolean predicate result and must not be
-        // silently folded into the answer. A closure that returns an error
-        // fails just like one that raises it.
-        let value = value.unwrap_error()?;
+        // A closure that returns an error fails just like one that raises it.
         let pred = closure_result(&mut closure, &value, head)?.is_true();
 
         if pred == accumulator {
