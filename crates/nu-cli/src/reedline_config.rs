@@ -604,6 +604,7 @@ pub(crate) fn add_description_menu(
 
 /// The keybinding tables for one `edit_mode`, as [`create_keybindings`] builds them: one table
 /// for emacs, and one per mode for vi and helix.
+#[derive(Debug, Clone)]
 pub enum KeybindingsMode {
     /// `edit_mode: emacs`.
     Emacs(Keybindings),
