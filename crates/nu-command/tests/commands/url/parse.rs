@@ -224,3 +224,35 @@ fn url_parse_with_base_absolute_input_overrides_base() -> Result {
 
     test().run(code).expect_value_eq(true)
 }
+
+#[test]
+fn url_parse_operates_by_cell_path() -> Result {
+    test()
+        .run(r#"{url: "http://example.com/a"} | url parse url | get url.scheme"#)
+        .expect_value_eq("http")
+}
+
+#[test]
+fn url_parse_list_of_strings() -> Result {
+    test()
+        .run(r#"["http://a.com" "http://b.com"] | url parse | get host"#)
+        .expect_value_eq(["a.com", "b.com"])
+}
+
+#[test]
+fn url_parse_invalid_base_errors_on_empty_input() -> Result {
+    let err = test()
+        .run("[] | url parse --base nope")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::UnsupportedInput { msg, .. } => {
+            assert_eq!(
+                msg,
+                "Incomplete or incorrect base URL. Expected a full URL, e.g., https://www.example.com"
+            );
+            Ok(())
+        }
+        err => Err(err.into()),
+    }
+}
