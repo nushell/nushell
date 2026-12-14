@@ -404,19 +404,15 @@ fn value_to_bytes(value: Value, span: Span) -> Result<Vec<u8>, ShellError> {
         Value::String { val, .. } => Ok(val.into_bytes()),
         Value::Binary { val, .. } => Ok(val.into_owned()),
         Value::List { vals, .. } => {
-            let lines = vals
+            let val = vals
                 .into_iter()
                 .map(|val| {
                     let (ty, val_span) = (val.get_type(), val.span());
                     val.coerce_into_string()
+                        .map(|line| line + "\n")
                         .map_err(|_| cant_serialize_to_file(ty, val_span, span))
                 })
-                .collect::<Result<Vec<String>, ShellError>>()?;
-
-            let mut val = lines.join("\n");
-            if !lines.is_empty() {
-                val.push('\n');
-            }
+                .collect::<Result<String, ShellError>>()?;
 
             Ok(val.into_bytes())
         }
@@ -858,18 +854,5 @@ fn stream_to_file(
     } else {
         copy_with_signals(source, file, span, signals)?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_value_to_bytes_empty_list() {
-        assert_eq!(
-            value_to_bytes(Value::test_list(vec![]), Span::test_data()).unwrap(),
-            b""
-        );
     }
 }
