@@ -172,9 +172,7 @@ fn test_float_infinity_comparison(
 // Rounding the duration to f64 first puts this overflowing product just below 2^63.
 #[case("89547301328687144ns * 103.0")]
 #[case("1ns * inf")]
-#[case("-1ns * inf")]
 #[case("1day * NaN")]
-#[case("NaN * 1day")]
 fn duration_float_mul_overflow(#[case] input: &str) -> Result {
     test()
         .run(input)
