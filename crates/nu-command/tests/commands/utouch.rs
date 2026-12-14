@@ -734,19 +734,33 @@ fn no_follow_symlinks(playground: Playground) -> Result {
     Ok(())
 }
 
+/// The error labels the argument the failing file came from, even when a glob expands to
+/// several files or `--no-create` skips an earlier one.
 #[cfg(unix)]
-#[test]
-fn touch_error_from_expanded_glob_uses_glob_span(playground: Playground) -> Result {
+#[rstest]
+#[case::expanded_glob("touch *.txt", "*.txt")]
+#[case::skipped_by_no_create("touch -c missing b.txt", "b.txt")]
+#[nu_test_support::test]
+fn touch_error_labels_the_failing_argument(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+    #[case] label: &str,
+) -> Result {
     playground.empty_file("a.txt")?;
-    // A self-referential symlink makes metadata() fail with ELOOP, so uu_touch
-    // reports a TouchFileError for the second file of the expanded *.txt glob.
+    // A self-referential symlink makes metadata() fail with ELOOP.
     std::os::unix::fs::symlink("b.txt", playground.path().join("b.txt"))?;
 
-    let err = test()
-        .cwd(playground.path())
-        .run("touch *.txt")
-        .expect_shell_error()?;
-
-    assert_contains("Could not touch", err.to_string());
+    let mut tester = test().cwd(playground.path());
+    let err = tester.run(code).expect_shell_error()?;
+    let ShellError::Generic(generic) = &err else {
+        panic!("a generic error: {err:?}")
+    };
+    let nu_protocol::shell_error::ErrorSite::Span(span) = generic.site else {
+        panic!("a span: {generic:?}")
+    };
+    assert_eq!(
+        tester.engine_state.get_span_contents(span),
+        label.as_bytes()
+    );
     Ok(())
 }

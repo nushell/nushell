@@ -266,7 +266,7 @@ impl Command for UTouch {
                     continue;
                 }
 
-                input_spans.extend(std::iter::repeat(file_glob.span).take(expanded_globs.len()));
+                input_spans.extend(std::iter::repeat_n(file_glob.span, expanded_globs.len()));
                 input_files.extend(expanded_globs.into_iter().map(InputFile::Path));
             }
         }
