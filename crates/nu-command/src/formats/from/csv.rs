@@ -1,7 +1,8 @@
 use super::delimited::{
-    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC,
+    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC, ascii_byte_flag,
     from_delimited_data, infer_from_flags, no_infer_deprecation, trim_from_str,
 };
+use crate::formats::to::ascii_char_flag;
 use nu_engine::command_prelude::*;
 use nu_protocol::DeprecationEntry;
 
@@ -195,63 +196,13 @@ fn from_csv(
                     });
                 }
             };
-            Spanned { item, span }
+            ascii_char_flag(Spanned { item, span }, "separator", call.head)?
         }
-        None => Spanned {
-            item: ',',
-            span: call.head,
-        },
+        None => b',',
     };
-    let comment = call
-        .get_flag(engine_state, stack, "comment")?
-        .map(|v: Value| {
-            Ok::<_, ShellError>(Spanned {
-                item: v.as_char()?,
-                span: v.span(),
-            })
-        })
-        .transpose()?;
-    let quote = call
-        .get_flag(engine_state, stack, "quote")?
-        .map(|v: Value| {
-            Ok::<_, ShellError>(Spanned {
-                item: v.as_char()?,
-                span: v.span(),
-            })
-        })
-        .transpose()?
-        .unwrap_or(Spanned {
-            item: '"',
-            span: call.head,
-        });
-    let escape = call
-        .get_flag(engine_state, stack, "escape")?
-        .map(|v: Value| {
-            Ok::<_, ShellError>(Spanned {
-                item: v.as_char()?,
-                span: v.span(),
-            })
-        })
-        .transpose()?;
-
-    // The underlying csv reader works on bytes, so a non-ASCII delimiter would
-    // be truncated to its low byte and split UTF-8 characters in the input.
-    for (value, flag_name) in [
-        (Some(separator), "separator"),
-        (comment, "comment"),
-        (Some(quote), "quote"),
-        (escape, "escape"),
-    ] {
-        if let Some(value) = value
-            && !value.item.is_ascii()
-        {
-            return Err(ShellError::IncorrectValue {
-                msg: format!("{flag_name} must be an ASCII character"),
-                val_span: value.span,
-                call_span: call.head,
-            });
-        }
-    }
+    let comment = ascii_byte_flag(engine_state, stack, call, "comment")?;
+    let quote = ascii_byte_flag(engine_state, stack, call, "quote")?.unwrap_or(b'"');
+    let escape = ascii_byte_flag(engine_state, stack, call, "escape")?;
 
     let infer = infer_from_flags(engine_state, stack, call)?;
     let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
@@ -259,10 +210,10 @@ fn from_csv(
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
 
     let config = DelimitedReaderConfig {
-        separator: separator.item,
-        comment: comment.map(|c| c.item),
-        quote: quote.item,
-        escape: escape.map(|c| c.item),
+        separator,
+        comment,
+        quote,
+        escape,
         noheaders,
         flexible,
         infer,
