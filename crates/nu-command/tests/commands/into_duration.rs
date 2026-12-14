@@ -246,6 +246,8 @@ fn into_duration_from_record_incompatible_with_unit_flag() -> Result {
 #[case::with_unit("'10000000000' | into duration --unit sec")]
 #[case::above_maximum("'9223372036854775808' | into duration")]
 #[case::below_minimum("'-9223372036854775809' | into duration")]
+#[case::float_with_unit("200000.0 | into duration --unit day")]
+#[case::float_string("'1e20' | into duration")]
 fn into_duration_too_large_single(#[case] code: &str) -> Result {
     let err = test().run(code).expect_shell_error()?;
 

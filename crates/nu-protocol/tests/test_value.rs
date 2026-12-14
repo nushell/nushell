@@ -165,6 +165,34 @@ fn test_float_infinity_comparison(
 }
 
 #[rstest]
+#[case("1day * 200000.0")]
+#[case("-200000.5 * 1day")]
+#[case("4611686018427387904ns * 2.0")]
+#[case("6148914691236517206ns * -1.5")]
+// Rounding the duration to f64 first puts this overflowing product just below 2^63.
+#[case("89547301328687144ns * 103.0")]
+#[case("1ns * inf")]
+#[case("1day * NaN")]
+fn duration_float_mul_overflow(#[case] input: &str) -> Result {
+    test()
+        .run(input)
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
+
+#[rstest]
+#[case("9223372036854775807ns * 1.0", i64::MAX)]
+#[case("-2.0 * 4611686018427387904ns", i64::MIN)]
+// The product is less than a nanosecond below i64::MIN before truncation.
+#[case("4611686067019394560ns * -1.9999999789265765", i64::MIN)]
+#[case("6148914691236517204ns * 1.5", i64::MAX - 1)]
+#[case("3ns * 0.5", 1)]
+fn duration_float_mul_in_range(#[case] input: &str, #[case] nanos: i64) -> Result {
+    test()
+        .run(input)
+        .expect_value_eq(Value::test_duration(nanos))
+}
+
+#[rstest]
 #[case(365 * 24 * 3600 * 1_000_000_000, "52wk 1day")]
 #[case( (((((((7 + 2) * 24 + 3) * 60 + 4) * 60) + 5) * 1000 + 6) * 1000 + 7) * 1000 + 8,
 "1wk 2day 3hr 4min 5sec 6ms 7µs 8ns")]

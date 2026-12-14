@@ -3153,9 +3153,9 @@ impl Value {
     }
 }
 
-fn checked_duration_operation<F>(a: i64, b: i64, op: F, span: Span) -> Result<Value, ShellError>
+fn checked_duration_operation<T, F>(a: i64, b: T, op: F, span: Span) -> Result<Value, ShellError>
 where
-    F: Fn(i64, i64) -> Option<i64>,
+    F: Fn(i64, T) -> Option<i64>,
 {
     if let Some(val) = op(a, b) {
         Ok(Value::duration(val, span))
@@ -3333,6 +3333,23 @@ impl Value {
     }
 
     pub fn mul(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
+        fn checked_duration_mul_float(nanos: i64, factor: f64) -> Option<i64> {
+            let product = nanos as f64 * factor;
+            let limit = (i64::MIN as f64).abs();
+
+            // Both converting nanos and multiplying can round. At 2^63 and its two
+            // neighbors, the rounded magnitude can hide overflow or a valid result.
+            if (limit.next_down()..=limit.next_up()).contains(&product.abs()) {
+                // Here |factor| >= 0.5, so scaling by 2^53 makes it an exact integer.
+                // The scaled product fits in i128 and division truncates toward zero.
+                const SCALE: i128 = 1 << f64::MANTISSA_DIGITS;
+                let scaled_factor = (factor * SCALE as f64) as i128;
+                return i64::try_from(i128::from(nanos) * scaled_factor / SCALE).ok();
+            }
+
+            (product.abs() < limit).then_some(product as i64)
+        }
+
         match (self, rhs) {
             (Value::Int { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 if let Some(val) = lhs.checked_mul(*rhs) {
@@ -3404,11 +3421,9 @@ impl Value {
             (Value::Duration { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 checked_duration_operation(*lhs, *rhs, i64::checked_mul, span)
             }
-            (Value::Duration { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-                Ok(Value::duration((*lhs as f64 * *rhs) as i64, span))
-            }
-            (Value::Float { val: lhs, .. }, Value::Duration { val: rhs, .. }) => {
-                Ok(Value::duration((*lhs * *rhs as f64) as i64, span))
+            (Value::Duration { val: nanos, .. }, Value::Float { val: factor, .. })
+            | (Value::Float { val: factor, .. }, Value::Duration { val: nanos, .. }) => {
+                checked_duration_operation(*nanos, *factor, checked_duration_mul_float, span)
             }
             (Value::Custom { val: lhs, .. }, rhs) => {
                 lhs.operation(self.span(), Operator::Math(Math::Multiply), op, rhs)
