@@ -1491,46 +1491,21 @@ mod tests {
 
     #[test]
     fn test_escape_html_respects_flag_for_non_record_rows() {
-        let value = || {
-            Value::test_list(vec![
+        for (escape_html, cell) in [(false, "<b>"), (true, "&lt;b&gt;")] {
+            let value = Value::test_list(vec![
                 Value::test_record(record! { "a" => Value::test_int(1) }),
                 Value::test_string("<b>"),
-            ])
-        };
-
-        assert_eq!(
-            table(
-                value().into_pipeline_data(),
+            ]);
+            let output = table(
+                value.into_pipeline_data(),
                 false,
                 &None,
                 false,
-                false,
-                &Config::default()
-            ),
-            one("
-            | a |
-            | --- |
-            | 1 |
-            | <b> |
-            ")
-        );
-
-        assert_eq!(
-            table(
-                value().into_pipeline_data(),
-                false,
-                &None,
-                false,
-                true,
-                &Config::default()
-            ),
-            one("
-            | a |
-            | --- |
-            | 1 |
-            | &lt;b&gt; |
-            ")
-        );
+                escape_html,
+                &Config::default(),
+            );
+            assert_eq!(output, format!("| a |\n| --- |\n| 1 |\n| {cell} |"));
+        }
     }
 
     #[test]
