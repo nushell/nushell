@@ -1750,9 +1750,9 @@ mod engine_state_tests {
 
         let (one, two) = (Value::test_int(1), Value::test_int(2));
         let expected = if cfg!(windows) {
-            [("Foo", &two)].into()
+            HashMap::from([("Foo", &two)])
         } else {
-            [("Foo", &one), ("FOO", &two)].into()
+            HashMap::from([("Foo", &one), ("FOO", &two)])
         };
         assert_eq!(engine_state.render_env_vars(), expected);
     }
