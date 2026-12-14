@@ -5,7 +5,7 @@ use nu_protocol::{
     Signature, Span, SyntaxShape, Value,
     ast::Expr,
     engine::CommandType,
-    engine::{Command, EngineState, Stack},
+    engine::{Command, EngineState, Stack, VisibilityStack},
     ir, record,
 };
 use nu_utils::terminal_size;
@@ -330,19 +330,17 @@ fn get_command_documentation(
     // - Subcommands are included violating module scoping
     //   - https://github.com/nushell/nushell/issues/11447
     let subcommand_prefix = format!("{cmd_name} ");
-    let is_parent = |id| std::ptr::addr_eq(engine_state.get_decl(id), command);
-    let lookup_including_hidden = |name: &[u8]| {
-        engine_state
-            .active_overlays(&[])
-            .rev()
-            .find_map(|overlay| overlay.get_decl(name))
+    // Boxed zero-sized builtins can share an address. Their names distinguish them.
+    let is_parent = |id| {
+        let decl = engine_state.get_decl(id);
+        std::ptr::addr_eq(decl, command) && decl.name() == command.name()
     };
-    // Look for the parent where the child was registered. Hiding an overlay's
-    // parent can reveal a different command below it while an alias still calls it.
     let owns_child = |parent: &str, name: &[u8], child_id| {
+        let mut visibility = VisibilityStack::default();
         let Some(overlay) = engine_state
             .active_overlays(&[])
             .rev()
+            .inspect(|layer| visibility.push(&layer.visibility))
             .find(|overlay| overlay.get_decl(name) == Some(child_id))
         else {
             return false;
@@ -351,39 +349,36 @@ fn get_command_documentation(
         if command.is_builtin() && parent == cmd_name {
             return true;
         }
-        // An overlay can add subcommands to a parent in another overlay.
-        let Some(mut id) = overlay
+        // A redefined parent inherits callable subcommands. A hidden parent keeps
+        // its own children when an alias still calls it, even if another is revealed.
+        let Some(id) = overlay
             .get_decl(parent.as_bytes())
-            .or_else(|| lookup_including_hidden(parent.as_bytes()))
+            .filter(|id| !visibility.is_decl_id_visible(id))
+            .or_else(|| engine_state.find_decl(parent.as_bytes(), &[]))
+            .or_else(|| {
+                engine_state
+                    .active_overlays(&[])
+                    .rev()
+                    .find_map(|layer| layer.get_decl(parent.as_bytes()))
+            })
         else {
             return false;
         };
         if is_parent(id) {
             return true;
         }
-        // A self-shadowing alias can also reach its parent via an intermediate
-        // alias. A shortcut to a separately named command (`alias foo = first foo`)
-        // must not give that command another module's children.
-        while let Some(alias) = engine_state.get_decl(id).as_alias()
-            && let Expr::Call(call) = &alias.wrapped_call.expr
-            && is_parent(call.decl_id)
-        {
-            let head = engine_state.get_span_contents(call.head);
-            if String::from_utf8_lossy(head)
+        // Only a self-shadowing alias preserves the parent name. A shortcut
+        // like `alias foo = first foo` must not pick up another module's children.
+        let Some(alias) = engine_state.get_decl(id).as_alias() else {
+            return false;
+        };
+        let Expr::Call(call) = &alias.wrapped_call.expr else {
+            return false;
+        };
+        is_parent(call.decl_id)
+            && String::from_utf8_lossy(engine_state.get_span_contents(call.head))
                 .split_ascii_whitespace()
                 .eq(parent.split_ascii_whitespace())
-            {
-                return true;
-            }
-            // Only earlier aliases could have been used in this definition.
-            // This also prevents following a cycle after a name is rebound.
-            let Some(previous) = lookup_including_hidden(head).filter(|prev| prev.get() < id.get())
-            else {
-                break;
-            };
-            id = previous;
-        }
-        false
     };
 
     // An alias keeps its original builtin target even if a def replaces the name.

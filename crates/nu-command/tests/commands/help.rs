@@ -623,12 +623,36 @@ fn help_lists_visible_alias_without_its_subcommand(#[case] code: &str) -> Result
 #[rstest]
 #[case::same_name_alias("alias foo = foo; foo --help")]
 #[case::indirect_alias("alias f = foo; alias foo = f; help foo")]
+#[case::rebound_alias("alias f = foo; alias foo = f; alias f = ls; help foo")]
+#[case::rebound_chain("alias f = foo; alias g = f; alias foo = g; alias f = ls; foo --help")]
+#[case::new_overlay("overlay new dev; def foo [] {}; help foo")]
+#[case::replacement("module m { export def foo [] {} }; overlay use m; foo --help")]
 #[case::hidden_parent("alias f = foo; hide foo; help f")]
 fn help_lists_subcommands_when_parent_is_shadowed_or_hidden(#[case] help: &str) -> Result {
-    let outcome: String = test().run(format!(
-        r#"def foo [] {{}}; def "foo bar" [] {{}}; {help} | ansi strip"#
-    ))?;
+    let mut tester = test();
+    let () = tester.run(r#"def foo [] {}; def "foo bar" [] {}"#)?;
+    let outcome: String = tester.run(format!("{help} | ansi strip"))?;
     assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_builtin_subcommand_after_overlay_redefines_parent() -> Result {
+    let outcome: String = test()
+        .run("module m { export def update [] {} }; overlay use m; help update | ansi strip")?;
+    assert_contains("update cells - ", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case("str", "join")]
+#[case("into", "record")]
+#[case("str", "reverse")]
+fn help_distinguishes_builtin_parents(#[case] module: &str, #[case] parent: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"module {module} {{ export def "{parent} foo" [] {{}} }}; use {module}; help {parent} | ansi strip"#
+    ))?;
+    assert_contains_not(format!("{parent} foo (custom)"), &outcome);
     Ok(())
 }
 
@@ -659,18 +683,18 @@ fn help_matches_subcommands_to_their_overlay(
     Ok(())
 }
 
-#[test]
-fn help_lists_overlay_extension_of_hidden_parent() -> Result {
-    let outcome: String = test().run(
+#[rstest]
+#[case::hidden("alias f = foo; hide foo; help f")]
+#[case::revealed("module higher { export def foo [] {} }; overlay use higher; hide foo; help foo")]
+fn help_lists_overlay_extension_of_hidden_parent(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
         r#"
-        def foo [] {}
-        module top { export def "foo upper" [] {} }
+        def foo [] {{}}
+        module top {{ export def "foo upper" [] {{}} }}
         overlay use top
-        alias f = foo
-        hide foo
-        help f | ansi strip
+        {help} | ansi strip
         "#,
-    )?;
+    ))?;
     assert_contains("foo upper (custom)", &outcome);
     Ok(())
 }

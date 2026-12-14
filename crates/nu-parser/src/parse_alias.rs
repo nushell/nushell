@@ -6,8 +6,7 @@ use crate::{
     parse_keywords::{is_uncallable_name, reject_parser_keyword_name},
     parse_pipelines::redirecting_builtin_error,
     parser::{
-        ArgumentParsingLevel, CallKind, ParsedInternalCall, parse_call, parse_expression,
-        parse_internal_call,
+        ArgumentParsingLevel, CallKind, ParsedInternalCall, parse_expression, parse_internal_call,
     },
 };
 
@@ -235,7 +234,7 @@ pub fn parse_alias(
             let starting_error_count = working_set.parse_errors.len();
             working_set.search_predecls = false;
 
-            let expr = parse_call(working_set, replacement_spans, replacement_spans[0], None);
+            let expr = crate::parse_calls::parse_alias_call(working_set, replacement_spans);
 
             working_set.search_predecls = true;
 

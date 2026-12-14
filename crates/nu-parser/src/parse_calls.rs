@@ -2062,6 +2062,20 @@ pub fn parse_call(
     head: Span,
     input_type: Option<&Type>,
 ) -> Expression {
+    parse_call_impl(working_set, spans, head, input_type, false)
+}
+
+pub(crate) fn parse_alias_call(working_set: &mut StateWorkingSet, spans: &[Span]) -> Expression {
+    parse_call_impl(working_set, spans, spans[0], None, true)
+}
+
+fn parse_call_impl(
+    working_set: &mut StateWorkingSet,
+    spans: &[Span],
+    head: Span,
+    input_type: Option<&Type>,
+    alias_definition: bool,
+) -> Expression {
     trace!("parsing: call");
     let call_span = Span::concat(spans);
 
@@ -2196,14 +2210,25 @@ pub fn parse_call(
                 return expression;
             } else {
                 trace!("parsing: alias of internal call");
-                parse_internal_call(
+                // Store the original target's head alongside its resolved declaration.
+                // The intermediate alias can be rebound later. The expression span
+                // still records the expansion as written, and invocations use their own head.
+                let target_head = match &alias.wrapped_call.expr {
+                    Expr::Call(call) if alias_definition => Some(call.head),
+                    _ => None,
+                };
+                let mut parsed = parse_internal_call(
                     working_set,
                     Span::concat(&resolution_spans[cmd_start..pos]),
                     &resolution_spans[pos..],
                     decl_id,
                     ArgumentParsingLevel::Full,
                     input_type,
-                )
+                );
+                if let Some(head) = target_head {
+                    parsed.call.head = head;
+                }
+                parsed
             }
         } else {
             trace!("parsing: internal call");
