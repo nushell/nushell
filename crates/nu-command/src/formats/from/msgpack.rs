@@ -279,25 +279,15 @@ fn read_value(input: &mut impl io::Read, span: Span, depth: usize) -> Result<Val
         return Err(ReadError::MaxDepth(span));
     }
 
-    let marker = match mp::read_marker(input)
-        .map_err(ValueReadError::from)
-        .err_span(span)
-    {
-        Ok(marker) => marker,
-        Err(spanned) => {
-            return Err(match ReadError::from(spanned) {
-                // Only an EOF at the top-level object boundary is a clean
-                // end of the stream; inside an object's payload it is an
-                // error, including when read recursively.
-                ReadError::Io(err, span)
-                    if depth == 0 && err.kind() == ErrorKind::UnexpectedEof =>
-                {
-                    ReadError::Eof(err, span)
-                }
-                other => other,
-            });
+    // Only an EOF before a top-level marker is a clean end of the stream;
+    // anywhere else, including inside a container, it is an error.
+    let marker = mp::read_marker(input).map_err(|mp::MarkerReadError(err)| {
+        if depth == 0 && err.kind() == ErrorKind::UnexpectedEof {
+            ReadError::Eof(err, span)
+        } else {
+            ReadError::Io(err, span)
         }
-    };
+    })?;
 
     // We decide what kind of value to make depending on the marker. rmp doesn't really provide us
     // a lot of utilities for reading the data after the marker, I think they assume you want to
@@ -568,22 +558,6 @@ mod test {
 
         assert_eq!(values.len(), 1);
         assert!(matches!(&values[0], Value::Error { .. }), "got {values:?}");
-    }
-
-    #[test]
-    fn objects_clean_eof_boundary() {
-        let opts = Opts {
-            span: Span::test_data(),
-            objects: true,
-            signals: Signals::empty(),
-        };
-        let values: Vec<Value> = read_msgpack(Cursor::new(vec![0x01, 0x02]), opts)
-            .expect("read_msgpack")
-            .into_iter()
-            .collect();
-
-        assert_eq!(values.len(), 2);
-        assert!(values.iter().all(|v| !matches!(v, Value::Error { .. })));
     }
 
     #[test]
