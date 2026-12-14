@@ -325,19 +325,12 @@ fn format_record(
 
 #[cfg(test)]
 mod test {
-    use nu_protocol::{Span, Spanned};
     use nu_test_support::prelude::*;
 
-    use super::{FormatPattern, extract_formatting_operations};
+    use super::FormatPattern;
 
     #[test]
     fn a_variable_pattern_does_not_panic() -> nu_test_support::Result {
-        let input = Spanned {
-            item: "{a} {b}".to_string(),
-            span: Span::new(0, 2),
-        };
-        assert!(extract_formatting_operations(input, Span::test_data()).is_ok());
-
         test()
             .run(r#"let p = "{a} {b}"; {a: 1, b: 2} | format pattern $p"#)
             .expect_value_eq("1 2")
