@@ -174,7 +174,10 @@ impl Highlighter for NuHighlighter {
                 // Use the lexer on the prefix before `cursor` rather than `FlatShape`, because
                 // bareword args to internal commands parse as `FlatShape::String`/`GlobPattern`
                 // while quoted external args parse as `FlatShape::ExternalArg`, and neither
-                // unclosed quotes nor comments produce reliable shapes.
+                // unclosed quotes nor comments produce reliable shapes. Note that reedline's
+                // `parse_bang_command` only asks about the first `!` marker on the line, so a
+                // later bare `!$` after a quoted `!!` won't expand until reedline scans past
+                // rejected markers.
                 let prefix = &line[..line.floor_char_boundary(cursor.min(line.len()))];
                 string_or_comment_at_end(prefix).is_none()
             }
