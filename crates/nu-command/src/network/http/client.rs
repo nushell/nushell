@@ -189,7 +189,9 @@ pub fn http_client(
         config_builder = config_builder.max_redirects(0);
     }
 
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
+    // A Unix socket connection never goes through a proxy.
+    if unix_socket_path.is_none()
+        && let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
         && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)?
             .and_then(|builder| builder.build().ok())
     {
@@ -1713,6 +1715,16 @@ mod test {
         let rendered = format!("{err:?}");
         assert!(rendered.contains("Invalid proxy credentials"), "{rendered}");
         assert!(!rendered.contains("p%FF"), "error must not echo password");
+
+        // Unix socket requests never use a proxy, so malformed proxy credentials must not block them.
+        http_client(
+            false,
+            RedirectMode::Follow,
+            Some(PathBuf::from("/tmp/nu-test.sock")),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("unix socket client should ignore proxy env");
 
         // Unsupported schemes and blank values continue to be ignored so blanking `$env.http_proxy` works.
         for ignored in ["", "ftp://user:p%FF@proxy.example:8080"] {
