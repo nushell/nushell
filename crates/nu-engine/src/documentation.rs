@@ -345,15 +345,18 @@ fn get_command_documentation(
         else {
             return false;
         };
-        // Explicit builtin help (`help %str`) works even when an alias shadows it.
-        if command.is_builtin() && parent == cmd_name {
+        // A saved alias can still reach the original parent after a redefinition.
+        let own = overlay.get_decl(parent.as_bytes());
+        if own.is_some_and(is_parent) {
             return true;
         }
-        // A redefined parent inherits callable subcommands. A hidden parent keeps
-        // its own children when an alias still calls it, even if another is revealed.
-        let Some(id) = overlay
-            .get_decl(parent.as_bytes())
-            .filter(|id| !visibility.is_decl_id_visible(id))
+        // A redefined parent inherits callable subcommands, but a hidden parent
+        // keeps its own children even when hiding it reveals a builtin.
+        let hidden = own.filter(|id| !visibility.is_decl_id_visible(id));
+        if hidden.is_none() && command.is_builtin() && parent == cmd_name {
+            return true;
+        }
+        let Some(id) = hidden
             .or_else(|| engine_state.find_decl(parent.as_bytes(), &[]))
             .or_else(|| {
                 engine_state
