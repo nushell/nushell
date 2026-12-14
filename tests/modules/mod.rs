@@ -1900,3 +1900,44 @@ fn use_main_without_submodule_trailing_member_errors() -> Result {
         .run("use a main zzz")
         .expect_error_code_eq("nu::parser::wrong_import_pattern")
 }
+
+// Importing a module by its file and by its directory reached the same file under two spellings:
+// the first import recorded the path as written and the second recorded it with forward slashes,
+// so on Windows `view files` and `scope modules` showed two names for one module. The directory
+// branch now keeps a real `mod.nu` path native, so both imports record the same name. The test
+// runs on every platform, but only Windows can fail it: on macOS and Linux both imports already
+// record the same path.
+#[test]
+#[deps(NU)]
+fn use_records_one_spelling_of_a_module_file(playground: Playground) -> Result {
+    playground.file("mymod/mod.nu", "export def sub [] { 'sub' }\n")?;
+
+    let names = |script: &str| -> Result<Vec<String>> {
+        let out: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu -n -c '{script}' | complete"))?;
+        Ok(out
+            .stdout
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| line.contains("mymod"))
+            .collect())
+    };
+
+    let both = names("use mymod/mod.nu; use mymod; view files | get filename | to text")?;
+    assert_eq!(
+        both.len(),
+        1,
+        "one module file must be shown once: {both:?}"
+    );
+
+    let by_file = names("use mymod/mod.nu; view files | get filename | to text")?;
+    let by_dir = names("use mymod; view files | get filename | to text")?;
+    assert_eq!(by_file.len(), 1, "expected one mymod entry: {by_file:?}");
+    assert_eq!(by_dir.len(), 1, "expected one mymod entry: {by_dir:?}");
+    assert_eq!(
+        by_file, by_dir,
+        "a module must not change spelling with the way it was imported"
+    );
+    Ok(())
+}
