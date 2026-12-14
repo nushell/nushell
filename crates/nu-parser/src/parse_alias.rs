@@ -6,7 +6,8 @@ use crate::{
     parse_keywords::{is_uncallable_name, reject_parser_keyword_name},
     parse_pipelines::redirecting_builtin_error,
     parser::{
-        ArgumentParsingLevel, CallKind, ParsedInternalCall, parse_expression, parse_internal_call,
+        ArgumentParsingLevel, CallKind, ParsedInternalCall, parse_call, parse_expression,
+        parse_internal_call,
     },
 };
 
@@ -234,7 +235,18 @@ pub fn parse_alias(
             let starting_error_count = working_set.parse_errors.len();
             working_set.search_predecls = false;
 
-            let expr = crate::parse_calls::parse_alias_call(working_set, replacement_spans);
+            let mut expr = parse_call(working_set, replacement_spans, replacement_spans[0], None);
+
+            // Through another alias, keep the head that alias stored, so `help` can match the
+            // original parent after the intermediate alias is rebound.
+            if let (.., Some(id)) =
+                crate::parse_calls::find_longest_decl(working_set, replacement_spans)
+                && let Some(alias) = working_set.get_decl(id).as_alias()
+                && let (Expr::Call(call), Expr::Call(target)) =
+                    (&mut expr.expr, &alias.wrapped_call.expr)
+            {
+                call.head = target.head;
+            }
 
             working_set.search_predecls = true;
 
