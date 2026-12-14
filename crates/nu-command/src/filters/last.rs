@@ -15,6 +15,7 @@ impl Command for Last {
 
     fn signature(&self) -> Signature {
         Signature::build("last")
+            .follows(Follows::Row)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

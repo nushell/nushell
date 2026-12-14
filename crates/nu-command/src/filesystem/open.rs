@@ -45,6 +45,7 @@ impl Command for Open {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
+            .flag_output("raw", Type::String)
             .input_output_types(vec![
                 (Type::Nothing, Type::Any),
                 (Type::String, Type::Any),
@@ -52,10 +53,14 @@ impl Command for Open {
                 // which aren't caught by the parser. see https://github.com/nushell/nushell/pull/14922 for more details
                 (Type::Any, Type::Any),
             ])
-            .rest(
-                "files",
-                SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
-                "The file(s) to open.",
+            .param(
+                PositionalArg::new(
+                    "files",
+                    SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
+                )
+                .desc("The file(s) to open.")
+                .completion(Completion::path(PathArg::Existing))
+                .rest(),
             )
             .switch("raw", "Open file as raw binary.", Some('r'))
             .category(Category::FileSystem)

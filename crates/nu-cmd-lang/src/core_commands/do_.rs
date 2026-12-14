@@ -56,6 +56,7 @@ impl Command for Do {
 
     fn signature(&self) -> Signature {
         Signature::build("do")
+            .follows(Follows::Closure)
             .required("closure", SyntaxShape::Closure(None), "The closure to run.")
             .input_output_types(vec![(Type::Any, Type::Any)])
             .switch(
