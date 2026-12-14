@@ -160,9 +160,11 @@ impl Command for UTouch {
         };
 
         let mut input_files = Vec::new();
+        let mut input_spans = Vec::new();
         for file_glob in &file_globs {
             if file_glob.item.as_ref() == "-" {
                 input_files.push(InputFile::Stdout);
+                input_spans.push(file_glob.span);
             } else {
                 let file_path =
                     expand_path_with(file_glob.item.as_ref(), &cwd, file_glob.item.is_expand());
@@ -173,6 +175,7 @@ impl Command for UTouch {
                     }
 
                     input_files.push(InputFile::Path(file_path));
+                    input_spans.push(file_glob.span);
                     continue;
                 }
 
@@ -208,6 +211,7 @@ impl Command for UTouch {
                         }
 
                         input_files.push(InputFile::Path(file_path));
+                        input_spans.push(file_glob.span);
                         continue;
                     }
                     Err(err) => return Err(err),
@@ -258,9 +262,11 @@ impl Command for UTouch {
                     }
 
                     input_files.push(InputFile::Path(file_path));
+                    input_spans.push(file_glob.span);
                     continue;
                 }
 
+                input_spans.extend(std::iter::repeat_n(file_glob.span, expanded_globs.len()));
                 input_files.extend(expanded_globs.into_iter().map(InputFile::Path));
             }
         }
@@ -281,7 +287,7 @@ impl Command for UTouch {
                     ShellError::Generic(GenericError::new(
                         format!("Could not touch {}", path.display()),
                         translate!(&error.to_string()),
-                        file_globs[index].span,
+                        input_spans.get(index).copied().unwrap_or(call.head),
                     ))
                 }
                 TouchError::InvalidDateFormat(date) => ShellError::IncorrectValue {
