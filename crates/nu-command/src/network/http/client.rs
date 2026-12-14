@@ -189,8 +189,8 @@ pub fn http_client(
         config_builder = config_builder.max_redirects(0);
     }
 
-    if let Some((http_proxy, proxy_span)) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Some(proxy) = proxy_builder_from_env(http_proxy, proxy_span, engine_state, stack)?
+    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
+        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)?
             .and_then(|builder| builder.build().ok())
     {
         config_builder = config_builder.proxy(Some(proxy));
@@ -1555,11 +1555,8 @@ pub(crate) fn request_error_to_shell_error(span: Span, e: ShellErrorOrRequestErr
     }
 }
 
-fn retrieve_http_proxy_from_env(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-) -> Option<(String, Span)> {
-    let val = [
+fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -> Option<String> {
+    [
         "http_proxy",
         "HTTP_PROXY",
         "https_proxy",
@@ -1568,12 +1565,13 @@ fn retrieve_http_proxy_from_env(
         "ALL_PROXY",
     ]
     .iter()
-    .find_map(|name| stack.get_env_var(engine_state, name))?;
-    let span = val.span();
-    val.coerce_str().map(|s| (s.into_owned(), span)).ok()
+    .find_map(|name| stack.get_env_var(engine_state, name))?
+    .coerce_str()
+    .map(|s| s.into_owned())
+    .ok()
 }
 
-fn validate_proxy_userinfo(http_proxy: &str, span: Span) -> Result<(), ShellError> {
+fn validate_proxy_userinfo(http_proxy: &str) -> Result<(), ShellError> {
     let Ok(uri) = http_proxy.parse::<http::Uri>() else {
         return Ok(());
     };
@@ -1588,30 +1586,20 @@ fn validate_proxy_userinfo(http_proxy: &str, span: Span) -> Result<(), ShellErro
             .decode_utf8()
             .is_err()
     {
-        let err = if span == Span::unknown() {
-            GenericError::new_internal(
-                "Invalid proxy credentials",
-                "Proxy credentials are not valid UTF-8 after percent-decoding",
-            )
-        } else {
-            GenericError::new(
-                "Invalid proxy credentials",
-                "proxy credentials are not valid UTF-8 after percent-decoding",
-                span,
-            )
-        };
-        return Err(ShellError::Generic(err));
+        return Err(ShellError::Generic(GenericError::new_internal(
+            "Invalid proxy credentials",
+            "Proxy credentials are not valid UTF-8 after percent-decoding",
+        )));
     }
     Ok(())
 }
 
 fn proxy_builder_from_env(
     http_proxy: String,
-    proxy_span: Span,
     engine_state: &EngineState,
     stack: &mut Stack,
 ) -> Result<Option<ProxyBuilder>, ShellError> {
-    validate_proxy_userinfo(&http_proxy, proxy_span)?;
+    validate_proxy_userinfo(&http_proxy)?;
     // `Proxy::new` decodes the userinfo and splits it at the first `:`.
     let Some(proxy) = Proxy::new(&http_proxy).ok() else {
         return Ok(None);
@@ -1697,7 +1685,6 @@ mod test {
         let mut stack = Stack::new();
         let proxy = proxy_builder_from_env(
             "http://dom%5Cuser:p%40:ss@proxy.example:8080".into(),
-            Span::test_data(),
             &engine_state,
             &mut stack,
         )
@@ -1729,11 +1716,10 @@ mod test {
 
         // Unsupported schemes and blank values continue to be ignored so blanking `$env.http_proxy` works.
         for ignored in ["", "ftp://user:p%FF@proxy.example:8080"] {
-            let mut stack = Stack::new();
-            stack.add_env_var("http_proxy".into(), Value::test_string(ignored));
-            let agent = http_client(false, RedirectMode::Follow, None, &engine_state, &mut stack)
-                .expect("ignored proxy values should not error");
-            assert!(agent.config().proxy().is_none());
+            assert!(matches!(
+                proxy_builder_from_env(ignored.into(), &engine_state, &mut stack),
+                Ok(None)
+            ));
         }
     }
 
