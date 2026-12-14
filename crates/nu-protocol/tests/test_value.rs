@@ -308,3 +308,12 @@ fn test_record_partial_ord_transitivity() {
     });
     assert_eq!(r_nan.partial_cmp(&r_num), None);
 }
+
+#[test]
+fn to_parsable_string_escapes_single_quote() {
+    let config = Config::default();
+    assert_eq!(
+        Value::test_string("it's").to_parsable_string(", ", &config),
+        r#""it's""#
+    );
+}
