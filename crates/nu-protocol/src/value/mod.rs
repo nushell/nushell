@@ -1208,7 +1208,15 @@ impl Value {
     pub fn to_parsable_string(&self, separator: &str, config: &Config) -> String {
         match self {
             // give special treatment to the simple types to make them parsable
-            Value::String { val, .. } => format!("'{val}'"),
+            Value::String { val, .. } => {
+                // Single-quoted strings cannot escape a quote, so use an escaped
+                // double-quoted string when the value contains one.
+                if val.contains('\'') {
+                    nu_utils::escape_quote_string(val)
+                } else {
+                    format!("'{val}'")
+                }
+            }
             // recurse back into this function for recursive formatting
             Value::List { vals: val, .. } => format!(
                 "[{}]",
@@ -1220,7 +1228,14 @@ impl Value {
             Value::Record { val, .. } => format!(
                 "{{{}}}",
                 val.iter()
-                    .map(|(x, y)| format!("{}: {}", x, y.to_parsable_string(", ", config)))
+                    .map(|(x, y)| {
+                        let key = if x.contains('\'') {
+                            nu_utils::escape_quote_string(x)
+                        } else {
+                            x.clone()
+                        };
+                        format!("{key}: {}", y.to_parsable_string(", ", config))
+                    })
                     .collect::<Vec<_>>()
                     .join(separator)
             ),
