@@ -413,12 +413,13 @@ fn sqlite_select_rowid(playground: Playground) -> Result {
                 [
                     ($db | get t | select rowid a | each {|r| $r} | to nuon)
                     ($db | get t | select -o rowid a | each {|r| $r} | to nuon)
+                    ($db | get t | select --ignore-case rowid a | each {|r| $r} | to nuon)
                     ($db | get pk | select rowid a | each {|r| $r} | to nuon)
                 ]
             ",
             path.as_path(),
         )
-        .expect_value_eq(["[[rowid, a]; [1, 10], [2, 20]]"; 3])
+        .expect_value_eq(["[[rowid, a]; [1, 10], [2, 20]]"; 4])
 }
 
 #[test]
