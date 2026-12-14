@@ -41,7 +41,7 @@ pub enum ScriptLoadError {
 ///
 /// Empty input is treated as text (empty script).
 pub fn looks_like_text(bytes: &[u8]) -> bool {
-    let sample = if bytes.len() > TEXT_PROBE_BYTES {
+    let mut sample = if bytes.len() > TEXT_PROBE_BYTES {
         &bytes[..TEXT_PROBE_BYTES]
     } else {
         bytes
@@ -57,8 +57,13 @@ pub fn looks_like_text(bytes: &[u8]) -> bool {
     }
 
     // Nu scripts are UTF-8; invalid sequences are almost always binary.
-    if std::str::from_utf8(sample).is_err() {
-        return false;
+    if let Err(e) = std::str::from_utf8(sample) {
+        if e.error_len().is_some() || bytes.len() <= TEXT_PROBE_BYTES {
+            return false;
+        }
+        // A multi-byte character can straddle the probe boundary, so only the
+        // complete prefix is usable for the checks below.
+        sample = &sample[..e.valid_up_to()];
     }
 
     // High density of C0 controls (excluding common whitespace) is typical of binary formats
@@ -344,6 +349,13 @@ mod tests {
     }
 
     #[test]
+    fn looks_like_text_accepts_multibyte_character_at_probe_boundary() {
+        let mut bytes = "a".repeat(TEXT_PROBE_BYTES - 1).into_bytes();
+        bytes.extend_from_slice("é z".as_bytes());
+        assert!(looks_like_text(&bytes));
+    }
+
+    #[test]
     fn looks_like_text_rejects_nul() {
         assert!(!looks_like_text(b"abc\0def"));
     }
@@ -351,6 +363,7 @@ mod tests {
     #[test]
     fn looks_like_text_rejects_invalid_utf8() {
         assert!(!looks_like_text(&[0x80, 0x81, 0xFF]));
+        assert!(!looks_like_text(b"hello \xC3"));
     }
 
     #[test]
