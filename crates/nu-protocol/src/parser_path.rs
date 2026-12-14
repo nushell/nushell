@@ -36,7 +36,7 @@ pub enum ScriptLoadError {
 ///
 /// Inspects up to the first [`TEXT_PROBE_BYTES`] bytes. Rejects when:
 /// - a NUL byte is present (classic binary marker used by git/`file`)
-/// - the sample is not valid UTF-8 (Nu source is UTF-8)
+/// - the sample is not valid UTF-8, apart from a character cut off at the end of the probe (Nu source is UTF-8)
 /// - more than 30% of bytes are C0 control characters other than tab/LF/CR
 ///
 /// Empty input is treated as text (empty script).
