@@ -103,6 +103,8 @@ const RECOVER: &str = "each {|c| try { $c | ignore; $c } catch { 'caught' } }";
 #[case::chunk_by_returned("[1 2 3] | chunk-by {|x| errval }")]
 #[case::split_list_returned("[1 2 3] | split list {|x| errval }")]
 #[case::where_returned("[1 2 3] | where {|x| errval }")]
+#[case::any_returned("[1 2 3] | any {|x| errval }")]
+#[case::all_returned("[1 2 3] | all {|x| errval }")]
 // A statement in a closure that discards an error input is a `;` like any other.
 #[case::each_discarding_param("failing 1 | each {|y| $y; 'ok' }")]
 #[case::each_discarding_in("failing 1 | each { $in; 'ok' }")]
