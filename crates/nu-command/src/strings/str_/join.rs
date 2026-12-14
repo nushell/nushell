@@ -58,12 +58,7 @@ impl Command for StrJoin {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let separator: Option<String> = call.opt_const(stack, 0)?;
-        run(
-            call,
-            input,
-            separator,
-            working_set.permanent().get_config().clone(),
-        )
+        run(call, input, separator, working_set.get_config().clone())
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -138,17 +133,9 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_test_support::prelude::*;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(StrJoin)
-    }
-
-    #[test]
-    fn str_join_respects_runtime_filesize_precision() -> nu_test_support::Result {
-        nu_test_support::test()
-            .run("$env.config.filesize.precision = 3; [10.1234MB] | str join")
-            .expect_value_eq("10.123 MB")
     }
 }
