@@ -76,7 +76,10 @@ impl Command for FormatDuration {
         };
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = engine_state.config.float_precision as usize;
+        let float_precision = stack
+            .get_config(engine_state)
+            .float_precision
+            .clamp(0, i64::from(u16::MAX)) as usize;
         let arg = Arguments {
             format_value,
             float_precision,
@@ -106,7 +109,11 @@ impl Command for FormatDuration {
         };
         let cell_paths: Vec<CellPath> = call.rest_const(stack, 1)?;
         let cell_paths = (!cell_paths.is_empty()).then_some(cell_paths);
-        let float_precision = working_set.permanent().config.float_precision as usize;
+        let float_precision = working_set
+            .permanent()
+            .get_config()
+            .float_precision
+            .clamp(0, i64::from(u16::MAX)) as usize;
         let arg = Arguments {
             format_value,
             float_precision,
