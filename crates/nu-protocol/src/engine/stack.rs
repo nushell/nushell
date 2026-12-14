@@ -5,10 +5,10 @@ use crate::{
     engine::{
         ArgumentStack, DEFAULT_OVERLAY_NAME, EngineState, EnvName, ErrorHandlerStack, Redirection,
         ScopeBindings, StackCollectValueGuard, StackIoGuard, StackOutDest, StackWithInvocation,
-        env_var_eq,
+        env_var_eq, merge_env_vars,
     },
     ir::ScopeRegion,
-    record, report_shell_warning,
+    record, report_shell_error, report_shell_warning,
     shell_error::generic::GenericError,
     truncate_value_to_budget,
 };
@@ -624,10 +624,14 @@ impl Stack {
                 value,
                 engine_state.history_locked_after_startup,
             );
+            let hook_errors = self.misspelled_env_change_hooks(engine_state, &old, &config);
             // The config value is modified by the update, so we should add it again
             let name = self.get_env_var_name(engine_state, "config").into_owned();
             self.add_env_var(name, config.clone().into_value(value.span()));
             self.config = Some(config.into());
+            for error in &hook_errors {
+                report_shell_error(Some(self), engine_state, error);
+            }
             if let Some(warning) = result? {
                 report_shell_warning(Some(self), engine_state, &warning);
             }
@@ -635,6 +639,39 @@ impl Stack {
             self.config = None;
         }
         Ok(())
+    }
+
+    /// An error for each `env_change` hook that `new` adds to `old` under a name no environment
+    /// variable has, while one has it in another case. Where names are case-sensitive such a hook
+    /// never runs, which would otherwise go unnoticed. There are none where names ignore case.
+    fn misspelled_env_change_hooks(
+        &self,
+        engine_state: &EngineState,
+        old: &Config,
+        new: &Config,
+    ) -> Vec<ShellError> {
+        let added = new.hooks.env_change.iter().filter(|(name, _)| {
+            !old.hooks.env_change.contains_key(*name)
+                && !self.has_env_var(engine_state, name.as_str())
+        });
+        added
+            .filter_map(|(hook, hooks)| {
+                let hook = hook.as_str();
+                let names = self.get_env_var_names(engine_state);
+                let existing = names.iter().find(|name| name.eq_ignore_ascii_case(hook))?;
+                Some(ShellError::Generic(
+                    GenericError::new(
+                        format!("The `env_change` hook for `{hook}` will not run"),
+                        format!("no environment variable is named `{hook}`"),
+                        hooks.first()?.span(),
+                    )
+                    .with_help(format!(
+                        "Environment variable names are case-sensitive on this platform, and the \
+                         variable is `{existing}`. Use `$env.config.hooks.env_change.{existing}`."
+                    )),
+                ))
+            })
+            .collect()
     }
 
     pub fn add_var(&mut self, var_id: VarId, value: Value) {
@@ -980,56 +1017,53 @@ impl Stack {
         }
     }
 
-    /// Flatten the env var scope frames into one frame
+    /// Flatten the env var scope frames into one frame, with each variable in it once (see
+    /// [`merge_env_vars`])
     pub fn get_env_vars(&self, engine_state: &EngineState) -> HashMap<String, Value> {
-        let mut result = HashMap::new();
+        merge_env_vars(self.env_var_layers(engine_state))
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
+    }
 
-        for active_overlay in self.active_overlays.iter() {
-            if let Some(env_vars) = engine_state.env_vars.get(active_overlay) {
-                result.extend(
-                    env_vars
-                        .iter()
-                        .filter(|(k, _)| {
-                            if let Some(env_hidden) = self.env_hidden.get(active_overlay) {
-                                !env_hidden.contains(*k)
-                            } else {
-                                // nothing has been hidden in this overlay
-                                true
-                            }
-                        })
-                        .map(|(k, v)| (k.as_str().to_string(), v.clone()))
-                        .collect::<HashMap<String, Value>>(),
-                );
-            }
-        }
+    /// Every visible env var, oldest layer first: the engine state's overlays, then the stack's
+    /// scopes. A variable set in several layers comes up once for each.
+    fn env_var_layers<'a>(
+        &'a self,
+        engine_state: &'a EngineState,
+    ) -> impl Iterator<Item = (&'a EnvName, &'a Value)> {
+        self.active_overlays
+            .iter()
+            .filter_map(|overlay| Some((overlay, engine_state.env_vars.get(overlay)?)))
+            .flat_map(move |(overlay, env_vars)| {
+                env_vars
+                    .iter()
+                    .filter(move |(name, _)| !self.is_env_hidden_in_overlay(overlay, name))
+            })
+            .chain(self.stack_env_var_layers())
+    }
 
-        result.extend(self.get_stack_env_vars());
-
-        result
+    /// The stack's part of [`Self::env_var_layers`]
+    fn stack_env_var_layers(&self) -> impl Iterator<Item = (&EnvName, &Value)> {
+        self.env_vars
+            .iter()
+            .flat_map(move |scope| {
+                self.active_overlays
+                    .iter()
+                    .filter_map(move |overlay| scope.get(overlay))
+            })
+            .flatten()
     }
 
     /// Get flattened environment variables only from the stack
     pub fn get_stack_env_vars(&self) -> HashMap<String, Value> {
-        let mut result = HashMap::new();
-
-        for scope in &self.env_vars {
-            for active_overlay in self.active_overlays.iter() {
-                if let Some(env_vars) = scope.get(active_overlay) {
-                    result.extend(
-                        env_vars
-                            .iter()
-                            .map(|(k, v)| (k.as_str().to_string(), v.clone())),
-                    );
-                }
-            }
-        }
-
-        result
+        merge_env_vars(self.stack_env_var_layers())
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
     }
 
     /// Flatten environment variables from the given stack scopes (outer to inner, bottom overlay
-    /// to top overlay), deduplicating keys case-insensitively via [`EnvName`] so newer scopes and
-    /// overlays deterministically overwrite earlier values and spellings.
+    /// to top overlay), deduplicating keys via [`EnvName`], which compares names as the platform
+    /// does, so newer scopes and overlays deterministically overwrite earlier values and spellings.
     pub fn get_env_vars_from_scopes(&self, scopes: &[Arc<EnvVars>]) -> HashMap<EnvName, Value> {
         let mut result: HashMap<EnvName, Value> = HashMap::new();
 
@@ -1049,21 +1083,16 @@ impl Stack {
 
     /// Get flattened environment variables only from the stack and one overlay
     pub fn get_stack_overlay_env_vars(&self, overlay_name: &str) -> HashMap<String, Value> {
-        let mut result = HashMap::new();
-
-        for scope in &self.env_vars {
-            if let Some(active_overlay) = self.active_overlays.iter().find(|n| n == &overlay_name)
-                && let Some(env_vars) = scope.get(active_overlay)
-            {
-                result.extend(
-                    env_vars
-                        .iter()
-                        .map(|(k, v)| (k.as_str().to_string(), v.clone())),
-                );
-            }
+        if !self.active_overlays.iter().any(|name| name == overlay_name) {
+            return HashMap::new();
         }
-
-        result
+        let layers = self
+            .env_vars
+            .iter()
+            .filter_map(|scope| scope.get(overlay_name));
+        merge_env_vars(layers.flatten())
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
     }
 
     /// Get hidden envs, but without envs defined previously in `excluded_overlay_name`.
@@ -1099,41 +1128,9 @@ impl Stack {
 
     /// Same as get_env_vars, but returns only the names as a HashSet
     pub fn get_env_var_names(&self, engine_state: &EngineState) -> HashSet<String> {
-        let mut result = HashSet::new();
-
-        for active_overlay in self.active_overlays.iter() {
-            if let Some(env_vars) = engine_state.env_vars.get(active_overlay) {
-                result.extend(
-                    env_vars
-                        .keys()
-                        .filter(|k| {
-                            if let Some(env_hidden) = self.env_hidden.get(active_overlay) {
-                                !env_hidden.contains(*k)
-                            } else {
-                                // nothing has been hidden in this overlay
-                                true
-                            }
-                        })
-                        .map(|k| k.as_str().to_string())
-                        .collect::<HashSet<String>>(),
-                );
-            }
-        }
-
-        for scope in &self.env_vars {
-            for active_overlay in self.active_overlays.iter() {
-                if let Some(env_vars) = scope.get(active_overlay) {
-                    result.extend(
-                        env_vars
-                            .keys()
-                            .map(|k| k.as_str().to_string())
-                            .collect::<HashSet<String>>(),
-                    );
-                }
-            }
-        }
-
-        result
+        merge_env_vars(self.env_var_layers(engine_state))
+            .map(|(name, _)| name.to_string())
+            .collect()
     }
 
     /// Get an environment variable's existing spelling, if any.
@@ -1777,7 +1774,10 @@ impl Drop for LentVars<'_> {
 mod test {
     use std::sync::Arc;
 
-    use crate::{Span, Value, VarId, engine::EngineState};
+    use crate::{
+        Span, Value, VarId,
+        engine::{DEFAULT_OVERLAY_NAME, EngineState},
+    };
 
     use super::Stack;
 
@@ -2009,21 +2009,21 @@ mod test {
     #[test]
     fn hide_env_var_removes_all_stack_scopes_and_engine_state() {
         let mut engine_state = EngineState::new();
-        engine_state.add_env_var("VAR".to_string(), Value::test_string("base"));
+        engine_state.add_env_var("PATH".to_string(), Value::test_string("base"));
 
         let mut outer = Stack::new();
-        outer.add_env_var("VAR".to_string(), Value::test_string("outer"));
+        outer.add_env_var("PATH".to_string(), Value::test_string("outer"));
 
         let mut mid = outer.captures_to_stack(vec![]);
-        mid.add_env_var("VAR".to_string(), Value::test_string("mid"));
+        mid.add_env_var("PATH".to_string(), Value::test_string("mid"));
 
         let mut inner = mid.captures_to_stack(vec![]);
-        inner.add_env_var("var".to_string(), Value::test_string("inner"));
+        inner.add_env_var("path".to_string(), Value::test_string("inner"));
 
-        assert!(inner.hide_env_var(&engine_state, "VaR"));
-        assert!(!inner.has_env_var(&engine_state, "VAR"));
-        assert_eq!(inner.get_env_var(&engine_state, "VAR"), None);
-        assert!(!inner.hide_env_var(&engine_state, "VAR"));
+        assert!(inner.hide_env_var(&engine_state, "PaTh"));
+        assert!(!inner.has_env_var(&engine_state, "PATH"));
+        assert_eq!(inner.get_env_var(&engine_state, "PATH"), None);
+        assert!(!inner.hide_env_var(&engine_state, "PATH"));
     }
 
     #[test]
@@ -2101,15 +2101,76 @@ mod test {
         );
     }
 
+    /// The engine state has the environment nushell started with. A variable keeps the spelling it
+    /// has there when a newer scope or overlay spells it another way.
     #[test]
-    fn get_env_vars_from_scopes_deduplicates_case_insensitively() {
+    fn get_env_vars_merges_spellings_of_a_variable() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("PATH".to_string(), Value::test_string("/old"));
+
+        let mut outer = Stack::new();
+        outer.add_env_var("path".to_string(), Value::test_string("/outer"));
+        let mut inner = outer.captures_to_stack(vec![]);
+        inner.add_env_var("Path".to_string(), Value::test_string("/inner"));
+        inner.add_overlay("other".to_string());
+        inner.add_env_var("PaTh".to_string(), Value::test_string("/new"));
+
+        assert_eq!(
+            inner.get_env_vars(&engine_state),
+            [("PATH".to_string(), Value::test_string("/new"))].into()
+        );
+        assert_eq!(
+            inner.get_env_var_names(&engine_state),
+            ["PATH".to_string()].into()
+        );
+    }
+
+    /// Programs on Unix only know `PATH`, even if nushell started with `path`.
+    #[cfg(not(windows))]
+    #[test]
+    fn get_env_vars_always_has_path_in_uppercase_on_unix() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("path".to_string(), Value::test_string("/bin"));
+
+        assert_eq!(
+            Stack::new().get_env_vars(&engine_state),
+            [("PATH".to_string(), Value::test_string("/bin"))].into()
+        );
+    }
+
+    /// `Foo` and `FOO` are one variable on Windows and two elsewhere.
+    #[test]
+    fn get_stack_env_vars_merges_spellings_as_the_platform_does() {
+        let mut outer = Stack::new();
+        outer.add_env_var("Foo".to_string(), Value::test_int(1));
+        let mut inner = outer.captures_to_stack(vec![]);
+        inner.add_env_var("FOO".to_string(), Value::test_int(2));
+
+        let expected = if cfg!(windows) {
+            [("Foo".to_string(), Value::test_int(2))].into()
+        } else {
+            [
+                ("Foo".to_string(), Value::test_int(1)),
+                ("FOO".to_string(), Value::test_int(2)),
+            ]
+            .into()
+        };
+        assert_eq!(inner.get_stack_env_vars(), expected);
+        assert_eq!(
+            inner.get_stack_overlay_env_vars(DEFAULT_OVERLAY_NAME),
+            expected
+        );
+    }
+
+    #[test]
+    fn get_env_vars_from_scopes_deduplicates_spellings_of_a_variable() {
         use crate::engine::EnvName;
 
         let mut outer = Stack::new();
-        outer.add_env_var("Foo".to_string(), Value::test_int(1));
+        outer.add_env_var("Path".to_string(), Value::test_int(1));
 
         let mut inner = outer.captures_to_stack(vec![]);
-        inner.add_env_var("FOO".to_string(), Value::test_int(2));
+        inner.add_env_var("PATH".to_string(), Value::test_int(2));
 
         let flattened = inner.get_env_vars_from_scopes(&inner.env_vars);
         assert_eq!(flattened.len(), 1);
@@ -2117,8 +2178,8 @@ mod test {
             .into_iter()
             .next()
             .expect("should contain one entry");
-        assert_eq!(key, EnvName::from("FOO"));
-        assert_eq!(key.as_str(), "FOO");
+        assert_eq!(key, EnvName::from("PATH"));
+        assert_eq!(key.as_str(), "PATH");
         assert_eq!(value, Value::test_int(2));
     }
 

@@ -9,6 +9,7 @@ use crate::{
         OverlayFrame, PromptState, RunningJob, ScopeFrame, Stack, StateDelta, StateWorkingSet,
         Variable, VisibilityStack,
         description::{Doccomments, build_desc},
+        merge_env_vars,
         signature_cache::SignatureCache,
     },
     eval_const::create_nu_constant,
@@ -818,20 +819,17 @@ impl EngineState {
             .1
     }
 
+    /// Flatten the env vars of the active overlays, with each variable in it once (see
+    /// [`merge_env_vars`])
     pub fn render_env_vars(&self) -> HashMap<&str, &Value> {
-        let mut result: HashMap<&str, &Value> = HashMap::new();
-
-        for overlay_name in self.env_overlay_names() {
-            if let Some(env_vars) = self.env_vars.get(overlay_name.as_ref()) {
-                result.extend(env_vars.iter().map(|(k, v)| (k.as_str(), v)));
-            }
-        }
-
-        result
+        let overlays = self
+            .env_overlay_names()
+            .filter_map(|overlay_name| self.env_vars.get(overlay_name.as_ref()));
+        merge_env_vars(overlays.flatten()).collect()
     }
 
     /// The overlays to read environment variables through, lowest priority first.
-    fn env_overlay_names(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
+    pub(crate) fn env_overlay_names(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
         match &self.runtime_overlays {
             Some(overlays) => Either::Left(overlays.iter().map(|name| Cow::from(name.as_str()))),
             None => Either::Right(self.active_overlay_names(&[]).map(String::from_utf8_lossy)),
@@ -1738,6 +1736,26 @@ mod engine_state_tests {
     use std::str::{Utf8Error, from_utf8};
 
     use super::*;
+
+    /// `Foo` and `FOO` are one variable on Windows and two elsewhere.
+    #[test]
+    fn render_env_vars_merges_spellings_as_the_platform_does() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("Foo".into(), Value::test_int(1));
+        Arc::make_mut(&mut engine_state.env_vars).insert(
+            "other".into(),
+            [(EnvName::from("FOO"), Value::test_int(2))].into(),
+        );
+        engine_state.runtime_overlays = Some(vec![DEFAULT_OVERLAY_NAME.into(), "other".into()]);
+
+        let (one, two) = (Value::test_int(1), Value::test_int(2));
+        let expected = if cfg!(windows) {
+            [("Foo", &two)].into()
+        } else {
+            [("Foo", &one), ("FOO", &two)].into()
+        };
+        assert_eq!(engine_state.render_env_vars(), expected);
+    }
 
     #[test]
     fn add_file_gives_id() {

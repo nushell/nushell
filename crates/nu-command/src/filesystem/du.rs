@@ -59,7 +59,7 @@ impl Command for Du {
             .named(
                 "exclude",
                 SyntaxShape::GlobPattern,
-                "Exclude these file names.",
+                "Exclude matching files and skip matching directory trees.",
                 Some('x'),
             )
             .named(
@@ -264,6 +264,10 @@ fn du_for_one_pattern(
 
     Ok(paths.filter_map(move |p| match p {
         Ok(a) => {
+            // This also covers entries found by the implicit `*` when no path is given.
+            if params.is_excluded(&a) {
+                return None;
+            }
             let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
             if a.is_dir() {
                 match DirInfo::new(a, &params, max_depth, span, &signals, &mut seen) {
