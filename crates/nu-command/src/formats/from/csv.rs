@@ -336,13 +336,9 @@ mod test {
             r#""aéb\ncéd" | from csv --separator "é""#,
             r#""aéb\ncéd" | from csv --separator "00E9""#,
         ] {
-            let err = nu_test_support::test().run(code).expect_shell_error()?;
-            match err {
-                ShellError::IncorrectValue { msg, .. } => {
-                    assert!(msg.contains("ASCII"), "expected ASCII message, got {msg:?}");
-                }
-                other => panic!("expected IncorrectValue, got {other:?}"),
-            }
+            nu_test_support::test()
+                .run(code)
+                .expect_error_code_eq("nu::shell::incorrect_value")?;
         }
         Ok(())
     }

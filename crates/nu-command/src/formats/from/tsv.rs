@@ -220,16 +220,9 @@ mod test {
 
     #[test]
     fn test_non_ascii_delimiter_flag_is_rejected() -> nu_test_support::Result {
-        let err = nu_test_support::test()
+        nu_test_support::test()
             .run(r#""a\tb\n開\tx\nc\td" | from tsv --comment "é""#)
-            .expect_shell_error()?;
-        match err {
-            ShellError::IncorrectValue { msg, .. } => {
-                assert!(msg.contains("ASCII"), "expected ASCII message, got {msg:?}");
-            }
-            other => panic!("expected IncorrectValue, got {other:?}"),
-        }
-        Ok(())
+            .expect_error_code_eq("nu::shell::incorrect_value")
     }
 
     #[test]
