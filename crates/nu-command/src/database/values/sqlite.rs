@@ -1091,7 +1091,8 @@ impl SQLiteQueryBuilder {
                 .position(|&name| name == requested.as_str())
             else {
                 // `SELECT *` leaves out hidden columns such as `rowid`. Push one down
-                // only if SQLite resolves it under exactly the requested name.
+                // if SQLite resolves it under the requested name, or names it after an
+                // `INTEGER PRIMARY KEY` column (a rowid alias).
                 if expressions.is_some() {
                     return None;
                 }
@@ -1099,10 +1100,19 @@ impl SQLiteQueryBuilder {
                 let hidden = conn
                     .prepare(&format!("SELECT {column} FROM {table}"))
                     .ok()?;
-                if hidden.column_name(0).ok()? != requested.as_str() {
+                let resolved = hidden.column_name(0).ok()?;
+                if resolved == requested.as_str() {
+                    projected.push(column);
+                } else if output_names.contains(&resolved)
+                    && !resolved.eq_ignore_ascii_case(requested)
+                {
+                    projected.push(format!(
+                        "{column} AS {}",
+                        quote_sqlite_identifier(requested)
+                    ));
+                } else {
                     return None;
                 }
-                projected.push(column);
                 continue;
             };
             if output_names[index + 1..].contains(&requested.as_str()) {

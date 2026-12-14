@@ -258,15 +258,14 @@ fn select(
         && let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
         && let Some(plan) = QueryPlan::try_from_any(val.as_any())
     {
-        // SQLite can project required, case-sensitive column names. Other paths
-        // must use Nushell's cell-path rules on the query's rows.
+        // SQLite can project case-sensitive column names. Other paths, and names it
+        // can't find, use Nushell's cell-path rules on the query's rows.
         let select_columns: Option<Vec<String>> = columns
             .iter()
             .map(|column| match column.members.as_slice() {
                 [
                     PathMember::String {
                         val,
-                        optional: false,
                         casing: Casing::Sensitive,
                         ..
                     },

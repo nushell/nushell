@@ -398,18 +398,27 @@ fn sqlite_select_rowid(playground: Playground) -> Result {
         "
         CREATE TABLE t (a INTEGER, b INTEGER, Id INTEGER);
         INSERT INTO t VALUES (10, 3, 1), (20, 4, 2);
+        CREATE TABLE pk (id INTEGER PRIMARY KEY, a INTEGER);
+        INSERT INTO pk VALUES (1, 10), (2, 20);
         ",
     )
-    .expect("create table");
+    .expect("create tables");
     drop(conn);
 
     let mut tester = test().cwd(playground.path());
     tester
         .run_with_data(
-            "open $in | get t | select rowid a | each {|r| $r} | to nuon",
+            "
+                let db = (open $in)
+                [
+                    ($db | get t | select rowid a | each {|r| $r} | to nuon)
+                    ($db | get t | select -o rowid a | each {|r| $r} | to nuon)
+                    ($db | get pk | select rowid a | each {|r| $r} | to nuon)
+                ]
+            ",
             path.as_path(),
         )
-        .expect_value_eq("[[rowid, a]; [1, 10], [2, 20]]")
+        .expect_value_eq(["[[rowid, a]; [1, 10], [2, 20]]"; 3])
 }
 
 #[test]
