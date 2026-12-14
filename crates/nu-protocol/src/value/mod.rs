@@ -929,11 +929,11 @@ impl Value {
     /// The following rules are used:
     /// - Values representing `false`:
     ///   - Empty strings or strings that equal to "false" in any case
-    ///   - The number `0` (as an integer, float or string)
+    ///   - The integer `0`, the string `"0"`, or floats within `f64::EPSILON` of `0.0` (`val.abs() <= f64::EPSILON`)
     ///   - `Nothing`
     ///   - Explicit boolean `false`
     /// - Values representing `true`:
-    ///   - Non-zero numbers (integer or float)
+    ///   - Non-zero integers and floats outside `f64::EPSILON` of `0.0` (`val.abs() > f64::EPSILON`)
     ///   - Non-empty strings
     ///   - Explicit boolean `true`
     ///
@@ -944,7 +944,7 @@ impl Value {
             Value::Bool { val: false, .. } | Value::Int { val: 0, .. } | Value::Nothing { .. } => {
                 Ok(false)
             }
-            Value::Float { val, .. } if val <= &f64::EPSILON => Ok(false),
+            Value::Float { val, .. } if val.abs() <= f64::EPSILON => Ok(false),
             Value::String { val, .. } => match val.trim().to_ascii_lowercase().as_str() {
                 "" | "0" | "false" => Ok(false),
                 _ => Ok(true),
@@ -6057,6 +6057,7 @@ mod tests {
         // implicit true values
         assert_eq!(Value::test_int(42).coerce_bool(), Ok(true));
         assert_eq!(Value::test_float(0.5).coerce_bool(), Ok(true));
+        assert_eq!(Value::test_float(-5.0).coerce_bool(), Ok(true));
         assert_eq!(Value::test_string("not zero").coerce_bool(), Ok(true));
 
         // complex values returning None
