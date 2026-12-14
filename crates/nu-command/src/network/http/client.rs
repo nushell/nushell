@@ -917,10 +917,16 @@ pub fn request_add_custom_headers<B>(
                     }
                 } else {
                     // primitive values ([key1 val1 key2 val2])
-                    for row in table.chunks(2) {
-                        if row.len() == 2 {
-                            custom_headers.insert(row[0].coerce_string()?, row[1].clone());
-                        }
+                    let (pairs, rest) = table.as_chunks();
+                    for [key, val] in pairs {
+                        custom_headers.insert(key.coerce_string()?, val.clone());
+                    }
+                    if !rest.is_empty() {
+                        return Err(ShellError::Generic(GenericError::new(
+                            "Header list requires paired values",
+                            "odd number of values; e.g. [foo, 10]",
+                            headers.span(),
+                        )));
                     }
                 }
             }
@@ -1837,5 +1843,20 @@ mod test {
                 .and_then(|headers| headers.get("host"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_request_add_custom_headers_rejects_odd_list() {
+        let request = ureq::Agent::config_builder()
+            .build()
+            .new_agent()
+            .get("http://example.com");
+        let headers = Value::test_list(vec![
+            Value::test_string("x-one"),
+            Value::test_string("1"),
+            Value::test_string("x-two"),
+        ]);
+
+        assert!(request_add_custom_headers(Some(headers), request).is_err());
     }
 }
