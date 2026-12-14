@@ -362,7 +362,8 @@ impl UrlComponents {
         let user_and_pwd = match (&self.username, &self.password) {
             (Some(usr), Some(pwd)) => format!("{usr}:{pwd}@"),
             (Some(usr), None) => format!("{usr}@"),
-            _ => String::from(""),
+            (None, Some(pwd)) => format!(":{pwd}@"),
+            (None, None) => String::from(""),
         };
 
         let scheme_result = match &self.scheme {
@@ -406,10 +407,32 @@ impl UrlComponents {
 
 #[cfg(test)]
 mod test {
+    use nu_test_support::TestResultExt;
+
     use super::*;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(UrlJoin)
+    }
+
+    #[test]
+    fn keeps_password_when_username_is_missing() -> nu_test_support::Result {
+        let components = UrlComponents {
+            scheme: Some("https".into()),
+            host: Some("example.org".into()),
+            password: Some("pwd".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            components.to_url(Span::test_data()).unwrap(),
+            "https://:pwd@example.org"
+        );
+        nu_test_support::test()
+            .run(r#""https://:pwd@example.org/" | url parse | url join"#)
+            .expect_value_eq("https://:pwd@example.org/")?;
+        nu_test_support::test()
+            .run("{scheme: https, host: example.org, password: pwd} | url join")
+            .expect_value_eq("https://:pwd@example.org")
     }
 }
