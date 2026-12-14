@@ -1,11 +1,11 @@
 use crate::eval_ir_call;
 use fancy_regex::{Captures, Regex};
 use nu_protocol::{
-    Alias, Category, Config, IntoPipelineData, ModuleId, PipelineData, PositionalArg, Record,
-    Signature, Span, SyntaxShape, Value,
+    Alias, Category, Config, IntoPipelineData, Module, ModuleId, PipelineData, PositionalArg,
+    Record, Signature, Span, SyntaxShape, Value,
     ast::Expr,
     engine::CommandType,
-    engine::{Command, EngineState, Stack, VisibilityStack},
+    engine::{Command, EngineState, Stack},
     ir, record,
 };
 use nu_utils::terminal_size;
@@ -335,43 +335,21 @@ fn get_command_documentation(
         let decl = engine_state.get_decl(id);
         std::ptr::addr_eq(decl, command) && decl.name() == command.name()
     };
-    let owns_child = |parent: &str, name: &[u8], child_id| {
-        let mut visibility = VisibilityStack::default();
-        let Some(overlay) = engine_state
-            .active_overlays(&[])
-            .rev()
-            .inspect(|layer| visibility.push(&layer.visibility))
-            .find(|overlay| overlay.get_decl(name) == Some(child_id))
-        else {
-            return false;
-        };
-        // A saved alias can still reach the original parent after a redefinition.
-        let own = overlay.get_decl(parent.as_bytes());
-        if own.is_some_and(is_parent) {
-            return true;
-        }
-        // A redefined parent inherits callable subcommands, but a hidden parent
-        // keeps its own children even when hiding it reveals a builtin.
-        let hidden = own.filter(|id| !visibility.is_decl_id_visible(id));
-        if hidden.is_none() && command.is_builtin() && parent == cmd_name {
-            return true;
-        }
-        let Some(id) = hidden
-            .or_else(|| engine_state.find_decl(parent.as_bytes(), &[]))
-            .or_else(|| {
-                engine_state
-                    .active_overlays(&[])
-                    .rev()
-                    .find_map(|layer| layer.get_decl(parent.as_bytes()))
-            })
-        else {
-            return false;
-        };
+    let modules =
+        || (0..engine_state.num_modules()).map(|i| engine_state.get_module(ModuleId::new(i)));
+    let exports_parent = |module: &Module| {
+        module
+            .decls
+            .get(cmd_name.as_bytes())
+            .copied()
+            .is_some_and(is_parent)
+    };
+    let names_parent = |id, parent: &str| {
         if is_parent(id) {
             return true;
         }
-        // Only a self-shadowing alias preserves the parent name. A shortcut
-        // like `alias foo = first foo` must not pick up another module's children.
+        // A shortcut like `alias foo = first foo` must not bring another
+        // module's bare children into the help for `first foo`.
         let Some(alias) = engine_state.get_decl(id).as_alias() else {
             return false;
         };
@@ -384,20 +362,57 @@ fn get_command_documentation(
                 .eq(parent.split_ascii_whitespace())
     };
 
-    // An alias keeps its original builtin target even if a def replaces the name.
-    // Other targets may be hidden or not imported alongside their aliases.
-    let owns_target = |name: &[u8], id| {
-        (command.is_builtin() && engine_state.get_decl(id).is_builtin())
-            || owns_child(cmd_name, name, id)
-            || (0..engine_state.num_modules()).any(|index| {
-                let module = engine_state.get_module(ModuleId::new(index));
-                module.decls.get(name) == Some(&id)
-                    && module
-                        .decls
-                        .get(cmd_name.as_bytes())
-                        .copied()
-                        .is_some_and(is_parent)
+    // A local command keeps its bare namespace even when a saved alias is
+    // the only way to reach it. Module exports can share that same bare name.
+    let bare_parent = command.is_builtin()
+        || engine_state
+            .find_decl(cmd_name.as_bytes(), &[])
+            .is_some_and(|id| names_parent(id, cmd_name))
+        || !modules().any(exports_parent);
+
+    // Visible children are callable under the current parent, independently of
+    // which overlay introduced them. A saved parent also keeps its own children.
+    let owns_child = |parent: &str, name: &[u8], child_id| {
+        let direct = if parent == cmd_name {
+            // A glob import can leave a child in scope after its parent is replaced.
+            bare_parent
+                || modules().any(|module| {
+                    module.decls.get(name) == Some(&child_id) && exports_parent(module)
+                })
+        } else {
+            engine_state
+                .find_decl(parent.as_bytes(), &[])
+                .is_some_and(|id| names_parent(id, parent))
+        };
+        direct
+            || engine_state.active_overlays(&[]).rev().any(|layer| {
+                layer.get_decl(name) == Some(child_id)
+                    && layer
+                        .get_decl(parent.as_bytes())
+                        .is_some_and(|id| names_parent(id, parent))
             })
+    };
+
+    // A visible alias can outlive its target's registration. For a private
+    // target, it is the alias itself that identifies the exporting module.
+    let owns_target = |name: &[u8], id, alias: &Alias, alias_id| {
+        if (command.is_builtin() && engine_state.get_decl(id).is_builtin())
+            || (bare_parent && engine_state.find_decl(name, &[]) == Some(id))
+        {
+            return true;
+        }
+        let mut exported = false;
+        for module in modules() {
+            if module.decls.get(name) == Some(&id)
+                || module.decls.get(alias.name.as_bytes()) == Some(&alias_id)
+            {
+                exported = true;
+                if exports_parent(module) {
+                    return true;
+                }
+            }
+        }
+        bare_parent && !exported
     };
     // Every name in scope that lists a declaration as a subcommand, with the name to print and,
     // for an alias of a subcommand, the name of the subcommand it runs. A declaration can be
@@ -430,14 +445,15 @@ fn get_command_documentation(
             {
                 (decl.name().to_owned(), None)
             } else {
-                let Expr::Call(call) = &decl.as_alias()?.wrapped_call.expr else {
+                let alias = decl.as_alias()?;
+                let Expr::Call(call) = &alias.wrapped_call.expr else {
                     return None;
                 };
                 let wrapped = engine_state
                     .get_signature(engine_state.get_decl(call.decl_id))
                     .name;
                 if !wrapped.starts_with(&subcommand_prefix)
-                    || !owns_target(wrapped.as_bytes(), call.decl_id)
+                    || !owns_target(wrapped.as_bytes(), call.decl_id, alias, decl_id)
                 {
                     return None;
                 }

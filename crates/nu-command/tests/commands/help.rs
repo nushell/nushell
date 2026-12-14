@@ -626,6 +626,10 @@ fn help_lists_visible_alias_without_its_subcommand(#[case] code: &str) -> Result
 #[case::rebound_alias("alias f = foo; alias foo = f; alias f = ls; help foo")]
 #[case::rebound_chain("alias f = foo; alias g = f; alias foo = g; alias f = ls; foo --help")]
 #[case::new_overlay("overlay new dev; def foo [] {}; help foo")]
+#[case::hide_first("hide foo; overlay new dev; def foo [] {}; help foo")]
+#[case::hide_in_overlay("overlay new dev; hide foo; def foo [] {}; foo --help")]
+#[case::same_overlay("alias saved = foo; def foo [] {}; help saved")]
+#[case::same_overlay_flag("alias saved = foo; def foo [] {}; saved --help")]
 #[case::saved_alias("alias saved = foo; overlay new dev; def foo [] {}; help saved")]
 #[case::replacement("module m { export def foo [] {} }; overlay use m; foo --help")]
 #[case::hidden_parent("alias f = foo; hide foo; help f")]
@@ -637,21 +641,21 @@ fn help_lists_subcommands_when_parent_is_shadowed_or_hidden(#[case] help: &str) 
     Ok(())
 }
 
-#[test]
-fn help_lists_builtin_subcommand_after_overlay_redefines_parent() -> Result {
-    let outcome: String = test()
-        .run("module m { export def update [] {} }; overlay use m; help update | ansi strip")?;
+#[rstest]
+#[case::module("module m { export def update [] {} }; overlay use m")]
+#[case::hidden("overlay new dev; hide update; def update [] {}")]
+fn help_lists_builtin_subcommand_after_overlay_redefines_parent(#[case] setup: &str) -> Result {
+    let outcome: String = test().run(format!("{setup}; help update | ansi strip"))?;
     assert_contains("update cells - ", &outcome);
     Ok(())
 }
 
 #[rstest]
-#[case::builtin("help update", "update cells - ", "update upper (custom)")]
-#[case::saved_alias("help f", "update upper (custom)", "update cells - ")]
-fn help_keeps_hidden_children_separate_from_revealed_builtin(
+#[case::builtin("help update", true)]
+#[case::saved_alias("help f", false)]
+fn help_lists_callable_children_of_revealed_builtin(
     #[case] help: &str,
-    #[case] included: &str,
-    #[case] excluded: &str,
+    #[case] builtin: bool,
 ) -> Result {
     let outcome: String = test().run(format!(
         r#"
@@ -665,8 +669,8 @@ fn help_keeps_hidden_children_separate_from_revealed_builtin(
         {help} | ansi strip
         "#,
     ))?;
-    assert_contains(included, &outcome);
-    assert_contains_not(excluded, &outcome);
+    assert_contains("update upper (custom)", &outcome);
+    assert_eq!(outcome.contains("update cells - "), builtin);
     Ok(())
 }
 
@@ -683,12 +687,11 @@ fn help_distinguishes_builtin_parents(#[case] module: &str, #[case] parent: &str
 }
 
 #[rstest]
-#[case::revealed_parent("help foo", "foo lower", "foo upper")]
-#[case::hidden_parent("help f", "foo upper", "foo lower")]
-fn help_matches_subcommands_to_their_overlay(
+#[case::revealed_parent("help foo", true)]
+#[case::hidden_parent("help f", false)]
+fn help_lists_callable_children_of_revealed_parent(
     #[case] help: &str,
-    #[case] included: &str,
-    #[case] excluded: &str,
+    #[case] revealed: bool,
 ) -> Result {
     let outcome: String = test().run(format!(
         r#"
@@ -704,8 +707,75 @@ fn help_matches_subcommands_to_their_overlay(
         {help} | ansi strip
         "#,
     ))?;
-    assert_contains(included, &outcome);
-    assert_contains_not(excluded, &outcome);
+    assert_contains("foo upper (custom)", &outcome);
+    assert_eq!(outcome.contains("foo lower (custom)"), revealed);
+    Ok(())
+}
+
+#[test]
+fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
+    let mut tester = test();
+    let () = tester.run(r#"def foo [] {}; def "foo bar" [] { "old" }; alias fb = foo bar"#)?;
+    let outcome: String = tester.run(r#"def "foo bar" [] { "new" }; help foo | ansi strip"#)?;
+    assert_contains("foo bar (custom)", &outcome);
+    assert_contains("fb (alias)", &outcome);
+    tester.run("fb").expect_value_eq("old")
+}
+
+#[rstest]
+#[case::glob("use m *; help foo", "fb (alias)")]
+#[case::qualified("use m; help m foo", "m fb (alias)")]
+fn help_lists_exported_alias_of_private_subcommand(
+    #[case] help: &str,
+    #[case] expected: &str,
+) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module m {{ def "foo bar" [] {{}}; export def foo [] {{}}; export alias fb = foo bar }}
+        module other {{ def "foo bar" [] {{}}; export def foo [] {{}}; export alias ob = foo bar }}
+        use other
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains(expected, &outcome);
+    assert_contains_not("ob (alias)", &outcome);
+    assert_contains_not("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::help("help saved")]
+#[case::flag("saved --help")]
+fn help_keeps_glob_imported_children_after_redefinition(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module base {{ export def foo [] {{}}; export def "foo bar" [] {{}} }}
+        use base *
+        alias saved = foo
+        def foo [] {{}}
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::local(r#"def a [] {}; def "a foo" [] {}; def "a foo own" [] {}"#)]
+#[case::imported(
+    r#"module m { export def a [] {}; export def "a foo" [] {}; export def "a foo own" [] {} }; use m *"#
+)]
+fn help_follows_alias_prefix(#[case] setup: &str, #[values(false, true)] flag: bool) -> Result {
+    let help = if flag { "a foo --help" } else { "help a foo" };
+    let outcome: String = test().run(format!(
+        r#"
+        {setup}
+        alias f = a
+        alias "a foo" = f foo
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains("a foo own (custom)", &outcome);
     Ok(())
 }
 
