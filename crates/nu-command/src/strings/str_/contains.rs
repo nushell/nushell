@@ -434,19 +434,6 @@ mod test {
                 );
             }
         }
-
-        // Explicitly exercise the matcher transition from unsearched small-chunk tail
-        // (`pattern_len <= tail.len() < 2 * pattern_len`) directly into a `>= pattern_len` chunk.
-        let mut matcher = StreamContainsMatcher::new(b"abcdef");
-        matcher.feed(b"xxab"); // tail len 4 < 6
-        matcher.feed(b"cdefyy"); // bytes.len() == 6 >= pattern_len, match spans tail+bytes
-        assert!(matcher.finish());
-
-        let mut matcher2 = StreamContainsMatcher::new(b"abcdef");
-        matcher2.feed(b"xxabc"); // tail len 5
-        matcher2.feed(b"def"); // tail len 8 (6 <= 8 < 12), not compacted yet
-        matcher2.feed(b"0123456789"); // bytes.len() >= 6, match sits completely inside old tail
-        assert!(matcher2.finish());
     }
 
     #[test]

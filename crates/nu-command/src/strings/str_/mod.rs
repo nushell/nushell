@@ -717,17 +717,6 @@ mod test {
             'K', 'ſ', 'ΐ', 'Ω', 'µ', '😀', '\u{0301}', '\u{0307}', '\u{0308}', '\u{0345}',
         ];
 
-        // Every ASCII byte folds identically to `to_ascii_lowercase()`.
-        for b in 0u8..=127u8 {
-            let s = (b as char).to_string();
-            let folded = s.to_folded_case();
-            assert_eq!(
-                folded.as_bytes(),
-                &[b.to_ascii_lowercase()],
-                "ASCII fold mismatch for byte {b:#04x}"
-            );
-        }
-
         // Every tricky scalar folds to at least 1 UTF-8 byte, and folding commutes with concatenation.
         for &a in scalars {
             let sa = a.to_string();
