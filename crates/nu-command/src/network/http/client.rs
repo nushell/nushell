@@ -917,15 +917,16 @@ pub fn request_add_custom_headers<B>(
                     }
                 } else {
                     // primitive values ([key1 val1 key2 val2])
-                    if table.len() % 2 != 0 {
-                        return Err(ShellError::IncorrectValue {
-                            msg: "Header list requires paired values. E.g.: [foo, 10]".into(),
-                            val_span: headers.span(),
-                            call_span: headers.span(),
-                        });
+                    let (pairs, rest) = table.as_chunks();
+                    for [key, val] in pairs {
+                        custom_headers.insert(key.coerce_string()?, val.clone());
                     }
-                    for row in table.chunks(2) {
-                        custom_headers.insert(row[0].coerce_string()?, row[1].clone());
+                    if !rest.is_empty() {
+                        return Err(ShellError::Generic(GenericError::new(
+                            "Header list requires paired values",
+                            "odd number of values; e.g. [foo, 10]",
+                            headers.span(),
+                        )));
                     }
                 }
             }
