@@ -158,7 +158,7 @@ struct UrlComponents {
     username: Option<String>,
     password: Option<String>,
     host: Option<String>,
-    port: Option<i64>,
+    port: Option<u16>,
     path: Option<String>,
     query: Option<String>,
     fragment: Option<String>,
@@ -181,39 +181,28 @@ impl UrlComponents {
     ) -> Result<Self, ShellError> {
         let value_span = value.span();
         if key == "port" {
-            return match value {
-                Value::String { val, .. } => {
-                    if val.trim().is_empty() {
-                        Ok(self)
-                    } else {
-                        match val.parse::<i64>() {
-                            Ok(p) if (0..=u16::MAX as i64).contains(&p) => Ok(Self {
-                                port: Some(p),
-                                ..self
-                            }),
-                            _ => Err(ShellError::IncompatibleParametersSingle {
-                                msg: String::from(
-                                    "Port parameter should represent an unsigned int",
-                                ),
-                                span: value_span,
-                            }),
-                        }
-                    }
+            let port = match value {
+                Value::String { val, .. } if val.trim().is_empty() => return Ok(self),
+                Value::String { val, .. } => val.parse::<u16>().ok(),
+                Value::Int { val, .. } => u16::try_from(val).ok(),
+                Value::Error { error, .. } => return Err(*error),
+                other => {
+                    return Err(ShellError::IncompatibleParametersSingle {
+                        msg: String::from(
+                            "Port parameter should be an unsigned int or a string representing it",
+                        ),
+                        span: other.span(),
+                    });
                 }
-                Value::Int { val, .. } if (0..=u16::MAX as i64).contains(&val) => Ok(Self {
-                    port: Some(val),
+            };
+            return match port {
+                Some(port) => Ok(Self {
+                    port: Some(port),
                     ..self
                 }),
-                Value::Int { .. } => Err(ShellError::IncompatibleParametersSingle {
-                    msg: String::from("Port parameter should represent an unsigned int"),
+                None => Err(ShellError::IncompatibleParametersSingle {
+                    msg: String::from("Port parameter should be an integer from 0 to 65535"),
                     span: value_span,
-                }),
-                Value::Error { error, .. } => Err(*error),
-                other => Err(ShellError::IncompatibleParametersSingle {
-                    msg: String::from(
-                        "Port parameter should be an unsigned int or a string representing it",
-                    ),
-                    span: other.span(),
                 }),
             };
         }
