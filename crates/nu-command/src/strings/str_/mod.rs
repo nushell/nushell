@@ -300,7 +300,7 @@ pub(super) fn finish_utf8_stream(
     }
 }
 
-pub(super) fn binary_type_error(
+fn binary_type_error(
     head: Span,
     src_span: Span,
     metadata: Option<PipelineMetadata>,

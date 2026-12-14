@@ -165,70 +165,35 @@ fn run(
     operate(action, args, input, head, signals)
 }
 
-/// Amortized O(n)-time, O(pattern.len())-memory streaming substring matcher.
+/// Streaming search for a non-empty pattern. Chunks collect in `window`, which is searched once
+/// it holds `2 * pattern.len()` bytes and then cut to its last `pattern.len() - 1`, so a match
+/// split across chunks is still found and no byte is searched more than twice.
 struct StreamContainsMatcher<'a> {
     finder: memmem::Finder<'a>,
-    pattern_len: usize,
-    overlap_len: usize,
-    compact_threshold: usize,
-    tail: Vec<u8>,
+    window: Vec<u8>,
     found: bool,
 }
 
 impl<'a> StreamContainsMatcher<'a> {
     fn new(pattern: &'a [u8]) -> Self {
-        let pattern_len = pattern.len();
         Self {
             finder: memmem::Finder::new(pattern),
-            pattern_len,
-            overlap_len: pattern_len.saturating_sub(1),
-            compact_threshold: pattern_len.saturating_mul(2),
-            tail: Vec::new(),
+            window: Vec::new(),
             found: false,
         }
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        if self.found || bytes.is_empty() {
-            return;
-        }
-        if bytes.len() >= self.pattern_len {
-            if !self.tail.is_empty() {
-                self.tail.extend_from_slice(&bytes[..self.overlap_len]);
-                if self.finder.find(&self.tail).is_some() {
-                    self.found = true;
-                    self.tail.clear();
-                    return;
-                }
-            }
-            if self.finder.find(bytes).is_some() {
-                self.found = true;
-                self.tail.clear();
-                return;
-            }
-            self.tail.clear();
-            if self.overlap_len > 0 {
-                self.tail
-                    .extend_from_slice(&bytes[bytes.len() - self.overlap_len..]);
-            }
-        } else {
-            self.tail.extend_from_slice(bytes);
-            if self.tail.len() >= self.compact_threshold {
-                if self.finder.find(&self.tail).is_some() {
-                    self.found = true;
-                    self.tail.clear();
-                    return;
-                }
-                let keep_from = self.tail.len() - self.overlap_len;
-                self.tail.copy_within(keep_from.., 0);
-                self.tail.truncate(self.overlap_len);
-            }
+        let pattern_len = self.finder.needle().len();
+        self.window.extend_from_slice(bytes);
+        if self.window.len() >= 2 * pattern_len {
+            self.found = self.finder.find(&self.window).is_some();
+            self.window.drain(..=self.window.len() - pattern_len);
         }
     }
 
     fn finish(self) -> bool {
-        self.found
-            || (self.tail.len() >= self.pattern_len && self.finder.find(&self.tail).is_some())
+        self.found || self.finder.find(&self.window).is_some()
     }
 }
 
@@ -251,22 +216,10 @@ pub(super) fn stream_contains(
     }
 
     let mut matcher = StreamContainsMatcher::new(pattern);
-    let mut fold_buf = String::new();
 
     let outcome = stream_utf8_chunks(stream, false, |chunk| {
-        if matcher.found || chunk.is_empty() {
-            return;
-        }
-        if !case_insensitive {
-            matcher.feed(chunk.as_bytes());
-        } else if chunk.is_ascii() {
-            fold_buf.clear();
-            fold_buf.push_str(chunk);
-            fold_buf.make_ascii_lowercase();
-            matcher.feed(fold_buf.as_bytes());
-        } else {
-            let folded_chunk = chunk.to_folded_case();
-            matcher.feed(folded_chunk.as_bytes());
+        if !matcher.found {
+            matcher.feed(maybe_fold_case(chunk, case_insensitive).as_bytes());
         }
     })?;
 

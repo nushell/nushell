@@ -674,10 +674,17 @@ fn str_length_and_stats_child_exit_precedes_utf8_errors() -> Result {
 #[exp(PIPE_FAIL)]
 fn str_length_and_stats_child_exit_precedes_errors_pipefail() -> Result {
     let mut tester = test();
-    for cmd in ["str length", "str length --grapheme-clusters", "str stats"] {
+    for cmd in [
+        "str length",
+        "str length --grapheme-clusters",
+        "str stats",
+        "str starts-with 'he'",
+        "str ends-with 'llo'",
+        "str contains 'ell'",
+    ] {
         tester
             .run(format!(
-                r#"try {{ ^/bin/sh -c 'printf "\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+                r#"try {{ ^/bin/sh -c 'printf "hello\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
             ))
             .expect_value_eq(7)?;
     }
@@ -908,24 +915,5 @@ fn str_predicates_child_exit_precedence_and_crlf_trimming() -> Result {
     tester
         .run(r#"^/bin/sh -c 'printf "\r"' | str starts-with "\r""#)
         .expect_value_eq(true)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[nu_test_support::test]
-#[exp(PIPE_FAIL)]
-fn str_predicates_child_exit_precedes_errors_pipefail() -> Result {
-    let mut tester = test();
-    for cmd in [
-        "str starts-with 'he'",
-        "str ends-with 'llo'",
-        "str contains 'ell'",
-    ] {
-        tester
-            .run(format!(
-                r#"try {{ ^/bin/sh -c 'printf "hello\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
-            ))
-            .expect_value_eq(7)?;
-    }
     Ok(())
 }

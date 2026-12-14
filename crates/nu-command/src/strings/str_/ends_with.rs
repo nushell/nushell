@@ -164,17 +164,10 @@ pub(super) fn stream_ends_with(
     let mut tail = VecDeque::<u8>::with_capacity(cap.min(8192));
 
     let outcome = stream_utf8_chunks(stream, false, |chunk| {
-        let bytes = chunk.as_bytes();
-        if bytes.len() >= cap {
-            tail.clear();
-            tail.extend(&bytes[bytes.len() - cap..]);
-        } else {
-            let excess = tail.len().saturating_add(bytes.len()).saturating_sub(cap);
-            if excess > 0 {
-                tail.drain(..excess);
-            }
-            tail.extend(bytes);
-        }
+        let bytes = &chunk.as_bytes()[chunk.len().saturating_sub(cap)..];
+        let excess = (tail.len() + bytes.len()).saturating_sub(cap);
+        tail.drain(..excess);
+        tail.extend(bytes);
     })?;
 
     finish_utf8_stream(outcome, head, stream_span, metadata, || {
