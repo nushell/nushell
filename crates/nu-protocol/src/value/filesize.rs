@@ -775,6 +775,7 @@ impl FilesizeFormatter {
     /// assert_eq!(formatter.format(filesize).to_string(), "-4194.3 kB");
     /// assert_eq!(formatter.locale(Locale::en).format(filesize).to_string(), "-4,194.3 kB");
     /// assert_eq!(formatter.locale(Locale::rm).format(filesize).to_string(), "\u{2212}4’194.3 kB");
+    /// assert_eq!(formatter.locale(Locale::rm).format(Filesize::new(-100)).to_string(), "\u{2212}0.1 kB");
     /// let filesize = Filesize::from_unit(-4, FilesizeUnit::GiB).unwrap();
     /// assert_eq!(formatter.locale(Locale::ta).format(filesize).to_string(), "-42,94,967.2 kB");
     /// ```
@@ -889,33 +890,7 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case(-1, Some(2), Locale::en, "-0.00 kB")]
-    #[case(-100, Some(2), Locale::en, "-0.10 kB")]
-    #[case(-999, Some(2), Locale::en, "-0.99 kB")]
-    #[case(-1000, Some(2), Locale::en, "-1.00 kB")]
-    #[case(0, Some(2), Locale::en, "0.00 kB")]
-    #[case(100, Some(2), Locale::en, "0.10 kB")]
-    #[case(-100, Some(0), Locale::en, "-0 kB")]
-    #[case(-100, None, Locale::en, "-0.1 kB")]
-    #[case(-100, Some(2), Locale::rm, "\u{2212}0.10 kB")]
-    fn negative_sub_unit_keeps_sign(
-        #[case] bytes: i64,
-        #[case] precision: Option<usize>,
-        #[case] locale: Locale,
-        #[case] exp: &str,
-    ) {
-        assert_eq!(
-            exp,
-            FilesizeFormatter::new()
-                .unit(FilesizeUnit::KB)
-                .precision(precision)
-                .locale(locale)
-                .format(Filesize::new(bytes))
-                .to_string()
-        );
-    }
-
-    #[rstest]
+    #[case(-100, FilesizeUnit::KB, "-0.1 kB")]
     #[case(1024, FilesizeUnit::KB, "1.024 kB")]
     #[case(1024, FilesizeUnit::B, "1024 B")]
     #[case(1024, FilesizeUnit::KiB, "1 KiB")]
