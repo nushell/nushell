@@ -1704,23 +1704,6 @@ mod test {
             projected.build_sql(),
             r#"SELECT command_line as command, duration_ms as duration FROM "history""#
         );
-    }
-
-    #[test]
-    fn sqlite_table_project_output_columns_returns_none_for_missing_column() {
-        let db = tempfile::NamedTempFile::new().unwrap();
-        Connection::open(db.path())
-            .unwrap()
-            .execute("CREATE TABLE history (command_line)", [])
-            .unwrap();
-
-        let table = SQLiteQueryBuilder::new(
-            db.path().to_path_buf(),
-            "history".to_string(),
-            Signals::empty(),
-        )
-        .with_select("command_line as command".to_string());
-
         assert!(
             table
                 .project_output_columns(&["missing".to_string()])

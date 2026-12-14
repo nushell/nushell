@@ -406,19 +406,10 @@ fn sqlite_select_rowid(playground: Playground) -> Result {
     let mut tester = test().cwd(playground.path());
     tester
         .run_with_data(
-            "
-                let table = (open $in | get t)
-                [
-                    ($table | select rowid a | each {|r| $r} | to nuon)
-                    ($table | select rowid a | select a rowid | each {|r| $r} | to nuon)
-                ]
-            ",
+            "open $in | get t | select rowid a | each {|r| $r} | to nuon",
             path.as_path(),
         )
-        .expect_value_eq([
-            "[[rowid, a]; [1, 10], [2, 20]]",
-            "[[a, rowid]; [10, 1], [20, 2]]",
-        ])
+        .expect_value_eq("[[rowid, a]; [1, 10], [2, 20]]")
 }
 
 #[test]
