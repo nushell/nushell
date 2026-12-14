@@ -839,7 +839,7 @@ fn read_entire_sqlite_db(
         let table_name: String = row?;
         // TODO: Should use params here?
         let sql = Spanned {
-            item: format!("select * from [{table_name}]"),
+            item: format!("select * from {}", quote_sqlite_identifier(&table_name)),
             span: call_span,
         };
         let rows =
@@ -1086,9 +1086,25 @@ impl SQLiteQueryBuilder {
         let table = quote_sqlite_identifier(&self.table_name);
         let mut projected = Vec::with_capacity(columns.len());
         for requested in columns {
-            let index = output_names
+            let Some(index) = output_names
                 .iter()
-                .position(|&name| name == requested.as_str())?;
+                .position(|&name| name == requested.as_str())
+            else {
+                // `SELECT *` leaves out hidden columns such as `rowid`. Push one down
+                // only if SQLite resolves it under exactly the requested name.
+                if expressions.is_some() {
+                    return None;
+                }
+                let column = format!("{table}.{}", quote_sqlite_identifier(requested));
+                let hidden = conn
+                    .prepare(&format!("SELECT {column} FROM {table}"))
+                    .ok()?;
+                if hidden.column_name(0).ok()? != requested.as_str() {
+                    return None;
+                }
+                projected.push(column);
+                continue;
+            };
             if output_names[index + 1..].contains(&requested.as_str()) {
                 return None;
             }
@@ -1710,6 +1726,53 @@ mod test {
                 .project_output_columns(&["missing".to_string()])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn sqlite_table_project_output_columns_supports_hidden_rowid() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        Connection::open(db.path())
+            .unwrap()
+            .execute("CREATE TABLE t (a INTEGER, Id INTEGER)", [])
+            .unwrap();
+
+        let table =
+            SQLiteQueryBuilder::new(db.path().to_path_buf(), "t".to_string(), Signals::empty());
+
+        let projected = table
+            .project_output_columns(&["rowid".to_string(), "a".to_string()])
+            .expect("hidden rowid projection should succeed");
+        assert_eq!(
+            projected.build_sql(),
+            r#"SELECT "t"."rowid", "t"."a" FROM "t""#
+        );
+
+        let reprojected = projected
+            .project_output_columns(&["a".to_string(), "rowid".to_string()])
+            .expect("chained projection of rowid should remain lazy");
+        assert_eq!(
+            reprojected.build_sql(),
+            r#"SELECT "t"."a", "t"."rowid" FROM "t""#
+        );
+
+        let only_a = table
+            .project_output_columns(&["a".to_string()])
+            .expect("projection should succeed");
+        assert!(
+            only_a
+                .project_output_columns(&["rowid".to_string()])
+                .is_none()
+        );
+
+        // Case-insensitive matches and rowid aliases whose SQLite output name differs
+        // from the requested name must not be pushed down.
+        assert!(table.project_output_columns(&["id".to_string()]).is_none());
+        assert!(
+            table
+                .project_output_columns(&["ROWID".to_string()])
+                .is_none()
+        );
+        assert!(table.project_output_columns(&["oid".to_string()]).is_none());
     }
 
     /// Regression for concurrent memdb access (#17041 / shared-connection design).
