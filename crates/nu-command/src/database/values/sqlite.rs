@@ -18,7 +18,6 @@ use std::{
     fmt::Write,
     fs::File,
     hash::{Hash, Hasher},
-    io::Read,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, OnceLock},
@@ -127,6 +126,60 @@ pub struct SQLiteDatabase {
     signals: Signals,
 }
 
+/// Returns `true` when `file` refers to a regular disk file rather than a pipe/FIFO,
+/// socket, device, or directory.
+fn is_regular_file(file: &File) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+
+        // On Windows, `File::metadata()?.is_file()` returns `true` for named pipes,
+        // so check the Win32 handle type first.
+        // SAFETY: `file` owns a valid handle for the duration of this call.
+        let file_type = unsafe { GetFileType(HANDLE(file.as_raw_handle())) };
+        file_type == FILE_TYPE_DISK && file.metadata().is_ok_and(|meta| meta.is_file())
+    }
+
+    #[cfg(not(windows))]
+    {
+        file.metadata().is_ok_and(|meta| meta.is_file())
+    }
+}
+
+/// Checks whether a regular `file` begins with the 16-byte SQLite header without
+/// advancing its read position when returning `Ok(false)`.
+///
+/// Header read failures (such as `UnexpectedEof` on short files or `ESPIPE` on
+/// non-seekable `S_IFREG` virtual files) return `Ok(false)`, while non-Unix rewind
+/// failures are propagated as `Err`.
+fn probe_sqlite_header(file: &File) -> std::io::Result<bool> {
+    let mut buf = [0u8; SQLITE_MAGIC_BYTES.len()];
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+
+        // `pread` inspects offset 0 without changing the descriptor's offset (preserving
+        // shared offsets on macOS `/dev/fd/N` and failing with ESPIPE before consuming
+        // bytes on non-seekable `S_IFREG` virtual files).
+        Ok(file.read_exact_at(&mut buf, 0).is_ok() && buf == SQLITE_MAGIC_BYTES)
+    }
+
+    #[cfg(not(unix))]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut file = file;
+        let is_sqlite = file.read_exact(&mut buf).is_ok() && buf == SQLITE_MAGIC_BYTES;
+        if !is_sqlite {
+            file.seek(SeekFrom::Start(0))?;
+        }
+        Ok(is_sqlite)
+    }
+}
+
 impl SQLiteDatabase {
     pub fn new(path: &Path, signals: Signals) -> Self {
         Self {
@@ -135,23 +188,25 @@ impl SQLiteDatabase {
         }
     }
 
-    pub fn try_from_path(path: &Path, span: Span, signals: Signals) -> Result<Self, ShellError> {
-        let mut file = File::open(path).map_err(|e| IoError::new(e, span, PathBuf::from(path)))?;
+    /// Checks an already-opened `file` for a SQLite header without consuming non-regular
+    /// streams (such as pipes/FIFOs) or advancing the read offset of non-SQLite files.
+    pub(crate) fn try_from_file(
+        file: &File,
+        path: &Path,
+        span: Span,
+        signals: Signals,
+    ) -> Result<Option<Self>, ShellError> {
+        if !is_regular_file(file) {
+            return Ok(None);
+        }
 
-        let mut buf: [u8; 16] = [0; 16];
-        file.read_exact(&mut buf)
-            .map_err(|e| ShellError::Io(IoError::new(e, span, PathBuf::from(path))))
-            .and_then(|_| {
-                if buf == SQLITE_MAGIC_BYTES {
-                    Ok(SQLiteDatabase::new(path, signals))
-                } else {
-                    Err(ShellError::Generic(GenericError::new(
-                        "Not a SQLite file",
-                        format!("Could not read '{}' as SQLite file", path.display()),
-                        span,
-                    )))
-                }
-            })
+        if probe_sqlite_header(file)
+            .map_err(|e| ShellError::Io(IoError::new(e, span, PathBuf::from(path))))?
+        {
+            Ok(Some(SQLiteDatabase::new(path, signals)))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn try_from_value(value: Value) -> Result<Self, ShellError> {
@@ -1795,5 +1850,69 @@ mod test {
             .query_row("SELECT 1", [], |row| row.get(0))
             .expect("query shared conn");
         assert_eq!(one, 1);
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn try_from_file_skips_pipe_without_consuming_bytes() {
+        use std::io::{Read, Write};
+
+        for payload in [
+            b"0123456789abcdefHELLO".as_slice(),
+            b"SQLite format 3\0trailing".as_slice(),
+        ] {
+            let (reader, mut writer) = os_pipe::pipe().expect("create pipe");
+            writer.write_all(payload).expect("write pipe payload");
+            drop(writer);
+
+            #[cfg(unix)]
+            let mut file = File::from(std::os::fd::OwnedFd::from(reader));
+            #[cfg(windows)]
+            let mut file = File::from(std::os::windows::io::OwnedHandle::from(reader));
+
+            let res = SQLiteDatabase::try_from_file(
+                &file,
+                Path::new("pipe"),
+                Span::test_data(),
+                Signals::empty(),
+            )
+            .expect("try_from_file should not error on pipe");
+            assert!(res.is_none());
+
+            let mut out = Vec::new();
+            file.read_to_end(&mut out)
+                .expect("read remaining pipe bytes");
+            assert_eq!(out, payload);
+        }
+    }
+
+    #[test]
+    fn try_from_file_preserves_offset_for_non_sqlite_regular_files() {
+        use std::io::{Read, Write};
+        use tempfile::NamedTempFile;
+
+        for payload in [
+            b"".as_slice(),
+            b"hello".as_slice(),
+            b"0123456789abcdef01234567".as_slice(),
+        ] {
+            let mut temp_file = NamedTempFile::new().expect("create temp file");
+            temp_file.write_all(payload).expect("write temp file");
+            temp_file.flush().expect("flush temp file");
+
+            let mut file = File::open(temp_file.path()).expect("open temp file");
+            let res = SQLiteDatabase::try_from_file(
+                &file,
+                temp_file.path(),
+                Span::test_data(),
+                Signals::empty(),
+            )
+            .expect("try_from_file should succeed with None for non-SQLite regular file");
+            assert!(res.is_none());
+
+            let mut out = Vec::new();
+            file.read_to_end(&mut out).expect("read temp file");
+            assert_eq!(out, payload);
+        }
     }
 }
