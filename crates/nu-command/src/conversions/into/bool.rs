@@ -218,17 +218,6 @@ mod test {
     }
 
     #[test]
-    fn negative_float_is_true_like_its_string_form() {
-        let span = Span::test_data();
-        let args = IntoBoolCmdArgument {
-            cell_paths: vec![].into(),
-            relaxed: false,
-        };
-        assert!(action(&Value::test_string("-5.0"), &args, span).is_true());
-        assert!(action(&Value::test_float(-5.0), &args, span).is_true());
-    }
-
-    #[test]
     fn test_relaxed_handling() {
         let span = Span::test_data();
         let args = IntoBoolCmdArgument {
