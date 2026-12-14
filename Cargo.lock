@@ -7761,17 +7761,19 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.53.0"
-source = "git+https://github.com/nushell/reedline?branch=main#514fe9bf2d2c3ab067cc9ce69a25b0ed7cc501cd"
+source = "git+https://github.com/nushell/reedline?branch=main#3747474822bd02998e9c896c39f4c0044c053feb"
 dependencies = [
  "arboard",
  "crossterm",
  "crossterm_winapi",
  "fd-lock",
+ "libc",
  "nu-ansi-term",
  "rusqlite",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "signal-hook 0.3.18",
  "strip-ansi-escapes",
  "strum",
  "unicode-segmentation",

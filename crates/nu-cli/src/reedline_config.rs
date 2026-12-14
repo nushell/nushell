@@ -894,6 +894,7 @@ fn event_from_record(
             ReedlineEvent::Menu(menu.to_expanded_string("", config))
         }
         Ok(RED::MenuAccept) => ReedlineEvent::MenuAccept,
+        Ok(RED::MenuCancel) => ReedlineEvent::MenuCancel,
         Ok(RED::MenuNext) => ReedlineEvent::MenuNext,
         Ok(RED::MenuPrevious) => ReedlineEvent::MenuPrevious,
         Ok(RED::MenuUp) => ReedlineEvent::MenuUp,
@@ -1031,6 +1032,7 @@ pub(crate) fn display_reedline_event(event: ReedlineEventDiscriminants) -> Optio
         RED::UntilFound => "event: { until: list<event> }",
         RED::Menu => "Menu name: <string>",
         RED::MenuAccept => "MenuAccept",
+        RED::MenuCancel => "MenuCancel",
         RED::MenuNext => "MenuNext",
         RED::MenuPrevious => "MenuPrevious",
         RED::MenuUp => "MenuUp",
