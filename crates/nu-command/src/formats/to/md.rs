@@ -478,18 +478,14 @@ fn collect_headers(headers: &[String], escape_md: bool) -> (Vec<String>, Vec<usi
     let mut escaped_headers: Vec<String> = Vec::new();
     let mut column_widths: Vec<usize> = Vec::new();
 
-    if !headers.is_empty() && (headers.len() > 1 || !headers[0].is_empty()) {
-        for header in headers {
-            let escaped_header_string = escape_markdown_characters(
-                v_htmlescape::escape_fmt(header).to_string(),
-                escape_md,
-                true,
-            );
-            column_widths.push(escaped_header_string.width());
-            escaped_headers.push(escaped_header_string);
-        }
-    } else {
-        column_widths = vec![0; headers.len()];
+    for header in headers {
+        let escaped_header_string = escape_markdown_characters(
+            v_htmlescape::escape_fmt(header).to_string(),
+            escape_md,
+            true,
+        );
+        column_widths.push(escaped_header_string.width());
+        escaped_headers.push(escaped_header_string);
     }
 
     (escaped_headers, column_widths)
