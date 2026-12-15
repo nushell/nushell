@@ -170,6 +170,7 @@ impl Command for UCp {
             && !stack.is_stderr_suppressed();
         let recursive = call.has_flag(engine_state, stack, "recursive")?;
         let no_dereference = call.has_flag(engine_state, stack, "no-dereference")?;
+        let dereference = (!recursive || link) && !no_dereference;
         let suppress_stdout = engine_state.is_editor_owned_output() || stack.is_stdout_suppressed();
         let verbose = call.has_flag(engine_state, stack, "verbose")? && !suppress_stdout;
         let preserve: Option<Value> = call.get_flag(engine_state, stack, "preserve")?;
@@ -273,7 +274,7 @@ impl Command for UCp {
             let mut app_vals: Vec<PathBuf> = Vec::new();
             for v in exp_files {
                 let path = v?;
-                if !recursive && source_path_is_dir(&path, !no_dereference) {
+                if !recursive && source_path_is_dir(&path, dereference) {
                     return Err(ShellError::Generic(
                         GenericError::new(
                             "could_not_copy_directory",
@@ -303,10 +304,11 @@ impl Command for UCp {
         // copy of exactly one directory onto a path that does not exist yet, so
         // `uu_cp` receives the same path as the no-slash command and creates that
         // directory. Any other missing destination is still "copy into this
-        // directory". The directory check must not follow source symlinks.
+        // directory". Follow source symlinks only when `uu_cp` itself will
+        // dereference them (e.g. `-r -l` without `--no-dereference`).
         let target_path = if !destination_missing {
             target_path
-        } else if sources.len() == 1 && source_path_is_dir(&sources[0], false) {
+        } else if sources.len() == 1 && source_path_is_dir(&sources[0], dereference) {
             nu_path::strip_trailing_slash(&target_path).into_owned()
         } else {
             return Err(not_a_directory(target.span));
@@ -321,7 +323,7 @@ impl Command for UCp {
             debug,
             attributes,
             verbose: verbose || debug,
-            dereference: (!recursive || link) && !no_dereference,
+            dereference,
             progress_bar: progress,
             attributes_only: false,
             backup: BackupMode::None,

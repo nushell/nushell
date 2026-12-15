@@ -439,7 +439,7 @@ fn copy_recursive_directory_symlink_to_missing_dest_with_trailing_slash(
     #[ignore] playground: Playground,
     #[case] progress_flag: &str,
 ) -> Result {
-    playground.dir("src")?;
+    playground.at("src", |src| src.file("a.txt", "hello"))?;
     playground.dir("nested")?;
     playground.symlink("src", "link")?;
 
@@ -456,6 +456,28 @@ fn copy_recursive_directory_symlink_to_missing_dest_with_trailing_slash(
             .kind(),
         std::io::ErrorKind::NotFound
     );
+
+    let code =
+        format!("cp {progress_flag} -r -l --no-dereference link nested/dest{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+    assert_contains("is not a directory", result.stderr);
+    assert_eq!(
+        fs::symlink_metadata(cwd.join("nested/dest"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    let code = format!("cp {progress_flag} -r -l link nested/dest{MAIN_SEPARATOR}");
+    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    let dest = cwd.join("nested/dest");
+    let dest_file = dest.join("a.txt");
+    assert!(dest.is_dir() && !dest.is_symlink());
+    assert!(dest_file.is_file() && !dest_file.is_symlink());
+    assert!(!dest.join("link").exists());
+    assert_hard_linked(cwd.join("src/a.txt"), dest_file)?;
     Ok(())
 }
 
