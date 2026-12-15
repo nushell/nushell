@@ -2259,6 +2259,19 @@ fn check_assignment_type(
     }
 }
 
+/// Whether an empty list is a sensible replacement for `null` as input of a command taking
+/// `input_types`: it takes a list or table, and no string, for which `""` could be meant instead.
+fn empty_list_replaces_null(input_types: &[Type]) -> bool {
+    let accepts = |pred: fn(&Type) -> bool| {
+        input_types.iter().any(|ty| match ty {
+            Type::OneOf(oneof) => oneof.iter().any(pred),
+            ty => pred(ty),
+        })
+    };
+    accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_)))
+        && !accepts(|ty| matches!(ty, Type::String))
+}
+
 /// Type check pipeline input against command's input types
 fn check_input_types(
     input: &PipelineData,
@@ -2313,6 +2326,16 @@ fn check_input_types(
 
     match (input, expected_string) {
         (PipelineData::Empty, _) => Err(ShellError::PipelineEmpty { dst_span: head }),
+        // `null` into a command taking lists: suggest `default []`
+        (PipelineData::Value(Value::Nothing { .. }, ..), Some(expected_string))
+            if empty_list_replaces_null(&input_types) =>
+        {
+            Err(ShellError::NothingInputNotSupported {
+                exp_input_type: expected_string,
+                dst_span: head,
+                src_span: input.span().unwrap_or(head),
+            })
+        }
         (_, Some(expected_string)) => Err(ShellError::OnlySupportsThisInputType {
             exp_input_type: expected_string,
             wrong_type: input.get_type().to_string(),
