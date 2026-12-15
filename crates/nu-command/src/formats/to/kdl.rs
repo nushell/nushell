@@ -484,4 +484,81 @@ mod test {
             "item 1 enabled=#true\n"
         );
     }
+
+    #[test]
+    fn pipeline_jik_preserves_plain_value_type_records() {
+        let span = Span::test_data();
+
+        // Plain nested record with `value` and `type` must not be corrupted into a typed scalar.
+        let nested = eval_kdl(
+            r#"{item: {value: 1024, type: "filesize"}} | to kdl | from kdl --format jik | $in"#,
+        );
+        assert_eq!(
+            nested,
+            Value::test_record(record! {
+                "item" => Value::test_record(record! {
+                    "value" => Value::int(1024, span),
+                    "type" => Value::string("filesize", span),
+                }),
+            })
+        );
+
+        // Plain record whose `value` is a list must serialize as a child node instead of failing.
+        let nested_list = eval_kdl(
+            r#"{item: {value: [1, 2], type: "list"}} | to kdl | from kdl --format jik | $in"#,
+        );
+        assert_eq!(
+            nested_list,
+            Value::test_record(record! {
+                "item" => Value::test_record(record! {
+                    "value" => Value::test_list(vec![Value::int(1, span), Value::int(2, span)]),
+                    "type" => Value::string("list", span),
+                }),
+            })
+        );
+
+        // List element shaped like `{value, type}` must serialize as a plain record in JiK mode.
+        let in_list =
+            eval_kdl(r#"[{value: 42, type: "custom"}] | to kdl | from kdl --format jik | $in"#);
+        assert_eq!(
+            in_list,
+            Value::test_list(vec![Value::test_record(record! {
+                "value" => Value::int(42, span),
+                "type" => Value::string("custom", span),
+            })])
+        );
+
+        // Non-string `type` field must serialize as a plain record instead of erroring.
+        let non_string_type =
+            eval_kdl("{item: {value: 1, type: 5}} | to kdl | from kdl --format jik | $in");
+        assert_eq!(
+            non_string_type,
+            Value::test_record(record! {
+                "item" => Value::test_record(record! {
+                    "value" => Value::int(1, span),
+                    "type" => Value::int(5, span),
+                }),
+            })
+        );
+
+        // Verify the emitted JiK KDL text contains no `(filesize)` type annotation.
+        let rendered = eval_kdl(r#"{item: {value: 1024, type: "filesize"}} | to kdl | $in"#);
+        let text = rendered.as_str().unwrap();
+        assert!(
+            !text.contains("(filesize)"),
+            "unexpected annotation: {text}"
+        );
+        assert!(
+            text.contains("value=1024") && text.contains("type=filesize"),
+            "unexpected KDL: {text}"
+        );
+    }
+
+    #[test]
+    fn pipeline_nodes_still_unwraps_wrapped_typed_values() {
+        let rendered = eval_kdl(
+            r#"'node (custom)42 k=(custom)"x"' | from kdl --format nodes | to kdl --format nodes | $in"#,
+        );
+        assert_eq!(rendered.as_str().unwrap(), "node (custom)42 k=(custom)x\n");
+    }
 }

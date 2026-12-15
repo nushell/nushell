@@ -295,6 +295,7 @@ fn value_to_jik_node(
                 None,
                 non_roundtrip,
                 call_span,
+                TypeMode::Strict,
             )?);
             Ok(node)
         }
@@ -322,6 +323,7 @@ fn list_to_jik_node(
             None,
             non_roundtrip,
             call_span,
+            TypeMode::Strict,
         )?);
         return Ok(node);
     }
@@ -329,7 +331,13 @@ fn list_to_jik_node(
     // All literals → arguments on one node (`- 1 2 3`).
     if vals.iter().all(is_kdl_literal) {
         for val in vals {
-            node.push(entry_from_nu_value(val, None, non_roundtrip, call_span)?);
+            node.push(entry_from_nu_value(
+                val,
+                None,
+                non_roundtrip,
+                call_span,
+                TypeMode::Strict,
+            )?);
         }
         return Ok(node);
     }
@@ -368,6 +376,7 @@ fn record_to_jik_node(
                 Some(key),
                 non_roundtrip,
                 call_span,
+                TypeMode::Strict,
             )?);
         } else {
             has_children = true;
