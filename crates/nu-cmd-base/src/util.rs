@@ -4,8 +4,8 @@ use nu_protocol::{
     shell_error::generic::GenericError,
 };
 
-const HELP_MSG: &str = "Nushell's config file can be found with the command: $nu.config-path. \
-For more help: (https://nushell.sh/book/configuration.html#configurations-with-built-in-commands)";
+const HELP_MSG: &str = "Nushell's config files can be found with the commands: $nu.config-path and $nu.env-path. \
+For more help: (https://www.nushell.sh/book/configuration.html#the-config-commands)";
 
 fn get_editor_commandline(
     value: &Value,
