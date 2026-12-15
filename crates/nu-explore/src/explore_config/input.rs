@@ -209,12 +209,56 @@ pub fn handle_editor_normal_input(
     AppResult::Continue
 }
 
+fn prev_char_boundary(s: &str, cursor: usize) -> usize {
+    let cursor = s.floor_char_boundary(cursor);
+    s[..cursor]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(idx, _)| idx)
+}
+
+fn next_char_boundary(s: &str, cursor: usize) -> usize {
+    let cursor = s.floor_char_boundary(cursor);
+    s[cursor..]
+        .chars()
+        .next()
+        .map_or(s.len(), |c| cursor + c.len_utf8())
+}
+
+fn byte_offset_for_char_col(line: &str, char_col: usize) -> usize {
+    line.char_indices()
+        .nth(char_col)
+        .map_or(line.len(), |(idx, _)| idx)
+}
+
+fn cursor_offset_on_line(
+    lines: &[&str],
+    current_line_idx: usize,
+    current_col: usize,
+    target_line_idx: usize,
+) -> Option<usize> {
+    let current_line = lines.get(current_line_idx).copied().unwrap_or("");
+    let clamped_col = current_line.floor_char_boundary(current_col);
+    let char_col = current_line[..clamped_col].chars().count();
+    let target_line = lines.get(target_line_idx).copied()?;
+    let new_col = byte_offset_for_char_col(target_line, char_col);
+    let mut new_pos = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if i == target_line_idx {
+            return Some(new_pos + new_col);
+        }
+        new_pos += line.len() + 1;
+    }
+    None
+}
+
 /// Handle keyboard input when the editor pane is focused in editing mode
 pub fn handle_editor_editing_input(
     app: &mut App,
     key: KeyCode,
     modifiers: KeyModifiers,
 ) -> AppResult {
+    app.editor_cursor = app.editor_content.floor_char_boundary(app.editor_cursor);
     match key {
         KeyCode::Esc => {
             app.editor_mode = EditorMode::Normal;
@@ -238,8 +282,9 @@ pub fn handle_editor_editing_input(
         }
         KeyCode::Backspace => {
             if app.editor_cursor > 0 {
-                app.editor_cursor -= 1;
-                app.editor_content.remove(app.editor_cursor);
+                let prev = prev_char_boundary(&app.editor_content, app.editor_cursor);
+                app.editor_cursor = prev;
+                app.editor_content.remove(prev);
             }
         }
         KeyCode::Delete => {
@@ -248,10 +293,10 @@ pub fn handle_editor_editing_input(
             }
         }
         KeyCode::Left => {
-            app.editor_cursor = app.editor_cursor.saturating_sub(1);
+            app.editor_cursor = prev_char_boundary(&app.editor_content, app.editor_cursor);
         }
         KeyCode::Right => {
-            app.editor_cursor = (app.editor_cursor + 1).min(app.editor_content.len());
+            app.editor_cursor = next_char_boundary(&app.editor_content, app.editor_cursor);
         }
         KeyCode::Up if modifiers.contains(KeyModifiers::CONTROL) => {
             app.scroll_editor(-1);
@@ -264,17 +309,15 @@ pub fn handle_editor_editing_input(
             let lines: Vec<&str> = app.editor_content.lines().collect();
             let cursor_pos = calculate_cursor_position(&app.editor_content, app.editor_cursor);
 
-            if cursor_pos.line > 0 {
-                let prev_line = lines.get(cursor_pos.line - 1).unwrap_or(&"");
-                let new_col = cursor_pos.col.min(prev_line.len());
-                let mut new_pos = 0;
-                for (i, line) in lines.iter().enumerate() {
-                    if i == cursor_pos.line - 1 {
-                        app.editor_cursor = new_pos + new_col;
-                        break;
-                    }
-                    new_pos += line.len() + 1;
-                }
+            if cursor_pos.line > 0
+                && let Some(new_cursor) = cursor_offset_on_line(
+                    &lines,
+                    cursor_pos.line,
+                    cursor_pos.col,
+                    cursor_pos.line - 1,
+                )
+            {
+                app.editor_cursor = new_cursor;
             }
         }
         KeyCode::Down => {
@@ -282,17 +325,15 @@ pub fn handle_editor_editing_input(
             let lines: Vec<&str> = app.editor_content.lines().collect();
             let cursor_pos = calculate_cursor_position(&app.editor_content, app.editor_cursor);
 
-            if cursor_pos.line < lines.len().saturating_sub(1) {
-                let next_line = lines.get(cursor_pos.line + 1).unwrap_or(&"");
-                let new_col = cursor_pos.col.min(next_line.len());
-                let mut new_pos = 0;
-                for (i, line) in lines.iter().enumerate() {
-                    if i == cursor_pos.line + 1 {
-                        app.editor_cursor = new_pos + new_col;
-                        break;
-                    }
-                    new_pos += line.len() + 1;
-                }
+            if cursor_pos.line < lines.len().saturating_sub(1)
+                && let Some(new_cursor) = cursor_offset_on_line(
+                    &lines,
+                    cursor_pos.line,
+                    cursor_pos.col,
+                    cursor_pos.line + 1,
+                )
+            {
+                app.editor_cursor = new_cursor;
             }
         }
         KeyCode::Home => {
@@ -339,7 +380,7 @@ pub fn handle_editor_editing_input(
         }
         KeyCode::Char(c) => {
             app.editor_content.insert(app.editor_cursor, c);
-            app.editor_cursor += 1;
+            app.editor_cursor += c.len_utf8();
         }
         KeyCode::Tab => {
             // Insert 2 spaces for indentation
@@ -349,4 +390,107 @@ pub fn handle_editor_editing_input(
         _ => {}
     }
     AppResult::Continue
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::engine::{EngineState, Stack};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn test_app_with_content(content: &str, cursor: usize) -> App {
+        let mut app = App::new(
+            json!({}),
+            None,
+            true,
+            None,
+            None,
+            Arc::new(EngineState::new()),
+            Arc::new(Stack::new()),
+        );
+        app.focus = Focus::Editor;
+        app.editor_mode = EditorMode::Editing;
+        app.editor_content = content.to_string();
+        app.editor_cursor = cursor;
+        app
+    }
+
+    #[test]
+    fn char_insert_and_backspace_handle_multibyte_utf8() {
+        let mut app = test_app_with_content("", 0);
+        handle_editor_editing_input(&mut app, KeyCode::Char('é'), KeyModifiers::NONE);
+        handle_editor_editing_input(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "éa");
+        assert_eq!(app.editor_cursor, "éa".len());
+
+        handle_editor_editing_input(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        handle_editor_editing_input(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "a");
+        assert_eq!(app.editor_cursor, 0);
+
+        let mut app = test_app_with_content("❎", "❎".len());
+        handle_editor_editing_input(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "");
+        assert_eq!(app.editor_cursor, 0);
+    }
+
+    #[test]
+    fn left_right_and_delete_stay_on_char_boundaries() {
+        let mut app = test_app_with_content("❎x", 0);
+        handle_editor_editing_input(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, 0);
+
+        handle_editor_editing_input(&mut app, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "❎".len());
+        handle_editor_editing_input(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "❎");
+
+        handle_editor_editing_input(&mut app, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "❎".len());
+    }
+
+    #[test]
+    fn up_and_down_preserve_char_column_on_multibyte_lines() {
+        let mut app = test_app_with_content("ab\n❎", 1);
+        handle_editor_editing_input(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        handle_editor_editing_input(&mut app, KeyCode::Char('!'), KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "ab\n❎!");
+
+        let mut app = test_app_with_content("❎x\nab", "❎x\n".len() + 1);
+        handle_editor_editing_input(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "❎".len());
+        handle_editor_editing_input(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "❎\nx\nab");
+
+        // Up on first line stays on first line, and moving to a shorter line clamps to line end.
+        let mut app = test_app_with_content("ééé\na\nééé", "éé".len());
+        handle_editor_editing_input(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "éé".len());
+        handle_editor_editing_input(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "ééé\na".len());
+    }
+
+    #[test]
+    fn stale_mid_char_and_out_of_bounds_cursor_does_not_panic() {
+        let mut app = test_app_with_content("é", 1);
+        handle_editor_editing_input(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "xé");
+        assert_eq!(app.editor_cursor, 1);
+
+        let mut app = test_app_with_content("é", 1);
+        handle_editor_editing_input(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "  é");
+        assert_eq!(app.editor_cursor, 2);
+
+        let mut app = test_app_with_content("é", 1);
+        handle_editor_editing_input(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "\né");
+        assert_eq!(app.editor_cursor, 1);
+
+        let mut app = test_app_with_content("", 5);
+        handle_editor_editing_input(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(app.editor_content, "");
+        assert_eq!(app.editor_cursor, 0);
+    }
 }
