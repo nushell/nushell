@@ -1,4 +1,4 @@
-use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn};
+use crate::database::{MEMORY_DB, SQLiteDatabase, get_shared_mem_conn, quote_sqlite_identifier};
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
 use rusqlite::Connection;
@@ -89,41 +89,43 @@ fn process(
         });
     }
     let new_table_name = table_name.unwrap_or("table".into());
+    let quoted_table_name = quote_sqlite_identifier(&new_table_name);
     match columns {
         Some(record) => {
-            let mut create_stmt = format!("CREATE TABLE {new_table_name} ( ");
+            let mut create_stmt = format!("CREATE TABLE {quoted_table_name} ( ");
             for (column_name, column_datatype) in record {
+                let quoted_col = quote_sqlite_identifier(&column_name);
                 match column_datatype.coerce_str()?.to_lowercase().as_ref() {
                     "int" => {
-                        write!(create_stmt, "{column_name} INTEGER, ")
+                        write!(create_stmt, "{quoted_col} INTEGER, ")
                             .expect("writing to a String is infallible");
                     }
                     "float" => {
-                        write!(create_stmt, "{column_name} REAL, ")
+                        write!(create_stmt, "{quoted_col} REAL, ")
                             .expect("writing to a String is infallible");
                     }
                     "str" => {
-                        write!(create_stmt, "{column_name} VARCHAR(255), ")
+                        write!(create_stmt, "{quoted_col} VARCHAR(255), ")
                             .expect("writing to a String is infallible");
                     }
 
                     "bool" => {
-                        write!(create_stmt, "{column_name} BOOLEAN, ")
+                        write!(create_stmt, "{quoted_col} BOOLEAN, ")
                             .expect("writing to a String is infallible");
                     }
                     "datetime" => {
                         write!(
                             create_stmt,
-                            "{column_name} DATETIME DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')), "
+                            "{quoted_col} DATETIME DEFAULT(STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')), "
                         )
                         .expect("writing to a String is infallible");
                     }
                     "json" => {
-                        write!(create_stmt, "{column_name} JSON, ")
+                        write!(create_stmt, "{quoted_col} JSON, ")
                             .expect("writing to a String is infallible");
                     }
                     "jsonb" => {
-                        write!(create_stmt, "{column_name} JSONB, ")
+                        write!(create_stmt, "{quoted_col} JSONB, ")
                             .expect("writing to a String is infallible");
                     }
 
@@ -249,5 +251,21 @@ mod test {
             input_span: Span::test_data(),
         };
         assert_eq!(result.unwrap_err().to_string(), expected_err.to_string());
+    }
+
+    #[test]
+    fn test_stor_commands_quote_special_table_and_column_identifiers() -> nu_test_support::Result {
+        use nu_test_support::TestResultExt;
+
+        let code = r#"
+            let tbl = 'my-table-"quoted"'
+            stor create -t $tbl -c {'a-b': int, 'col"q': str} | ignore
+            stor insert -t $tbl -d {'a-b': 1, 'col"q': 'first'} | ignore
+            stor update -t $tbl -u {'col"q': 'updated'} | ignore
+            let res = (stor open | query db 'SELECT "a-b", "col""q" FROM "my-table-""quoted"""')
+            stor delete -t $tbl | ignore
+            $res | get 0.'col"q'
+        "#;
+        nu_test_support::test().run(code).expect_value_eq("updated")
     }
 }
