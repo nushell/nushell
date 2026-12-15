@@ -176,33 +176,9 @@ fn rename(
                         } else {
                             match &specified_column {
                                 Some(columns) => {
-                                    // record columns are unique so we can track the number
-                                    // of renamed columns to check if any were missed
-                                    let mut renamed = 0;
-                                    let record = record
-                                        .into_owned()
-                                        .into_iter()
-                                        .map(|(col, val)| {
-                                            let col = if let Some(col) = columns.get(&col) {
-                                                renamed += 1;
-                                                col.clone()
-                                            } else {
-                                                col
-                                            };
-
-                                            (col, val)
-                                        })
-                                        .collect::<Record>();
-
-                                    let missing_column = if renamed < columns.len() {
-                                        columns.iter().find_map(|(col, new_col)| {
-                                            (!record.contains(new_col)).then_some(col)
-                                        })
-                                    } else {
-                                        None
-                                    };
-
-                                    if let Some(missing) = missing_column {
+                                    if let Some(missing) =
+                                        columns.keys().find(|col| !record.contains(*col))
+                                    {
                                         Err(ShellError::UnsupportedInput {
                                             msg: format!("cannot rename column '{missing}'"),
                                             input: match row {
@@ -221,7 +197,14 @@ fn rename(
                                             input_span: span,
                                         })
                                     } else {
-                                        Ok(record)
+                                        Ok(record
+                                            .into_owned()
+                                            .into_iter()
+                                            .map(|(col, val)| {
+                                                let col = columns.get(&col).cloned().unwrap_or(col);
+                                                (col, val)
+                                            })
+                                            .collect::<Record>())
                                     }
                                 }
                                 None => Ok(record
@@ -300,5 +283,24 @@ mod test {
         nu_test_support::test()
             .run("[[a x]; [6 7]] | rename x")
             .expect_error_code_eq("nu::shell::column_defined_twice")
+    }
+
+    #[test]
+    fn test_missing_column_when_target_name_exists() -> nu_test_support::Result {
+        for cmd in [
+            "{a: 1, b: 2} | rename --column {missing: a}",
+            "{a: 1, b: 2} | rename --column {a: x, missing: x}",
+        ] {
+            let err = nu_test_support::test().run(cmd).expect_shell_error()?;
+            assert!(
+                matches!(
+                    err,
+                    ShellError::UnsupportedInput { ref msg, .. }
+                        if msg.contains("cannot rename column 'missing'")
+                ),
+                "unexpected error for `{cmd}`: {err:?}"
+            );
+        }
+        Ok(())
     }
 }
