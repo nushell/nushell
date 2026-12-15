@@ -2,7 +2,7 @@ use crate::{
     is_math_expression_like,
     lex::{TokenContents, lex},
     lite_parser::LiteCommand,
-    parse_helpers::{garbage, garbage_pipeline},
+    parse_helpers::{PERCENT_FORCED_BUILTIN_PARSER_INFO, garbage, garbage_pipeline},
     parse_keywords::{is_uncallable_name, reject_parser_keyword_name},
     parse_pipelines::redirecting_builtin_error,
     parser::{
@@ -270,6 +270,16 @@ pub fn parse_alias(
                     ..
                 } => {
                     let cmd = working_set.get_decl(rhs_call.decl_id);
+
+                    // The lookup above sees `%update`, but parse_call resolves `%update cells`
+                    // to the builtin. Dynamic `%` calls only have a placeholder declaration.
+                    if decl_id.is_none()
+                        && !rhs_call
+                            .parser_info
+                            .contains_key(PERCENT_FORCED_BUILTIN_PARSER_INFO)
+                    {
+                        resolved_name = cmd.name().into();
+                    }
 
                     if cmd.is_keyword()
                         && !ALIASABLE_PARSER_KEYWORDS.contains(&cmd.name().as_bytes())
