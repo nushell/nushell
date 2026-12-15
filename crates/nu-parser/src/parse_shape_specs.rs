@@ -318,9 +318,19 @@ fn split_generic_params<'a>(
             type_name,
             Some((&params[..(params.len() - 1)]).into_spanned(Span::new(start, end))),
         )
-    } else if let Some(close_delim_pos) = params.iter().position(|it| *it == b'>') {
-        let extra_start = open_delim_pos + close_delim_pos + 2;
-        let span = Span::new(span.start + extra_start, span.end);
+    } else if let Some(close_delim_pos) = params
+        .iter()
+        .scan(1usize, |depth, &c| {
+            match c {
+                b'<' => *depth += 1,
+                b'>' => *depth -= 1,
+                _ => {}
+            }
+            Some(*depth)
+        })
+        .position(|depth| depth == 0)
+    {
+        let span = Span::new(start + close_delim_pos + 1, span.end);
 
         working_set.error(ParseError::LabeledError(
             "Extra characters in the parameter name".into(),
@@ -460,21 +470,25 @@ mod tests {
 
     #[test]
     fn extra_characters_error_span_starts_after_closing_angle_bracket() {
-        let engine_state = EngineState::new();
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        let bytes = b"list<int>extra";
-        let span = Span::new(100, 100 + bytes.len());
-        parse_shape_name(&mut working_set, bytes, span);
-        let err = working_set
-            .parse_errors
-            .iter()
-            .find(|err| matches!(err, ParseError::LabeledError(..)))
-            .unwrap_or_else(|| {
-                panic!(
-                    "expected a labeled error, got {:?}",
-                    working_set.parse_errors
-                )
-            });
-        assert_eq!(err.span(), Span::new(109, 114));
+        for (bytes, expected) in [
+            (b"list<int>extra".as_slice(), Span::new(109, 114)),
+            (b"list<list<int>>extra".as_slice(), Span::new(115, 120)),
+        ] {
+            let engine_state = EngineState::new();
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let span = Span::new(100, 100 + bytes.len());
+            parse_shape_name(&mut working_set, bytes, span);
+            let err = working_set
+                .parse_errors
+                .iter()
+                .find(|err| matches!(err, ParseError::LabeledError(..)))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected a labeled error, got {:?}",
+                        working_set.parse_errors
+                    )
+                });
+            assert_eq!(err.span(), expected);
+        }
     }
 }
