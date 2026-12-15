@@ -5892,3 +5892,132 @@ fn oneof_else_and_match_bodies_type_check_pipeline_input() {
         );
     }
 }
+
+#[test]
+fn block_captures_have_no_duplicate_vars() {
+    use std::collections::HashSet;
+    use std::fmt::Write;
+
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Let));
+        ws.add_decl(Box::new(Def));
+        ws.add_decl(Box::new(IfMocked));
+        ws.add_decl(Box::new(Where));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    let assert_no_duplicate_captures = |label: &str, source: &str, expected_max: usize| {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let top_block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "{label}: unexpected parse errors: {:?}",
+            ws.parse_errors
+        );
+
+        let mut max_captures = 0;
+        for (idx, block) in std::iter::once(&top_block)
+            .chain(ws.delta.blocks.iter())
+            .enumerate()
+        {
+            max_captures = max_captures.max(block.captures.len());
+            let mut seen = HashSet::new();
+            for (var_id, _) in &block.captures {
+                assert!(
+                    seen.insert(*var_id),
+                    "{label}: block {idx} has duplicate capture {var_id:?} in {:?}",
+                    block.captures
+                );
+            }
+        }
+        assert_eq!(
+            max_captures, expected_max,
+            "{label}: unexpected max capture count"
+        );
+    };
+
+    assert_no_duplicate_captures("closure literal", "let x = 1\n{|| $x + $x }", 1);
+
+    assert_no_duplicate_captures(
+        "nested blocks",
+        "let x = 1\n{|| if true { $x + $x } else { $x + $x } }",
+        1,
+    );
+
+    assert_no_duplicate_captures(
+        "row condition",
+        "let x = 1\n[{a: 1}] | where a > $x and a < $x",
+        1,
+    );
+
+    assert_no_duplicate_captures(
+        "recursive def",
+        "let x = 1\ndef f [] { if true { $x } else { f } }",
+        1,
+    );
+
+    // Call chain where each def calls the previous one twice (issue #19891).
+    let mut call_chain = String::from("let x = 1\nlet outer = {||\n  def f0 [] { $x }\n");
+    for level in 1..=16 {
+        writeln!(
+            call_chain,
+            "  def f{level} [] {{ (f{}) + (f{}) }}",
+            level - 1,
+            level - 1
+        )
+        .unwrap();
+    }
+    call_chain.push_str("  $x\n}\n");
+    assert_no_duplicate_captures("call chain", &call_chain, 1);
+
+    // Exceed the linear-scan threshold (32) to exercise the hash-set path.
+    let mut many_vars = String::new();
+    for i in 0..40 {
+        writeln!(many_vars, "let v{i} = {i}").unwrap();
+    }
+    many_vars.push_str("{|| [");
+    for i in 0..40 {
+        write!(many_vars, "$v{i} ").unwrap();
+    }
+    for i in 0..40 {
+        write!(many_vars, "$v{i} ").unwrap();
+    }
+    many_vars.push_str("] }\n");
+    assert_no_duplicate_captures("many captured vars", &many_vars, 40);
+}
+
+#[test]
+fn block_captures_keep_first_span_and_order() {
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Let));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    let source = "let a = 1\nlet b = 2\n{|| $a + $b + $a + $b }";
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let top_block = parse(&mut ws, None, source.as_bytes(), false);
+    assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+
+    let Expr::Closure(block_id) = top_block.pipelines[2].elements[0].expr.expr else {
+        panic!("expected closure expression");
+    };
+    let closure_block = ws.get_block(block_id);
+    let file_start = top_block.span.unwrap().start;
+    let first_a = source.find("$a").unwrap();
+    let first_b = source.find("$b").unwrap();
+
+    assert_eq!(closure_block.captures.len(), 2);
+    assert_ne!(closure_block.captures[0].0, closure_block.captures[1].0);
+    assert_eq!(
+        closure_block.captures[0].1,
+        Span::new(file_start + first_a, file_start + first_a + 2)
+    );
+    assert_eq!(
+        closure_block.captures[1].1,
+        Span::new(file_start + first_b, file_start + first_b + 2)
+    );
+}

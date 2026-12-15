@@ -10,7 +10,7 @@ use nu_protocol::{
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::{HashMap, HashSet},
-    ops::ControlFlow,
+    ops::{ControlFlow, Deref},
     sync::Arc,
 };
 
@@ -87,12 +87,51 @@ impl SeenVars {
     }
 }
 
+/// Ordered list of unique captured variables for a block, keeping the first span for each.
+///
+/// Up to [`SeenVars::LIST_LEN`] captures are deduplicated by scanning `captures` directly;
+/// larger lists switch to an Fx-hashed set.
+#[derive(Default)]
+pub(crate) struct CaptureList {
+    captures: Vec<(VarId, Span)>,
+    set: HashSet<VarId, FxBuildHasher>,
+}
+
+impl CaptureList {
+    fn push(&mut self, capture: (VarId, Span)) {
+        if self.set.is_empty() {
+            if self.captures.iter().any(|(var_id, _)| *var_id == capture.0) {
+                return;
+            }
+            self.captures.push(capture);
+            if self.captures.len() > SeenVars::LIST_LEN {
+                self.set
+                    .extend(self.captures.iter().map(|(var_id, _)| *var_id));
+            }
+        } else if self.set.insert(capture.0) {
+            self.captures.push(capture);
+        }
+    }
+
+    fn into_vec(self) -> Vec<(VarId, Span)> {
+        self.captures
+    }
+}
+
+impl Deref for CaptureList {
+    type Target = [(VarId, Span)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.captures
+    }
+}
+
 pub fn discover_captures_in_closure(
     working_set: &StateWorkingSet,
     block: &Block,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     for flag in &block.signature.named {
         if let Some(var_id) = flag.var_id {
@@ -135,7 +174,7 @@ pub(crate) fn discover_closure_captures(
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
 ) -> Result<Vec<(VarId, Span)>, ParseError> {
     let mut seen = SeenVars::default();
-    let mut results = vec![];
+    let mut results = CaptureList::default();
     discover_captures_in_closure(working_set, block, &mut seen, seen_blocks, &mut results)?;
 
     for (var_id, span) in results.iter() {
@@ -147,7 +186,7 @@ pub(crate) fn discover_closure_captures(
         }
     }
 
-    Ok(results)
+    Ok(results.into_vec())
 }
 
 fn parser_info_block_id(call: &Call) -> Option<BlockId> {
@@ -200,7 +239,7 @@ fn bubble_captures_from_block_id(
     block_id: BlockId,
     seen: &SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     match seen_blocks.get(&block_id) {
         Some(capture_list) => {
@@ -225,7 +264,7 @@ fn bubble_captures_from_block_id(
                     let mut inner_seen = SeenVars::default();
                     seen_blocks.insert(block_id, vec![]);
 
-                    let mut result = vec![];
+                    let mut result = CaptureList::default();
                     discover_captures_in_closure(
                         working_set,
                         block,
@@ -234,7 +273,7 @@ fn bubble_captures_from_block_id(
                         &mut result,
                     )?;
 
-                    result
+                    result.into_vec()
                 };
                 for capture in &result {
                     if !seen.contains(&capture.0) {
@@ -253,7 +292,7 @@ fn discover_captures_in_pipeline(
     pipeline: &Pipeline,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     for element in &pipeline.elements {
         discover_captures_in_pipeline_element(working_set, element, seen, seen_blocks, output)?;
@@ -267,7 +306,7 @@ pub fn discover_captures_in_pipeline_element(
     element: &PipelineElement,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     discover_captures_in_expr(working_set, &element.expr, seen, seen_blocks, output)?;
 
@@ -358,7 +397,7 @@ pub fn discover_captures_in_expr(
     expr: &Expression,
     seen: &mut SeenVars,
     seen_blocks: &mut HashMap<BlockId, Vec<(VarId, Span)>>,
-    output: &mut Vec<(VarId, Span)>,
+    output: &mut CaptureList,
 ) -> Result<(), ParseError> {
     match &expr.expr {
         Expr::AttributeBlock(ab) => {
@@ -386,7 +425,7 @@ pub fn discover_captures_in_expr(
             // FIXME: is this correct?
             let results = {
                 let mut seen = SeenVars::default();
-                let mut results = vec![];
+                let mut results = CaptureList::default();
                 discover_captures_in_closure(
                     working_set,
                     block,
@@ -394,7 +433,7 @@ pub fn discover_captures_in_expr(
                     seen_blocks,
                     &mut results,
                 )?;
-                results
+                results.into_vec()
             };
 
             for &(var_id, span) in &results {
@@ -563,7 +602,7 @@ pub fn discover_captures_in_expr(
             let block = working_set.get_block(*block_id);
 
             let results = {
-                let mut results = vec![];
+                let mut results = CaptureList::default();
                 let mut seen = SeenVars::default();
                 discover_captures_in_closure(
                     working_set,
@@ -572,7 +611,7 @@ pub fn discover_captures_in_expr(
                     seen_blocks,
                     &mut results,
                 )?;
-                results
+                results.into_vec()
             };
 
             // A row condition (`where {|v| ...}` included) runs as a closure over copies of what
@@ -905,7 +944,7 @@ fn parse_with_block_cache(
             .saturating_sub(first_new_delta_block),
     );
 
-    let mut captures = vec![];
+    let mut captures = CaptureList::default();
     match discover_captures_in_closure(
         working_set,
         &output,
@@ -914,7 +953,7 @@ fn parse_with_block_cache(
         &mut captures,
     ) {
         Ok(_) => {
-            Arc::make_mut(&mut output).captures = captures;
+            Arc::make_mut(&mut output).captures = captures.into_vec();
         }
         Err(err) => working_set.error(err),
     }
@@ -926,7 +965,7 @@ fn parse_with_block_cache(
         let block_id = BlockId::new(permanent_blocks + block_idx);
 
         if !seen_blocks.contains_key(&block_id) {
-            let mut captures = vec![];
+            let mut captures = CaptureList::default();
             let block = &working_set.delta.blocks[block_idx];
 
             match discover_captures_in_closure(
@@ -937,7 +976,7 @@ fn parse_with_block_cache(
                 &mut captures,
             ) {
                 Ok(_) => {
-                    seen_blocks.insert(block_id, captures);
+                    seen_blocks.insert(block_id, captures.into_vec());
                 }
                 Err(err) => {
                     errors.push(err);
