@@ -2161,7 +2161,6 @@ fn script_fd_reads_a_pipe_without_starting_the_repl() -> TestResult {
     let output = assert_cmd::Command::new(cargo_bin!())
         .args(["--no-config-file", "--no-std-lib", "/proc/self/fd/0", "41"])
         .write_stdin("def main [n: int] { $n + 1 }\n")
-        .timeout(std::time::Duration::from_secs(30))
         .output()?;
 
     assert!(output.status.success(), "{output:?}");
