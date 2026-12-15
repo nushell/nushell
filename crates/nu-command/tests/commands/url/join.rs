@@ -42,7 +42,7 @@ fn url_join_with_only_pwd() -> Result {
             } | url join
         "#;
 
-    test().run(code).expect_value_eq("http://localhost")
+    test().run(code).expect_value_eq("http://:pwd@localhost")
 }
 
 #[test]
