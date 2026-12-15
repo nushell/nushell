@@ -1,7 +1,7 @@
 use crate::{
     Id, LanguageServer,
     ast::{self, find_id, find_reference_by_id, find_shorthand_bindings},
-    path_to_uri, span_to_range, uri_to_path,
+    path_to_uri, span_to_range, uri_to_file_path_or_virtual, uri_to_path,
 };
 use lsp_textdocument::FullTextDocument;
 use lsp_types::{
@@ -48,7 +48,9 @@ pub(crate) enum InternalMessage {
 }
 
 fn find_nu_scripts_in_folder(folder_uri: &Uri) -> Result<Vec<std::path::PathBuf>> {
-    let path = uri_to_path(folder_uri);
+    let Some(path) = uri_to_path(folder_uri) else {
+        return Err(miette!("\nworkspace folder does not exist."));
+    };
     if !path.is_dir() {
         return Err(miette!("\nworkspace folder does not exist."));
     }
@@ -231,7 +233,7 @@ impl LanguageServer {
                 Self::find_reference_in_file(
                     &mut working_set,
                     self.docs.lock().ok()?.get_document(path_uri)?,
-                    uri_to_path(path_uri).as_path(),
+                    uri_to_file_path_or_virtual(path_uri).as_path(),
                     &mut id_tracker,
                     definition_span,
                 )
@@ -348,7 +350,7 @@ impl LanguageServer {
                 Self::find_reference_in_file(
                     &mut working_set,
                     file,
-                    uri_to_path(path_uri).as_path(),
+                    uri_to_file_path_or_virtual(path_uri).as_path(),
                     &mut id_tracker,
                     definition_span,
                 ),
@@ -501,9 +503,10 @@ impl LanguageServer {
                 Err(err) => return Err(miette!(err.to_string())),
             };
             for uri in docs.documents().keys() {
-                let fp = uri_to_path(uri);
-                opened_scripts.insert(fp.clone());
-                scripts.insert(fp);
+                if let Some(fp) = uri_to_path(uri) {
+                    opened_scripts.insert(fp.clone());
+                    scripts.insert(fp);
+                }
             }
             drop(docs);
 

@@ -5,7 +5,7 @@ use lsp_types::{
 use nu_cli::{SignatureLabel, find_active_call};
 use nu_protocol::{Flag, PositionalArg, Signature, SyntaxShape, Value, engine::StateWorkingSet};
 
-use crate::{LanguageServer, uri_to_path};
+use crate::{LanguageServer, uri_to_file_path_or_virtual};
 use std::fmt::Write;
 
 pub(crate) fn display_flag(flag: &Flag, verbitam: bool) -> String {
@@ -86,7 +86,7 @@ impl LanguageServer {
             || file_text
                 .get(location - 1..location)
                 .is_some_and(|s| s.chars().all(|c| c.is_whitespace()));
-        let file_path = uri_to_path(path_uri);
+        let file_path = uri_to_file_path_or_virtual(path_uri);
         let filename = if need_placeholder {
             "lsp_signature_helper_temp_file"
         } else {

@@ -1,4 +1,4 @@
-use crate::{Id, LanguageServer, path_to_uri, span_to_range, uri_to_path};
+use crate::{Id, LanguageServer, path_to_uri, span_to_range, uri_to_file_path_or_virtual};
 use lsp_textdocument::{FullTextDocument, TextDocuments};
 use lsp_types::{
     DocumentSymbolParams, DocumentSymbolResponse, Location, Range, SymbolInformation, SymbolKind,
@@ -190,26 +190,24 @@ impl SymbolCache {
     pub fn update(&mut self, uri: &Uri, engine_state: &EngineState, docs: &TextDocuments) {
         if *self.dirty_flags.get(uri).unwrap_or(&true) {
             let mut working_set = StateWorkingSet::new(engine_state);
-            let content = docs
-                .get_document_content(uri, None)
-                .expect("Failed to get_document_content!")
-                .as_bytes();
-            nu_parser::parse(
-                &mut working_set,
-                Some(
-                    uri_to_path(uri)
-                        .to_str()
-                        .expect("Failed to convert pathbuf to string"),
-                ),
-                content,
-                false,
-            );
+            let Some(content) = docs.get_document_content(uri, None) else {
+                return;
+            };
+            let content = content.as_bytes();
+            let file_path = uri_to_file_path_or_virtual(uri);
+            let Some(filename) = file_path.to_str() else {
+                return;
+            };
+            nu_parser::parse(&mut working_set, Some(filename), content, false);
             for cached_file in working_set.files() {
                 let path = std::path::Path::new(&*cached_file.name);
-                if !path.is_file() {
+                let target_uri = if path.is_file() {
+                    path_to_uri(path)
+                } else if cached_file.name.as_ref() == filename {
+                    uri.clone()
+                } else {
                     continue;
-                }
-                let target_uri = path_to_uri(path);
+                };
                 let new_symbols = Self::extract_all_symbols(
                     &working_set,
                     docs.get_document(&target_uri)

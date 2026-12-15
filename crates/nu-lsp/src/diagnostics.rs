@@ -136,4 +136,36 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn publish_diagnostics_for_non_file_uri_does_not_panic() {
+        use std::str::FromStr;
+
+        let (client_connection, _recv) = initialize_language_server(None, None);
+        let uri = lsp_types::Uri::from_str("untitled:Untitled-1").unwrap();
+        let notification = crate::tests::open(
+            &client_connection,
+            uri.clone(),
+            Some(String::from("let x = 1\n$missing")),
+        )
+        .expect("server should handle non-file URI without panicking");
+
+        assert_json_eq!(
+            notification,
+            serde_json::json!({
+                "method": "textDocument/publishDiagnostics",
+                "params": {
+                    "uri": uri,
+                    "diagnostics": [{
+                        "range": {
+                            "start": { "line": 1, "character": 0 },
+                            "end": { "line": 1, "character": 8 }
+                        },
+                        "message": "Variable not found.",
+                        "severity": 1
+                    }]
+                }
+            })
+        );
+    }
 }
