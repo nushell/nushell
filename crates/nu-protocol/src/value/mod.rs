@@ -4310,26 +4310,10 @@ impl Value {
             (Value::String { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
                 Ok(Value::bool(!rhs.contains(lhs), span))
             }
-            (Value::String { .. } | Value::Int { .. }, Value::CellPath { val: rhs, .. }) => {
-                let val = rhs.members.iter().any(|member| match (self, member) {
-                    (Value::Int { val: lhs, .. }, PathMember::Int { val: rhs, .. }) => {
-                        *lhs != *rhs as i64
-                    }
-                    (Value::String { val: lhs, .. }, PathMember::String { val: rhs, .. }) => {
-                        lhs != rhs
-                    }
-                    (Value::String { .. }, PathMember::Int { .. })
-                    | (Value::Int { .. }, PathMember::String { .. }) => true,
-                    _ => unreachable!(
-                        "outer match arm ensures `self` is either a `String` or `Int` variant"
-                    ),
-                });
-
-                Ok(Value::bool(val, span))
-            }
-            (Value::CellPath { .. }, Value::CellPath { .. }) => {
-                Ok(Value::bool(!self.r#in(op, rhs, span)?.is_true(), span))
-            }
+            (
+                Value::String { .. } | Value::Int { .. } | Value::CellPath { .. },
+                Value::CellPath { .. },
+            ) => Ok(Value::bool(!self.r#in(op, rhs, span)?.is_true(), span)),
             (Value::Custom { val: lhs, .. }, rhs) => lhs.operation(
                 self.span(),
                 Operator::Comparison(Comparison::NotIn),

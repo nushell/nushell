@@ -1,4 +1,4 @@
-use nu_protocol::ast::CellPath;
+use nu_protocol::{Value, ast::CellPath};
 use nu_test_support::{prelude::*, test_cell_path};
 use rstest::rstest;
 
@@ -128,4 +128,24 @@ fn cell_path_in_cell_path(
             [lhs, rhs],
         )
         .expect_value_eq([expected, !expected])
+}
+
+#[rstest]
+#[case::present_string(Value::test_string("a"), test_cell_path!(a.b), true)]
+#[case::missing_string(Value::test_string("z"), test_cell_path!(a.b), false)]
+#[case::present_int(Value::test_int(0), test_cell_path!(items.0.name), true)]
+#[case::missing_int(Value::test_int(1), test_cell_path!(items.0.name), false)]
+#[case::negative_int(Value::test_int(-1), test_cell_path!(items.0), false)]
+#[case::empty_rhs(Value::test_string("a"), CellPath::empty(), false)]
+fn member_in_cell_path(
+    #[case] lhs: Value,
+    #[case] rhs: CellPath,
+    #[case] expected: bool,
+) -> Result {
+    test()
+        .run_with_data(
+            "let args = $in; [($args.0 in $args.1) ($args.0 not-in $args.1) ($args.1 has $args.0) ($args.1 not-has $args.0)]",
+            [lhs, Value::test_cell_path(rhs)],
+        )
+        .expect_value_eq([expected, !expected, expected, !expected])
 }
