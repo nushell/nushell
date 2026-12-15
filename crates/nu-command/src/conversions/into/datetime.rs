@@ -1227,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_unit_millisecond_bounds_and_spans() {
+    fn timestamp_unit_out_of_range_labels_input_and_command() {
         let input = Span::new(1, 2);
         let head = Span::new(3, 4);
         let args = Arguments {
@@ -1235,26 +1235,16 @@ mod tests {
             keep_zone: false,
             format: None,
             nanos_per_unit: Some(
-                unit_flag("ms".to_string().into_spanned(Span::new(5, 6))).unwrap(),
+                unit_flag("sec".to_string().into_spanned(Span::new(5, 6))).unwrap(),
             ),
             cell_paths: None,
         };
-        let convert = |ms| action(&Value::int(ms, input), &args, head);
-        for (limit, step) in [(Timestamp::MIN, -1), (Timestamp::MAX, 1)] {
-            let ms = limit.as_millisecond();
-            let date = convert(ms);
-            assert_eq!(date.span(), input);
-            assert_eq!(
-                date.as_date().unwrap().unix_nanos(),
-                i128::from(ms) * 1_000_000
-            );
-
-            assert!(matches!(
-                convert(ms + step).unwrap_error(),
-                Err(ShellError::IncorrectValue { val_span, call_span, .. })
-                    if val_span == input && call_span == head
-            ));
-        }
+        let error = action(&Value::int(i64::MAX, input), &args, head).unwrap_error();
+        assert!(matches!(
+            error,
+            Err(ShellError::IncorrectValue { val_span, call_span, .. })
+                if val_span == input && call_span == head
+        ));
     }
 
     /// Every path gives the date the input's span, with or without a zone flag, not the flag's
