@@ -373,19 +373,15 @@ fn get_command_documentation(
     // Visible children are callable under the current parent, independently of
     // which overlay introduced them. A saved parent also keeps its own children.
     let owns_child = |parent: &str, name: &[u8], child_id| {
-        let direct = if parent == cmd_name {
-            bare_parent
-        } else {
-            engine_state
-                .find_decl(parent.as_bytes(), &[])
-                .is_some_and(|id| names_parent(id, parent))
-        };
         // An alias inside a module stores the bare head (`foo`), even when
         // invoked as `m foo`. Match both exports by identity in that case.
-        let export_name = if parent == cmd_name {
-            name
+        let (direct, export_name) = if parent == cmd_name {
+            (bare_parent, name)
         } else {
-            engine_state.get_decl(child_id).name().as_bytes()
+            let direct = engine_state
+                .find_decl(parent.as_bytes(), &[])
+                .is_some_and(|id| names_parent(id, parent));
+            (direct, engine_state.get_decl(child_id).name().as_bytes())
         };
         direct
             || modules().any(|module| {
@@ -415,6 +411,17 @@ fn get_command_documentation(
         let target_span = target
             .decl_span()
             .or_else(|| engine_state.get_block(target.block_id()?).span);
+        // A module may export an alias of a command from the enclosing scope.
+        // Distinguish that from its own definitions and private imports.
+        let local_to_module = |module: &Module| {
+            module
+                .span
+                .zip(target_span)
+                .is_none_or(|(scope, definition)| scope.contains_span(definition))
+                || module.imported_modules.iter().any(|import| {
+                    engine_state.get_module(*import).decls.get(name.as_bytes()) == Some(&id)
+                })
+        };
         let mut module_scoped = false;
         for module in modules() {
             let exports_alias = module.decls.get(alias.name.as_bytes()) == Some(&alias_id);
@@ -422,14 +429,7 @@ fn get_command_documentation(
                 if exports_parent(module) {
                     return true;
                 }
-                // A bare call may refer to a glob import or an outer command.
-                // Keep private targets scoped to the module exporting the alias.
-                module_scoped |= !bare_call
-                    || (exports_alias
-                        && module
-                            .span
-                            .zip(target_span)
-                            .is_none_or(|(scope, definition)| scope.contains_span(definition)));
+                module_scoped |= !bare_call || (exports_alias && local_to_module(module));
             }
         }
         bare_parent && !module_scoped

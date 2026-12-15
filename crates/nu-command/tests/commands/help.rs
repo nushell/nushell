@@ -764,6 +764,26 @@ fn help_keeps_alias_after_target_is_hidden_or_replaced(
 }
 
 #[rstest]
+#[case::glob("use lib *")]
+#[case::selective(r#"use lib ["foo bar"]"#)]
+fn help_scopes_alias_of_private_import(#[case] import: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run(format!(
+        r#"
+        module lib {{ export def "foo bar" [] {{}} }}
+        module other {{ {import}; export def foo [] {{}}; export alias ob = foo bar }}
+        use other
+        def foo [] {{}}
+        "#
+    ))?;
+    let local: String = tester.run("help foo | ansi strip")?;
+    let qualified: String = tester.run("help other foo | ansi strip")?;
+    assert_contains_not("ob (alias)", &local);
+    assert_contains("other ob (alias)", &qualified);
+    Ok(())
+}
+
+#[rstest]
 #[case::glob("use m *; help foo", "fb (alias)")]
 #[case::qualified("use m; help m foo", "m fb (alias)")]
 fn help_lists_exported_alias_of_private_subcommand(
