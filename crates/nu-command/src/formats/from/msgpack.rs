@@ -3,7 +3,7 @@
 
 use std::{
     error::Error,
-    io::{self, Cursor, ErrorKind},
+    io::{self, Cursor, ErrorKind, Read},
     string::FromUtf8Error,
 };
 
@@ -18,6 +18,10 @@ use rmp::decode::{self as mp, ValueReadError};
 
 /// Max recursion depth
 const MAX_DEPTH: usize = 50;
+
+/// Maximum upfront buffer capacity for `str`/`bin` payloads; larger valid payloads
+/// grow the buffer incrementally as bytes are read from the stream.
+const MAX_PREALLOC_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub struct FromMsgpack;
@@ -393,15 +397,35 @@ fn read_value(input: &mut impl io::Read, span: Span, depth: usize) -> Result<Val
     }
 }
 
+/// Read exactly `len` bytes without upfront-allocating more than `MAX_PREALLOC_BYTES`.
+/// Returns `ReadError::Io(ErrorKind::UnexpectedEof)` if fewer than `len` bytes are available.
+fn read_exact_bounded(
+    input: &mut impl io::Read,
+    len: usize,
+    span: Span,
+) -> Result<Vec<u8>, ReadError> {
+    let mut buf = Vec::with_capacity(len.min(MAX_PREALLOC_BYTES));
+    input
+        .by_ref()
+        .take(len as u64)
+        .read_to_end(&mut buf)
+        .err_span(span)?;
+    if buf.len() != len {
+        return Err(ReadError::Io(
+            io::Error::from(ErrorKind::UnexpectedEof),
+            span,
+        ));
+    }
+    Ok(buf)
+}
+
 fn read_str(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, ReadError> {
-    let mut buf = vec![0; len];
-    input.read_exact(&mut buf).err_span(span)?;
+    let buf = read_exact_bounded(input, len, span)?;
     Ok(Value::string(String::from_utf8(buf).err_span(span)?, span))
 }
 
 fn read_bin(input: &mut impl io::Read, len: usize, span: Span) -> Result<Value, ReadError> {
-    let mut buf = vec![0; len];
-    input.read_exact(&mut buf).err_span(span)?;
+    let buf = read_exact_bounded(input, len, span)?;
     Ok(Value::binary(buf, span))
 }
 
@@ -596,5 +620,59 @@ mod test {
             ),
             result.expect("There should be a result")
         )
+    }
+
+    #[test]
+    fn truncated_str32_and_bin32_return_unexpected_eof() {
+        let span = Span::test_data();
+        // Str32 declaring u32::MAX bytes with no payload
+        let mut str_input = Cursor::new(vec![0xdb, 0xff, 0xff, 0xff, 0xff]);
+        let err = read_value(&mut str_input, span, 0).expect_err("truncated Str32 must error");
+        assert!(matches!(
+            err,
+            ReadError::Io(ref io_err, _) if io_err.kind() == ErrorKind::UnexpectedEof
+        ));
+
+        // Bin32 declaring u32::MAX bytes with no payload
+        let mut bin_input = Cursor::new(vec![0xc6, 0xff, 0xff, 0xff, 0xff]);
+        let err = read_value(&mut bin_input, span, 0).expect_err("truncated Bin32 must error");
+        assert!(matches!(
+            err,
+            ReadError::Io(ref io_err, _) if io_err.kind() == ErrorKind::UnexpectedEof
+        ));
+
+        // Partial Str32 payload shorter than declared length still returns UnexpectedEof
+        let mut partial_str = vec![0xdb, 0x00, 0x00, 0x00, 0x64];
+        partial_str.extend_from_slice(b"test");
+        let err = read_value(&mut Cursor::new(partial_str), span, 0)
+            .expect_err("partial Str32 must error");
+        assert!(matches!(
+            err,
+            ReadError::Io(ref io_err, _) if io_err.kind() == ErrorKind::UnexpectedEof
+        ));
+    }
+
+    #[test]
+    fn str32_and_bin32_decode_across_prealloc_cap() {
+        let span = Span::test_data();
+        for len in [0, MAX_PREALLOC_BYTES, MAX_PREALLOC_BYTES + 1024] {
+            let len_bytes = (len as u32).to_be_bytes();
+
+            let mut str_payload = Vec::with_capacity(5 + len);
+            str_payload.push(0xdb);
+            str_payload.extend_from_slice(&len_bytes);
+            str_payload.resize(5 + len, b'a');
+            let decoded = read_value(&mut Cursor::new(str_payload), span, 0)
+                .expect("valid Str32 should decode");
+            assert_eq!(decoded.as_str().expect("string").len(), len);
+
+            let mut bin_payload = Vec::with_capacity(5 + len);
+            bin_payload.push(0xc6);
+            bin_payload.extend_from_slice(&len_bytes);
+            bin_payload.resize(5 + len, 0x5a);
+            let decoded = read_value(&mut Cursor::new(bin_payload), span, 0)
+                .expect("valid Bin32 should decode");
+            assert_eq!(decoded.as_binary().expect("binary").len(), len);
+        }
     }
 }
