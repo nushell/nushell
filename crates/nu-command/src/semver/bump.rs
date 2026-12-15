@@ -165,9 +165,9 @@ fn bump_value_with_options(
     let original_build = semver_val.version.build.clone();
 
     let result = match level.item {
-        "major" => semver_val.bump_major(),
-        "minor" => semver_val.bump_minor(),
-        "patch" => semver_val.bump_patch(),
+        "major" => semver_val.bump_major(input.span())?,
+        "minor" => semver_val.bump_minor(input.span())?,
+        "patch" => semver_val.bump_patch(input.span())?,
         "alpha" | "beta" | "rc" => semver_val.bump_prerelease(level.item, level.span)?,
         "release" => semver_val.bump_release(),
         _ => {
@@ -352,6 +352,22 @@ mod tests {
         let input = create_semver_value("1.2.3+build.1");
         let result = bump(&input, "patch", false, Some("override"), true, false).unwrap();
         assert_eq!(get_semver_from_value(&result), "1.2.4+override");
+    }
+
+    #[test]
+    fn test_bump_prerelease_clears_or_preserves_build_metadata() {
+        let input = create_semver_value("1.2.3+build.1");
+        let cleared = bump(&input, "alpha", false, None, false, false).unwrap();
+        assert_eq!(get_semver_from_value(&cleared), "1.2.3-alpha.1");
+
+        let preserved = bump(&input, "alpha", false, None, true, false).unwrap();
+        assert_eq!(get_semver_from_value(&preserved), "1.2.3-alpha.1+build.1");
+    }
+
+    #[test]
+    fn test_bump_overflow_returns_error_on_input() {
+        let input = create_semver_value(&format!("{}.0.0", u64::MAX));
+        assert!(bump(&input, "major", false, None, false, false).is_err());
     }
 
     #[test]

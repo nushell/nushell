@@ -235,63 +235,90 @@ impl SemverValue {
         Ok(Self::with_prefix(version, prefix))
     }
 
-    pub fn bump_major(&self) -> Self {
-        Self::with_prefix(
+    fn version_overflow(component: &str, span: Span) -> ShellError {
+        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+            "Version overflow",
+            format!("{component} version number overflows u64"),
+            span,
+        ))
+    }
+
+    pub fn bump_major(&self, span: Span) -> Result<Self, ShellError> {
+        let major = self
+            .version
+            .major
+            .checked_add(1)
+            .ok_or_else(|| Self::version_overflow("major", span))?;
+        Ok(Self::with_prefix(
             semver::Version {
-                major: self.version.major + 1,
+                major,
                 minor: 0,
                 patch: 0,
                 pre: semver::Prerelease::EMPTY,
                 build: semver::BuildMetadata::EMPTY,
             },
             self.prefix.clone(),
-        )
+        ))
     }
 
-    pub fn bump_minor(&self) -> Self {
-        Self::with_prefix(
+    pub fn bump_minor(&self, span: Span) -> Result<Self, ShellError> {
+        let minor = self
+            .version
+            .minor
+            .checked_add(1)
+            .ok_or_else(|| Self::version_overflow("minor", span))?;
+        Ok(Self::with_prefix(
             semver::Version {
                 major: self.version.major,
-                minor: self.version.minor + 1,
+                minor,
                 patch: 0,
                 pre: semver::Prerelease::EMPTY,
                 build: semver::BuildMetadata::EMPTY,
             },
             self.prefix.clone(),
-        )
+        ))
     }
 
-    pub fn bump_patch(&self) -> Self {
-        Self::with_prefix(
+    pub fn bump_patch(&self, span: Span) -> Result<Self, ShellError> {
+        let patch = self
+            .version
+            .patch
+            .checked_add(1)
+            .ok_or_else(|| Self::version_overflow("patch", span))?;
+        Ok(Self::with_prefix(
             semver::Version {
                 major: self.version.major,
                 minor: self.version.minor,
-                patch: self.version.patch + 1,
+                patch,
                 pre: semver::Prerelease::EMPTY,
                 build: semver::BuildMetadata::EMPTY,
             },
             self.prefix.clone(),
-        )
+        ))
     }
 
     pub fn bump_prerelease(&self, tag: &str, span: Span) -> Result<Self, ShellError> {
         let current_pre = self.version.pre.as_str();
 
-        let new_pre = if current_pre.is_empty() {
-            format!("{}.1", tag)
-        } else if current_pre.starts_with(tag) {
-            if let Some(dot_pos) = current_pre.rfind('.') {
-                let suffix = &current_pre[dot_pos + 1..];
-                if let Ok(num) = suffix.parse::<u64>() {
-                    format!("{}.{}", tag, num + 1)
-                } else {
-                    format!("{}.1", tag)
-                }
+        let new_pre = if current_pre.is_empty() || current_pre == tag {
+            format!("{tag}.1")
+        } else if let Some(rest) = current_pre
+            .strip_prefix(tag)
+            .and_then(|s| s.strip_prefix('.'))
+        {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                let num = rest
+                    .parse::<u64>()
+                    .map_err(|_| Self::version_overflow("prerelease", span))?;
+                let next = num
+                    .checked_add(1)
+                    .ok_or_else(|| Self::version_overflow("prerelease", span))?;
+                format!("{tag}.{next}")
             } else {
-                format!("{}.1", tag)
+                format!("{tag}.1")
             }
         } else {
-            format!("{}.0", tag)
+            format!("{tag}.0")
         };
 
         let pre = semver::Prerelease::new(&new_pre).map_err(|e| {
@@ -308,7 +335,7 @@ impl SemverValue {
                 minor: self.version.minor,
                 patch: self.version.patch,
                 pre,
-                build: self.version.build.clone(),
+                build: semver::BuildMetadata::EMPTY,
             },
             self.prefix.clone(),
         ))
@@ -475,36 +502,36 @@ mod tests {
     #[test]
     fn test_bump_major() {
         let semver_val = SemverValue::new(parse_version("1.2.3"));
-        let bumped = semver_val.bump_major();
+        let bumped = semver_val.bump_major(Span::test_data()).unwrap();
         assert_eq!(bumped.version.to_string(), "2.0.0");
 
         // Test with prerelease and build metadata
         let semver_val = SemverValue::new(parse_version("1.2.3-alpha.1+build.2"));
-        let bumped = semver_val.bump_major();
+        let bumped = semver_val.bump_major(Span::test_data()).unwrap();
         assert_eq!(bumped.version.to_string(), "2.0.0");
     }
 
     #[test]
     fn test_bump_minor() {
         let semver_val = SemverValue::new(parse_version("1.2.3"));
-        let bumped = semver_val.bump_minor();
+        let bumped = semver_val.bump_minor(Span::test_data()).unwrap();
         assert_eq!(bumped.version.to_string(), "1.3.0");
 
         // Test with prerelease
         let semver_val = SemverValue::new(parse_version("1.2.3-beta"));
-        let bumped = semver_val.bump_minor();
+        let bumped = semver_val.bump_minor(Span::test_data()).unwrap();
         assert_eq!(bumped.version.to_string(), "1.3.0");
     }
 
     #[test]
     fn test_bump_patch() {
         let semver_val = SemverValue::new(parse_version("1.2.3"));
-        let bumped = semver_val.bump_patch();
+        let bumped = semver_val.bump_patch(Span::test_data()).unwrap();
         assert_eq!(bumped.version.to_string(), "1.2.4");
 
         // Test with build metadata
         let semver_val = SemverValue::new(parse_version("1.2.3+build"));
-        let bumped = semver_val.bump_patch();
+        let bumped = semver_val.bump_patch(Span::test_data()).unwrap();
         assert_eq!(bumped.version.to_string(), "1.2.4");
     }
 
@@ -548,6 +575,66 @@ mod tests {
             .bump_prerelease("alpha", Span::test_data())
             .unwrap();
         assert_eq!(bumped.version.to_string(), "1.2.3-alpha.1");
+    }
+
+    #[test]
+    fn test_bump_prerelease_prefix_collision_and_build_clearing() {
+        // "alphabet.5" is a different prerelease tag from "alpha"
+        let semver_val = SemverValue::new(parse_version("1.2.3-alphabet.5"));
+        let bumped = semver_val
+            .bump_prerelease("alpha", Span::test_data())
+            .unwrap();
+        assert_eq!(bumped.version.to_string(), "1.2.3-alpha.0");
+
+        // Build metadata is cleared by bump_prerelease (controlled by --preserve-build-metadata in bump)
+        let semver_val = SemverValue::new(parse_version("1.2.3+build.1"));
+        let bumped = semver_val
+            .bump_prerelease("alpha", Span::test_data())
+            .unwrap();
+        assert_eq!(bumped.version.to_string(), "1.2.3-alpha.1");
+
+        // Multi-segment suffix resets to `<tag>.1` rather than bumping an unrelated trailing segment
+        let multi = SemverValue::new(parse_version("1.2.3-alpha.1.2"));
+        assert_eq!(
+            multi
+                .bump_prerelease("alpha", Span::test_data())
+                .unwrap()
+                .version
+                .to_string(),
+            "1.2.3-alpha.1"
+        );
+    }
+
+    #[test]
+    fn test_bump_overflow_returns_error() {
+        let max = u64::MAX;
+        let span = Span::test_data();
+
+        assert!(
+            SemverValue::new(parse_version(&format!("{max}.0.0")))
+                .bump_major(span)
+                .is_err()
+        );
+        assert!(
+            SemverValue::new(parse_version(&format!("0.{max}.0")))
+                .bump_minor(span)
+                .is_err()
+        );
+        assert!(
+            SemverValue::new(parse_version(&format!("0.0.{max}")))
+                .bump_patch(span)
+                .is_err()
+        );
+        assert!(
+            SemverValue::new(parse_version(&format!("1.2.3-alpha.{max}")))
+                .bump_prerelease("alpha", span)
+                .is_err()
+        );
+        assert!(
+            SemverValue::new(parse_version("1.2.3-alpha.99999999999999999999"))
+                .bump_prerelease("alpha", span)
+                .is_err()
+        );
     }
 
     #[test]
