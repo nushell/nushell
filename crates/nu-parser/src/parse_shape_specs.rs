@@ -318,19 +318,8 @@ fn split_generic_params<'a>(
             type_name,
             Some((&params[..(params.len() - 1)]).into_spanned(Span::new(start, end))),
         )
-    } else if let Some(close_delim_pos) = params
-        .iter()
-        .scan(1usize, |depth, &c| {
-            match c {
-                b'<' => *depth += 1,
-                b'>' => *depth -= 1,
-                _ => {}
-            }
-            Some(*depth)
-        })
-        .position(|depth| depth == 0)
-    {
-        let span = Span::new(start + close_delim_pos + 1, span.end);
+    } else if let Some(close_delim_pos) = closing_generic_delim(params) {
+        let span = Span::new((start + close_delim_pos + 1).min(span.end), span.end);
 
         working_set.error(ParseError::LabeledError(
             "Extra characters in the parameter name".into(),
@@ -344,6 +333,39 @@ fn split_generic_params<'a>(
         working_set.error(ParseError::unclosed(">", open, span));
         (bytes, None)
     }
+}
+
+fn closing_generic_delim(params: &[u8]) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut quote = None;
+    let mut escaped = false;
+
+    for (idx, &c) in params.iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if q == b'"' && c == b'\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+
+        match c {
+            b'\'' | b'"' | b'`' => quote = Some(c),
+            b'<' => depth += 1,
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
 }
 
 fn parse_named_type_params(
@@ -473,6 +495,8 @@ mod tests {
         for (bytes, expected) in [
             (b"list<int>extra".as_slice(), Span::new(109, 114)),
             (b"list<list<int>>extra".as_slice(), Span::new(115, 120)),
+            (b"record<\"<\": int>extra".as_slice(), Span::new(116, 121)),
+            (b"record<\">\": int>extra".as_slice(), Span::new(116, 121)),
         ] {
             let engine_state = EngineState::new();
             let mut working_set = StateWorkingSet::new(&engine_state);

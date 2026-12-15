@@ -270,6 +270,15 @@ fn record_annotations_with_extra_characters() -> TestResult {
     fail_test(input, expected)
 }
 
+#[rstest]
+#[case::space_before_extra(r#"let x: record<"<": int> >extra = 1"#)]
+#[case::adjacent_extra(r#"let x: record<"<": int>extra = 1"#)]
+fn record_annotation_with_quoted_angle_bracket_and_extra_characters(
+    #[case] input: &str,
+) -> TestResult {
+    fail_test(input, "Extra characters in the parameter name")
+}
+
 #[test]
 fn table_annotations_none() -> TestResult {
     let input = "def my_run [t: table] { $t }; my_run [[]; []] | describe";
