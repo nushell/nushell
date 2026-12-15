@@ -43,6 +43,12 @@ impl Display for TimePeriod {
 }
 
 pub fn format_duration(duration: i64, max_unit: DurationMaxUnit) -> String {
+    // With only nanoseconds, keep the sign on the value. The magnitude of i64::MIN
+    // cannot be represented by a single positive i64 component.
+    if max_unit == DurationMaxUnit::Nanosecond {
+        return format_duration_for_conversion(duration, max_unit);
+    }
+
     let (sign, periods) = format_duration_as_timeperiod(duration, max_unit);
 
     let prefix = if sign < 0 { "-" } else { "" };
@@ -52,7 +58,7 @@ pub fn format_duration(duration: i64, max_unit: DurationMaxUnit) -> String {
 /// Format for `into string`. The duration parser adds the components, so
 /// each component of a negative duration needs its own minus sign.
 pub fn format_duration_for_conversion(duration: i64, max_unit: DurationMaxUnit) -> String {
-    format_periods(split_duration(duration, max_unit))
+    format_periods(split_duration(duration, max_unit, |n| n))
 }
 
 fn format_periods(periods: Vec<TimePeriod>) -> String {
@@ -68,11 +74,17 @@ pub fn format_duration_as_timeperiod(
     max_unit: DurationMaxUnit,
 ) -> (i32, Vec<TimePeriod>) {
     let sign = if duration >= 0 { 1 } else { -1 };
-    (sign, split_duration(duration.saturating_abs(), max_unit))
+    let periods = split_duration(duration, max_unit, i64::saturating_abs);
+    (sign, periods)
 }
 
-// Splitting the signed value directly keeps i64::MIN exact for conversion.
-fn split_duration(duration: i64, max_unit: DurationMaxUnit) -> Vec<TimePeriod> {
+// Split the signed value before taking component magnitudes. Taking the absolute
+// value of i64::MIN up front loses a nanosecond.
+fn split_duration(
+    duration: i64,
+    max_unit: DurationMaxUnit,
+    map_component: impl Fn(i64) -> i64,
+) -> Vec<TimePeriod> {
     // Current duration doesn't know a date it's based on, weeks is the max time unit it can normalize into.
     // Don't guess or estimate how many years or months it might contain.
 
@@ -113,7 +125,7 @@ fn split_duration(duration: i64, max_unit: DurationMaxUnit) -> Vec<TimePeriod> {
             let wholes = remainder / length;
             remainder -= wholes * length;
             if wholes != 0 {
-                periods.push(period(wholes));
+                periods.push(period(map_component(wholes)));
             }
         }
     }
