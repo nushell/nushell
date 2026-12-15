@@ -13,6 +13,21 @@ fn into_duration_float() -> Result {
         .expect_value_eq("1min 4sec 200ms")
 }
 
+#[rstest]
+#[case::nanoseconds("'9007199254740993' | into duration", 9_007_199_254_740_993)]
+#[case::negative("' -9007199254740993 ' | into duration", -9_007_199_254_740_993)]
+#[case::microseconds(
+    "'+9007199254740993' | into duration --unit us",
+    9_007_199_254_740_993_000
+)]
+#[case::minimum("'-9223372036854775808' | into duration", i64::MIN)]
+#[case::maximum("'9223372036854775807' | into duration", i64::MAX)]
+fn into_duration_integer_string(#[case] code: &str, #[case] expected: i64) -> Result {
+    test()
+        .run(format!("{code} | into int"))
+        .expect_value_eq(expected)
+}
+
 #[test]
 fn into_duration_from_record_cell_path() -> Result {
     test()
@@ -226,12 +241,14 @@ fn into_duration_from_record_incompatible_with_unit_flag() -> Result {
     Ok(())
 }
 
-#[test]
-fn into_duration_too_large_single() -> Result {
-    let code = "
-      '11111111111111wk' | into duration
-    ";
-
+#[rstest]
+#[case::with_suffix("'11111111111111wk' | into duration")]
+#[case::with_unit("'10000000000' | into duration --unit sec")]
+#[case::above_maximum("'9223372036854775808' | into duration")]
+#[case::below_minimum("'-9223372036854775809' | into duration")]
+#[case::float_with_unit("200000.0 | into duration --unit day")]
+#[case::float_string("'1e20' | into duration")]
+fn into_duration_too_large_single(#[case] code: &str) -> Result {
     let err = test().run(code).expect_shell_error()?;
 
     assert_matches!(
@@ -263,13 +280,13 @@ fn into_duration_too_large_composite() -> Result {
     Ok(())
 }
 
-#[test]
-fn into_duration_empty_string() -> Result {
-    let code = "
-        '' | into duration
-    ";
-
-    let err = test().run(code).expect_shell_error()?;
+#[rstest]
+#[case("")]
+#[case("   ")]
+fn into_duration_empty_string(#[case] value: &str) -> Result {
+    let err = test()
+        .run(format!("'{value}' | into duration --unit sec"))
+        .expect_shell_error()?;
 
     assert_matches!(
         err,
@@ -281,9 +298,32 @@ fn into_duration_empty_string() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::negative("-119sec", -119_000_000_000)]
+#[case::minimum("-9223372036854775808 | into duration", i64::MIN)]
+fn negative_duration_string_round_trip(#[case] input: &str, #[case] expected: i64) -> Result {
+    test()
+        .run(format!("{input} | into string | into duration | into int"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn negative_duration_string_respects_max_unit() -> Result {
+    test()
+        .run("$env.config.duration_max_unit = 'sec'; -119123ms | into string")
+        .expect_value_eq("-119sec -123ms")
+}
+
+#[test]
+fn handwritten_duration_still_adds_components() -> Result {
+    test()
+        .run("'-1hr 30min' | into duration | into int")
+        .expect_value_eq(-1_800_000_000_000i64)
+}
+
 #[test]
 fn into_duration_i64_min() -> Result {
     test()
         .run("-9223372036854775808 | into duration | into string")
-        .expect_value_eq("-15250wk 1day 23hr 47min 16sec 854ms 775µs 807ns")
+        .expect_value_eq("-15250wk -1day -23hr -47min -16sec -854ms -775µs -808ns")
 }

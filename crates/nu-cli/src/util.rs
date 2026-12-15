@@ -9,7 +9,9 @@ use nu_protocol::{
     ast::Block,
     block_is_bare_last_result_with,
     debugger::WithoutDebug,
-    engine::{EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet},
+    engine::{
+        EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet, env_var_eq,
+    },
     process::check_exit_status_future,
     report_error::report_compile_error,
     report_parse_error, report_parse_warning, report_shell_error,
@@ -19,7 +21,7 @@ use nu_protocol::{
 #[cfg(windows)]
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
-use nu_utils::{escape_quote_string, perf};
+use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
 use std::{io::Read, path::Path};
 
 // This will collect environment variables from std::env and adds them to a stack.
@@ -70,10 +72,21 @@ fn gather_env_vars(
         fake_env_file.push('\n');
     }
 
+    let vars: Vec<_> = vars.collect();
+    let has_native_path = vars.iter().any(|(name, _)| name == NATIVE_PATH_ENV_VAR);
+
     let mut fake_env_file = String::new();
-    // Write all the env vars into a fake file
-    for (name, val) in vars {
-        put_env_to_fake_file(&name, &val, &mut fake_env_file);
+    // Write all the env vars into a fake file, but for the ones nushell can't take:
+    // - `config` and `ENV_CONVERSIONS` are nushell's own records, which a string from the parent
+    //   would replace.
+    // - Another spelling of `PATH` is the same variable in nushell, so it would replace the real
+    //   one when the parent has both.
+    for (name, val) in &vars {
+        let is_own = env_var_eq("config", name) || env_var_eq("ENV_CONVERSIONS", name);
+        let is_other_path = name != NATIVE_PATH_ENV_VAR && env_var_eq(name, NATIVE_PATH_ENV_VAR);
+        if !is_own && !(has_native_path && is_other_path) {
+            put_env_to_fake_file(name, val, &mut fake_env_file);
+        }
     }
 
     match init_cwd.to_str() {
@@ -229,7 +242,7 @@ pub fn print_pipeline(
             engine_state,
             stack,
             Some(pipeline),
-            vec![],
+            &[],
             &hook,
             "display_output",
         )?;
@@ -252,10 +265,8 @@ pub fn eval_source(
 
     let exit_code = match evaluate_source(engine_state, stack, source, fname, input, allow_return) {
         Ok(failed) => {
-            let code = failed.into();
-            // No call span available in eval_source — this wraps generic source evaluation
-            stack.set_last_exit_code(code, Span::unknown());
-            code
+            set_last_exit_code_after_source(stack, failed);
+            failed.into()
         }
         Err(err) => map_eval_error_to_exit_code(engine_state, stack, err),
     };
@@ -279,14 +290,24 @@ pub fn eval_parsed_block_source(
 
     let exit_code = match evaluate_parsed_block(engine_state, stack, block, input, allow_return) {
         Ok(failed) => {
-            let code = failed.into();
-            stack.set_last_exit_code(code, Span::unknown());
-            code
+            set_last_exit_code_after_source(stack, failed);
+            failed.into()
         }
         Err(err) => map_eval_error_to_exit_code(engine_state, stack, err),
     };
 
     finish_eval_source(engine_state, fname, start_time, exit_code)
+}
+
+/// Set `$env.LAST_EXIT_CODE` after a source ran without an error: 1 when it failed to parse or
+/// compile, otherwise the code the source set, such as the code of a failure `try` handled, or 0
+/// when it set none. The process exit status doesn't follow this; a handled failure still exits 0.
+pub(crate) fn set_last_exit_code_after_source(stack: &mut Stack, failed: bool) {
+    if failed {
+        stack.set_last_exit_code(1, Span::unknown());
+    } else if !stack.last_exit_code_written {
+        stack.set_last_exit_code(0, Span::unknown());
+    }
 }
 
 fn map_eval_error_to_exit_code(
@@ -387,12 +408,16 @@ pub(crate) fn evaluate_parsed_block(
     input: PipelineData,
     allow_return: bool,
 ) -> Result<bool, ShellError> {
+    // Track what this block sets, for `set_last_exit_code_after_source`.
+    stack.last_exit_code_written = false;
     let pipeline = if allow_return {
         eval_block_with_early_return::<WithoutDebug>(engine_state, stack, block, input)
     } else {
         eval_block::<WithoutDebug>(engine_state, stack, block, input)
     }?;
     let mut pipeline_data = pipeline.body;
+    // Read before `maybe_store_last_result`, which wraps a stream it copies.
+    let ends_in_external = matches!(&pipeline_data, PipelineData::ByteStream(stream, _) if stream.source().is_external());
 
     // Update engine_state with deleted variables
     engine_state.merge_deletions(stack);
@@ -406,6 +431,10 @@ pub(crate) fn evaluate_parsed_block(
 
     let no_newline = matches!(&pipeline_data, &PipelineData::ByteStream(..));
     print_pipeline(engine_state, stack, pipeline_data, no_newline)?;
+    // Printing waited for the external that ends the block, and it didn't fail.
+    if ends_in_external {
+        stack.set_last_exit_code(0, Span::unknown());
+    }
 
     // Truncation warning for `$ans` is deferred until after display so the data
     // is not scrolled off the screen by the warning.
@@ -691,13 +720,18 @@ impl Drop for ByteStreamTee {
             return;
         }
 
-        // `Value::memory_size` counts capacity, so spare capacity would use up the budget.
         let mut prefix = std::mem::take(&mut self.prefix);
-        prefix.shrink_to_fit();
-
-        // Decode for `$ans.last` the same way collecting a byte stream does:
-        // Binary stays binary; String/Unknown become string when UTF-8, else binary.
         let whole = self.capture.exhausted && !self.capture.overflowed;
+        if !whole
+            && !matches!(self.type_, ByteStreamType::Binary)
+            && let Err(err) = std::str::from_utf8(&prefix)
+            && err.error_len().is_none()
+            && err.valid_up_to() > 0
+        {
+            prefix.truncate(err.valid_up_to());
+        }
+        // `Value::memory_size` counts capacity, so spare capacity would use up the budget.
+        prefix.shrink_to_fit();
         let copy = value_from_bytes(
             prefix,
             self.capture.span,
@@ -719,8 +753,7 @@ fn tee_byte_stream(
     let span = stream.span();
     let type_ = stream.type_();
     let stream_signals = stream.signals().clone();
-    // Externals (and file-backed streams) trim a single trailing newline when
-    // decoded to string, matching [`ByteStream::into_value`].
+    // External streams trim a single trailing newline when decoded to string.
     let trim_trailing_newline = stream.source().is_external();
 
     // No capturable bytes (e.g. stdout was null or still inherited/TTY). Do not
@@ -750,9 +783,12 @@ fn tee_byte_stream(
 mod test {
     use super::*;
     use nu_protocol::LAST_VARIABLE_ID;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+    use std::{
+        env,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
     };
 
     #[test]
@@ -804,13 +840,50 @@ mod test {
         assert_eq!(env.len(), 4);
     }
 
+    /// A parent's `config` or `ENV_CONVERSIONS` can't replace nushell's own records, and another
+    /// spelling of `PATH` can't replace the real one, whichever comes first.
+    #[rstest::rstest]
+    #[case::native_first([NATIVE_PATH_ENV_VAR, "pAtH"])]
+    #[case::native_last(["pAtH", NATIVE_PATH_ENV_VAR])]
+    fn gather_env_vars_leaves_out_what_nushell_cant_take(#[case] path_names: [&str; 2]) {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("config".into(), Value::test_int(1));
+
+        let value = |name: &str| format!("value of {name}");
+        let names = ["config", "ENV_CONVERSIONS", "CONFIGS"];
+        gather_env_vars(
+            names
+                .into_iter()
+                .chain(path_names)
+                .map(|name| (name.to_string(), value(name))),
+            &mut engine_state,
+            Path::new("t"),
+        );
+
+        let env = engine_state.render_env_vars();
+        assert_eq!(env.get("config"), Some(&&Value::test_int(1)));
+        assert_eq!(env.get("ENV_CONVERSIONS"), None);
+        assert!(env.contains_key("CONFIGS"));
+        let path = env
+            .get(NATIVE_PATH_ENV_VAR)
+            .and_then(|path| path.as_str().ok());
+        assert_eq!(path, Some(value(NATIVE_PATH_ENV_VAR).as_str()));
+        assert!(!env.contains_key("pAtH"));
+    }
+
     /// `unlet` on a constant in a nested block hides it only in that block, so the next source
     /// unit (like the next REPL line) still has it, though the block ran on the same stack.
     #[test]
     fn unlet_constant_in_nested_block_keeps_it_for_later_source() -> Result<(), ShellError> {
-        let mut engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
         let mut stack = Stack::new();
+        let mut engine_state = {
+            let default_context = nu_cmd_lang::create_default_context();
+            let mut state = nu_command::add_shell_command_context(default_context);
+            let cwd = env::current_dir().unwrap().into_string().unwrap();
+            state.add_env_var("PWD".into(), Value::test_string(cwd));
+            state
+        };
+
         for source in ["const x = 1", "if true { unlet $x }"] {
             let failed = evaluate_source(
                 &mut engine_state,
@@ -1032,6 +1105,69 @@ mod test {
         assert_eq!(seen, "abcdef");
         drop(reader);
         assert_eq!(stored_last(&stack), Some(Value::test_string("abc")));
+        assert!(stack.last_result_was_truncated());
+    }
+
+    #[test]
+    fn byte_tee_whole_capture_decodes_only_valid_utf8() {
+        let cases: &[(&[u8], Value)] = &[
+            (b"", Value::test_string("")),
+            (b"\xe6", Value::test_binary(b"\xe6")),
+            (b"Nushell\xe6", Value::test_binary(b"Nushell\xe6")),
+            (b"hello\n\xe2\x82", Value::test_binary(b"hello\n\xe2\x82")),
+            (b"hello\n", Value::test_string("hello")),
+            (b"hello\r\n", Value::test_string("hello")),
+        ];
+
+        for type_ in [ByteStreamType::String, ByteStreamType::Unknown] {
+            for (bytes, expected) in cases {
+                let stack = Stack::new();
+                let span = Span::test_data();
+                let signals = Signals::empty();
+                let stream = ByteStream::read(*bytes, span, signals.clone(), type_);
+                let reader = stream.reader().expect("a readable stream");
+                let budget = std::mem::size_of::<Value>() + bytes.len();
+                let capture = StreamCapture::new(&stack, None, signals, span, budget);
+                let mut tee = ByteStreamTee::new(reader, capture, type_, true);
+
+                let mut seen = Vec::new();
+                tee.read_to_end(&mut seen).expect("read should succeed");
+                drop(tee);
+                assert_eq!(seen.as_slice(), *bytes);
+                assert_eq!(
+                    stored_last(&stack).as_ref(),
+                    Some(expected),
+                    "{type_:?} input: {bytes:?}",
+                );
+                assert!(!stack.last_result_was_truncated());
+            }
+        }
+    }
+
+    #[test]
+    fn byte_tee_budget_cut_keeps_the_valid_utf8_prefix() {
+        let stack = Stack::new();
+        let span = Span::test_data();
+        let signals = Signals::empty();
+        let type_ = ByteStreamType::Unknown;
+        let bytes = b"hello\n\xe2\x82\xac";
+        let stream = ByteStream::read(bytes.as_slice(), span, signals.clone(), type_);
+        let reader = stream.reader().expect("a readable stream");
+        let budget = std::mem::size_of::<Value>() + bytes.len() - 1;
+        let capture = StreamCapture::new(&stack, None, signals, span, budget);
+        let mut tee = ByteStreamTee::new(reader, capture, type_, true);
+
+        let mut seen = Vec::new();
+        tee.read_to_end(&mut seen).expect("read should succeed");
+        assert!(tee.capture.exhausted);
+        assert!(tee.capture.overflowed);
+        drop(tee);
+        assert_eq!(seen, bytes);
+        assert_eq!(stored_last(&stack), Some(Value::test_string("hello\n")));
+        assert_eq!(
+            stack.last_result_memory_size(),
+            std::mem::size_of::<Value>() + "hello\n".len()
+        );
         assert!(stack.last_result_was_truncated());
     }
 

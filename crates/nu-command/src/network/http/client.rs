@@ -3,7 +3,10 @@ use crate::{
     network::{
         http::{
             resolver::{DnsLookupResolver, LookupError},
-            timeout_extractor_reader::UreqTimeoutExtractorReader,
+            timeout_extractor_reader::{
+                AllowErrorsReader, TransportErrorTracker, UreqTimeoutExtractorReader,
+                is_transport_io_error,
+            },
         },
         tls::tls_config,
     },
@@ -26,7 +29,6 @@ use nu_protocol::{
     },
 };
 use serde_json::Value as JsonValue;
-use std::convert::TryInto;
 use std::{
     collections::HashMap,
     io::{self, Cursor, Read},
@@ -138,38 +140,14 @@ pub fn http_client_pool(
             return Ok(Arc::clone(client));
         }
     }
-    let mut config_builder = ureq::config::Config::builder()
-        .user_agent("nushell")
-        .save_redirect_history(true)
-        .http_status_as_error(false)
-        .max_redirects_will_error(false);
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Ok(proxy) = ureq::Proxy::new(&http_proxy)
-    {
-        config_builder = config_builder.proxy(Some(proxy));
-    };
-
-    // Apply TLS configuration with certificate verification enabled by default.
-    // This matches the behavior of http_client() to ensure pooled connections
-    // are secure. Users must explicitly use `http pool --insecure` to disable.
-    config_builder = config_builder.tls_config(tls_config(false)?);
-
-    // Like the DefaultConnector, we chain a SocksConnector, then a ConnextProxyConnector, then
-    // some tcp connector and finally some tls connector.
-    let connector = ().chain(SocksConnector::default()).chain(ConnectProxyConnector::default());
-
-    let on_connect = engine_state.signal_handlers.as_ref().map(make_on_connect);
-    let connector = connector.chain(InterruptibleTcpConnector::new(on_connect));
-
-    #[cfg(feature = "rustls-tls")]
-    let connector = connector.chain(RustlsConnector::default());
-    #[cfg(feature = "native-tls")]
-    let connector = connector.chain(NativeTlsConnector::default());
-
-    let resolver = DnsLookupResolver;
-    let agent = ureq::Agent::with_parts(config_builder.build(), connector, resolver);
-
-    let arc_agent = Arc::new(agent);
+    // Certificate checks stay on; `http pool --insecure` turns them off.
+    let arc_agent = Arc::new(http_client(
+        false,
+        RedirectMode::Follow,
+        None,
+        engine_state,
+        stack,
+    )?);
     let mut guard = GLOBAL_CLIENT.write().expect("the lock should be valid");
     *guard = Some(Arc::clone(&arc_agent));
     Ok(arc_agent)
@@ -211,8 +189,10 @@ pub fn http_client(
         config_builder = config_builder.max_redirects(0);
     }
 
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)
+    // A Unix socket connection never goes through a proxy.
+    if unix_socket_path.is_none()
+        && let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
+        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)?
             .and_then(|builder| builder.build().ok())
     {
         config_builder = config_builder.proxy(Some(proxy));
@@ -259,7 +239,10 @@ pub fn http_parse_url(
     let mut requested_url = raw_url.coerce_into_string()?;
     if requested_url.starts_with(':') {
         requested_url = format!("http://localhost{requested_url}");
-    } else if !requested_url.contains("://") {
+    } else if !requested_url
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+    {
         requested_url = format!("http://{requested_url}");
     }
 
@@ -337,7 +320,8 @@ pub fn response_to_buffer(
     response: Response,
     engine_state: &EngineState,
     span: Span,
-) -> PipelineData {
+    allow_errors: bool,
+) -> (PipelineData, TransportErrorTracker) {
     // Try to get the size of the file to be downloaded.
     // This is helpful to show the progress of the stream.
     let buffer_size = match response.header("content-length") {
@@ -366,26 +350,39 @@ pub fn response_to_buffer(
     let metadata =
         extract_response_metadata(&response, span).with_content_type(content_type_lowercase);
 
+    let tracker = TransportErrorTracker::new();
     let reader = UreqTimeoutExtractorReader {
         r: response.into_body().into_reader(),
     };
+    let reader = AllowErrorsReader::with_tracker(reader, allow_errors, tracker.clone());
 
     let byte_stream = ByteStream::read(reader, span, engine_state.signals().clone(), response_type);
 
-    PipelineData::byte_stream(byte_stream.with_known_size(buffer_size), Some(metadata))
+    (
+        PipelineData::byte_stream(byte_stream.with_known_size(buffer_size), Some(metadata)),
+        tracker,
+    )
 }
 
 /// Read and discard the response body so the HTTP exchange completes (timeouts, keep-alive).
 /// Used when only response headers are shown but the server may still send a body.
-pub(crate) fn discard_response_body(response: Response, span: Span) -> Result<(), ShellError> {
-    let mut reader = UreqTimeoutExtractorReader {
+/// When `allow_errors` is true, transport-level read errors are swallowed and the
+/// function returns Ok(()).
+pub(crate) fn discard_response_body(
+    response: Response,
+    span: Span,
+    allow_errors: bool,
+) -> Result<(), ShellError> {
+    let reader = UreqTimeoutExtractorReader {
         r: response.into_body().into_reader(),
     };
+    let mut reader = AllowErrorsReader::new(reader, allow_errors);
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => return Ok(()),
             Ok(_) => {}
+            Err(e) if allow_errors && is_transport_io_error(&e) => return Ok(()),
             Err(e) => return Err(ShellError::Io(IoError::new(e, span, None))),
         }
     }
@@ -900,10 +897,16 @@ pub fn request_add_custom_headers<B>(
                     }
                 } else {
                     // primitive values ([key1 val1 key2 val2])
-                    for row in table.chunks(2) {
-                        if row.len() == 2 {
-                            custom_headers.insert(row[0].coerce_string()?, row[1].clone());
-                        }
+                    let (pairs, rest) = table.as_chunks();
+                    for [key, val] in pairs {
+                        custom_headers.insert(key.coerce_string()?, val.clone());
+                    }
+                    if !rest.is_empty() {
+                        return Err(ShellError::Generic(GenericError::new(
+                            "Header list requires paired values",
+                            "odd number of values; e.g. [foo, 10]",
+                            headers.span(),
+                        )));
                     }
                 }
             }
@@ -976,24 +979,33 @@ pub fn request_set_host_header<B>(
     request.header("Host", &value)
 }
 
+/// Returns true for `application/json` and `application/*+json`, ignoring case and parameters.
+fn is_json_content_type(content_type: &str) -> bool {
+    mime::Mime::from_str(content_type).is_ok_and(|m| {
+        m.type_() == mime::APPLICATION
+            && (m.subtype() == "json" || m.suffix().is_some_and(|s| s == "json"))
+    })
+}
+
 fn handle_status_error(span: Span, requested_url: &str, response: &mut Response) -> ShellError {
-    let msg = if response.header("content-type") == Some("application/json") {
+    let reason = response.status().canonical_reason().unwrap_or("");
+    let msg = if response
+        .header("content-type")
+        .is_some_and(is_json_content_type)
+    {
         // We use a json response as a heuristic to mean the body will contain a relevant error message.
         // This can be widened if the assumption is wrong.
-        response
-            .body_mut()
-            .read_to_string()
-            .unwrap_or("Cannot read body".to_string())
+        match response.body_mut().read_to_string() {
+            Ok(body) if body.trim().is_empty() => reason.to_string(),
+            Ok(body) => body,
+            Err(_) => "Cannot read body".to_string(),
+        }
     } else {
-        response
-            .status()
-            .canonical_reason()
-            .unwrap_or("")
-            .to_string()
+        reason.to_string()
     };
     ShellError::HttpError {
         code: response.status().as_u16(),
-        reason: response.status().canonical_reason().unwrap_or(""),
+        reason,
         url: requested_url.to_string(),
         msg,
         span,
@@ -1080,7 +1092,7 @@ fn transform_response_using_content_type(
     flags: &RequestFlags,
     resp: Response,
     content_type: &str,
-) -> Result<PipelineData, ShellError> {
+) -> Result<(PipelineData, TransportErrorTracker), ShellError> {
     let content_type = mime::Mime::from_str(content_type)
         // there are invalid content types in the wild, so we try to recover
         // Example: `Content-Type: "text/plain"; charset="utf8"` (note the quotes)
@@ -1113,9 +1125,73 @@ fn transform_response_using_content_type(
         }
     };
 
-    let output = response_to_buffer(resp, engine_state, span);
+    let (output, tracker) = response_to_buffer(resp, engine_state, span, flags.allow_errors);
+    // If --raw is set, return the raw stream.
     if flags.raw {
-        Ok(output)
+        return Ok((output, tracker));
+    }
+    let needs_converter = ext.as_ref().is_some_and(|ext| {
+        engine_state
+            .find_decl(format!("from {ext}").as_bytes(), &[])
+            .is_some()
+    });
+    // A `charset=utf-8` response is typed as a string, but a converter picked by the
+    // URL's extension, like `from xlsx`, may want binary. Hand it the bytes untyped,
+    // as `open` does. Do this once so it covers both the `-e` and non-`-e` paths.
+    let output = if needs_converter {
+        match output {
+            PipelineData::ByteStream(stream, metadata) => {
+                PipelineData::byte_stream(stream.with_type(ByteStreamType::Unknown), metadata)
+            }
+            other => other,
+        }
+    } else {
+        output
+    };
+    // If --allow-errors is set and there's a converter, collect the stream first
+    // so we can fall back to the raw body if the converter fails on partial data.
+    if flags.allow_errors && needs_converter {
+        // Collect the stream into a Value first.
+        let metadata = output.metadata_ref().cloned();
+        let value = output.into_value(span)?;
+        // Try the converter on the collected value.
+        if let Some(ext) = ext {
+            match engine_state.find_decl(format!("from {ext}").as_bytes(), &[]) {
+                Some(converter_id) => {
+                    let decl = engine_state.get_decl(converter_id);
+                    if let Some(alias) = decl.as_alias() {
+                        return Err(crate::formats::alias_converter_error(
+                            engine_state,
+                            alias,
+                            "http",
+                            "convert the response",
+                            &format!("http ... --raw {requested_url} | {{}}"),
+                            span,
+                        ));
+                    }
+                    // Run converter on the collected value (as PipelineData),
+                    // handing it the response metadata so converters like `from
+                    // json` can clear `content_type` on purpose. Return the
+                    // converter's result as-is: re-attaching the response
+                    // metadata here would put the cleared `content_type` back.
+                    let pd = value
+                        .clone()
+                        .into_pipeline_data_with_metadata(metadata.clone());
+                    let ir_call = ir::Call::build(converter_id, span);
+                    match eval_ir_call(engine_state, stack, ir_call, pd) {
+                        Ok(result) => Ok((result, tracker)),
+                        Err(_) if tracker.has_error() => {
+                            // Transport error occurred during read; return raw body.
+                            Ok((value.into_pipeline_data_with_metadata(metadata), tracker))
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                None => Ok((value.into_pipeline_data_with_metadata(metadata), tracker)),
+            }
+        } else {
+            Ok((value.into_pipeline_data_with_metadata(metadata), tracker))
+        }
     } else if let Some(ext) = ext {
         match engine_state.find_decl(format!("from {ext}").as_bytes(), &[]) {
             Some(converter_id) => {
@@ -1130,23 +1206,13 @@ fn transform_response_using_content_type(
                         span,
                     ));
                 }
-                // A `charset=utf-8` response is typed as a string, but a converter picked by the
-                // URL's extension, like `from xlsx`, may want binary. Hand it the bytes untyped,
-                // as `open` does.
-                let output = match output {
-                    PipelineData::ByteStream(stream, metadata) => PipelineData::byte_stream(
-                        stream.with_type(ByteStreamType::Unknown),
-                        metadata,
-                    ),
-                    other => other,
-                };
                 let call = ir::Call::build(converter_id, span);
-                eval_ir_call(engine_state, stack, call, output)
+                eval_ir_call(engine_state, stack, call, output).map(|pd| (pd, tracker))
             }
-            None => Ok(output),
+            None => Ok((output, tracker)),
         }
     } else {
-        Ok(output)
+        Ok((output, tracker))
     }
 }
 
@@ -1166,6 +1232,108 @@ pub fn check_response_redirection(
     }
 
     Ok(())
+}
+
+/// Converts the outcome of sending a request into a [`Response`], honoring
+/// `--allow-errors` for transport-level failures.
+///
+/// The `allow_errors` branch is otherwise only consulted in
+/// [`handle_response_status`], which runs after a response was received. A
+/// transport-level failure (timeout, DNS error, refused connection, …)
+/// therefore raised before that check, making `--allow-errors` useless for
+/// them. With `allow_errors` such a failure is swallowed and `None` is
+/// returned, so callers can emit an empty value instead of an error.
+///
+/// Only transport errors (I/O, network, DNS) are swallowed. Other errors
+/// (e.g., type mismatches in the request body) are propagated.
+pub(crate) fn handle_transport_error(
+    result: Result<Response, ShellError>,
+    allow_errors: bool,
+) -> Result<Option<Response>, ShellError> {
+    match result {
+        Ok(response) => Ok(Some(response)),
+        Err(ShellError::Io(_) | ShellError::Network(_) | ShellError::NetworkFailure { .. })
+            if allow_errors =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Builds the pipeline data returned when a transport-level failure is swallowed
+/// under `--allow-errors`. With `--full` this is a record carrying `status: null`
+/// and an `error` field; otherwise `nothing`.
+pub(crate) fn transport_error_response(full: bool, span: Span) -> PipelineData {
+    if full {
+        Value::record(
+            record! {
+                "status" => Value::nothing(span),
+                "error" => Value::string(
+                    "transport error (timeout, DNS failure, connection refused, etc.)",
+                    span,
+                ),
+                "body" => Value::nothing(span),
+                "headers" => Value::record(
+                    record! {
+                        "request" => Value::nothing(span),
+                        "response" => Value::nothing(span),
+                    },
+                    span,
+                ),
+                "urls" => Value::list(vec![], span),
+            },
+            span,
+        )
+        .into_pipeline_data()
+    } else {
+        Value::nothing(span).into_pipeline_data()
+    }
+}
+
+/// Reads a response body [`PipelineData`] into a [`Value`], honoring `--allow-errors`.
+///
+/// Transport-level failures (e.g. timeouts) can also surface while the response
+/// body is read, after the headers were received. With `allow_errors` such a
+/// failure becomes [`Value::nothing`] instead of an error.
+///
+/// Only transport errors (I/O, network, DNS) are swallowed. Other errors
+/// (e.g., non-UTF-8 bodies) are propagated.
+pub(crate) fn read_body_allow_errors(
+    body: PipelineData,
+    span: Span,
+    allow_errors: bool,
+    tracker: TransportErrorTracker,
+) -> Result<(PipelineData, TransportErrorTracker), ShellError> {
+    let metadata = body.metadata_ref().cloned();
+    let value = match body.into_value(span) {
+        Ok(value) => value,
+        Err(ShellError::Io(_) | ShellError::Network(_) | ShellError::NetworkFailure { .. })
+            if allow_errors =>
+        {
+            Value::nothing(span)
+        }
+        Err(err) => return Err(err),
+    };
+    // If a transport error occurred and the body is empty, return nothing.
+    // This handles the case where a timeout happens before any body data is received.
+    if allow_errors && tracker.has_error() && is_empty_body(&value) {
+        Ok((
+            Value::nothing(span).into_pipeline_data_with_metadata(metadata),
+            tracker,
+        ))
+    } else {
+        Ok((value.into_pipeline_data_with_metadata(metadata), tracker))
+    }
+}
+
+/// Returns true if the value represents an empty body (empty string or empty binary).
+fn is_empty_body(value: &Value) -> bool {
+    match value {
+        Value::String { val, .. } => val.is_empty(),
+        Value::Binary { val, .. } => val.is_empty(),
+        _ => false,
+    }
 }
 
 pub(crate) fn handle_response_status(
@@ -1222,7 +1390,12 @@ pub(crate) fn request_handle_response(
                 response,
                 &content_type,
             ),
-            None => Ok(response_to_buffer(response, engine_state, span)),
+            None => Ok(response_to_buffer(
+                response,
+                engine_state,
+                span,
+                flags.allow_errors,
+            )),
         }
     };
     handle_response_status(
@@ -1256,22 +1429,47 @@ pub(crate) fn request_handle_response(
                 .collect(),
             span,
         );
-        let body = consume_response_body(resp)?.into_value(span)?;
+        let (body_pd, tracker) = consume_response_body(resp)?;
+        let (body_pd, tracker) =
+            read_body_allow_errors(body_pd, span, flags.allow_errors, tracker)?;
+        let body = body_pd.into_value(span)?;
 
-        let full_response = Value::record(
-            record! {
-                "urls" => urls,
-                "headers" => Value::record(headers, span),
-                "body" => body,
-                "status" => Value::int(response_status.as_u16().into(), span),
+        // Build the usual 4-field full record (urls, headers, body, status).
+        // The `error` field is only attached when a transport error actually
+        // occurred during the body read, so a successful --full call keeps the
+        // previous 4-field shape instead of gaining an `error: null` field.
+        let mut full_response = record! {
+            "urls" => urls,
+            "headers" => Value::record(headers, span),
+            "body" => body,
+            "status" => Value::int(response_status.as_u16().into(), span),
+        };
 
-            },
-            span,
-        );
+        if flags.allow_errors && tracker.has_error() {
+            full_response.insert(
+                "error".to_string(),
+                Value::string(
+                    "transport error (timeout, DNS failure, connection refused, etc.)",
+                    span,
+                ),
+            );
+        }
 
-        Ok(full_response.into_pipeline_data())
+        Ok(Value::record(full_response, span).into_pipeline_data())
     } else {
-        Ok(consume_response_body(resp)?)
+        // For --allow-errors, eagerly read the body to convert transport errors
+        // to "nothing" (matching the original behavior). For other cases, return
+        // the stream directly.
+        if flags.allow_errors {
+            let (body_pd, tracker) = consume_response_body(resp)?;
+            let (body_pd, _tracker) =
+                read_body_allow_errors(body_pd, span, flags.allow_errors, tracker)?;
+            Ok(body_pd)
+        } else {
+            // Return the body as a stream.
+            let (pd, _tracker) = consume_response_body(resp)?;
+            Ok(pd)
+        }
     }
 }
 
@@ -1374,6 +1572,7 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
         "HTTP_PROXY",
         "https_proxy",
         "HTTPS_PROXY",
+        "all_proxy",
         "ALL_PROXY",
     ]
     .iter()
@@ -1383,33 +1582,53 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
     .ok()
 }
 
+fn validate_proxy_userinfo(http_proxy: &str) -> Result<(), ShellError> {
+    let Ok(uri) = http_proxy.parse::<http::Uri>() else {
+        return Ok(());
+    };
+    let Some(authority) = uri.authority() else {
+        return Ok(());
+    };
+    if ProxyProtocol::try_from(uri.scheme_str().unwrap_or("http")).is_err() {
+        return Ok(());
+    }
+    if let Some((userinfo, _)) = authority.as_str().rsplit_once('@')
+        && percent_encoding::percent_decode_str(userinfo)
+            .decode_utf8()
+            .is_err()
+    {
+        return Err(ShellError::Generic(GenericError::new_internal(
+            "Invalid proxy credentials",
+            "Proxy credentials are not valid UTF-8 after percent-decoding",
+        )));
+    }
+    Ok(())
+}
+
 fn proxy_builder_from_env(
     http_proxy: String,
     engine_state: &EngineState,
     stack: &mut Stack,
-) -> Option<ProxyBuilder> {
-    let uri = http_proxy.parse::<http::Uri>().ok()?;
-    let authority = uri.authority()?;
-    let scheme = uri.scheme_str().unwrap_or("http");
-    let proto: ProxyProtocol = scheme.try_into().ok()?;
+) -> Result<Option<ProxyBuilder>, ShellError> {
+    validate_proxy_userinfo(&http_proxy)?;
+    // `Proxy::new` decodes the userinfo and splits it at the first `:`.
+    let Some(proxy) = Proxy::new(&http_proxy).ok() else {
+        return Ok(None);
+    };
+    let mut builder = Proxy::builder(proxy.protocol())
+        .host(proxy.host())
+        .port(proxy.port());
 
-    let mut builder = Proxy::builder(proto).host(authority.host());
-
-    if let Some(port) = uri.port() {
-        builder = builder.port(port.as_u16());
-    }
-
-    let (username, password) = retrieve_credential_from_authority(authority);
-    if let Some(username) = username {
+    if let Some(username) = proxy.username() {
         builder = builder.username(username);
-        if let Some(password) = password {
+        if let Some(password) = proxy.password() {
             builder = builder.password(password);
         }
     }
 
     if let Some(val) = stack
         .get_env_var(engine_state, "no_proxy")
-        .or(stack.get_env_var(engine_state, "NO_PROXY"))
+        .or_else(|| stack.get_env_var(engine_state, "NO_PROXY"))
         && let Ok(no_proxy) = val.as_str()
     {
         for proxy in no_proxy.split(',') {
@@ -1417,17 +1636,7 @@ fn proxy_builder_from_env(
         }
     }
 
-    Some(builder)
-}
-
-fn retrieve_credential_from_authority(
-    authority: &http::uri::Authority,
-) -> (Option<&str>, Option<&str>) {
-    let s = authority.as_str();
-    let user_info = s.rfind('@').map(|i| &s[..i]);
-    let username = user_info.map(|a| a.rfind(':').map(|i| &a[..i]).unwrap_or(a));
-    let password = user_info.and_then(|a| a.rfind(':').map(|i| &a[i + 1..]));
-    (username, password)
+    Ok(Some(builder))
 }
 
 #[cfg(test)]
@@ -1436,30 +1645,103 @@ mod test {
     use nu_protocol::DeclId;
 
     #[test]
-    fn test_retrieving_credentials_from_authority() {
-        // user and password
-        let uri = "http://user:pass@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("pass")));
+    fn pool_client_respects_no_proxy() {
+        #[cfg(feature = "rustls-tls")]
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let localhost: http::Uri = "http://localhost/".parse().unwrap();
+        let internal: http::Uri = "http://internal.example/".parse().unwrap();
 
-        // user and empty password
-        let uri = "http://user:@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("")));
+        for var_name in ["no_proxy", "NO_PROXY"] {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "http_proxy".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var(var_name.into(), Value::test_string("localhost"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            assert!(
+                agent
+                    .config()
+                    .proxy()
+                    .is_some_and(|p| p.is_no_proxy(&localhost))
+            );
+        }
 
-        // user only, no password
-        let uri = "http://user@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), None));
+        // On case-sensitive platforms (#19817), `no_proxy` and `NO_PROXY` can coexist and
+        // `no_proxy` takes precedence, matching `retrieve_http_proxy_from_env`.
+        #[cfg(not(windows))]
+        {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "HTTP_PROXY".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var("no_proxy".into(), Value::test_string("localhost"));
+            stack.add_env_var("NO_PROXY".into(), Value::test_string("internal.example"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            let proxy = agent.config().proxy().expect("proxy should be configured");
+            assert!(proxy.is_no_proxy(&localhost));
+            assert!(!proxy.is_no_proxy(&internal));
+        }
+        #[cfg(windows)]
+        let _ = internal;
+    }
 
-        // no user, no password
-        let uri = "http://host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (None, None));
+    #[test]
+    fn proxy_credentials_are_decoded() {
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        let proxy = proxy_builder_from_env(
+            "http://dom%5Cuser:p%40:ss@proxy.example:8080".into(),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("credentials should decode")
+        .and_then(|builder| builder.build().ok())
+        .expect("proxy should build");
+        assert_eq!(
+            (proxy.username(), proxy.password()),
+            (Some("dom\\user"), Some("p@:ss"))
+        );
+    }
+
+    #[test]
+    fn proxy_invalid_utf8_credentials_are_rejected() {
+        #[cfg(feature = "rustls-tls")]
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "http_proxy".into(),
+            Value::test_string("http://user:p%FF@proxy.example:8080"),
+        );
+
+        let err = http_client(false, RedirectMode::Follow, None, &engine_state, &mut stack)
+            .expect_err("non-UTF-8 proxy credentials should fail instead of bypassing proxy");
+        let rendered = format!("{err:?}");
+        assert!(rendered.contains("Invalid proxy credentials"), "{rendered}");
+        assert!(!rendered.contains("p%FF"), "error must not echo password");
+
+        // Unix socket requests never use a proxy, so malformed proxy credentials must not block them.
+        http_client(
+            false,
+            RedirectMode::Follow,
+            Some(PathBuf::from("/tmp/nu-test.sock")),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("unix socket client should ignore proxy env");
+
+        // Unsupported schemes and blank values continue to be ignored so blanking `$env.http_proxy` works.
+        for ignored in ["", "ftp://user:p%FF@proxy.example:8080"] {
+            assert!(matches!(
+                proxy_builder_from_env(ignored.into(), &engine_state, &mut stack),
+                Ok(None)
+            ));
+        }
     }
 
     #[test]
@@ -1521,9 +1803,25 @@ mod test {
     }
 
     #[test]
+    fn test_http_parse_url_scheme_not_in_query() {
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
+        let span = Span::test_data();
+        for (raw, expected) in [
+            ("example.com", "http://example.com"),
+            ("localhost:8080", "http://localhost:8080"),
+            (
+                "example.com/?next=https://other.com",
+                "http://example.com/?next=https://other.com",
+            ),
+        ] {
+            let parsed = http_parse_url(&call, span, Value::test_string(raw)).unwrap();
+            assert_eq!(parsed.item, expected);
+        }
+    }
+
+    #[test]
     fn test_http_parse_url_with_ipv6_zone_id() {
-        let ir_call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
-        let call = Call::from(&ir_call);
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
         let span = Span::test_data();
         let raw_url = Value::test_string("http://[fe80::13%eth0]");
 
@@ -1535,8 +1833,7 @@ mod test {
 
     #[test]
     fn test_http_parse_url_rejects_invalid_ipv6_with_zone_id() {
-        let ir_call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
-        let call = Call::from(&ir_call);
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
         let span = Span::test_data();
         // A URL with a zone ID but invalid characters after the bracket must be
         // rejected, not silently rewritten (e.g. to localhost).
@@ -1626,5 +1923,20 @@ mod test {
                 .and_then(|headers| headers.get("host"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_request_add_custom_headers_rejects_odd_list() {
+        let request = ureq::Agent::config_builder()
+            .build()
+            .new_agent()
+            .get("http://example.com");
+        let headers = Value::test_list(vec![
+            Value::test_string("x-one"),
+            Value::test_string("1"),
+            Value::test_string("x-two"),
+        ]);
+
+        assert!(request_add_custom_headers(Some(headers), request).is_err());
     }
 }

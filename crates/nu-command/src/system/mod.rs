@@ -2,6 +2,7 @@ mod complete;
 mod exec;
 mod generate_completions;
 mod nu_check;
+mod nu_check_examples;
 #[cfg(any(
     target_os = "android",
     target_os = "linux",
@@ -26,6 +27,7 @@ pub use complete::Complete;
 pub use exec::Exec;
 pub use generate_completions::GenerateCompletions;
 pub use nu_check::NuCheck;
+pub use nu_check_examples::NuCheckExamples;
 #[cfg(any(
     target_os = "android",
     target_os = "linux",

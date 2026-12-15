@@ -328,7 +328,32 @@ fn spread_null() -> Result {
 
 #[test]
 fn named_flag_null_is_omitted() -> Result {
-    // Null named value uses signature default
+    // Bare null named values use the signature default in every supported flag syntax
+    let code = "
+        def f [--x (-x): int = 5] { $x }
+        f --x=null
+    ";
+    test().run(code).expect_value_eq(5)?;
+
+    let code = "
+        def f [--x (-x): int = 5] { $x }
+        f --x null
+    ";
+    test().run(code).expect_value_eq(5)?;
+
+    let code = "
+        def f [--x (-x): int = 5] { $x }
+        f -x null
+    ";
+    test().run(code).expect_value_eq(5)?;
+
+    let code = "
+        def f [--switch] { $switch }
+        f --switch=null
+    ";
+    test().run(code).expect_value_eq(false)?;
+
+    // A parenthesized null named value also uses the signature default
     let code = "
         def f [--x: int = 5] { $x }
         f --x=(null)
@@ -376,15 +401,54 @@ fn named_flag_null_is_omitted() -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::short("-x null")]
+#[case::long("--x null")]
+#[case::equals("--x=null")]
+fn custom_command_alias_omits_bare_null_flag_value(#[case] flag: &str) -> Result {
+    test()
+        .run(format!(
+            "def f [--x (-x): int = 5] {{ $x }}; alias a = f; a {flag}"
+        ))
+        .expect_value_eq(5)
+}
+
+#[rstest]
+#[case::custom("def f [--x: int] { $x }; f --x abc", "int")]
+#[case::builtin(r#""10" | into int --radix abc"#, "number")]
+fn invalid_flag_value_keeps_shape_error(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(
+        err,
+        ParseError::Expected(actual, _) if actual == expected
+    );
+    Ok(())
+}
+
+#[test]
+fn bare_null_keeps_flag_shape_behavior() -> Result {
+    test()
+        .run("def f [--c: cell-path] { $c | describe }; f --c null")
+        .expect_value_eq("cell-path")
+}
+
 #[test]
 fn named_flag_null_passed_when_type_allows_nothing() -> Result {
-    // oneof with nothing: explicit null is bound; omit still uses default
+    // oneof with nothing: a bare explicit null is bound
+    let code = "
+        def f [--x: oneof<int, nothing> = 5] { $x }
+        f --x=null
+    ";
+    test().run(code).expect_value_eq(())?;
+
+    // A parenthesized explicit null is also bound
     let code = "
         def f [--x: oneof<int, nothing> = 5] { $x }
         f --x=(null)
     ";
     test().run(code).expect_value_eq(())?;
 
+    // Omitting the flag still uses its default
     let code = "
         def f [--x: oneof<int, nothing> = 5] { $x }
         f
@@ -611,4 +675,34 @@ fn named_flag_record_spread_without_named_params_is_parse_error() -> Result {
         .expect_parse_error()?;
     assert_matches!(err, ParseError::UnexpectedSpreadArg(_, _));
     Ok(())
+}
+
+// A bounded range spreads as the numbers it counts through.
+#[rstest]
+#[case::list("[...(1..5)]", [1, 2, 3, 4, 5])]
+#[case::list_between_items("[0 ...(1..3) 9]", [0, 1, 2, 3, 9])]
+#[case::const_list("const c = [...(1..3)]; $c", [1, 2, 3])]
+#[case::custom_rest_args("def f [...x] { $x }; f ...(1..3)", [1, 2, 3])]
+#[case::builtin_rest_args("[a b c d e] | drop nth ...(1..2)", ["a", "d", "e"])]
+fn spread_range(#[case] code: &str, #[case] expected: impl IntoValue) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::list("[...(1..)]")]
+#[case::rest_args("def f [...x] { $x }; f ...(1..)")]
+fn spread_unbounded_range_errors(#[case] code: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::incorrect_value")
+}
+
+// Outside a slice, a negative end is a plain number, so `0..-1` counts nothing, like a range
+// whose end is below its start.
+#[rstest]
+#[case::list("[...(0..-1)]")]
+#[case::rest_args("def f [...x] { $x }; f ...(0..-1)")]
+#[case::descending("[...(5..1)]")]
+fn spread_range_ending_below_its_start_is_empty(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq(Value::test_list(vec![]))
 }

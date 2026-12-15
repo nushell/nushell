@@ -36,7 +36,7 @@ impl Command for InputListen {
             )
             .switch(
                 "raw",
-                "Add raw_code field with numeric value of keycode and raw_modifiers with bit mask flags.",
+                "Add a raw_modifiers bit mask to key and mouse events, plus raw_code with the numeric value of the keycode for character keys.",
                 Some('r'),
             )
             .named(
@@ -93,7 +93,7 @@ focus out of --types, for example `input listen --types [key mouse paste resize]
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        _input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let event_type_filter = get_event_type_filter(engine_state, stack, call, head)?;
@@ -101,7 +101,7 @@ focus out of --types, for example `input listen --types [key mouse paste resize]
         let add_raw = call.has_flag(engine_state, stack, "raw")?;
         let config = stack.get_config(engine_state);
 
-        let _raw_mode = RawModeGuard::acquire(stack, head)?;
+        let _raw_mode = RawModeGuard::acquire(engine_state, stack, input, head)?;
         // Turns off what is turned on below when dropped, on every return path. Declared after
         // `_raw_mode` so it drops first, while the terminal is still in raw mode.
         let mut console_state = DeferredConsoleRestore::default();

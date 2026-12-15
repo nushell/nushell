@@ -5,6 +5,7 @@ use nu_path::{expand_path_with, is_windows_device_path};
 use nu_protocol::{
     ByteStreamSource, DataSource, DeclId, OutDest, PipelineMetadata, Signals,
     byte_stream::copy_with_signals,
+    engine::{JobOutput, JobOutputWriter},
     ir,
     process::ChildPipe,
     shell_error::generic::GenericError,
@@ -12,8 +13,12 @@ use nu_protocol::{
 };
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{self, SyncSender},
+    },
     thread,
     time::Duration,
 };
@@ -76,7 +81,9 @@ impl Command for Save {
         let raw = call.has_flag(engine_state, stack, "raw")?;
         let append = call.has_flag(engine_state, stack, "append")?;
         let force = call.has_flag(engine_state, stack, "force")?;
-        let progress = call.has_flag(engine_state, stack, "progress")?;
+        let progress = call.has_flag(engine_state, stack, "progress")?
+            && !engine_state.is_editor_owned_output()
+            && !stack.is_stderr_suppressed();
 
         let span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
@@ -89,6 +96,10 @@ impl Command for Save {
             .get_flag::<Spanned<PathBuf>>(engine_state, stack, "stderr")?
             .map(|arg| arg.map(|p| expand_path_with(p, cwd, true)));
 
+        let suppress_stderr = stack.is_stderr_suppressed();
+        let job_output = engine_state
+            .routes_output_to_job_output()
+            .then(|| Arc::clone(&engine_state.job_output));
         let from_io_error = IoError::factory(span, path.item.as_path());
         let save_byte_stream = |stream, metadata| {
             stream_byte_stream_to_file(
@@ -98,6 +109,8 @@ impl Command for Save {
                     path: &path,
                     stderr_path: stderr_path.as_ref(),
                     engine_state,
+                    suppress_stderr,
+                    job_output: job_output.clone(),
                     append,
                     force,
                     span,
@@ -396,11 +409,10 @@ fn value_to_bytes(value: Value, span: Span) -> Result<Vec<u8>, ShellError> {
                 .map(|val| {
                     let (ty, val_span) = (val.get_type(), val.span());
                     val.coerce_into_string()
+                        .map(|line| line + "\n")
                         .map_err(|_| cant_serialize_to_file(ty, val_span, span))
                 })
-                .collect::<Result<Vec<String>, ShellError>>()?
-                .join("\n")
-                + "\n";
+                .collect::<Result<String, ShellError>>()?;
 
             Ok(val.into_bytes())
         }
@@ -557,6 +569,8 @@ fn get_files(
 fn write_or_consume_stderr(
     stderr: ChildPipe,
     file: Option<File>,
+    suppress_stderr: bool,
+    job_output: Option<Arc<JobOutput>>,
     span: Span,
     signals: &Signals,
     progress: bool,
@@ -567,9 +581,24 @@ fn write_or_consume_stderr(
             ChildPipe::Tee(tee) => stream_to_file(tee, None, signals, file, span, progress),
         }?
     } else {
-        match stderr {
-            ChildPipe::Pipe(mut pipe) => io::copy(&mut pipe, &mut io::stderr()),
-            ChildPipe::Tee(mut tee) => io::copy(&mut tee, &mut io::stderr()),
+        fn copy_child_pipe(stderr: ChildPipe, dest: &mut impl Write) -> io::Result<u64> {
+            match stderr {
+                ChildPipe::Pipe(mut pipe) => io::copy(&mut pipe, dest),
+                ChildPipe::Tee(mut tee) => io::copy(&mut tee, dest),
+            }
+        }
+
+        // Preserve existing `save` semantics (`parent_redirection_doesnt_affect_save`):
+        // only suppressed stacks (`Stack::suppress_output`, e.g. detached completion/hinter
+        // stacks) discard child stderr; all other destinations (including `job spawn`'s
+        // `Pipe(OutDest::Null)` return-value drain) write to stderr routed through
+        // `JobOutputWriter`.
+        if suppress_stderr {
+            copy_child_pipe(stderr, &mut io::sink())
+        } else {
+            let mut writer =
+                JobOutputWriter::new(job_output.as_deref(), io::stderr(), |s| s.is_terminal());
+            copy_child_pipe(stderr, &mut writer)
         }
         .map_err(|err| IoError::new(err, span, None))?;
     }
@@ -581,6 +610,8 @@ struct ByteStreamSaveContext<'a> {
     path: &'a Spanned<PathBuf>,
     stderr_path: Option<&'a Spanned<PathBuf>>,
     engine_state: &'a EngineState,
+    suppress_stderr: bool,
+    job_output: Option<Arc<JobOutput>>,
     append: bool,
     force: bool,
     span: Span,
@@ -610,13 +641,21 @@ fn stream_byte_stream_to_file(
 
     match stream.into_source() {
         ByteStreamSource::Read(read) => {
-            stream_to_file(read, size, signals, file, span, progress)?;
+            // A command's output often comes a little at a time, like a row per chunk from
+            // `to csv`, so the file is written on a thread that joins the chunks waiting for it.
+            let mut writer = WriterThread::new(file).map_err(&from_io_error)?;
+            let saved = stream_to_file(read, size, signals, &mut writer, span, progress);
+            let written = writer.finish();
+            saved?;
+            written.map_err(&from_io_error)?;
         }
         ByteStreamSource::File(source) => {
             stream_to_file(source, size, signals, file, span, progress)?;
         }
         #[cfg(feature = "os")]
         ByteStreamSource::Child(mut child) => {
+            let suppress_stderr = context.suppress_stderr;
+            let job_output = context.job_output;
             match (child.stdout.take(), child.stderr.take()) {
                 (Some(stdout), stderr) => {
                     let handler = stderr
@@ -628,6 +667,8 @@ fn stream_byte_stream_to_file(
                                     write_or_consume_stderr(
                                         stderr,
                                         stderr_file,
+                                        suppress_stderr,
+                                        job_output,
                                         span,
                                         &signals,
                                         progress,
@@ -655,7 +696,15 @@ fn stream_byte_stream_to_file(
                     res?;
                 }
                 (None, Some(stderr)) => {
-                    write_or_consume_stderr(stderr, stderr_file, span, signals, progress)?;
+                    write_or_consume_stderr(
+                        stderr,
+                        stderr_file,
+                        suppress_stderr,
+                        job_output,
+                        span,
+                        signals,
+                        progress,
+                    )?;
                 }
                 (None, None) => {}
             };
@@ -667,11 +716,93 @@ fn stream_byte_stream_to_file(
     Ok(PipelineData::empty())
 }
 
+/// How many chunks can wait for a [`WriterThread`] before the reading waits for it.
+const WAITING_CHUNKS: usize = 256;
+
+/// A file written on a thread of its own. When a write finishes, the thread joins every chunk that
+/// is waiting into the next write. A source that makes small chunks faster than they can be
+/// written, like `to csv` with a row per chunk, then takes far fewer writes, while a slow source's
+/// chunks still reach the file as soon as they're read. A `BufWriter` would hold them back instead
+/// (#9377). The source is still read on the calling thread, since reading it can run the closures
+/// of the commands before `save`.
+struct WriterThread {
+    chunks: Option<SyncSender<Vec<u8>>>,
+    thread: Option<thread::JoinHandle<io::Result<()>>>,
+}
+
+impl WriterThread {
+    fn new(mut file: File) -> io::Result<Self> {
+        let (chunks, waiting) = mpsc::sync_channel::<Vec<u8>>(WAITING_CHUNKS);
+        let thread = thread::Builder::new()
+            .name("save writer".into())
+            .spawn(move || {
+                let mut joined = Vec::new();
+                while let Ok(chunk) = waiting.recv() {
+                    joined.clear();
+                    joined.extend_from_slice(&chunk);
+                    for chunk in waiting.try_iter() {
+                        joined.extend_from_slice(&chunk);
+                    }
+                    file.write_all(&joined)?;
+                }
+                file.flush()
+            })?;
+        Ok(Self {
+            chunks: Some(chunks),
+            thread: Some(thread),
+        })
+    }
+
+    /// Waits for every chunk to be written, and returns the error that stopped the writing, if any.
+    fn finish(mut self) -> io::Result<()> {
+        self.join()
+    }
+
+    /// Drops the sender, waits for the thread to write what's waiting, and returns its write
+    /// error, or an error if it panicked. Once the thread has been joined, this returns `Ok`.
+    fn join(&mut self) -> io::Result<()> {
+        // Without a sender, the thread's loop ends once it has written what's waiting.
+        self.chunks = None;
+        match self.thread.take().map(thread::JoinHandle::join) {
+            None | Some(Ok(Ok(()))) => Ok(()),
+            Some(Ok(Err(err))) => Err(err),
+            Some(Err(_)) => Err(io::Error::other("the thread writing the file panicked")),
+        }
+    }
+}
+
+impl Write for WriterThread {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let sent = match &self.chunks {
+            Some(chunks) => chunks.send(buf.to_vec()).is_ok(),
+            None => false,
+        };
+        if sent {
+            return Ok(buf.len());
+        }
+        // The thread only stops taking chunks when a write fails, so give its error.
+        self.join()?;
+        Err(io::Error::other("the thread writing the file stopped"))
+    }
+
+    /// Chunks are written as soon as the thread gets to them, so there's nothing to flush here.
+    /// [`finish`](Self::finish) waits for them.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for WriterThread {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
 fn stream_to_file(
     source: impl Read,
     known_size: Option<u64>,
     signals: &Signals,
-    mut file: File,
+    mut file: impl Write,
     span: Span,
     progress: bool,
 ) -> Result<(), ShellError> {

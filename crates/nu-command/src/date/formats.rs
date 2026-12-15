@@ -7,12 +7,14 @@
 //! feature, strings with relative words (`tomorrow 10am`, `3 days ago`, `next friday`) go to
 //! parse_datetime, which reads GNU `date -d` syntax.
 
-use chrono::{
-    DateTime, Datelike, Days, FixedOffset, Local, LocalResult, Months, NaiveDate, NaiveDateTime,
-    NaiveTime, TimeZone, Weekday,
-};
 use fancy_regex::Regex;
-use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
+use jiff::{
+    Timestamp,
+    civil::{self, Weekday},
+    fmt::strtime::{BrokenDownTime, Meridiem},
+    tz::{Offset, TimeZone},
+};
+use nu_protocol::DateTime;
 use std::{borrow::Cow, cell::LazyCell, sync::LazyLock};
 
 /// Date layouts, tried in order as a prefix of the input. Two-digit years come before four-digit
@@ -165,7 +167,8 @@ static REWRITES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 });
 
 /// A zone name at the end (`CET`, `CDT`, or ctime's `CDT 2025`), applied after [`REWRITES`].
-/// [`normalize`] drops it, so the time is read as local time, unless it's a month name.
+/// [`normalize`] drops it, so the time is read like one without an offset, unless it's a month
+/// name.
 static ZONE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r" ([A-Z]{3,5})( \d{4})?$").expect("zone name pattern should be valid")
 });
@@ -196,51 +199,124 @@ static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("relative date pattern should be valid")
 });
 
-/// Read `input` as a date-time, or `None` if it isn't one.
-pub(crate) fn parse_date_text(input: &str) -> Option<DateTime<FixedOffset>> {
+/// Hours, minutes or seconds in a relative date (`3 hours ago`), or a timestamp (`@1744972472`):
+/// time counted from an instant, not read off a wall clock.
+#[cfg(feature = "os")]
+static ELAPSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^@|\b(hours?|minutes?|mins?|seconds?|secs?)\b")
+        .expect("elapsed time pattern should be valid")
+});
+
+/// Read `input` as a date-time, with a date or time that has no offset in `zone` (local time
+/// for `None`), and today's date taken in that zone. A string with an offset keeps it.
+pub(crate) fn parse_date_text(input: &str, zone: Option<&TimeZone>) -> Option<DateTime> {
     let input = input.trim();
-    // jiff reads a leap second (`23:59:60`) as `:59`; nushell rejects leap seconds. The check
-    // runs again after normalize, which writes basic-format seconds (`T235960`) as `:60`.
-    if input.contains(":60") {
-        return None;
-    }
     if may_be_rfc2822(input)
         && let Ok(zoned) = jiff::fmt::rfc2822::parse(input)
     {
-        return zoned_to_chrono(&zoned);
+        return Some(DateTime::from_zoned(&zoned));
     }
     let (text, weekday) = normalize(input);
-    if text.contains(":60") {
-        return None;
-    }
     if text.is_empty() {
-        return weekday.and_then(|weekday| build(None, None, None, Some(weekday)));
+        return weekday.and_then(|weekday| build(None, None, None, Some(weekday), zone));
     }
     if is_number(&text) {
         return None;
     }
-    if let Some(date) = read_layouts(&text, weekday) {
+    if let Some(date) = read_layouts(&text, weekday, zone) {
         return Some(date);
     }
-    // RFC 9557: 2025-04-18T04:04:32-05:00[America/Chicago]
+    // RFC 9557, which keeps the zone: 2025-04-18T04:04:32-05:00[America/Chicago]
     if input.ends_with(']') {
-        return zoned_to_chrono(&input.parse::<jiff::Zoned>().ok()?);
+        return DateTime::parse_rfc9557(input).ok();
     }
-    parse_relative(input)
+    parse_relative(input, zone)
 }
 
+/// Reads `input` with the GNU `date` grammar if it has a relative word, `@` or `TZ=`, so a lone
+/// zone letter or number (`x`, `12`) isn't read as one. With a `zone`, the times of day in it
+/// (`tomorrow 10am`) are read there, through a GNU `TZ="..."` rule put in front, unless `input`
+/// starts with its own rule.
 #[cfg(feature = "os")]
-fn parse_relative(input: &str) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn parse_relative(input: &str, zone: Option<&TimeZone>) -> Option<DateTime> {
     if !RELATIVE.is_match(input).unwrap_or(false) {
         return None;
     }
-    zoned_to_chrono(&parse_datetime::parse_datetime(input).ok()?.into_zoned()?)
+    // parse_datetime reads the system zone, DST rules included, without a rule.
+    let Some(zone) = zone.filter(|zone| !input.starts_with("TZ=") && **zone != TimeZone::system())
+    else {
+        return parse_gnu_date(input);
+    };
+    // parse_datetime looks the name up in its own copy of jiff, which reads a name it doesn't
+    // have as UTC, and on Unix has only the system's zoneinfo. Its reading counts only when the
+    // offset matches `zone`'s.
+    if let Some(name) = zone.iana_name()
+        && let Some(date) = parse_gnu_date(&format!("TZ=\"{name}\" {input}"))
+        && zone.to_offset(date.timestamp()) == date.offset()
+    {
+        return Some(date);
+    }
+    // Otherwise the rule is the offset `zone` has now. A POSIX rule counts west of UTC as
+    // positive, so `+08:00` is `UTC-8`.
+    let parse_at = |offset: Offset| {
+        let seconds = offset.seconds();
+        let west = if seconds > 0 { '-' } else { '+' };
+        let seconds = seconds.unsigned_abs();
+        let rule = format!(
+            "UTC{west}{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        );
+        parse_gnu_date(&format!("TZ=\"{rule}\" {input}"))
+    };
+    let offset = zone.to_offset(Timestamp::now());
+    let date = parse_at(offset)?;
+    // The rule has no DST, so a date in a period with another offset comes back at today's. Its
+    // wall clock is placed in `zone`, as GNU places it in a zone with DST. A reading at another
+    // offset (the text's own, or `@`'s) and hours, minutes or seconds count from an instant,
+    // which stays.
+    let placed = date.wall_clock_in(zone)?;
+    if placed.timestamp() == date.timestamp()
+        || date.offset() != offset
+        || ELAPSED.is_match(input).unwrap_or(false)
+    {
+        return Some(date);
+    }
+    // An offset in the text can match the rule's. It stays when the rule's offset moves, and the
+    // rule's own doesn't.
+    let shift = if offset.seconds() > 0 { -3600 } else { 3600 };
+    let other = Offset::from_seconds(offset.seconds() + shift).ok()?;
+    match parse_at(other) {
+        Some(again) if again.offset() != other => Some(date),
+        _ => Some(placed),
+    }
+}
+
+/// Reads `input` with the GNU `date` grammar (`tomorrow 10am`, `3 days ago`, `@1744972472`).
+#[cfg(feature = "os")]
+pub(crate) fn parse_gnu_date(input: &str) -> Option<DateTime> {
+    // parse_datetime returns jiff 0.2's `Zoned`, so its parts cross over, not the type.
+    let zoned = parse_datetime::parse_datetime(input).ok()?.into_zoned()?;
+    let timestamp = zoned.timestamp();
+    DateTime::from_unix_seconds(
+        timestamp.as_second(),
+        timestamp.subsec_nanosecond(),
+        Offset::from_seconds(zoned.offset().seconds()).ok()?,
+    )
 }
 
 /// Relative dates are read by parse_datetime, which nu-command depends on only with the `os`
 /// feature.
 #[cfg(not(feature = "os"))]
-fn parse_relative(_input: &str) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn parse_relative(_input: &str, _zone: Option<&TimeZone>) -> Option<DateTime> {
+    None
+}
+
+/// Relative dates are read by parse_datetime, which nu-command depends on only with the `os`
+/// feature.
+#[cfg(not(feature = "os"))]
+pub(crate) fn parse_gnu_date(_input: &str) -> Option<DateTime> {
     None
 }
 
@@ -274,6 +350,20 @@ fn is_number(text: &str) -> bool {
         && (unsigned.len() < text.len() || unsigned.len() != whole.len() || whole.len() <= 2)
 }
 
+/// The weekday a three-letter English abbreviation names, in any case.
+fn weekday_from_abbreviation(abbreviation: &str) -> Option<Weekday> {
+    Some(match abbreviation.to_ascii_lowercase().as_str() {
+        "mon" => Weekday::Monday,
+        "tue" => Weekday::Tuesday,
+        "wed" => Weekday::Wednesday,
+        "thu" => Weekday::Thursday,
+        "fri" => Weekday::Friday,
+        "sat" => Weekday::Saturday,
+        "sun" => Weekday::Sunday,
+        _ => return None,
+    })
+}
+
 /// Trim, rewrite spelling variants, and take off a leading weekday name (returned separately).
 fn normalize(input: &str) -> (String, Option<Weekday>) {
     let trimmed = input.trim_matches(['\'', '"']);
@@ -294,7 +384,7 @@ fn normalize(input: &str) -> (String, Option<Weekday>) {
     }
     let mut weekday = None;
     if let Ok(Some(found)) = WEEKDAY.find(&text) {
-        weekday = found.as_str().get(..3).and_then(|w| w.parse().ok());
+        weekday = found.as_str().get(..3).and_then(weekday_from_abbreviation);
         text = text
             .get(found.end()..)
             .unwrap_or_default()
@@ -444,7 +534,12 @@ fn time_and_zone(
 
 /// The first reading of `text` in layout order that makes a valid date-time. A reading that
 /// doesn't (`2025-02-30`, or `18/04/2025` month-first) falls through to the next layout.
-fn read_layouts(text: &str, weekday: Option<Weekday>) -> Option<DateTime<FixedOffset>> {
+/// `default_zone` is passed to [`build`].
+fn read_layouts(
+    text: &str,
+    weekday: Option<Weekday>,
+    default_zone: Option<&TimeZone>,
+) -> Option<DateTime> {
     let whole = |layout: &str| {
         prefix(layout, text)
             .filter(|(_, rest)| rest.is_empty())
@@ -459,14 +554,15 @@ fn read_layouts(text: &str, weekday: Option<Weekday>) -> Option<DateTime<FixedOf
             && year.bytes().all(|c| c.is_ascii_digit())
     });
     if month_year
-        && let Some(date) = whole(MONTH_YEAR).and_then(|f| build(Some(&f), None, None, weekday))
+        && let Some(date) =
+            whole(MONTH_YEAR).and_then(|f| build(Some(&f), None, None, weekday, default_zone))
     {
         return Some(date);
     }
     for layout in WHOLE {
         if let Some(fields) = whole(layout) {
             let zone = fields.offset().is_some().then_some(&fields);
-            if let Some(date) = build(Some(&fields), Some(&fields), zone, weekday) {
+            if let Some(date) = build(Some(&fields), Some(&fields), zone, weekday, default_zone) {
                 return Some(date);
             }
         }
@@ -478,132 +574,91 @@ fn read_layouts(text: &str, weekday: Option<Weekday>) -> Option<DateTime<FixedOf
         let Some((time, zone)) = time_and_zone(rest, true) else {
             continue;
         };
-        if let Some(date) = build(Some(&date), time.as_ref(), zone.as_ref(), weekday) {
+        if let Some(date) = build(
+            Some(&date),
+            time.as_ref(),
+            zone.as_ref(),
+            weekday,
+            default_zone,
+        ) {
             return Some(date);
         }
     }
     let (time, zone) = time_and_zone(text, false)?;
-    build(None, time.as_ref(), zone.as_ref(), weekday)
+    build(None, time.as_ref(), zone.as_ref(), weekday, default_zone)
 }
 
 /// Fill what the string left out from today, move to `weekday` when there's no day, and apply
-/// the offset, the IANA zone, or local time.
+/// the offset, the IANA zone, or else `default_zone` (local time for `None`), which is also the
+/// zone "today" is taken in.
 fn build(
     date: Option<&BrokenDownTime>,
     time: Option<&BrokenDownTime>,
     zone: Option<&BrokenDownTime>,
     weekday: Option<Weekday>,
-) -> Option<DateTime<FixedOffset>> {
+    default_zone: Option<&TimeZone>,
+) -> Option<DateTime> {
     if let Some(timestamp) = date.and_then(|d| d.timestamp()) {
-        return DateTime::from_timestamp(timestamp.as_second(), 0).map(|d| d.fixed_offset());
+        return DateTime::from_unix_seconds(timestamp.as_second(), 0, Offset::UTC);
     }
     // read the clock only when the string leaves out part of the date
-    let today = LazyCell::new(|| Local::now().date_naive());
+    let today = LazyCell::new(|| match default_zone {
+        Some(default_zone) => Timestamp::now()
+            .to_zoned_datetime(default_zone.clone())
+            .date(),
+        None => jiff::ZonedDateTime::now().date(),
+    });
     let mut day_date = match date {
-        Some(d) if d.iso_week().is_some() || d.day_of_year().is_some() => {
-            let d = d.to_date().ok()?;
-            let month = u32::try_from(d.month()).ok()?;
-            let day = u32::try_from(d.day()).ok()?;
-            NaiveDate::from_ymd_opt(d.year().into(), month, day)?
-        }
+        Some(d) if d.iso_week().is_some() || d.day_of_year().is_some() => d.to_date().ok()?,
         _ => {
-            let year = date
-                .and_then(|d| d.year())
-                .map_or_else(|| today.year(), i32::from);
-            let month = match date.and_then(|d| d.month()) {
-                Some(month) => u32::try_from(month).ok()?,
-                None => today.month(),
-            };
+            let year = date.and_then(|d| d.year()).unwrap_or_else(|| today.year());
+            let month = date
+                .and_then(|d| d.month())
+                .unwrap_or_else(|| today.month());
             let day = match date.and_then(|d| d.day()) {
-                Some(day) => u32::try_from(day).ok()?,
+                Some(day) => day,
                 // today's day, kept within the month: `Feb 2025` on the 30th is February 28
-                None => {
-                    let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-                    let last = first.checked_add_months(Months::new(1))?.pred_opt()?;
-                    today.day().min(last.day())
-                }
+                None => today
+                    .day()
+                    .min(civil::Date::new(year, month, 1).ok()?.days_in_month()),
             };
-            NaiveDate::from_ymd_opt(year, month, day)?
+            civil::Date::new(year, month, day).ok()?
         }
     };
     if let (Some(weekday), None) = (weekday, date.and_then(|d| d.day())) {
         let ahead =
-            (7 + weekday.num_days_from_monday() - day_date.weekday().num_days_from_monday()) % 7;
-        day_date = day_date.checked_add_days(Days::new(ahead.into()))?;
+            (7 + weekday.to_monday_zero_offset() - day_date.weekday().to_monday_zero_offset()) % 7;
+        day_date = day_date
+            .checked_add(jiff::Span::new().days(i64::from(ahead)))
+            .ok()?;
     }
-    let field = |get: fn(&BrokenDownTime) -> Option<i8>| {
-        time.and_then(get)
-            .map_or(Some(0), |v| u32::try_from(v).ok())
-    };
-    let mut hour = field(BrokenDownTime::hour)?;
+    let field = |get: fn(&BrokenDownTime) -> Option<i8>| time.and_then(get).unwrap_or(0);
+    let mut hour = field(BrokenDownTime::hour);
     match time.and_then(|t| t.meridiem()) {
         Some(Meridiem::PM) if hour < 12 => hour += 12,
         Some(Meridiem::AM) if hour == 12 => hour = 0,
         _ => {}
     }
-    let (minute, second) = (
-        field(BrokenDownTime::minute)?,
-        field(BrokenDownTime::second)?,
-    );
-    let nanosecond = match time.and_then(|t| t.subsec_nanosecond()) {
-        Some(nanosecond) => u32::try_from(nanosecond).ok()?,
-        None => 0,
-    };
-    let naive = day_date.and_time(NaiveTime::from_hms_nano_opt(
-        hour, minute, second, nanosecond,
-    )?);
+    let (minute, second) = (field(BrokenDownTime::minute), field(BrokenDownTime::second));
+    let nanosecond = time.and_then(|t| t.subsec_nanosecond()).unwrap_or(0);
+    let civil = day_date.to_datetime(civil::Time::new(hour, minute, second, nanosecond).ok()?);
+    // In a time zone, a time the clock repeats at a DST change reads as the earlier one, and a
+    // time it skips moves forward by the jump (02:30 on the spring-forward day reads as 03:30).
     if let Some(name) = zone.and_then(|z| z.iana_time_zone()) {
-        let civil = jiff::civil::DateTime::new(
-            i16::try_from(naive.year()).ok()?,
-            i8::try_from(naive.month()).ok()?,
-            i8::try_from(naive.day()).ok()?,
-            i8::try_from(hour).ok()?,
-            i8::try_from(minute).ok()?,
-            i8::try_from(second).ok()?,
-            i32::try_from(nanosecond).ok()?,
-        )
-        .ok()?;
-        let zone = jiff::tz::TimeZone::get(name).ok()?;
-        return zoned_to_chrono(&civil.to_zoned(zone).ok()?);
+        let zone = nu_protocol::time_zone_named(name)?;
+        return DateTime::from_civil_in(civil, &zone);
     }
-    let offset = match zone.and_then(|z| z.offset()) {
-        Some(offset) => Some(FixedOffset::east_opt(offset.seconds())?),
-        None => None,
-    };
-    with_offset(naive, offset)
-}
-
-/// `naive` at `offset`, or in local time. Local time follows jiff's rule for IANA zones, so both
-/// read a wall-clock time the same way: when the clock goes back and repeats it, the earlier
-/// offset; when the clock jumps ahead and skips it, the offset from before the jump, which moves
-/// it forward by the jump (02:30 on the spring-forward day reads as 03:30).
-fn with_offset(naive: NaiveDateTime, offset: Option<FixedOffset>) -> Option<DateTime<FixedOffset>> {
-    if let Some(offset) = offset {
-        return offset.from_local_datetime(&naive).single();
-    }
-    match Local.from_local_datetime(&naive) {
-        LocalResult::Single(date) => Some(date.fixed_offset()),
-        // chrono lists the later reading first
-        LocalResult::Ambiguous(first, second) => Some(first.min(second).fixed_offset()),
-        LocalResult::None => {
-            // a day earlier is before the jump
-            let before = Local.offset_from_utc_datetime(&naive.checked_sub_days(Days::new(1))?);
-            let date = before.from_local_datetime(&naive).single()?;
-            Some(date.with_timezone(&Local).fixed_offset())
+    match zone.and_then(|z| z.offset()) {
+        // an offset of a day or more isn't one nushell reads
+        Some(offset) if offset.seconds().unsigned_abs() < 86_400 => {
+            DateTime::from_civil(civil, offset)
         }
+        Some(_) => None,
+        None => match default_zone {
+            Some(default_zone) => DateTime::from_civil_in(civil, default_zone),
+            None => DateTime::from_civil_local(civil),
+        },
     }
-}
-
-/// jiff's `Zoned` as nushell's date value, keeping the instant and the offset.
-fn zoned_to_chrono(zoned: &jiff::Zoned) -> Option<DateTime<FixedOffset>> {
-    let offset = FixedOffset::east_opt(zoned.offset().seconds())?;
-    let timestamp = zoned.timestamp();
-    let (seconds, nanoseconds) = match timestamp.subsec_nanosecond() {
-        n if n < 0 => (timestamp.as_second() - 1, n + 1_000_000_000),
-        n => (timestamp.as_second(), n),
-    };
-    let utc = DateTime::from_timestamp(seconds, u32::try_from(nanoseconds).ok()?)?;
-    Some(utc.with_timezone(&offset))
 }
 
 /// A row of `into datetime --formats`: one of the layouts above, or another form
@@ -689,7 +744,7 @@ const VARIANT_FORMS: &[Form] = &[
         "variant",
         "zone names",
         "2025-04-18 16:04:32 CDT",
-        "Any other zone abbreviation at the end is dropped, and the time read as local time.",
+        "Any other zone abbreviation at the end is dropped, and the time read as one without an offset.",
     ),
 ];
 
@@ -745,11 +800,11 @@ const SAMPLE_ZONE: &str = "Asia/Kolkata";
 
 /// The date-time the layout examples show: Friday 2025-04-18 16:04:32.5 at +05:30. The day is
 /// past 12, so a day-first example isn't read month-first.
-fn sample() -> Option<jiff::Zoned> {
+fn sample() -> Option<jiff::ZonedDateTime> {
     let offset = jiff::tz::Offset::from_seconds(5 * 3600 + 30 * 60).ok()?;
     jiff::civil::DateTime::new(2025, 4, 18, 16, 4, 32, 500_000_000)
         .ok()?
-        .to_zoned(jiff::tz::TimeZone::fixed(offset))
+        .to_zoned_datetime(jiff::tz::TimeZone::fixed(offset))
         .ok()
 }
 
@@ -779,7 +834,7 @@ fn listed_layouts() -> impl Iterator<Item = (&'static str, &'static str, String)
 }
 
 /// `layout`'s example: [`sample`] written in `context`.
-fn layout_example(layout: &str, context: &str, sample: Option<&jiff::Zoned>) -> String {
+fn layout_example(layout: &str, context: &str, sample: Option<&jiff::ZonedDateTime>) -> String {
     if let Some((_, example)) = EXAMPLES.iter().find(|(l, _)| *l == layout) {
         return example.to_string();
     }
@@ -834,16 +889,19 @@ pub(crate) fn format_rows() -> Vec<FormatRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Timelike;
+
+    fn today() -> civil::Date {
+        jiff::ZonedDateTime::now().date()
+    }
 
     /// The wall-clock reading, without the offset, which depends on the local zone.
     fn wall(input: &str) -> Option<String> {
-        parse_date_text(input).map(|d| d.naive_local().format("%Y-%m-%d %H:%M:%S%.f").to_string())
+        parse_date_text(input, None).and_then(|d| d.format("%Y-%m-%d %H:%M:%S%.f").ok())
     }
 
     /// The reading with its offset, for inputs that carry one.
     fn exact(input: &str) -> Option<String> {
-        parse_date_text(input).map(|d| d.to_rfc3339())
+        parse_date_text(input, None).map(|d| d.to_rfc3339())
     }
 
     #[test]
@@ -983,22 +1041,30 @@ mod tests {
 
     #[test]
     fn missing_parts_come_from_today() {
-        let today = Local::now().date_naive();
+        let today = today();
         let at = |h, m| {
-            today
-                .and_hms_opt(h, m, 0)
-                .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+            Some(
+                today
+                    .at(h, m, 0, 0)
+                    .strftime("%Y-%m-%d %H:%M:%S")
+                    .to_string(),
+            )
         };
         assert_eq!(wall("10:36"), at(10, 36));
         assert_eq!(wall("4 PM"), at(16, 0));
         assert_eq!(wall("10:00a.m."), at(10, 0));
         assert_eq!(wall("12am"), at(0, 0));
-        let friday = parse_date_text("Friday").map(|d| d.date_naive());
-        assert_eq!(friday.map(|d| d.weekday()), Some(Weekday::Fri));
-        assert!(friday.is_some_and(|d| d >= today && d < today + Days::new(7)));
+        let friday = parse_date_text("Friday", None)
+            .map(|d| d.to_civil())
+            .map(|d| d.date());
+        assert_eq!(friday.map(|d| d.weekday()), Some(Weekday::Friday));
+        let week_later = today.checked_add(jiff::Span::new().days(7)).ok();
+        assert!(friday.is_some_and(|d| d >= today && Some(d) < week_later));
         assert_eq!(wall("4:04PM"), at(16, 4));
         for (input, month, day) in [("April 18", 4, 18), ("18 Apr", 4, 18), ("18 APR", 4, 18)] {
-            let date = parse_date_text(input).map(|d| d.date_naive());
+            let date = parse_date_text(input, None)
+                .map(|d| d.to_civil())
+                .map(|d| d.date());
             assert_eq!(
                 date.map(|d| (d.year(), d.month(), d.day())),
                 Some((today.year(), month, day)),
@@ -1006,12 +1072,16 @@ mod tests {
             );
         }
         assert_eq!(
-            parse_date_text("12 25 10:00").map(|d| (d.month(), d.day(), d.hour())),
+            parse_date_text("12 25 10:00", None)
+                .map(|d| d.to_civil())
+                .map(|d| (d.month(), d.day(), d.hour())),
             Some((12, 25, 10))
         );
         // a year and month
         for (input, month) in [("2025 Dec", 12), ("2025 MAY", 5)] {
-            let date = parse_date_text(input).map(|d| d.date_naive());
+            let date = parse_date_text(input, None)
+                .map(|d| d.to_civil())
+                .map(|d| d.date());
             assert_eq!(
                 date.map(|d| (d.year(), d.month())),
                 Some((2025, month)),
@@ -1030,9 +1100,6 @@ mod tests {
             "-0500",
             "2025-02-30",
             "2025-13-01",
-            "2016-12-31T23:59:60Z",
-            "2016-12-31T235960Z",
-            "20161231T235960",
             // five digits are a timestamp, not a compact date
             "11111",
             "12251",
@@ -1051,7 +1118,20 @@ mod tests {
             "0:0:.",
             "263660314029650025864127edc124c2",
         ] {
-            assert_eq!(parse_date_text(input), None, "{input:?}");
+            assert_eq!(parse_date_text(input, None), None, "{input:?}");
+        }
+    }
+
+    /// Second 60, a leap second, reads as second 59, as jiff reads it.
+    #[test]
+    fn leap_second_reads_as_59() {
+        for input in [
+            "2016-12-31T23:59:60Z",
+            "2016-12-31T235960Z",
+            "20161231T235960",
+        ] {
+            let second = parse_date_text(input, None).map(|date| date.parts().second);
+            assert_eq!(second, Some(59), "{input:?}");
         }
     }
 
@@ -1062,11 +1142,8 @@ mod tests {
     }
 
     /// `date` as a jiff time at the same offset, to write it through a layout.
-    fn to_zoned(date: DateTime<FixedOffset>) -> Option<jiff::Zoned> {
-        let offset = jiff::tz::Offset::from_seconds(date.offset().local_minus_utc()).ok()?;
-        let nanos = i32::try_from(date.timestamp_subsec_nanos()).ok()?;
-        let timestamp = jiff::Timestamp::new(date.timestamp(), nanos).ok()?;
-        Some(timestamp.to_zoned(jiff::tz::TimeZone::fixed(offset)))
+    fn to_zoned(date: DateTime) -> Option<jiff::ZonedDateTime> {
+        Some(date.to_zoned())
     }
 
     /// Each layout's example reads back as that layout: written through it again, it comes out
@@ -1076,7 +1153,7 @@ mod tests {
         let sample = sample();
         for (kind, layout, context) in listed_layouts() {
             let example = layout_example(layout, &context, sample.as_ref());
-            let read = parse_date_text(&example).and_then(to_zoned);
+            let read = parse_date_text(&example, None).and_then(to_zoned);
             let context = context.replace("%Q", SAMPLE_ZONE);
             let again = read
                 .as_ref()
@@ -1099,7 +1176,10 @@ mod tests {
             .chain(VARIANT_FORMS)
             .chain(RELATIVE_FORMS);
         for (_, name, example, _) in forms {
-            assert!(parse_date_text(example).is_some(), "{name}: {example}");
+            assert!(
+                parse_date_text(example, None).is_some(),
+                "{name}: {example}"
+            );
         }
     }
 
@@ -1122,17 +1202,84 @@ mod tests {
     #[cfg(feature = "os")]
     #[test]
     fn relative_dates() {
-        let today = Local::now().date_naive();
-        let date = |input| parse_date_text(input).map(|d| d.date_naive());
-        assert_eq!(date("tomorrow"), today.checked_add_days(Days::new(1)));
-        assert_eq!(date("3 days ago"), today.checked_sub_days(Days::new(3)));
+        let today = today();
+        let days = |n| today.checked_add(jiff::Span::new().days(n)).ok();
+        let date = |input| {
+            parse_date_text(input, None)
+                .map(|d| d.to_civil())
+                .map(|d| d.date())
+        };
+        assert_eq!(date("tomorrow"), days(1));
+        assert_eq!(date("3 days ago"), days(-3));
         assert_eq!(
-            parse_date_text("tomorrow 10am").map(|d| (d.date_naive(), d.hour())),
-            today.checked_add_days(Days::new(1)).map(|d| (d, 10))
+            parse_date_text("tomorrow 10am", None)
+                .map(|d| d.to_civil())
+                .map(|d| (d.date(), d.hour())),
+            days(1).map(|d| (d, 10))
         );
         assert_eq!(
             exact("TZ=\"Europe/Paris\" 2025-04-18 04:04").as_deref(),
             Some("2025-04-18T04:04:00+02:00")
+        );
+    }
+
+    /// A zone without an IANA name goes to parse_datetime as a POSIX rule, which counts west of
+    /// UTC as positive.
+    #[cfg(feature = "os")]
+    #[test]
+    fn relative_dates_in_a_fixed_zone() {
+        for seconds in [8 * 3600, 5 * 3600 + 1800, -5 * 3600, -(9 * 3600 + 1800), 0] {
+            let offset = Offset::from_seconds(seconds).ok();
+            let zone = offset.map(TimeZone::fixed);
+            let read = zone
+                .as_ref()
+                .and_then(|zone| parse_relative("tomorrow 10am", Some(zone)))
+                .map(|d| (d.to_civil().hour(), d.to_civil().minute(), d.offset()));
+            assert_eq!(read, offset.map(|offset| (10, 0, offset)), "{seconds}");
+        }
+    }
+
+    /// A zone with DST and no IANA name takes the offset of the date read, whichever half of the
+    /// year today is in. A time the clock skips moves forward, one it repeats takes the earlier
+    /// offset, and an instant stays.
+    #[cfg(feature = "os")]
+    #[test]
+    fn relative_dates_in_a_zone_with_dst() {
+        let zone = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("rule should be valid");
+        for (input, expected) in [
+            ("2026-01-01 10:00 next day", "2026-01-02T10:00:00+01:00"),
+            ("2026-06-01 10:00 next day", "2026-06-02T10:00:00+02:00"),
+            ("2026-03-28 02:30 next day", "2026-03-29T03:30:00+02:00"),
+            ("2026-10-24 02:30 next day", "2026-10-25T02:30:00+02:00"),
+            (
+                "2026-06-01 10:00 +05:00 next day",
+                "2026-06-02T07:00:00+02:00",
+            ),
+            // the zone's offset in the other half of the year, which the rule has half the time
+            (
+                "2026-06-01 10:00 +01:00 next day",
+                "2026-06-02T11:00:00+02:00",
+            ),
+            (
+                "2026-01-01 10:00 +02:00 next day",
+                "2026-01-02T09:00:00+01:00",
+            ),
+            ("@1782900000", "2026-07-01T12:00:00+02:00"),
+        ] {
+            let read = parse_relative(input, Some(&zone)).map(|d| d.to_time_zone(&zone));
+            assert_eq!(
+                read.map(|d| d.to_rfc3339()).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+        let hours_ago = |now: Timestamp| now.as_second() - 5000 * 3600;
+        let before = hours_ago(Timestamp::now());
+        let read = parse_relative("5000 hours ago", Some(&zone)).map(|d| d.timestamp().as_second());
+        let after = hours_ago(Timestamp::now());
+        assert!(
+            read.is_some_and(|read| before <= read && read <= after),
+            "{read:?}"
         );
     }
 }

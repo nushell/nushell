@@ -6,7 +6,7 @@ use nu_protocol::{
     ParseError, ShellError, Type,
     ast::{Comparison, Operator},
 };
-use nu_test_support::{fs::Stub, prelude::*};
+use nu_test_support::prelude::*;
 
 #[test]
 fn env_shorthand() -> Result {
@@ -176,7 +176,7 @@ fn range_iteration1() -> Result {
 #[test]
 fn range_iteration2() -> Result {
     test()
-        .run("4..1 | each { |y| $y + 100 } | get 3")
+        .run("1..4 | reverse | each { |y| $y + 100 } | get 3")
         .expect_value_eq(101)
 }
 
@@ -553,6 +553,34 @@ fn commands_have_description() -> Result {
     let actual: String = test().run(code)?;
     assert_contains("cool description", actual);
     Ok(())
+}
+
+#[test]
+fn param_description_continues_on_comment_only_lines() -> Result {
+    test()
+        .run(
+            "def foo [
+               x: int # first line
+                      # second line
+             ] {}
+             scope commands | where name == foo | get 0.signatures | values | first
+               | where parameter_name == x | get 0.description",
+        )
+        .expect_value_eq("first line\nsecond line")
+}
+
+#[test]
+fn param_description_on_line_below_parameter() -> Result {
+    test()
+        .run(
+            "def bar [
+               x: int
+               # describes x
+             ] {}
+             scope commands | where name == bar | get 0.signatures | values | first
+               | where parameter_name == x | get 0.description",
+        )
+        .expect_value_eq("describes x")
 }
 
 #[test]
@@ -964,22 +992,22 @@ fn percent_dynamic_dispatch_in_wrapped_command_forwards_rest_args() -> Result {
 }
 
 #[test]
-fn percent_dynamic_dispatch_in_wrapped_command_preserves_no_arg_builtin_defaults() -> Result {
-    Playground::setup(
-        "percent_dynamic_dispatch_in_wrapped_command_preserves_no_arg_builtin_defaults",
-        |dirs, play| {
-            play.with_files(&[Stub::EmptyFile("probe.txt")]);
+fn percent_dynamic_dispatch_in_wrapped_command_preserves_no_arg_builtin_defaults(
+    playground: Playground,
+) -> Result {
+    playground.empty_file("probe.txt")?;
 
-            let code = "
-                export def --wrapped builtin [arg1, ...args] { %($arg1) ...$args }
-                let direct = (ls | where name =~ 'probe.txt' | length)
-                let wrapped = (builtin ls | where name =~ 'probe.txt' | length)
-                [$direct $wrapped]
-            ";
+    let code = "
+        export def --wrapped builtin [arg1, ...args] { %($arg1) ...$args }
+        let direct = (ls | where name =~ 'probe.txt' | length)
+        let wrapped = (builtin ls | where name =~ 'probe.txt' | length)
+        [$direct $wrapped]
+    ";
 
-            test().cwd(dirs.test()).run(code).expect_value_eq([1, 1])
-        },
-    )
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq([1, 1])
 }
 
 #[rstest]
@@ -1201,7 +1229,7 @@ fn point_in_time_duration_is_not_a_constant(#[case] code: &str) -> Result {
     let err = test().run(code).expect_parse_error()?;
     assert_matches!(
         err,
-        ParseError::LabeledError(msg, ..) if msg.contains("not_a_constant")
+        ParseError::ParseTimeEval { report: msg, .. } if msg.contains("not_a_constant")
     );
     Ok(())
 }
@@ -1466,6 +1494,48 @@ fn not_precedence_in_row_condition() -> Result {
         .expect_value_eq([3])
 }
 
+#[rstest]
+#[case::mul_then_add_if("2 * 3 + if true { 1 } else { 2 }", 7)]
+#[case::sub_left_assoc_if("10 - 3 - if true { 1 } else { 2 }", 6)]
+#[case::mul_then_add_match("2 * 3 + match 1 { 1 => 1, _ => 2 }", 7)]
+#[case::add_then_mul_if("2 + 3 * if true { 4 } else { 5 }", 14)]
+#[case::pow_right_assoc_if("2 ** 3 ** if true { 2 } else { 1 }", 512)]
+#[case::pow_then_mul_if("2 ** 3 * if true { 2 } else { 1 }", 16)]
+#[case::let_binding_if("let x = 2 * 3 + if true { 1 } else { 2 }; $x", 7)]
+#[case::assign_compound_if("mut x = 1; $x += 2 * 3 + if true { 1 } else { 2 }; $x", 8)]
+fn math_precedence_with_if_and_match_rhs(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::and_then_or_if("false and true or if true { true } else { false }", true)]
+#[case::cmp_then_and_if("1 + 2 == 3 and if true { true } else { false }", true)]
+#[case::cmp_then_and_match("1 + 2 == 3 and match 1 { 1 => true, _ => false }", true)]
+#[case::not_if("not if true { false } else { true }", true)]
+#[case::not_if_same_branches("not if true { false } else { false }", true)]
+#[case::not_match("not match 1 { 1 => false, _ => true }", true)]
+#[case::not_match_same_branches("not match 1 { 1 => false, _ => false }", true)]
+#[case::and_not_if("true and not if true { false } else { true }", true)]
+#[case::or_not_if("false and true or not if true { false } else { true }", true)]
+#[case::double_not_if("not not if true { true } else { false }", true)]
+fn boolean_precedence_with_if_and_match_rhs(#[case] code: &str, #[case] expected: bool) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn row_condition_precedence_with_if_and_match_rhs() -> Result {
+    test()
+        .run(
+            "[[a b]; [1 2] [3 4]] | where a == 1 and if $it.b == 2 { true } else { false } | get a",
+        )
+        .expect_value_eq([1])?;
+    test()
+        .run(
+            "[[a b]; [1 2] [3 4]] | where a == 1 and match $it.b { 2 => true, _ => false } | get a",
+        )
+        .expect_value_eq([1])
+}
+
 /// `-$x` and `-(expr)` negate a number, duration or filesize.
 #[rstest]
 #[case::variable("let x = 5; -$x", -5)]
@@ -1553,11 +1623,115 @@ fn invalid_date_literal(#[case] code: &str) -> Result {
 #[case::extension("2023-02-29.log")]
 #[case::dashed_time("2024-01-15T10-30-00.log")]
 #[case::word_after_t("2024-01-15test.txt")]
-#[case::no_seconds("2024-01-15T10:00")]
+#[case::hour_only("2024-01-15T10")]
+#[case::compact_minutes("2024-01-15T1030")]
+#[case::compact_seconds("2024-01-15T103000")]
+#[case::bad_hour("2024-01-15T25:00")]
+#[case::text_after_zone("2024-01-15[UTC].log")]
+#[case::text_after_time_and_zone("2024-01-15T10:30[UTC].txt")]
+#[case::not_a_zone("2024-01-15[1]")]
+#[case::glob_characters("2025-03-29[ab]")]
+#[case::glob_range("2025-03-29[a-z]")]
+#[case::glob_on_a_day_that_does_not_exist("2023-02-29[ab]")]
+#[case::glob_after_a_time("2025-03-29T12:33[ab]")]
 fn date_like_file_name(#[case] word: &str) -> Result {
     test()
         .run(format!("[{word}] | first"))
         .expect_value_eq(word)
+}
+
+/// Brackets that don't hold a time zone leave the word a string as a command argument and as a
+/// record value, too.
+#[rstest]
+#[case::argument("echo 2025-03-29[ab]", "2025-03-29[ab]")]
+#[case::record_value("{a: 2025-03-29[a-z]} | get a", "2025-03-29[a-z]")]
+#[case::custom_command_argument("def f [x] { $x }; f 2025-03-29[abc]", "2025-03-29[abc]")]
+fn date_like_glob(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+/// A time zone in brackets after a date makes a date in that zone.
+#[rstest]
+#[case::date_only(
+    "2025-03-29[America/New_York]",
+    "2025-03-29T00:00:00-04:00 America/New_York"
+)]
+#[case::wall_clock(
+    "2025-03-29T12:33[America/New_York]",
+    "2025-03-29T12:33:00-04:00 America/New_York"
+)]
+#[case::with_offset(
+    "2025-03-29T12:33:00.5-04:00[America/New_York]",
+    "2025-03-29T12:33:00.500-04:00 America/New_York"
+)]
+// 02:30 doesn't exist in New York that day; the time moves forward by the gap.
+#[case::skipped_time(
+    "2025-03-09T02:30[America/New_York]",
+    "2025-03-09T03:30:00-04:00 America/New_York"
+)]
+// 01:30 comes twice that day; the offset picks one.
+#[case::repeated_time(
+    "2025-11-02T01:30-05:00[America/New_York]",
+    "2025-11-02T01:30:00-05:00 America/New_York"
+)]
+#[case::utc_instant(
+    "2025-03-29T16:33Z[Europe/Paris]",
+    "2025-03-29T17:33:00+01:00 Europe/Paris"
+)]
+#[case::any_case(
+    "2025-03-29T12:33[europe/paris]",
+    "2025-03-29T12:33:00+01:00 Europe/Paris"
+)]
+// An offset in brackets is a fixed zone, which the date doesn't keep.
+#[case::offset_in_brackets("2025-03-29T12:33[+05:30]", "2025-03-29T12:33:00+05:30 +05:30")]
+fn zoned_date_literal(#[case] literal: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("{literal} | format date '%+ %:Q'"))
+        .expect_value_eq(expected)?;
+    test()
+        .run(format!("[{literal}] | first | format date '%+ %:Q'"))
+        .expect_value_eq(expected)?;
+    test()
+        .run(format!("{{at: {literal}}} | get at | format date '%+ %:Q'"))
+        .expect_value_eq(expected)
+}
+
+/// A date with a time zone the database doesn't have, or with an offset that isn't the zone's,
+/// is an error, not a bare string.
+#[rstest]
+#[case::unknown_zone(
+    "[2025-03-29[Mars/Olympus_Mons]]",
+    "unknown time zone `Mars/Olympus_Mons`"
+)]
+#[case::unknown_zone_command_position(
+    "2025-03-29T12:33[Mars/Olympus_Mons]",
+    "unknown time zone `Mars/Olympus_Mons`"
+)]
+#[case::conflicting_offset(
+    "[2025-03-29T12:33-05:00[America/New_York]]",
+    "offset doesn't match the time zone"
+)]
+#[case::invalid_day("[2023-02-29[UTC]]", "not a valid date")]
+fn invalid_zoned_date_literal(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(err, ParseError::InvalidLiteral(msg, ..) if msg == expected);
+    Ok(())
+}
+
+/// A date and time without seconds is a date, as jiff reads RFC 3339 and ISO 8601.
+#[test]
+fn date_literal_without_seconds() -> Result {
+    test()
+        .run("[2024-01-15T10:00] | first | to nuon")
+        .expect_value_eq("2024-01-15T10:00:00+00:00")
+}
+
+/// A zone in brackets is part of a date literal, and the date keeps it.
+#[test]
+fn date_literal_with_zone_name_is_a_date() -> Result {
+    test()
+        .run("[2024-01-15T10:30:00Z[UTC]] | first | format date '%+ %:Q'")
+        .expect_value_eq("2024-01-15T10:30:00+00:00 UTC")
 }
 
 #[test]
@@ -1661,11 +1835,7 @@ mod plugin_tests {
             plugin use $file
         ";
         let err = test().run(input).expect_parse_error()?;
-        assert_matches!(
-            err,
-            ParseError::LabeledError(_, label, _)
-                if label == "Encountered error during parse-time evaluation"
-        );
+        assert_matches!(err, ParseError::ParseTimeEval { .. });
         Ok(())
     }
 
@@ -2012,6 +2182,41 @@ fn let_assign_table_cell_path_to_wrong_type(
         ParseError::TypeMismatch(Type::String, found, _) if found.to_string() == inferred_type
     );
     Ok(())
+}
+
+#[rstest]
+#[case::int("5?", "oneof<record<a: record<b: list<int>>>, nothing>")]
+#[case::int_string("0?.a", "oneof<record<b: list<int>>, nothing>")]
+#[case::last_member("0.a.b.5?", "oneof<int, nothing>")]
+#[nu_test_support::test]
+#[exp(CELL_PATH_TYPES)]
+fn optional_cell_path_type_includes_nothing(
+    #[case] cell_path: &str,
+    #[case] inferred_type: &str,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run("let foo = [{a: {b: [1]}}]")?;
+    let err = tester
+        .run(format!("let bar: string = $foo.{cell_path}"))
+        .expect_parse_error()?;
+    assert_matches!(
+        err,
+        ParseError::TypeMismatch(Type::String, found, _) if found.to_string() == inferred_type
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::let_nothing("let l = [1]; let x: nothing = $l.5?; $x", ())]
+#[case::nothing_param("def f [x: nothing] { 'ok' }; let l = [1]; f $l.5?", "ok")]
+#[case::let_element_type("let l = [1]; let x: int = $l.0?; $x", 1)]
+#[nu_test_support::test]
+#[exp(CELL_PATH_TYPES)]
+fn optional_cell_path_fits_nothing_or_element_type(
+    #[case] code: &str,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test().run(code).expect_value_eq(expected)
 }
 
 #[test]
@@ -2435,11 +2640,10 @@ fn keep_variable_it_after_where() -> Result {
 
 #[test]
 #[deps(NU)]
-fn external_arg_correctness() -> Result {
-    Playground::setup("external_arg_correctness", |dirs, sandbox| {
-        sandbox.with_files(&[Stub::FileWithContent(
-            "script.nu",
-            "
+fn external_arg_correctness(playground: Playground) -> Result {
+    playground.file(
+        "script.nu",
+        "
             def main [
                 --flag: external_arg
                 --flag2: external_arg
@@ -2462,9 +2666,9 @@ fn external_arg_correctness() -> Result {
                 | to nuon
             }
             ",
-        )]);
+    )?;
 
-        let code = "
+    let code = "
             (
                 nu script.nu
                     --flag=false
@@ -2475,7 +2679,10 @@ fn external_arg_correctness() -> Result {
             | from nuon
         ";
 
-        test().cwd(dirs.test()).run(code).expect_value_eq(test_table![
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(test_table![
             ["label", "value", "type"];
             ["flag", "false", "glob"],
             ["flag2", "0001", "glob"],
@@ -2485,5 +2692,4 @@ fn external_arg_correctness() -> Result {
             ["arg3", "{fake: null}", "string"],
             ["rest", test_value!(["false", "0001", "{fake: null}"]), "list<oneof<glob, string>>"],
         ])
-    })
 }

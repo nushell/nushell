@@ -1,9 +1,5 @@
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32},
-        mpsc,
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
     thread,
 };
 
@@ -13,6 +9,7 @@ use nu_protocol::{
     engine::{Closure, CurrentJob, Job, Mailbox, Redirection, ThreadJob},
     report_shell_error,
 };
+use nu_system::ForegroundState;
 
 #[derive(Clone)]
 pub struct JobSpawn;
@@ -82,7 +79,7 @@ impl Command for JobSpawn {
         job_state.set_signals(job_signals.clone());
 
         // the new job has a separate process group state for its processes
-        job_state.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        job_state.pipeline_externals_state = Arc::new(ForegroundState::new());
 
         job_state.exit_warning_given = Arc::new(AtomicBool::new(false));
 
@@ -110,9 +107,38 @@ impl Command for JobSpawn {
             id
         };
 
+        // Counted from before the thread starts until it returns, so the line editor keeps
+        // checking for the job's output, even after `job kill` took the job out of the table.
+        let running = job_state.job_output.job_running();
+
         let result = thread::Builder::new()
             .name(format!("background job {}", id.get()))
             .spawn(move || {
+                // Bound before the guard below, so it drops after it: the job counts as running
+                // until its thread returns.
+                let _running = running;
+
+                // This also runs when the closure panics, so it recovers a poisoned jobs lock
+                // instead of panicking: a panic while unwinding would abort the shell.
+                scopeguard::defer! {
+                    let mut jobs = job_state
+                        .jobs
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                    jobs.remove_job(id);
+
+                    // The REPL's repainter lets job threads repaint the prompt, and while it is
+                    // installed the line editor polls for input instead of blocking. Once the
+                    // last job thread ends nothing can repaint, so drop it. This runs under the
+                    // jobs lock, which the REPL also holds while it installs the repainter.
+                    // Check even when `remove_job` found nothing: `job kill` takes a job out of
+                    // the table before its thread ends.
+                    if !jobs.has_thread_jobs() {
+                        job_state.prompt_state.set_repainter(None);
+                    }
+                }
+
                 let mut stack = job_stack.reset_pipes();
                 let stack = stack.push_redirection(
                     Some(Redirection::Pipe(OutDest::Null)),
@@ -126,12 +152,6 @@ impl Command for JobSpawn {
                             report_shell_error(None, &job_state, &err);
                         }
                     });
-
-                {
-                    let mut jobs = job_state.jobs.lock().expect("jobs lock is poisoned!");
-
-                    jobs.remove_job(id);
-                }
             });
 
         match result {

@@ -44,7 +44,13 @@ impl Command for Inspect {
 
         // Note that this is printed to stderr. The reason for this is so it doesn't disrupt the regular nushell
         // tabular output. If we printed to stdout, nushell would get confused with two outputs.
-        eprintln!("{table}\n");
+        nu_protocol::write_all_and_flush(
+            format!("{table}\n\n"),
+            &mut engine_state.job_output_writer(std::io::stderr()),
+            "stderr",
+            Some(call.head),
+            engine_state.signals(),
+        )?;
 
         Ok(original_input.into_pipeline_data_with_metadata(input_metadata))
     }

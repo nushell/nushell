@@ -212,7 +212,20 @@ fn hides_env_in_scope_2() -> Result {
             $env.myfoosymbol
         }
     "#;
-    test().run(code).expect_value_eq("myfoosymbol")
+    match test().run(code).expect_shell_error()? {
+        ShellError::EnvVarNotFoundAtRuntime { .. } => {}
+        err => return Err(err.into()),
+    }
+
+    let outer_preserved = r#"
+        $env.myfoosymbol = "myfoosymbol"
+        do {
+            $env.myfoosymbol = "bar"
+            hide-env myfoosymbol
+        }
+        $env.myfoosymbol
+    "#;
+    test().run(outer_preserved).expect_value_eq("myfoosymbol")
 }
 
 #[test]
@@ -499,7 +512,23 @@ fn hide_shadowed_env() -> Result {
             $env.myfoosymbol
         }
     "#;
-    test().run(code).expect_value_eq("myfoosymbol")
+    match test().run(code).expect_shell_error()? {
+        ShellError::EnvVarNotFoundAtRuntime { .. } => {}
+        err => return Err(err.into()),
+    }
+
+    let outer_preserved = r#"
+        module myspammodule {
+            export-env { $env.myfoosymbol = "bar" }
+        }
+        $env.myfoosymbol = "myfoosymbol"
+        do {
+            use myspammodule
+            hide-env myfoosymbol
+        }
+        $env.myfoosymbol
+    "#;
+    test().run(outer_preserved).expect_value_eq("myfoosymbol")
 }
 
 #[test]

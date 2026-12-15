@@ -50,6 +50,7 @@ pub(crate) fn run_commands(
         perf!("read plugins", start_time, use_color);
 
         let start_time = Instant::now();
+        nu_cli::eval_default_prompts(engine_state, &mut stack);
         // If we have an env file override *OR* we have a login shell parameter, read the env file
         if engine_state.config_dirs.env_file.is_override()
             || parsed_nu_cli_args.login_shell.is_some()
@@ -113,12 +114,14 @@ pub(crate) fn run_commands(
     );
     perf!("evaluate_commands", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
@@ -153,6 +156,7 @@ pub(crate) fn run_file(
         perf!("read plugins", start_time, use_color);
 
         let start_time = Instant::now();
+        nu_cli::eval_default_prompts(engine_state, &mut stack);
         // only want to load config and env if relative argument is provided.
         if engine_state.config_dirs.env_file.is_override() {
             config_files::read_config_file(
@@ -205,12 +209,14 @@ pub(crate) fn run_file(
     );
     perf!("evaluate_file", start_time, use_color);
 
-    if let Err(err) = result {
-        if let ShellError::Exit { code, .. } = &err {
-            kill_jobs_and_exit(engine_state, *code)
+    match result {
+        Ok(()) => engine_state.wait_for_foreground(),
+        Err(ShellError::Exit { code, .. }) => kill_jobs_and_exit(engine_state, code),
+        Err(err) => {
+            report_shell_error(Some(&stack), engine_state, &err);
+            engine_state.wait_for_foreground();
+            kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
         }
-        report_shell_error(Some(&stack), engine_state, &err);
-        kill_jobs_and_exit(engine_state, err.exit_code().unwrap_or(0));
     }
 }
 
@@ -221,6 +227,12 @@ pub(crate) fn run_repl(
 ) -> Result<(), miette::ErrReport> {
     trace!("run_repl");
     let start_time = nu_utils::time::Instant::now();
+
+    // Create the history session id before the startup config is evaluated so
+    // that `history session` reports the real id during initialization (#18321).
+    if let Some(session_id) = reedline::Reedline::create_history_session_id() {
+        engine_state.history_session_id = session_id.into();
+    }
 
     if parsed_nu_cli_args.no_config_file.is_none() {
         setup_config(

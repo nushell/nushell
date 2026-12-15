@@ -8,7 +8,6 @@ use crate::{
     syntax_highlight::{LineParseCache, ParsedHighlight},
     validation::is_incomplete,
 };
-use miette::Diagnostic;
 use nu_ansi_term::Style;
 use nu_color_config::StyleComputer;
 use nu_parser::{TokenContents, lex};
@@ -126,6 +125,9 @@ impl NuStatusLine {
             return vec![];
         };
         if line.trim().is_empty() {
+            // The REPL highlights the empty line first, which replaces the
+            // cached parse. This covers callers that skip the highlighter.
+            self.preview.last = None;
             return vec![];
         }
         let parsed = self.parse_cache.parsed(&self.engine_state, line);
@@ -142,7 +144,10 @@ impl NuStatusLine {
             && imports_known
             && let Some(error) = first_error(&parsed, offset + typed, cursor)
         {
-            return vec![(self.styles.error, format!("✗ {}", error_message(error)))];
+            return vec![(
+                self.styles.error,
+                format!("✗ {}", error.headline_and_label()),
+            )];
         }
 
         let working_set = parsed.working_set(&self.engine_state);
@@ -160,9 +165,9 @@ impl NuStatusLine {
         }
         if self.config.preview
             && imports_known
-            && let Some(value) =
-                self.preview
-                    .preview(line, &parsed, &working_set, &self.engine_state)
+            && let Some(value) = self
+                .preview
+                .preview(&parsed, &working_set, &self.engine_state)
         {
             push_part(&mut segments, self.styles.text, format!("= {value}"));
         }
@@ -255,39 +260,6 @@ fn awaits_input(error: &ParseError) -> bool {
             | ParseError::ExpectedWithStringMsg(..)
             | ParseError::ExpectedKeyword(..)
     )
-}
-
-/// The error's headline and its first label on one line, as `Type mismatch:
-/// expected int, found string`. A label that only restates the headline, as
-/// `command doesn't support string input` does, is left out.
-fn error_message(error: &ParseError) -> String {
-    let headline = error.to_string();
-    let headline = headline.trim_end_matches('.');
-    let label = error
-        .labels()
-        .and_then(|mut labels| labels.find_map(|label| label.label().map(str::to_owned)))
-        .filter(|label| !restates(label, headline));
-    match label {
-        Some(label) => format!("{headline}: {label}"),
-        None => headline.to_string(),
-    }
-}
-
-/// Whether most of the words of `label` are already in `headline`.
-fn restates(label: &str, headline: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        text.split_whitespace()
-            .map(|word| {
-                word.trim_matches(|c: char| c.is_ascii_punctuation())
-                    .to_lowercase()
-            })
-            .filter(|word| !word.is_empty())
-            .collect()
-    };
-    let headline = words(headline);
-    let label = words(label);
-    let shared = label.iter().filter(|word| headline.contains(word)).count();
-    label.is_empty() || shared * 4 >= label.len() * 3
 }
 
 /// The type of the pipeline element at `pos` (or the last one before it) in
@@ -469,9 +441,10 @@ struct ConstPreview {
     /// The thread of the last evaluation, which may still run after the
     /// paint stopped waiting for it.
     worker: Option<JoinHandle<()>>,
-    /// The last line asked about and its preview, so moving the cursor
-    /// doesn't evaluate the line again.
-    last: Option<(String, Option<String>)>,
+    /// The last parsed block asked about and its preview, compared by
+    /// [`Arc::ptr_eq`] so cursor moves on the same parse reuse it while
+    /// edits or clear/paste re-evaluate.
+    last: Option<(Arc<Block>, Option<String>)>,
 }
 
 impl Default for ConstPreview {
@@ -487,17 +460,16 @@ impl Default for ConstPreview {
 }
 
 impl ConstPreview {
-    /// The value of `line`, which parsed as `parsed`, when it is built from
-    /// const commands and evaluates within the budget.
+    /// The value of `parsed` when it is built from const commands and
+    /// evaluates within the budget.
     fn preview(
         &mut self,
-        line: &str,
         parsed: &ParsedHighlight,
         working_set: &StateWorkingSet,
         repl_engine_state: &EngineState,
     ) -> Option<String> {
-        if let Some((last_line, preview)) = &self.last
-            && last_line == line
+        if let Some((last_block, preview)) = &self.last
+            && Arc::ptr_eq(last_block, &parsed.block)
         {
             return preview.clone();
         }
@@ -511,7 +483,7 @@ impl ConstPreview {
         } else {
             None
         };
-        self.last = Some((line.to_string(), preview.clone()));
+        self.last = Some((Arc::clone(&parsed.block), preview.clone()));
         preview
     }
 
@@ -733,6 +705,18 @@ mod tests {
         "✗ Command does not support list<int> input"
     )]
     #[case::unfinished_block("if true {", "")]
+    #[case::parse_time_eval(
+        "hide $env.bar ",
+        "✗ Not a constant: Value is not a parse-time constant"
+    )]
+    #[case::parse_time_eval_cause_in_the_label(
+        "const y = 1.. | last 2 ",
+        "✗ Incorrect value: Range must be bounded"
+    )]
+    #[case::first_label_names_the_duplicate(
+        "const c = ('a-b' | split column '-' col col) ",
+        "✗ Record field or table column used twice: col: field redefined here"
+    )]
     fn errors_wait_for_the_text_being_typed(#[case] line: &str, #[case] expected: &str) {
         assert_eq!(status(only("errors"), line), expected);
     }
@@ -954,6 +938,93 @@ mod tests {
         assert_eq!(shown(&mut status_line, "1 + 2"), "= 3");
     }
 
+    /// A status line with `$env.PWD` set to `dir`, for const previews that
+    /// read from the filesystem.
+    fn status_line_in(config: StatusLineConfig, dir: &std::path::Path) -> NuStatusLine {
+        let mut status_line = status_line(config);
+        Arc::make_mut(&mut status_line.engine_state).add_env_var(
+            "PWD".into(),
+            Value::test_string(dir.to_string_lossy().into_owned()),
+        );
+        status_line
+    }
+
+    #[test]
+    fn preview_reevaluates_after_clear_and_reentry() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(only("preview"), dir.path());
+        let line = "'probe' | path exists";
+
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
+            "  = false"
+        );
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        // Clearing through `status` without `NuHighlighter` leaves `parse_cache`
+        // holding the old `Arc<Block>`, isolating `self.preview.last = None`.
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, "", 0, 100, false),
+            ""
+        );
+        assert!(status_line.preview.last.is_none());
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert_eq!(
+            reedline::StatusLine::status(&mut status_line, line, line.len(), 100, false),
+            "  = true"
+        );
+    }
+
+    #[test]
+    fn preview_reevaluates_after_non_empty_reparse() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(StatusLineConfig::default(), dir.path());
+        let line = "'probe' | path exists";
+
+        assert!(shown(&mut status_line, line).ends_with("= false"));
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        // A finished parse-error line returns early at `first_error` after
+        // replacing `parse_cache`, leaving `self.preview.last` populated so
+        // re-evaluation isolates `Arc::ptr_eq(last_block, &parsed.block)`.
+        assert!(shown(&mut status_line, r#"let x: int = "a" "#).starts_with("✗ "));
+        assert!(
+            status_line
+                .preview
+                .last
+                .as_ref()
+                .is_some_and(|(_, preview)| preview.as_deref() == Some("false"))
+        );
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert!(shown(&mut status_line, line).ends_with("= true"));
+    }
+
+    #[test]
+    fn preview_reuses_result_across_cursor_moves_on_same_parse() {
+        let dir = tempfile::TempDir::new().expect("temp dir created");
+        let mut status_line = status_line_in(only("preview"), dir.path());
+        let line = "'probe' | path exists";
+
+        assert_eq!(shown_at(&mut status_line, line, line.len()), "= false");
+        if let Some(worker) = status_line.preview.worker.take() {
+            worker.join().expect("the preview doesn't panic");
+        }
+
+        std::fs::write(dir.path().join("probe"), b"").expect("probe file created");
+
+        assert_eq!(shown_at(&mut status_line, line, 0), "= false");
+        assert_eq!(shown_at(&mut status_line, line, 8), "= false");
+        assert!(status_line.preview.worker.is_none());
+    }
+
     #[test]
     fn preview_is_cut_past_any_row() {
         // `[1, 2, 3, …, 20000]` is over 120,000 characters.
@@ -1101,17 +1172,5 @@ mod tests {
             Style::new().fg(Color::Cyan).bold().underline()
         );
         assert_eq!(styles.error, Style::new().fg(Color::Red));
-    }
-
-    #[rstest]
-    #[case(
-        "command doesn't support string input",
-        "Command does not support string input",
-        true
-    )]
-    #[case("expected int, found string", "Type mismatch", false)]
-    #[case("missing range", "Missing required positional argument", false)]
-    fn restated_labels(#[case] label: &str, #[case] headline: &str, #[case] expected: bool) {
-        assert_eq!(restates(label, headline), expected);
     }
 }

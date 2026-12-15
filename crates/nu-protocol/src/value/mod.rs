@@ -7,6 +7,7 @@ mod into_value;
 mod range;
 #[cfg(test)]
 mod test_derive;
+mod type_mismatch;
 
 #[doc(hidden)]
 pub mod macros;
@@ -19,24 +20,24 @@ pub use from_value::FromValue;
 pub use glob::*;
 pub use into_value::{IntoValue, TryIntoValue};
 pub use nu_utils::MultiLife;
-pub use range::{FloatRange, IntRange, ParseRangeError, Range};
+pub use range::{FloatRange, IntRange, ParseRangeError, Range, SliceWindow};
 pub use record::Record;
 
 use crate::{
-    BlockId, CompareTypes, Config, ShellError, Signals, Span, Type, TypeRelation,
+    BlockId, CompareTypes, Config, DateTime, HumanTime, SecondsFormat, ShellError, Signals, Span,
+    Type, TypeRelation,
     ast::{Bits, Boolean, CellPath, Comparison, Math, Operator, PathMember},
     did_you_mean,
     engine::{Closure, EngineState},
+    shell_error::generic::GenericError,
 };
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, Locale, TimeZone, Utc};
-use chrono_humanize::HumanTime;
-use nu_utils::{ObviousFloat, SharedCow, contains_emoji, get_locale_from_env_vars};
+use nu_utils::{ObviousFloat, SharedCow, contains_emoji};
 pub use semver::Version as SemVerVersion;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    fmt::{self, Debug, Display, Write},
+    fmt::{self, Debug, Display},
     hash::{Hash, Hasher},
     ops::{Bound, ControlFlow},
     path::PathBuf,
@@ -138,7 +139,7 @@ pub enum Value {
     },
     #[non_exhaustive]
     Date {
-        val: DateTime<FixedOffset>,
+        val: DateTime,
         /// note: spans are being refactored out of Value
         /// please use .span() instead of matching this span value
         #[serde(rename = "span")]
@@ -552,7 +553,7 @@ impl Value {
     }
 
     /// Returns the inner [`DateTime`] value or an error if this `Value` is not a date
-    pub fn as_date(&self) -> Result<DateTime<FixedOffset>, ShellError> {
+    pub fn as_date(&self) -> Result<DateTime, ShellError> {
         if let Value::Date { val, .. } = self {
             Ok(*val)
         } else {
@@ -636,9 +637,9 @@ impl Value {
                 Ok(s) => Ok(Cow::Borrowed(s)),
                 Err(_) => self.cant_convert_to("string"),
             },
-            Value::Date { val, .. } => Ok(Cow::Owned(
-                val.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            )),
+            Value::Date { val, .. } => {
+                Ok(Cow::Owned(val.to_rfc3339_opts(SecondsFormat::Millis, true)))
+            }
             val => val.cant_convert_to("string"),
         }
     }
@@ -726,7 +727,7 @@ impl Value {
                 Ok(s) => Ok(s),
                 Err(err) => Value::binary(err.into_bytes(), span).cant_convert_to("string"),
             },
-            Value::Date { val, .. } => Ok(val.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            Value::Date { val, .. } => Ok(val.to_rfc3339_opts(SecondsFormat::Millis, true)),
             val => val.cant_convert_to("string"),
         }
     }
@@ -782,6 +783,33 @@ impl Value {
         } else {
             self.cant_convert_to("list")
         }
+    }
+
+    /// A bounded range as the list of numbers it counts through, for spreads and `++`, which
+    /// need every item at once. Any other value comes back as it is. A range without an end is
+    /// an error, since it never stops.
+    pub fn expand_bounded_range(self, call_span: Span) -> Result<Value, ShellError> {
+        let Value::Range {
+            val,
+            signals,
+            internal_span,
+        } = self
+        else {
+            return Ok(self);
+        };
+        if !val.is_bounded() {
+            return Err(ShellError::IncorrectValue {
+                msg: "Range must be bounded".into(),
+                val_span: internal_span,
+                call_span,
+            });
+        }
+        let signals = signals.unwrap_or_else(Signals::empty);
+        let vals = val
+            .into_range_iter(internal_span, signals.clone())
+            .collect();
+        signals.check(&call_span)?;
+        Ok(Value::list(vals, internal_span))
     }
 
     /// Unwraps the inner list `Vec` or returns an error if this `Value` is not a list
@@ -901,11 +929,11 @@ impl Value {
     /// The following rules are used:
     /// - Values representing `false`:
     ///   - Empty strings or strings that equal to "false" in any case
-    ///   - The number `0` (as an integer, float or string)
+    ///   - The integer `0`, the string `"0"`, or floats within `f64::EPSILON` of `0.0` (`val.abs() <= f64::EPSILON`)
     ///   - `Nothing`
     ///   - Explicit boolean `false`
     /// - Values representing `true`:
-    ///   - Non-zero numbers (integer or float)
+    ///   - Non-zero integers and floats outside `f64::EPSILON` of `0.0` (`val.abs() > f64::EPSILON`)
     ///   - Non-empty strings
     ///   - Explicit boolean `true`
     ///
@@ -916,7 +944,7 @@ impl Value {
             Value::Bool { val: false, .. } | Value::Int { val: 0, .. } | Value::Nothing { .. } => {
                 Ok(false)
             }
-            Value::Float { val, .. } if val <= &f64::EPSILON => Ok(false),
+            Value::Float { val, .. } if val.abs() <= f64::EPSILON => Ok(false),
             Value::String { val, .. } => match val.trim().to_ascii_lowercase().as_str() {
                 "" | "0" | "false" => Ok(false),
                 _ => Ok(true),
@@ -1077,21 +1105,11 @@ impl Value {
         }
     }
 
-    fn format_datetime<Tz: TimeZone>(&self, date_time: &DateTime<Tz>, formatter: &str) -> String
-    where
-        Tz::Offset: Display,
-    {
-        let mut formatter_buf = String::new();
-        let locale = get_locale_from_env_vars(Some("LC_TIME"), |name| std::env::var(name).ok())
-            .and_then(|s| s.as_ref().try_into().ok())
-            .unwrap_or(Locale::en_US);
-        let format = date_time.format_localized(formatter, locale);
-
-        match formatter_buf.write_fmt(format_args!("{format}")) {
-            Ok(_) => (),
-            Err(_) => formatter_buf = format!("Invalid format string {formatter}"),
-        }
-        formatter_buf
+    fn format_datetime(&self, date_time: &DateTime, formatter: &str) -> String {
+        let locale = crate::datetime::time_locale(|name| std::env::var(name).ok());
+        date_time
+            .format_localized(formatter, locale)
+            .unwrap_or_else(|_| format!("Invalid format string {formatter}"))
     }
 
     /// Converts this `Value` to a string according to the given [`Config`] and separator
@@ -1108,17 +1126,7 @@ impl Value {
             Value::Duration { val, .. } => format_duration(*val, config.duration_max_unit),
             Value::Date { val, .. } => match &config.datetime_format.normal {
                 Some(format) => self.format_datetime(val, format),
-                None => {
-                    format!(
-                        "{} ({})",
-                        if val.year() >= 0 && val.year() <= 9999 {
-                            val.to_rfc2822()
-                        } else {
-                            val.to_rfc3339()
-                        },
-                        human_time_from_now(val),
-                    )
-                }
+                None => format_date_with_age(val, human_time_from_now(val)),
             },
             Value::Range { val, .. } => val.to_string(),
             Value::String { val, .. } => val.clone(),
@@ -1200,7 +1208,15 @@ impl Value {
     pub fn to_parsable_string(&self, separator: &str, config: &Config) -> String {
         match self {
             // give special treatment to the simple types to make them parsable
-            Value::String { val, .. } => format!("'{val}'"),
+            Value::String { val, .. } => {
+                // Single-quoted strings cannot escape a quote, so use an escaped
+                // double-quoted string when the value contains one.
+                if val.contains('\'') {
+                    nu_utils::escape_quote_string(val)
+                } else {
+                    format!("'{val}'")
+                }
+            }
             // recurse back into this function for recursive formatting
             Value::List { vals: val, .. } => format!(
                 "[{}]",
@@ -1212,7 +1228,14 @@ impl Value {
             Value::Record { val, .. } => format!(
                 "{{{}}}",
                 val.iter()
-                    .map(|(x, y)| format!("{}: {}", x, y.to_parsable_string(", ", config)))
+                    .map(|(x, y)| {
+                        let key = if x.contains('\'') {
+                            nu_utils::escape_quote_string(x)
+                        } else {
+                            x.clone()
+                        };
+                        format!("{key}: {}", y.to_parsable_string(", ", config))
+                    })
                     .collect::<Vec<_>>()
                     .join(separator)
             ),
@@ -1928,7 +1951,7 @@ impl Value {
         }
     }
 
-    pub fn date(val: DateTime<FixedOffset>, span: Span) -> Value {
+    pub fn date(val: DateTime, span: Span) -> Value {
         Value::Date {
             val,
             internal_span: span,
@@ -2052,7 +2075,7 @@ impl Value {
 
     /// Note: Only use this for test data, *not* live data, as it will point into unknown source
     /// when used in errors.
-    pub fn test_date(val: DateTime<FixedOffset>) -> Value {
+    pub fn test_date(val: DateTime) -> Value {
         Value::date(val, Span::test_data())
     }
 
@@ -2127,7 +2150,7 @@ impl Value {
             Value::test_int(0),
             Value::test_filesize(0),
             Value::test_duration(0),
-            Value::test_date(DateTime::UNIX_EPOCH.into()),
+            Value::test_date(DateTime::UNIX_EPOCH),
             Value::test_range(Range::IntRange(IntRange {
                 start: 0,
                 step: 1,
@@ -2174,6 +2197,19 @@ impl Value {
             }
             _ => (),
         }
+    }
+
+    /// Give `signals` to every list and range within the value, this one included, as
+    /// [`inject_signals`](Self::inject_signals) does for the value alone. For a value read from
+    /// outside, like nuon text or a plugin's output: comparing or counting through its nested
+    /// ranges then stops on Ctrl-C, as it does for ranges written in code.
+    pub fn inject_signals_recursive(&mut self, signals: &Signals) {
+        let Ok(()) = self.recurse_mut(&mut |value| {
+            if let Value::List { signals: s, .. } | Value::Range { signals: s, .. } = value {
+                *s = Some(signals.clone());
+            }
+            Ok::<_, std::convert::Infallible>(())
+        });
     }
 }
 
@@ -2233,6 +2269,22 @@ impl CompareTypes<Type> for Value {
             Some(TypeRelation::Subtype | TypeRelation::Equal)
         )
     }
+}
+
+/// Recognizes scalar lists for the string-index diagnostic. A list of only nulls
+/// still supports optional column access, so require at least one non-null value.
+fn is_scalar_list(vals: &[Value]) -> bool {
+    let mut non_null = vals.iter().filter(|value| !value.is_nothing()).peekable();
+    non_null.peek().is_some()
+        && non_null.all(|value| {
+            !matches!(
+                value,
+                Value::Record { .. }
+                    | Value::List { .. }
+                    | Value::Custom { .. }
+                    | Value::Error { .. }
+            )
+        })
 }
 
 fn get_value_member<'a>(
@@ -2380,6 +2432,26 @@ fn get_value_member<'a>(
                                 }
                                 Value::Nothing { .. } if *optional => {
                                     Ok(Value::nothing(*origin_span))
+                                }
+                                // Check the list only after finding a non-record row. A list
+                                // containing records can still have a missing column.
+                                _ if is_scalar_list(vals) => {
+                                    let mut error = GenericError::new(
+                                        "List indexes must be integers",
+                                        "this index is a string",
+                                        *origin_span,
+                                    )
+                                    .with_code("nu::shell::type_mismatch");
+                                    if column_name
+                                        .trim()
+                                        .parse::<i64>()
+                                        .is_ok_and(|index| usize::try_from(index).is_ok())
+                                    {
+                                        error = error.with_help(
+                                            "Use `into int` to convert a numeric string.",
+                                        );
+                                    }
+                                    Err(ShellError::Generic(error))
                                 }
                                 _ => Err(ShellError::CantFindColumn {
                                     col_name: column_name.clone(),
@@ -2601,7 +2673,12 @@ impl PartialOrd for Value {
                 Value::Custom { .. } => Some(Ordering::Less),
                 Value::Nothing { .. } => Some(Ordering::Less),
             },
-            (Value::Range { val: lhs, .. }, rhs) => match rhs {
+            (
+                Value::Range {
+                    val: lhs, signals, ..
+                },
+                rhs,
+            ) => match rhs {
                 Value::Bool { .. } => Some(Ordering::Greater),
                 Value::Int { .. } => Some(Ordering::Greater),
                 Value::Float { .. } => Some(Ordering::Greater),
@@ -2610,9 +2687,14 @@ impl PartialOrd for Value {
                 Value::Filesize { .. } => Some(Ordering::Greater),
                 Value::Duration { .. } => Some(Ordering::Greater),
                 Value::Date { .. } => Some(Ordering::Greater),
-                Value::Range { val: rhs, .. } => lhs.partial_cmp(rhs),
-                Value::Record { .. } => Some(Ordering::Less),
-                Value::List { .. } => Some(Ordering::Less),
+                // A range compares as the list it counts through. Counting stops on Ctrl-C.
+                Value::Range {
+                    val: rhs,
+                    signals: rhs_signals,
+                    ..
+                } => lhs.cmp_items(rhs, either_signals(signals, rhs_signals)),
+                Value::Record { .. } => Some(Ordering::Greater),
+                Value::List { vals: rhs, .. } => cmp_range_with_list(lhs, rhs),
                 Value::Closure { .. } => Some(Ordering::Less),
                 Value::Error { .. } => Some(Ordering::Less),
                 Value::Binary { .. } => Some(Ordering::Less),
@@ -2629,7 +2711,7 @@ impl PartialOrd for Value {
                 Value::Filesize { .. } => Some(Ordering::Greater),
                 Value::Duration { .. } => Some(Ordering::Greater),
                 Value::Date { .. } => Some(Ordering::Greater),
-                Value::Range { .. } => Some(Ordering::Greater),
+                Value::Range { .. } => Some(Ordering::Less),
                 Value::Record { val: rhs, .. } => {
                     // reorder cols and vals to make more logically compare.
                     // more general, if two record have same col and values,
@@ -2639,23 +2721,12 @@ impl PartialOrd for Value {
                     lhs.sort_cols();
                     rhs.sort_cols();
 
-                    // Check columns first
-                    for (a, b) in lhs.columns().zip(rhs.columns()) {
-                        let result = a.partial_cmp(b);
-                        if result != Some(Ordering::Equal) {
-                            return result;
-                        }
+                    // Check columns first (including length when one column list is a prefix of
+                    // the other) so record ordering remains transitive across schemas.
+                    match lhs.columns().cmp(rhs.columns()) {
+                        Ordering::Equal => lhs.values().partial_cmp(rhs.values()),
+                        ord => Some(ord),
                     }
-                    // Then check the values
-                    for (a, b) in lhs.values().zip(rhs.values()) {
-                        let result = a.partial_cmp(b);
-                        if result != Some(Ordering::Equal) {
-                            return result;
-                        }
-                    }
-                    // If all of the comparisons were equal, then lexicographical order dictates
-                    // that the shorter sequence is less than the longer one
-                    lhs.len().partial_cmp(&rhs.len())
                 }
                 Value::List { .. } => Some(Ordering::Less),
                 Value::Closure { .. } => Some(Ordering::Less),
@@ -2674,7 +2745,9 @@ impl PartialOrd for Value {
                 Value::Filesize { .. } => Some(Ordering::Greater),
                 Value::Duration { .. } => Some(Ordering::Greater),
                 Value::Date { .. } => Some(Ordering::Greater),
-                Value::Range { .. } => Some(Ordering::Greater),
+                Value::Range { val: rhs, .. } => {
+                    cmp_range_with_list(rhs, lhs).map(Ordering::reverse)
+                }
                 Value::Record { .. } => Some(Ordering::Greater),
                 Value::List { vals: rhs, .. } => lhs.partial_cmp(rhs),
                 Value::Closure { .. } => Some(Ordering::Less),
@@ -2823,6 +2896,32 @@ pub fn hash_f64<H: Hasher>(val: f64, state: &mut H) {
 /// Spans are never hashed.
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
+        // A range with an end is the list it counts through, so it hashes as that list.
+        if let Value::Range { val, .. } = self
+            && val.is_bounded()
+        {
+            std::mem::discriminant(&Value::list(Vec::new(), Span::unknown())).hash(state);
+            match **val {
+                Range::IntRange(range) => {
+                    let len = usize::try_from(range.item_count()).unwrap_or(usize::MAX);
+                    hash_list_items(len, state, |index, state| {
+                        if let Some(item) = range.item(index as u128) {
+                            Value::int(item, Span::unknown()).hash(state);
+                        }
+                    });
+                }
+                Range::FloatRange(range) => {
+                    let count = range.item_count().unwrap_or(u64::MAX);
+                    let len = usize::try_from(count).unwrap_or(usize::MAX);
+                    hash_list_items(len, state, |index, state| {
+                        if let Some(item) = range.item(index as u64) {
+                            Value::float(item, Span::unknown()).hash(state);
+                        }
+                    });
+                }
+            }
+            return;
+        }
         std::mem::discriminant(self).hash(state);
         match self {
             Value::Bool { val, .. } => val.hash(state),
@@ -2835,9 +2934,10 @@ impl Hash for Value {
             }
             Value::Filesize { val, .. } => val.hash(state),
             Value::Duration { val, .. } => val.hash(state),
-            // chrono hashes the UTC instant, so the offset does not matter, matching its `==`.
+            // Dates hash the instant, so the offset does not matter, matching their `==`.
             Value::Date { val, .. } => val.hash(state),
-            // Per variant, like `strict_eq`: `0..5` and `0.0..5.0` are different keys.
+            // Only a range without an end gets here. Per variant, like `strict_eq`: `0..` and
+            // `0.0..` are different keys.
             Value::Range { val, .. } => {
                 std::mem::discriminant(&**val).hash(state);
                 match **val {
@@ -2847,21 +2947,7 @@ impl Hash for Value {
             }
             Value::Record { val, .. } => val.hash(state),
             Value::List { vals, .. } => {
-                vals.len().hash(state);
-                // The first and the last few items. Which positions are hashed depends only on
-                // the length, so equal lists hash equally, and lists sharing a long prefix (like
-                // split paths) still spread out.
-                let tail_start = vals
-                    .len()
-                    .saturating_sub(HASH_ITEM_LIMIT)
-                    .max(HASH_ITEM_LIMIT);
-                for val in vals
-                    .iter()
-                    .take(HASH_ITEM_LIMIT)
-                    .chain(vals.iter().skip(tail_start))
-                {
-                    val.hash(state);
-                }
+                hash_list_items(vals.len(), state, |index, state| vals[index].hash(state));
             }
             Value::Closure { val, .. } => val.hash(state),
             // `ShellError` has no `Hash`; all errors share one bucket.
@@ -2878,14 +2964,89 @@ impl Hash for Value {
     }
 }
 
+/// Hash a list of `len` items, with `hash_item` hashing the item at an index: the length, then
+/// the first and the last few items. Which positions are hashed depends only on the length, so
+/// equal lists hash equally, and lists sharing a long prefix (like split paths) still spread out.
+fn hash_list_items<H: Hasher>(len: usize, state: &mut H, mut hash_item: impl FnMut(usize, &mut H)) {
+    len.hash(state);
+    let tail_start = len.saturating_sub(HASH_ITEM_LIMIT).max(HASH_ITEM_LIMIT);
+    for index in (0..len.min(HASH_ITEM_LIMIT)).chain(tail_start..len) {
+        hash_item(index, state);
+    }
+}
+
+/// Compare a range with a list the way two lists compare: item by item, then by length.
+fn cmp_range_with_list(range: &Range, list: &[Value]) -> Option<Ordering> {
+    let mut items = range.into_range_iter(Span::unknown(), Signals::empty());
+    for val in list {
+        let Some(item) = items.next() else {
+            return Some(Ordering::Less);
+        };
+        match item.partial_cmp(val)? {
+            Ordering::Equal => {}
+            ord => return Some(ord),
+        }
+    }
+    Some(if items.next().is_some() {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    })
+}
+
+/// The signals that stop counting through two values to compare them: the first value's, or
+/// else the second's.
+fn either_signals<'a>(lhs: &'a Option<Signals>, rhs: &'a Option<Signals>) -> &'a Signals {
+    lhs.as_ref().or(rhs.as_ref()).unwrap_or(&Signals::EMPTY)
+}
+
+/// Whether two ranges count through the same items, compared the way [`Value::strict_eq`]
+/// compares lists: an int range never equals a float range, unless both are empty. A range
+/// without an end equals only another one with the same start, step and end.
+///
+/// Float ranges with different starts or steps are compared item by item, which stops on
+/// `signals`, and then the answer is `false`.
+fn ranges_strict_eq(lhs: &Range, rhs: &Range, signals: &Signals) -> bool {
+    let is_empty = |range: &Range| {
+        range
+            .into_range_iter(Span::unknown(), Signals::empty())
+            .next()
+            .is_none()
+    };
+    match (lhs, rhs) {
+        _ if !lhs.is_bounded() || !rhs.is_bounded() => match (lhs, rhs) {
+            (Range::IntRange(l), Range::IntRange(r)) => l == r,
+            (Range::FloatRange(l), Range::FloatRange(r)) => l == r,
+            _ => false,
+        },
+        (Range::IntRange(_), Range::IntRange(_)) => {
+            lhs.cmp_items(rhs, &Signals::EMPTY) == Some(Ordering::Equal)
+        }
+        // Items never are NaN, so `==` is strict equality for them. Ranges with the same start
+        // and step compute the same items, so only the count can differ.
+        (Range::FloatRange(l), Range::FloatRange(r)) => {
+            l.item_count() == r.item_count()
+                && ((l.start() == r.start() && l.step() == r.step())
+                    || (l.into_range_iter(signals.clone())
+                        .eq(r.into_range_iter(signals.clone()))
+                        // Ctrl-C ends both counts early, which says nothing about the ranges.
+                        && !signals.interrupted()))
+        }
+        _ => is_empty(lhs) && is_empty(rhs),
+    }
+}
+
 impl Value {
     /// Strict equality: the same variant with the same payload, ignoring spans.
     ///
     /// This is the relation that [`Hash`] is consistent with. It is narrower than `==`, which is
     /// Nushell's operator: `1 == 1.0` and `"a" == glob "a"` hold there but not here. The one
     /// exception is `NaN`: floats compare with IEEE `==` except that `NaN` equals `NaN`, which
-    /// keeps the relation reflexive. Records ignore key order. Closures compare `block_id` and
-    /// captures. Errors compare with `ShellError`'s `==`, which includes the spans stored inside
+    /// keeps the relation reflexive. Records ignore key order. A range with an end is the list it
+    /// counts through, so `1..3` equals `[1 2 3]` and `1..<4`, but not `1.0..3.0`, whose items are
+    /// floats. Two float ranges with different starts or steps are compared item by item, which
+    /// stops on Ctrl-C if either range carries signals, and then they are not equal. Closures
+    /// compare `block_id` and captures. Errors compare with `ShellError`'s `==`, which includes the spans stored inside
     /// the error. Custom values must have the same `type_name` and then defer to their own
     /// `partial_cmp`; a custom value whose `partial_cmp` returns `None` is not equal to anything,
     /// itself included.
@@ -2923,11 +3084,24 @@ impl Value {
             (Value::Filesize { val: lhs, .. }, Value::Filesize { val: rhs, .. }) => lhs == rhs,
             (Value::Duration { val: lhs, .. }, Value::Duration { val: rhs, .. }) => lhs == rhs,
             (Value::Date { val: lhs, .. }, Value::Date { val: rhs, .. }) => lhs == rhs,
-            (Value::Range { val: lhs, .. }, Value::Range { val: rhs, .. }) => {
-                match (**lhs, **rhs) {
-                    (Range::IntRange(lhs), Range::IntRange(rhs)) => lhs == rhs,
-                    (Range::FloatRange(lhs), Range::FloatRange(rhs)) => lhs == rhs,
-                    _ => false,
+            (
+                Value::Range {
+                    val: lhs, signals, ..
+                },
+                Value::Range {
+                    val: rhs,
+                    signals: rhs_signals,
+                    ..
+                },
+            ) => ranges_strict_eq(lhs, rhs, either_signals(signals, rhs_signals)),
+            // A range is the list it counts through.
+            (Value::Range { val, .. }, Value::List { vals, .. })
+            | (Value::List { vals, .. }, Value::Range { val, .. }) => {
+                val.is_bounded() && {
+                    let mut items = val.into_range_iter(Span::unknown(), Signals::empty());
+                    vals.iter()
+                        .all(|val| items.next().is_some_and(|item| item.strict_eq(val)))
+                        && items.next().is_none()
                 }
             }
             (Value::Record { val: lhs, .. }, Value::Record { val: rhs, .. }) => {
@@ -2994,9 +3168,9 @@ impl Value {
     }
 }
 
-fn checked_duration_operation<F>(a: i64, b: i64, op: F, span: Span) -> Result<Value, ShellError>
+fn checked_duration_operation<T, F>(a: i64, b: T, op: F, span: Span) -> Result<Value, ShellError>
 where
-    F: Fn(i64, i64) -> Option<i64>,
+    F: Fn(i64, T) -> Option<i64>,
 {
     if let Some(val) = op(a, b) {
         Ok(Value::duration(val, span))
@@ -3036,7 +3210,7 @@ impl Value {
                 Ok(Value::string(lhs.to_string() + rhs, span))
             }
             (Value::Duration { val: lhs, .. }, Value::Date { val: rhs, .. }) => {
-                if let Some(val) = rhs.checked_add_signed(chrono::Duration::nanoseconds(*lhs)) {
+                if let Some(val) = rhs.checked_add_nanos(*lhs) {
                     Ok(Value::date(val, span))
                 } else {
                     Err(ShellError::OperatorOverflow {
@@ -3047,7 +3221,7 @@ impl Value {
                 }
             }
             (Value::Date { val: lhs, .. }, Value::Duration { val: rhs, .. }) => {
-                if let Some(val) = lhs.checked_add_signed(chrono::Duration::nanoseconds(*rhs)) {
+                if let Some(val) = lhs.checked_add_nanos(*rhs) {
                     Ok(Value::date(val, span))
                 } else {
                     Err(ShellError::OperatorOverflow {
@@ -3117,8 +3291,7 @@ impl Value {
                 Ok(Value::float(lhs - rhs, span))
             }
             (Value::Date { val: lhs, .. }, Value::Date { val: rhs, .. }) => {
-                let result = lhs.signed_duration_since(*rhs);
-                if let Some(v) = result.num_nanoseconds() {
+                if let Ok(v) = i64::try_from(lhs.nanos_since(*rhs)) {
                     Ok(Value::duration(v, span))
                 } else {
                     Err(ShellError::OperatorOverflow {
@@ -3129,7 +3302,7 @@ impl Value {
                 }
             }
             (Value::Date { val: lhs, .. }, Value::Duration { val: rhs, .. }) => {
-                match lhs.checked_sub_signed(chrono::Duration::nanoseconds(*rhs)) {
+                match lhs.checked_sub_nanos(*rhs) {
                     Some(val) => Ok(Value::date(val, span)),
                     _ => Err(ShellError::OperatorOverflow {
                         msg: "subtraction operation overflowed".into(),
@@ -3175,6 +3348,23 @@ impl Value {
     }
 
     pub fn mul(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
+        fn checked_duration_mul_float(nanos: i64, factor: f64) -> Option<i64> {
+            let product = nanos as f64 * factor;
+            let limit = (i64::MIN as f64).abs();
+
+            // Both converting nanos and multiplying can round. At 2^63 and its two
+            // neighbors, the rounded magnitude can hide overflow or a valid result.
+            if (limit.next_down()..=limit.next_up()).contains(&product.abs()) {
+                // Here |factor| >= 0.5, so scaling by 2^53 makes it an exact integer.
+                // The scaled product fits in i128 and division truncates toward zero.
+                const SCALE: i128 = 1 << f64::MANTISSA_DIGITS;
+                let scaled_factor = (factor * SCALE as f64) as i128;
+                return i64::try_from(i128::from(nanos) * scaled_factor / SCALE).ok();
+            }
+
+            (product.abs() < limit).then_some(product as i64)
+        }
+
         match (self, rhs) {
             (Value::Int { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 if let Some(val) = lhs.checked_mul(*rhs) {
@@ -3246,11 +3436,9 @@ impl Value {
             (Value::Duration { val: lhs, .. }, Value::Int { val: rhs, .. }) => {
                 checked_duration_operation(*lhs, *rhs, i64::checked_mul, span)
             }
-            (Value::Duration { val: lhs, .. }, Value::Float { val: rhs, .. }) => {
-                Ok(Value::duration((*lhs as f64 * *rhs) as i64, span))
-            }
-            (Value::Float { val: lhs, .. }, Value::Duration { val: rhs, .. }) => {
-                Ok(Value::duration((*lhs * *rhs as f64) as i64, span))
+            (Value::Duration { val: nanos, .. }, Value::Float { val: factor, .. })
+            | (Value::Float { val: factor, .. }, Value::Duration { val: nanos, .. }) => {
+                checked_duration_operation(*nanos, *factor, checked_duration_mul_float, span)
             }
             (Value::Custom { val: lhs, .. }, rhs) => {
                 lhs.operation(self.span(), Operator::Math(Math::Multiply), op, rhs)
@@ -3709,7 +3897,16 @@ impl Value {
                     });
                 }
 
-                if let Some(val) = lhs.checked_pow(*rhsv as u32) {
+                let result = match u32::try_from(*rhsv) {
+                    Ok(exp) => lhs.checked_pow(exp),
+                    // For exponents above u32::MAX, only 0 and ±1 can still fit in i64.
+                    Err(_) => match lhs {
+                        0 | 1 => Some(*lhs),
+                        -1 => Some(if rhsv % 2 == 0 { 1 } else { -1 }),
+                        _ => None,
+                    },
+                };
+                if let Some(val) = result {
                     Ok(Value::int(val, span))
                 } else {
                     Err(ShellError::OperatorOverflow {
@@ -3765,6 +3962,13 @@ impl Value {
             (Value::Custom { val: lhs, .. }, rhs) => {
                 lhs.operation(self.span(), Operator::Math(Math::Concatenate), op, rhs)
             }
+            // A range joins a list as the list of numbers it counts through.
+            (Value::Range { .. }, Value::List { .. } | Value::Range { .. })
+            | (Value::List { .. }, Value::Range { .. }) => {
+                let lhs = self.clone().expand_bounded_range(op)?;
+                let rhs = rhs.clone().expand_bounded_range(op)?;
+                lhs.concat(op, &rhs, span)
+            }
             _ => {
                 let help = if matches!(self, Value::List { .. })
                     || matches!(rhs, Value::List { .. })
@@ -3779,6 +3983,7 @@ impl Value {
                     matches!(
                         val,
                         Value::List { .. }
+                            | Value::Range { .. }
                             | Value::String { .. }
                             | Value::Binary { .. }
                             | Value::Custom { .. }
@@ -4021,7 +4226,10 @@ impl Value {
 
     pub fn r#in(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
         match (self, rhs) {
-            (lhs, Value::Range { val: rhs, .. }) => Ok(Value::bool(rhs.contains(lhs), span)),
+            (lhs, Value::Range { val: range, .. }) => {
+                range.check_interval(rhs.span())?;
+                Ok(Value::bool(range.contains(lhs), span))
+            }
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
                 Ok(Value::bool(rhs.contains(lhs), span))
             }
@@ -4091,7 +4299,10 @@ impl Value {
 
     pub fn not_in(&self, op: Span, rhs: &Value, span: Span) -> Result<Value, ShellError> {
         match (self, rhs) {
-            (lhs, Value::Range { val: rhs, .. }) => Ok(Value::bool(!rhs.contains(lhs), span)),
+            (lhs, Value::Range { val: range, .. }) => {
+                range.check_interval(rhs.span())?;
+                Ok(Value::bool(!range.contains(lhs), span))
+            }
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
                 Ok(Value::bool(!rhs.contains(lhs), span))
             }
@@ -4174,16 +4385,17 @@ impl Value {
         match (self, rhs) {
             (Value::String { val: lhs, .. }, Value::String { val: rhs, .. }) => {
                 let regex = engine_state.compile_regex(rhs, rhs_span)?;
-                let is_match = regex.is_match(lhs);
+                // Matching can fail partway, such as on fancy-regex's backtrack limit. That
+                // answers neither `=~` nor `!~`, so it's an error.
+                let is_match = regex.is_match(lhs).map_err(|err| {
+                    ShellError::Generic(GenericError::new(
+                        "Error executing regular expression",
+                        err.to_string(),
+                        rhs_span,
+                    ))
+                })?;
 
-                Ok(Value::bool(
-                    if invert {
-                        !is_match.unwrap_or(false)
-                    } else {
-                        is_match.unwrap_or(true)
-                    },
-                    span,
-                ))
+                Ok(Value::bool(is_match != invert, span))
             }
             (Value::Custom { val: lhs, .. }, rhs) => lhs.operation(
                 span,
@@ -4344,14 +4556,13 @@ impl Value {
             (Value::Date { val: lhs, .. }, Value::Date { val: rhs, .. }) => (lhs, *rhs),
             (Value::Date { val: lhs, .. }, Value::Duration { val: rhs, .. }) => {
                 // The clock is read on every evaluation, just like `(date now) - 2wk` would be.
-                let point = Utc::now()
-                    .fixed_offset()
-                    .checked_sub_signed(Duration::nanoseconds(*rhs))
-                    .ok_or_else(|| ShellError::OperatorOverflow {
+                let point = DateTime::now_utc().checked_sub_nanos(*rhs).ok_or_else(|| {
+                    ShellError::OperatorOverflow {
                         msg: "subtracting the duration from now overflowed".into(),
                         span,
                         help: None,
-                    })?;
+                    }
+                })?;
                 (lhs, point)
             }
             _ => {
@@ -4583,21 +4794,23 @@ fn operator_type_error(
     }
 }
 
-pub fn human_time_from_now(val: &DateTime<FixedOffset>) -> HumanTime {
-    let now = Local::now().with_timezone(val.offset());
-    let delta = *val - now;
-    match delta.num_nanoseconds() {
-        Some(num_nanoseconds) => {
-            let delta_seconds = num_nanoseconds as f64 / 1_000_000_000.0;
-            let delta_seconds_rounded = delta_seconds.round() as i64;
-            HumanTime::from(Duration::seconds(delta_seconds_rounded))
-        }
-        None => {
-            // Happens if the total number of nanoseconds exceeds what fits in an i64
-            // Note: not using delta.num_days() because it results is wrong for years before ~936: a extra year is added
-            let delta_years = val.year() - now.year();
-            HumanTime::from(Duration::days(delta_years as i64 * 365))
-        }
+/// How far `val` is from now, rounded to the second, as text like `2 hours ago`.
+pub fn human_time_from_now(val: &DateTime) -> HumanTime {
+    HumanTime::from_now(*val)
+}
+
+/// A date as nushell shows it on its own, without a `datetime_format`: RFC 2822, or RFC 3339 for
+/// a year outside 0 to 9999, then the time zone's name in brackets when the date has one, then
+/// `age` in parentheses: `Sat, 29 Mar 2025 12:33:00 -0400 [America/New_York] (2 years ago)`.
+pub fn format_date_with_age(date: &DateTime, age: impl Display) -> String {
+    let text = if (0..=9999).contains(&date.year()) {
+        date.to_rfc2822()
+    } else {
+        date.to_rfc3339()
+    };
+    match date.time_zone_name() {
+        Some(zone) => format!("{text} [{zone}] ({age})"),
+        None => format!("{text} ({age})"),
     }
 }
 
@@ -4615,7 +4828,6 @@ mod tests {
             casing::Casing,
             engine::Closure,
         };
-        use chrono::DateTime;
         use pretty_assertions::assert_eq;
         use serde::{Deserialize, Serialize};
         use std::ops::Bound;
@@ -4759,7 +4971,10 @@ mod tests {
 
         #[test]
         fn date() {
-            let value = Value::test_date(DateTime::UNIX_EPOCH.into());
+            let value = Value::test_date(crate::DateTime::new(
+                jiff::Timestamp::UNIX_EPOCH,
+                jiff::tz::Offset::UTC,
+            ));
             DebugFormats {
                 value,
                 expanded: "Date { val: 1970-01-01T00:00:00+00:00, internal_span: Span(TEST) }",
@@ -5809,15 +6024,12 @@ mod tests {
     }
 
     mod into_string {
-        use chrono::{DateTime, FixedOffset};
-
         use super::*;
 
         #[test]
         fn test_datetime() {
-            let date = DateTime::from_timestamp_millis(-123456789)
-                .unwrap()
-                .with_timezone(&FixedOffset::east_opt(0).unwrap());
+            let date =
+                crate::DateTime::from_unix_millis(-123456789, jiff::tz::Offset::UTC).unwrap();
 
             let string = Value::test_date(date).to_expanded_string("", &Default::default());
 
@@ -5829,9 +6041,8 @@ mod tests {
 
         #[test]
         fn test_negative_year_datetime() {
-            let date = DateTime::from_timestamp_millis(-72135596800000)
-                .unwrap()
-                .with_timezone(&FixedOffset::east_opt(0).unwrap());
+            let date =
+                crate::DateTime::from_unix_millis(-72135596800000, jiff::tz::Offset::UTC).unwrap();
 
             let string = Value::test_date(date).to_expanded_string("", &Default::default());
 
@@ -5861,6 +6072,7 @@ mod tests {
         // implicit true values
         assert_eq!(Value::test_int(42).coerce_bool(), Ok(true));
         assert_eq!(Value::test_float(0.5).coerce_bool(), Ok(true));
+        assert_eq!(Value::test_float(-5.0).coerce_bool(), Ok(true));
         assert_eq!(Value::test_string("not zero").coerce_bool(), Ok(true));
 
         // complex values returning None
@@ -5871,11 +6083,9 @@ mod tests {
                 .is_err()
         );
         assert!(
-            Value::test_date(
-                chrono::DateTime::parse_from_rfc3339("2024-01-01T12:00:00+00:00").unwrap(),
-            )
-            .coerce_bool()
-            .is_err()
+            Value::test_date(crate::DateTime::parse_rfc3339("2024-01-01T12:00:00+00:00").unwrap())
+                .coerce_bool()
+                .is_err()
         );
         assert!(Value::test_glob("*.rs").coerce_bool().is_err());
         assert!(Value::test_binary(vec![1, 2, 3]).coerce_bool().is_err());
@@ -6088,9 +6298,9 @@ mod tests {
         use crate::engine::Closure;
         use crate::value::HASH_ITEM_LIMIT;
         use crate::{
-            BlockId, CustomValue, Filesize, Range, Record, ShellError, Span, VarId, casing::Casing,
+            BlockId, CustomValue, Filesize, Range, Record, ShellError, Signals, Span, VarId,
+            casing::Casing,
         };
-        use chrono::FixedOffset;
         use indexmap::IndexMap;
         use serde::{Deserialize, Serialize};
         use std::any::Any;
@@ -6335,18 +6545,18 @@ mod tests {
 
         #[test]
         fn date_offset_does_not_affect_identity() {
-            let utc = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00.123456789Z")
-                .expect("rfc3339");
-            let east = utc.with_timezone(&FixedOffset::east_opt(3600).expect("offset"));
+            let utc =
+                crate::DateTime::parse_rfc3339("2020-01-01T00:00:00.123456789Z").expect("rfc3339");
+            let east = utc.with_offset(jiff::tz::Offset::from_seconds(3600).expect("offset"));
             assert_strict_eq_same_hash(&Value::test_date(utc), &Value::test_date(east));
         }
 
         #[test]
         fn date_subseconds_affect_identity() {
-            let a = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00.000000000Z")
-                .expect("rfc3339");
-            let b = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00.000000001Z")
-                .expect("rfc3339");
+            let a =
+                crate::DateTime::parse_rfc3339("2020-01-01T00:00:00.000000000Z").expect("rfc3339");
+            let b =
+                crate::DateTime::parse_rfc3339("2020-01-01T00:00:00.000000001Z").expect("rfc3339");
             assert_strict_ne(&Value::test_date(a), &Value::test_date(b));
             assert_ne!(
                 hash_value(&Value::test_date(a)),
@@ -6457,6 +6667,141 @@ mod tests {
             assert_eq!(int, float);
             assert_strict_ne(&int, &float);
             assert_ne!(hash_value(&int), hash_value(&float));
+        }
+
+        /// A float range with a slightly different step can count the same items, so
+        /// `strict_eq` compares them one by one. Ctrl-C stops that, and then the ranges are not
+        /// equal.
+        #[test]
+        fn float_ranges_compared_by_items_stop_when_interrupted() {
+            let range = |next| {
+                Value::range(
+                    Range::new_float(0.0, Some(next), Some(Bound::Included(1.0))),
+                    Span::test_data(),
+                )
+            };
+            let (tenths, mut close_to_tenths) = (range(0.1), range(0.100000000000001));
+            assert_strict_eq_same_hash(&tenths, &close_to_tenths);
+            close_to_tenths.inject_signals_recursive(&interrupted());
+            assert_strict_ne(&tenths, &close_to_tenths);
+        }
+
+        /// Ranges nested in lists and records get the signals too, so comparing them stops.
+        #[test]
+        fn inject_signals_recursive_reaches_nested_ranges() {
+            let range = |next| {
+                Value::range(
+                    Range::new_float(0.0, Some(next), Some(Bound::Included(1.0))),
+                    Span::test_data(),
+                )
+            };
+            let mut value = Value::test_record(Record::from_iter([(
+                "ranges".to_string(),
+                Value::test_list(vec![range(0.1)]),
+            )]));
+            value.inject_signals_recursive(&interrupted());
+            let Some(Value::List { vals, .. }) = value.get_data_by_key("ranges") else {
+                panic!("no list of ranges in {value:?}");
+            };
+            assert_eq!(vals[0].partial_cmp(&range(0.100000000000001)), None);
+        }
+
+        /// Signals that were interrupted before anything checks them.
+        fn interrupted() -> Signals {
+            Signals::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                true,
+            )))
+        }
+
+        /// Every pair from a pool of bounded ranges and lists: a range compares, equals and
+        /// hashes the way the list it counts through does, including the paths that count
+        /// without iterating.
+        #[test]
+        fn ranges_compare_and_hash_as_their_lists() {
+            let int = |start, next, end| {
+                Value::range(Range::new_int(start, next, end), Span::test_data())
+            };
+            let float = |start, next, end| {
+                Value::range(Range::new_float(start, next, end), Span::test_data())
+            };
+            let expand = |val: &Value| match val {
+                Value::Range { val, .. } => Value::test_list(
+                    val.into_range_iter(Span::test_data(), Signals::empty())
+                        .collect(),
+                ),
+                val => val.clone(),
+            };
+            let pool = [
+                int(1, None, Some(Bound::Included(3))),
+                int(1, None, Some(Bound::Excluded(4))),
+                int(1, None, Some(Bound::Included(4))),
+                int(1, Some(3), Some(Bound::Included(9))),
+                int(1, Some(3), Some(Bound::Included(10))),
+                int(0, Some(3), Some(Bound::Included(9))),
+                int(1, None, Some(Bound::Excluded(1))),
+                int(2, None, Some(Bound::Included(2))),
+                int(-2, None, Some(Bound::Included(2))),
+                // An end below the start counts nothing.
+                int(5, None, Some(Bound::Included(1))),
+                int(1, None, Some(Bound::Included(-1))),
+                // Past `HASH_ITEM_LIMIT`, so only the first and last items are hashed.
+                int(0, None, Some(Bound::Excluded(20))),
+                float(1.0, None, Some(Bound::Included(3.0))),
+                float(1.0, None, Some(Bound::Excluded(4.0))),
+                float(1.0, None, Some(Bound::Included(3.5))),
+                float(0.1, None, Some(Bound::Included(0.5))),
+                float(0.1, Some(0.2), Some(Bound::Excluded(0.5))),
+                float(0.0, Some(0.25), Some(Bound::Included(1.0))),
+                float(0.0, Some(0.3), Some(Bound::Included(1.0))),
+                float(0.0, Some(1.5), Some(Bound::Included(3.0))),
+                float(1.0, None, Some(Bound::Excluded(1.0))),
+                float(-2.0, None, Some(Bound::Included(2.0))),
+                Value::test_list(vec![]),
+                Value::test_list(vec![Value::test_int(2)]),
+                Value::test_list([1, 2, 3].map(Value::test_int).to_vec()),
+                Value::test_list([1, 2, 4].map(Value::test_int).to_vec()),
+                Value::test_list([3, 2, 1].map(Value::test_int).to_vec()),
+                Value::test_list((0..20).map(Value::test_int).collect()),
+                Value::test_list([1, 1].map(Value::test_int).to_vec()),
+                Value::test_list([1.0, 2.0, 3.0].map(Value::test_float).to_vec()),
+                Value::test_list([0.1, 0.2, 0.3, 0.4].map(Value::test_float).to_vec()),
+                Value::test_list(vec![Value::test_int(1), Value::test_float(2.0)]),
+            ];
+            for a in &pool {
+                for b in &pool {
+                    let (list_a, list_b) = (expand(a), expand(b));
+                    assert_eq!(
+                        a.strict_eq(b),
+                        list_a.strict_eq(&list_b),
+                        "strict_eq of {a:?} and {b:?}"
+                    );
+                    if a.strict_eq(b) {
+                        assert_eq!(hash_value(a), hash_value(b), "hash of {a:?} and {b:?}");
+                    }
+                    assert_eq!(
+                        a.partial_cmp(b),
+                        list_a.partial_cmp(&list_b),
+                        "order of {a:?} and {b:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn unbounded_range_is_no_list() {
+            let unbounded = Value::range(Range::new_int(1, None, None), Span::test_data());
+            assert_strict_eq_same_hash(
+                &unbounded,
+                &Value::range(Range::new_int(1, Some(2), None), Span::test_data()),
+            );
+            assert_strict_ne(
+                &unbounded,
+                &Value::range(
+                    Range::new_int(1, None, Some(Bound::Included(i64::MAX))),
+                    Span::test_data(),
+                ),
+            );
+            assert_strict_ne(&unbounded, &Value::test_list(vec![Value::test_int(1)]));
         }
 
         #[test]
@@ -6735,9 +7080,12 @@ mod tests {
                 2 => Value::test_string(rng.pick(&["a", "b"])),
                 3 => Value::glob(rng.pick(&["a", "b"]), rng.below(2) == 0, Span::test_data()),
                 4 => {
-                    let date = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
-                        .expect("rfc3339");
-                    Value::test_date(date + chrono::Duration::nanoseconds(rng.below(2) as i64))
+                    let date =
+                        crate::DateTime::parse_rfc3339("2020-01-01T00:00:00Z").expect("rfc3339");
+                    Value::test_date(
+                        date.checked_add_nanos(rng.below(2) as i64)
+                            .expect("in range"),
+                    )
                 }
                 5 => Value::range(
                     Range::new_float(rng.pick(&[0.0, -0.0]), None, Some(Bound::Included(1.0))),
@@ -6788,8 +7136,9 @@ mod tests {
             match value {
                 Value::Float { val, .. } => Value::float(other_float_bits(rng, *val), span),
                 Value::Date { val, .. } => {
-                    let offset = FixedOffset::east_opt(rng.pick(&[3600, -7200])).expect("offset");
-                    Value::date(val.with_timezone(&offset), span)
+                    let offset =
+                        jiff::tz::Offset::from_seconds(rng.pick(&[3600, -7200])).expect("offset");
+                    Value::date(val.with_offset(offset), span)
                 }
                 // `random_value` only makes float ranges with the default step, so `None`
                 // rebuilds the same step.

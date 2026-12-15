@@ -4,15 +4,9 @@ use crate::{
     engine::{Call, Command, CommandType, EngineState, Stack},
     shell_error::generic::GenericError,
 };
-use nu_derive_value::FromValue as DeriveFromValue;
 use nu_utils::NuCow;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
-
-// Make nu_protocol available in this namespace, consumers of this crate will
-// have this without such an export.
-// The `FromValue` derive macro fully qualifies paths to "nu_protocol".
-use crate as nu_protocol;
 
 pub enum Parameter {
     Required(PositionalArg),
@@ -191,7 +185,10 @@ pub enum BuiltinCompletion {
     ModuleExports,
     /// An environment variable name (`hide-env`).
     EnvVar,
-    /// A command name; `internal_only` restricts to internal commands (`attr complete`).
+    /// An active overlay name (`overlay hide`).
+    Overlay,
+    /// A command name; `internal_only` restricts to internal commands (`attr complete`),
+    /// and completes subsequent rest arguments as subcommands of earlier words (`help`).
     Command { internal_only: bool },
 }
 
@@ -221,6 +218,7 @@ impl Completion {
                     BuiltinCompletion::NuFile { .. } => "<nu-file>",
                     BuiltinCompletion::ModuleExports => "<module-exports>",
                     BuiltinCompletion::EnvVar => "<env-var>",
+                    BuiltinCompletion::Overlay => "<overlay-name>",
                     BuiltinCompletion::Command { .. } => "<command-name>",
                 },
                 span,
@@ -473,6 +471,8 @@ impl Signature {
     /// - Custom values are assignable to list/table/record. Those fallback pairs are ignored
     ///   when a lattice match exists (so `semver | into string` is `string`).
     /// - [Union](TypeSet::union) of remaining outputs is returned.
+    /// - When no pair takes a `range` input, the pairs that take it as a list of numbers are
+    ///   used (see [`Type::takes_range_as_list`]).
     /// - If there are no valid IO pairs for the given `input`, [`None`] is returned.
     // XXX: remove?
     pub fn get_output_type(&self, input_type: Option<&Type>) -> Option<Type> {
@@ -480,6 +480,35 @@ impl Signature {
             return Some(Type::Any);
         }
         let input = input_type.unwrap_or(&Type::Any);
+        self.declared_output_type(input).or_else(|| {
+            // A range goes as a list of numbers to a command that takes one but no range.
+            let has_range = match input {
+                Type::Range => true,
+                Type::OneOf(types) => types.iter().any(|ty| *ty == Type::Range),
+                _ => false,
+            };
+            if !has_range {
+                return None;
+            }
+            self.input_output_types
+                .iter()
+                .filter(|(in_ty, _)| in_ty.takes_range_as_list())
+                .map(|(_, out)| out.clone())
+                .reduce(Type::union)
+        })
+    }
+
+    /// Whether a range sent to this command arrives as the stream of numbers it counts through:
+    /// the command takes a list of numbers (see [`Type::takes_range_as_list`]) and no input type
+    /// it has fits a range as it is.
+    pub fn takes_range_as_list(&self) -> bool {
+        let inputs = || self.input_output_types.iter().map(|(input, _)| input);
+        inputs().any(Type::takes_range_as_list) && !inputs().any(Type::holds_range)
+    }
+
+    /// The output type of the entries whose input type accepts `input`, as
+    /// [`Signature::get_output_type`] gives it before it counts a range as a list.
+    fn declared_output_type(&self, input: &Type) -> Option<Type> {
         // Entries whose input type accepts `input` are the candidates; among those, the ones
         // that are not merely a structured-type fallback for a custom value are preferred. Two
         // passes without temporary collections: this runs for every call the parser
@@ -1026,11 +1055,39 @@ fn get_positional_short_name(arg: &PositionalArg, is_required: bool) -> String {
     }
 }
 
-#[derive(Clone, DeriveFromValue)]
+/// An `@example` of a custom command or extern, as the `attr example` record holds it.
+#[derive(Clone)]
 pub struct CustomExample {
     pub example: String,
     pub description: String,
+    /// The `--result`. `--result null` is `Some(Value::Nothing)`; only a missing `--result`
+    /// is `None`.
     pub result: Option<Value>,
+}
+
+impl FromValue for CustomExample {
+    fn from_value(v: Value) -> Result<Self, ShellError> {
+        let span = v.span();
+        let mut record = v.into_record()?;
+        let mut required = |name: &str| {
+            record
+                .remove(name)
+                .ok_or_else(|| ShellError::CantFindColumn {
+                    col_name: name.to_string(),
+                    span: None,
+                    src_span: span,
+                })
+                .and_then(String::from_value)
+        };
+        let example = required("example")?;
+        let description = required("description")?;
+        Ok(CustomExample {
+            example,
+            description,
+            // A derived `Option` field would turn `--result null` into `None`.
+            result: record.remove("result"),
+        })
+    }
 }
 
 impl CustomExample {

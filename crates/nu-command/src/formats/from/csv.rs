@@ -1,5 +1,10 @@
-use super::delimited::{DelimitedReaderConfig, from_delimited_data, trim_from_str};
+use super::delimited::{
+    DelimitedReaderConfig, INFER_EXTRA_DESC, INFER_FLAG_DESC, NO_INFER_FLAG_DESC, ascii_byte_flag,
+    from_delimited_data, infer_from_flags, no_infer_deprecation, trim_from_str,
+};
+use crate::formats::to::ascii_char_flag;
 use nu_engine::command_prelude::*;
+use nu_protocol::DeprecationEntry;
 
 #[derive(Clone)]
 pub struct FromCsv;
@@ -48,7 +53,8 @@ impl Command for FromCsv {
                 "Allow the number of fields in records to be variable.",
                 None,
             )
-            .switch("no-infer", "No field type inferencing.", None)
+            .switch("infer", INFER_FLAG_DESC, None)
+            .switch("no-infer", NO_INFER_FLAG_DESC, None)
             .param(
                 Flag::new("trim")
                     .short('t')
@@ -66,6 +72,14 @@ impl Command for FromCsv {
         "Parse text as .csv and create table."
     }
 
+    fn extra_description(&self) -> &str {
+        INFER_EXTRA_DESC
+    }
+
+    fn deprecation_info(&self) -> Vec<DeprecationEntry> {
+        no_infer_deprecation()
+    }
+
     fn run(
         &self,
         engine_state: &EngineState,
@@ -79,28 +93,41 @@ impl Command for FromCsv {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Convert comma-separated data to a table.",
+                description: "Convert comma-separated data to a table. Every field is a string.",
                 example: "\"ColA,ColB\n1,2\" | from csv",
                 result: Some(Value::test_list(vec![Value::test_record(record! {
-                    "ColA" => Value::test_int(1),
-                    "ColB" => Value::test_int(2),
+                    "ColA" => Value::test_string("1"),
+                    "ColB" => Value::test_string("2"),
                 })])),
+            },
+            Example {
+                description: "Convert comma-separated data to a table, turning fields that parse as numbers into ints and floats.",
+                example: "\"ColA,ColB\n1,2.5\" | from csv --infer",
+                result: Some(Value::test_list(vec![Value::test_record(record! {
+                    "ColA" => Value::test_int(1),
+                    "ColB" => Value::test_float(2.5),
+                })])),
+            },
+            Example {
+                description: "Open a CSV file and turn fields that parse as numbers into ints and floats. `open data.csv` alone keeps every field a string.",
+                example: "open --raw data.csv | from csv --infer",
+                result: None,
             },
             Example {
                 description: "Convert comma-separated data to a table, allowing variable number of columns per row.",
                 example: "\"ColA,ColB\n1,2\n3,4,5\n6\" | from csv --flexible",
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
-                        "ColA" => Value::test_int(1),
-                        "ColB" => Value::test_int(2),
+                        "ColA" => Value::test_string("1"),
+                        "ColB" => Value::test_string("2"),
                     }),
                     Value::test_record(record! {
-                        "ColA" => Value::test_int(3),
-                        "ColB" => Value::test_int(4),
-                        "column2" => Value::test_int(5),
+                        "ColA" => Value::test_string("3"),
+                        "ColB" => Value::test_string("4"),
+                        "column2" => Value::test_string("5"),
                     }),
                     Value::test_record(record! {
-                        "ColA" => Value::test_int(6),
+                        "ColA" => Value::test_string("6"),
                     }),
                 ])),
             },
@@ -153,36 +180,31 @@ fn from_csv(
         });
     }
 
-    let separator = match call.get_flag::<String>(engine_state, stack, "separator")? {
-        Some(sep) => {
-            if sep.len() == 1 {
-                sep.chars().next().unwrap_or(',')
-            } else if sep.len() == 4 {
-                let unicode_sep = u32::from_str_radix(&sep, 16);
-                char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
-            } else {
-                return Err(ShellError::NonUtf8Custom {
-                    msg: "separator should be a single char or a 4-byte unicode".into(),
-                    span: call.span(),
-                });
-            }
+    let separator = match call.get_flag::<Spanned<String>>(engine_state, stack, "separator")? {
+        Some(Spanned { item: sep, span }) => {
+            let mut chars = sep.chars();
+            let item = match (chars.next(), chars.next()) {
+                (Some(ch), None) => ch,
+                _ if sep.len() == 4 => {
+                    let unicode_sep = u32::from_str_radix(&sep, 16);
+                    char::from_u32(unicode_sep.unwrap_or(b'\x1f' as u32)).unwrap_or(',')
+                }
+                _ => {
+                    return Err(ShellError::NonUtf8Custom {
+                        msg: "separator should be a single char or a 4-byte unicode".into(),
+                        span,
+                    });
+                }
+            };
+            ascii_char_flag(Spanned { item, span }, "separator", call.head)?
         }
-        None => ',',
+        None => b',',
     };
-    let comment = call
-        .get_flag(engine_state, stack, "comment")?
-        .map(|v: Value| v.as_char())
-        .transpose()?;
-    let quote = call
-        .get_flag(engine_state, stack, "quote")?
-        .map(|v: Value| v.as_char())
-        .transpose()?
-        .unwrap_or('"');
-    let escape = call
-        .get_flag(engine_state, stack, "escape")?
-        .map(|v: Value| v.as_char())
-        .transpose()?;
-    let no_infer = call.has_flag(engine_state, stack, "no-infer")?;
+    let comment = ascii_byte_flag(engine_state, stack, call, "comment")?;
+    let quote = ascii_byte_flag(engine_state, stack, call, "quote")?.unwrap_or(b'"');
+    let escape = ascii_byte_flag(engine_state, stack, call, "escape")?;
+
+    let infer = infer_from_flags(engine_state, stack, call)?;
     let noheaders = call.has_flag(engine_state, stack, "noheaders")?;
     let flexible = call.has_flag(engine_state, stack, "flexible")?;
     let trim = trim_from_str(call.get_flag(engine_state, stack, "trim")?)?;
@@ -194,7 +216,7 @@ fn from_csv(
         escape,
         noheaders,
         flexible,
-        no_infer,
+        infer,
         trim,
     };
 
@@ -204,6 +226,7 @@ fn from_csv(
 #[cfg(test)]
 mod test {
     use nu_cmd_lang::eval_pipeline_without_terminal_expression;
+    use nu_test_support::TestResultExt;
 
     use super::*;
 
@@ -213,6 +236,111 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(FromCsv)
+    }
+
+    #[test]
+    fn test_duplicate_headers_are_renamed() -> nu_test_support::Result {
+        // Repeated names get a `_N` suffix so no column is shadowed.
+        nu_test_support::test()
+            .run(r#""name,name\nAlice,Bob" | from csv | to nuon"#)
+            .expect_value_eq(r#"[[name, "name_1"]; [Alice, Bob]]"#)
+    }
+
+    #[test]
+    fn test_duplicate_header_suffix_skips_existing_names() -> nu_test_support::Result {
+        // A real `name_1` column keeps its name; the repeat moves past it.
+        nu_test_support::test()
+            .run(r#""name,name,name_1\n1,2,3" | from csv | to nuon"#)
+            .expect_value_eq(r#"[[name, "name_2", "name_1"]; ["1", "2", "3"]]"#)
+    }
+
+    #[test]
+    fn test_duplicate_headers_with_flexible() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(r#""a,a\n1,2,3" | from csv --flexible | to nuon"#)
+            .expect_value_eq(r#"[[a, "a_1", "column2"]; ["1", "2", "3"]]"#)
+    }
+
+    #[test]
+    fn test_blank_headers_are_named_by_position() -> nu_test_support::Result {
+        // Several unlabeled header cells must not count as duplicates.
+        nu_test_support::test()
+            .run(r#""a,b,,\n1,2,3,4" | from csv | to nuon"#)
+            .expect_value_eq(r#"[[a, b, "column2", "column3"]; ["1", "2", "3", "4"]]"#)
+    }
+
+    #[test]
+    fn test_fields_are_strings_by_default() -> nu_test_support::Result {
+        // Leading zeros, exponents and `NaN` are kept as written: CSV has no
+        // types, and turning these into numbers loses the original text.
+        nu_test_support::test()
+            .run(r#""code\n0123\n28E37262\n942371E0\nNaN\n1.0" | from csv | get code | to nuon"#)
+            .expect_value_eq(r#"["0123", "28E37262", "942371E0", "NaN", "1.0"]"#)
+    }
+
+    #[test]
+    fn test_infer_turns_numeric_fields_into_numbers() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run(r#""a,b,c\n1,2.5,x" | from csv --infer | get 0 | values | each { describe } | to nuon"#)
+            .expect_value_eq("[int, float, string]")
+    }
+
+    #[test]
+    fn test_no_infer_is_accepted_and_keeps_strings() -> nu_test_support::Result {
+        // The deprecated flag still parses and asks for what is now the default.
+        nu_test_support::test()
+            .run(r#""a\n0123" | from csv --no-infer | get 0.a"#)
+            .expect_value_eq("0123")
+    }
+
+    #[test]
+    fn test_no_infer_flag_is_deprecated() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("scope commands | where name == 'from csv' | get 0.deprecation_info.flag.0")
+            .expect_value_eq("no-infer")
+    }
+
+    #[test]
+    fn test_infer_and_no_infer_together_is_an_error() -> nu_test_support::Result {
+        let err = nu_test_support::test()
+            .run(r#""a\n1" | from csv --infer --no-infer"#)
+            .expect_shell_error()?;
+        assert!(
+            matches!(err, ShellError::IncompatibleParameters { .. }),
+            "expected IncompatibleParameters, got {err:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_noheaders_keeps_repeated_columns() -> nu_test_support::Result {
+        // With --noheaders the first row is data, so every column of every
+        // row survives instead of being shadowed.
+        nu_test_support::test()
+            .run(r#""name,name\nAlice,Bob" | from csv --noheaders | to nuon"#)
+            .expect_value_eq(r#"[["column0", "column1"]; [name, name], [Alice, Bob]]"#)
+    }
+
+    #[test]
+    fn test_flexible_filler_names_skip_header_columns() -> nu_test_support::Result {
+        // The header already contains a `column2`, so the filler name for the
+        // extra field must move past it instead of repeating it.
+        nu_test_support::test()
+            .run(r#""a,column2\n1,2,3" | from csv --flexible | to nuon"#)
+            .expect_value_eq(r#"[[a, "column2", "column3"]; ["1", "2", "3"]]"#)
+    }
+
+    #[test]
+    fn test_non_ascii_separator_is_rejected() -> nu_test_support::Result {
+        for code in [
+            r#""aéb\ncéd" | from csv --separator "é""#,
+            r#""aéb\ncéd" | from csv --separator "00E9""#,
+        ] {
+            nu_test_support::test()
+                .run(code)
+                .expect_error_code_eq("nu::shell::incorrect_value")?;
+        }
+        Ok(())
     }
 
     #[test]

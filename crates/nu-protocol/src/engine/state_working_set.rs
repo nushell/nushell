@@ -1,13 +1,15 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId, Type,
-    TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
+    SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
-        BoundNames, BracketTable, CachedFile, Command, CommandType, EngineState, OverlayFrame,
-        ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath, Visibility, VisibilityStack,
-        description::build_desc, engine_state::FileHint, signature_cache::SignatureCache,
+        BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME,
+        EngineState, OverlayFrame, ScopeBindings, ScopeFrame, StateDelta, Variable, VirtualPath,
+        Visibility, VisibilityStack, description::build_desc, engine_state::FileHint,
+        signature_cache::SignatureCache,
     },
+    parser_path::ParserPath,
 };
 use core::panic;
 use std::{
@@ -55,9 +57,103 @@ pub struct StateWorkingSet<'a> {
     /// has closed the body's scope, so the closure parser leaves the closure with this span
     /// uncompiled instead of compiling it a first time.
     pub def_body_span: Option<Span>,
+    /// The exported commands of the module being parsed, under the names `use <module>` gives
+    /// them (`mymod sub`, or `mymod` for `main`). The module's `@example` blocks are parsed with
+    /// these names in scope, because an example calls a command by its public name. Commands
+    /// from `export use` and `export alias` join the list when their line is parsed.
+    pub module_example_decls: Vec<(Vec<u8>, DeclId)>,
+    /// The `@example`s of the module being parsed that had errors while some of its public names
+    /// were still unknown. The parser checks them again at the end of the module.
+    pub module_example_rechecks: Vec<ExampleRecheck>,
     /// The index in `delta.files` of the file the last span lookup found (see
     /// [`Self::get_span_contents`]).
     last_file_hit: FileHint,
+    /// What [`Self::find_custom_type`] has learned from the declarations it already scanned.
+    custom_types: CustomTypeNames,
+}
+
+/// An `@example` call to parse again once its module's public names are all known (see
+/// [`StateWorkingSet::module_example_rechecks`]). An example above an `export use` line can call
+/// a command that the module only gets from that line on.
+pub struct ExampleRecheck {
+    /// The `example` part of the attribute.
+    pub name_span: Span,
+    /// The attribute's arguments.
+    pub args: Vec<Span>,
+    /// The `attr example` command.
+    pub decl_id: DeclId,
+    /// The span of the example's code.
+    pub code: Span,
+    /// How many of the module's public names the parser knew when it parsed the example.
+    pub known_names: usize,
+}
+
+/// The custom value type names (such as `matrix` or `polars_dataframe`) that the built-in and
+/// plugin commands among the first `scanned` declarations use in their signatures, so
+/// [`StateWorkingSet::find_custom_type`] only has to look at declarations added since its last
+/// call.
+#[derive(Default)]
+struct CustomTypeNames {
+    scanned: usize,
+    names: HashSet<Box<[u8]>>,
+}
+
+impl CustomTypeNames {
+    /// Records the custom value types in `signature`'s input/output types and parameter shapes.
+    fn add_signature(&mut self, signature: &Signature) {
+        for (input, output) in &signature.input_output_types {
+            self.add_type(input);
+            self.add_type(output);
+        }
+        let positionals = signature
+            .required_positional
+            .iter()
+            .chain(&signature.optional_positional)
+            .chain(&signature.rest_positional);
+        for arg in positionals {
+            self.add_shape(&arg.shape);
+        }
+        for shape in signature.named.iter().filter_map(|flag| flag.arg.as_ref()) {
+            self.add_shape(shape);
+        }
+    }
+
+    /// Records the custom value types in `ty`, including those nested in lists, records, tables
+    /// and `oneof`s.
+    fn add_type(&mut self, ty: &Type) {
+        match ty {
+            Type::Custom(name) => self.add_name(name),
+            Type::List(item) => self.add_type(item),
+            Type::OneOf(types) => types.iter().for_each(|ty| self.add_type(ty)),
+            Type::Record(columns) | Type::Table(columns) => {
+                columns.iter().for_each(|(_, ty)| self.add_type(ty))
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the custom value types in `shape`, including those nested in lists, records,
+    /// tables, `oneof`s, keyword arguments and closure parameters.
+    fn add_shape(&mut self, shape: &SyntaxShape) {
+        match shape {
+            SyntaxShape::Custom(name) => self.add_name(name),
+            SyntaxShape::List(item) | SyntaxShape::Keyword(_, item) => self.add_shape(item),
+            SyntaxShape::OneOf(shapes) | SyntaxShape::Closure(Some(shapes)) => {
+                shapes.iter().for_each(|shape| self.add_shape(shape))
+            }
+            SyntaxShape::Record(columns) | SyntaxShape::Table(columns) => {
+                columns.iter().for_each(|(_, shape)| self.add_shape(shape))
+            }
+            _ => {}
+        }
+    }
+
+    /// Records `name`, allocating only the first time it is seen.
+    fn add_name(&mut self, name: &str) {
+        if !self.names.contains(name.as_bytes()) {
+            self.names.insert(name.as_bytes().into());
+        }
+    }
 }
 
 impl<'a> StateWorkingSet<'a> {
@@ -82,7 +178,10 @@ impl<'a> StateWorkingSet<'a> {
             lex_once: true,
             bracket_tables: vec![],
             def_body_span: None,
+            module_example_decls: vec![],
+            module_example_rechecks: vec![],
             last_file_hit: FileHint::default(),
+            custom_types: CustomTypeNames::default(),
         }
     }
 
@@ -750,21 +849,36 @@ impl<'a> StateWorkingSet<'a> {
             .find_type_alias(name, &removed_overlays)
     }
 
-    /// Whether `name` is a custom value type that any command declares in its input/output
-    /// types, e.g. `semver` from the built-in `semver` commands or `polars_dataframe` from a
-    /// plugin.
+    /// Whether `name` is a custom value type that a built-in or plugin command uses in its
+    /// signature, e.g. `semver` from the built-in `semver` commands or `polars_dataframe` from a
+    /// plugin. The name counts anywhere in the signature: as an input or output type, as a
+    /// parameter's shape, or nested inside a `list`, `record`, `table` or `oneof` there.
     ///
-    /// Custom value types aren't registered separately, so this scans every declaration's
-    /// signature (cached for permanent declarations). The parser only calls it for names that
-    /// are neither built-in types nor type aliases.
-    pub fn find_custom_type(&self, name: &[u8]) -> bool {
-        (0..self.num_decls()).map(DeclId::new).any(|decl_id| {
-            self.get_decl_signature_shared(decl_id)
-                .input_output_types
-                .iter()
-                .flat_map(|(input, output)| [input, output])
-                .any(|ty| matches!(ty, Type::Custom(custom) if custom.as_bytes() == name))
-        })
+    /// Custom value types aren't registered separately, so this collects them from the
+    /// declarations' signatures, reading each declaration once per working set. The parser calls
+    /// this for every name that is neither a built-in type nor a type alias, which during
+    /// predeclaration includes the words of command bodies, so scanning every declaration on each
+    /// call made parsing quadratic.
+    ///
+    /// `def`, `extern` and `alias` declarations are skipped. Their input/output types only name
+    /// custom types that this lookup already found, and a parameter's shape can come from the
+    /// type of its default value instead of from a type name. `parse_def` also replaces their
+    /// predeclared signatures in place, which reading each declaration once would miss.
+    /// Built-in and plugin signatures don't change once added.
+    pub fn find_custom_type(&mut self, name: &[u8]) -> bool {
+        let num_decls = self.num_decls();
+        for decl_id in (self.custom_types.scanned..num_decls).map(DeclId::new) {
+            let declares_types = match self.get_decl(decl_id).command_type() {
+                CommandType::Builtin | CommandType::Keyword | CommandType::Plugin => true,
+                CommandType::Custom | CommandType::External | CommandType::Alias => false,
+            };
+            if declares_types {
+                let signature = self.get_decl_signature_shared(decl_id);
+                self.custom_types.add_signature(&signature);
+            }
+        }
+        self.custom_types.scanned = num_decls;
+        self.custom_types.names.contains(name)
     }
 
     pub fn get_type_alias(&self, type_alias_id: TypeAliasId) -> &TypeAlias {
@@ -1310,12 +1424,13 @@ impl<'a> StateWorkingSet<'a> {
     pub fn last_overlay_name(&self) -> &[u8] {
         let mut removed_overlays = vec![];
 
-        for scope_frame in self.delta.scope.iter().rev() {
+        for (frame_idx, scope_frame) in self.delta.scope.iter().enumerate().rev() {
+            // In a block's frame the default overlay only holds the block's own names (see
+            // `last_overlay_mut`), so the last overlay is further out.
             if let Some(last_name) = scope_frame
                 .active_overlay_names(&mut removed_overlays)
-                .iter()
-                .rev()
-                .next_back()
+                .into_iter()
+                .rfind(|name| frame_idx == 0 || *name != DEFAULT_OVERLAY_NAME.as_bytes())
             {
                 return last_name;
             }
@@ -1330,7 +1445,6 @@ impl<'a> StateWorkingSet<'a> {
         for scope_frame in self.delta.scope.iter().rev() {
             if let Some(last_overlay) = scope_frame
                 .active_overlays(&mut removed_overlays)
-                .rev()
                 .next_back()
             {
                 return last_overlay;
@@ -1342,9 +1456,15 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn last_overlay_mut(&mut self) -> &mut OverlayFrame {
         if self.delta.last_overlay_mut().is_none() {
-            // If there is no overlay, automatically activate the last one
-            let overlay_frame = self.last_overlay();
-            let name = self.last_overlay_name().to_vec();
+            // If there is no overlay, automatically activate the last one. A block's own names go
+            // in the default overlay, which can't be hidden, so hiding an overlay keeps them.
+            let default_overlay = (self.delta.scope.len() > 1)
+                .then(|| self.find_overlay(DEFAULT_OVERLAY_NAME.as_bytes()))
+                .flatten();
+            let (name, overlay_frame) = match default_overlay {
+                Some(frame) => (DEFAULT_OVERLAY_NAME.as_bytes().to_vec(), frame),
+                None => (self.last_overlay_name().to_vec(), self.last_overlay()),
+            };
             let origin = overlay_frame.origin;
             let prefixed = overlay_frame.prefixed;
             self.add_overlay(
@@ -1441,19 +1561,14 @@ impl<'a> StateWorkingSet<'a> {
     }
 
     pub fn remove_overlay(&mut self, name: &[u8], keep_custom: bool) {
+        let maybe_module_id = self.find_overlay(name).map(|frame| frame.origin);
         let last_scope_frame = self.delta.last_scope_frame_mut();
 
-        let maybe_module_id = if let Some(overlay_id) = last_scope_frame.find_overlay(name) {
+        if let Some(overlay_id) = last_scope_frame.find_overlay(name) {
             last_scope_frame
                 .active_overlays
                 .retain(|id| id != &overlay_id);
-
-            Some(last_scope_frame.get_overlay(overlay_id).origin)
-        } else {
-            self.permanent_state
-                .find_overlay(name)
-                .map(|id| self.permanent_state.get_overlay(id).origin)
-        };
+        }
 
         if let Some(module_id) = maybe_module_id {
             last_scope_frame.removed_overlays.push(name.to_owned());
@@ -1703,17 +1818,87 @@ impl miette::SourceCode for &StateWorkingSet<'_> {
     }
 }
 
+/// A file on the [`FileStack`].
+#[derive(Debug)]
+struct StackedFile {
+    /// The path the file was reached by, used for error messages and to resolve the paths
+    /// of the files it sources or imports.
+    path: PathBuf,
+    /// What the file is told apart from the other files on the stack by, or `None` for a file
+    /// put there by [`FileStack::with_file`] that hasn't been compared with another one yet.
+    identity: Option<FileIdentity>,
+}
+
+impl StackedFile {
+    /// Returns whether this is the file `identity` identifies.
+    fn is(&mut self, identity: &FileIdentity) -> bool {
+        match (&self.identity, identity) {
+            // A file that isn't identified yet is taken to be on disk, so it can't be virtual.
+            (None, FileIdentity::Virtual(_)) => false,
+            _ => {
+                self.identity
+                    .get_or_insert_with(|| FileIdentity::real(&self.path))
+                    == identity
+            }
+        }
+    }
+}
+
+/// What a file on the [`FileStack`] is told apart from the others by.
+#[derive(Debug, PartialEq)]
+enum FileIdentity {
+    /// A file on disk, by the canonical path of the directory it was reached in, joined with its
+    /// name.
+    Real(PathBuf),
+    /// A virtual file, such as a module of the standard library, by its path as given. These
+    /// exist only in the engine state, under relative names like `std/log/mod.nu`.
+    Virtual(PathBuf),
+}
+
+impl FileIdentity {
+    /// Identifies a file on disk.
+    ///
+    /// Paths from the parser are absolute but not canonical: on unix, `..` components are a kind
+    /// of link and so are kept as they are, which means one file can be reached under several
+    /// spellings (`mod.nu` and `sub/../mod.nu` for instance). Canonicalizing the directory
+    /// resolves those, and symlinks to a directory already on the stack, to a single path.
+    ///
+    /// The file name is kept as given, because a file's imports are resolved against the
+    /// directory it was reached in: a symlinked file reached from another directory imports
+    /// other files, and isn't a circular import. Two entries with the same identity are the same
+    /// file nested inside itself, read from the same directory. Its imports could still resolve
+    /// differently where `..` is collapsed textually (`path self`, and paths on Windows) after
+    /// going through a symlinked directory, but stopping there is what makes every chain of
+    /// `..` or symlinks end.
+    ///
+    /// The directory of a relative path, which the `--ide-*` flags pass as typed, is resolved
+    /// against the current directory of the process, which they read the file from. Windows
+    /// device paths are kept as given, as is a path whose directory can't be canonicalized,
+    /// with its dots expanded textually.
+    fn real(path: &Path) -> Self {
+        let canonical = match (path.parent(), path.file_name()) {
+            (Some(dir), Some(name)) if !nu_path::is_windows_device_path(path) => {
+                nu_path::canonicalize_with(dir, ".")
+                    .ok()
+                    .map(|dir| dir.join(name))
+            }
+            _ => None,
+        };
+
+        Self::Real(canonical.unwrap_or_else(|| nu_path::expand_path(path, false)))
+    }
+}
+
 /// Files being evaluated, arranged as a stack.
 ///
 /// The current active file is on the top of the stack.
 /// When a file source/import another file, the new file is pushed onto the stack.
 /// Attempting to add files that are already in the stack (circular import) results in an error.
 ///
-/// Note that file paths are compared without canonicalization, so the same
-/// physical file may still appear multiple times under different paths.
-/// This doesn't affect circular import detection though.
+/// Files on disk are recognized however the path to their directory was spelled, through `..`
+/// or symlinks (see [`FileIdentity`]). Virtual files are compared by their path as given.
 #[derive(Debug, Default)]
-pub struct FileStack(Vec<PathBuf>);
+pub struct FileStack(Vec<StackedFile>);
 
 impl FileStack {
     /// Creates an empty stack.
@@ -1725,42 +1910,204 @@ impl FileStack {
     ///
     /// This is a convenience method that creates an empty stack, then pushes the file onto it.
     /// It skips the circular import check and always succeeds.
+    ///
+    /// The file is taken to be on disk, and identified only when a file on disk is pushed after
+    /// it: every working set made while a script or config file runs starts its stack this way,
+    /// and most never push a file.
     pub fn with_file(path: PathBuf) -> Self {
-        Self(vec![path])
+        Self(vec![StackedFile {
+            path,
+            identity: None,
+        }])
     }
 
-    /// Adds a file to the stack.
+    /// Adds a file on disk to the stack.
     ///
     /// If the same file is already present in the stack, returns `ParseError::CircularImport`.
     pub fn push(&mut self, path: PathBuf, span: Span) -> Result<(), ParseError> {
+        let identity = FileIdentity::real(&path);
+        self.push_identified(path, identity, span)
+    }
+
+    /// Adds the file a parser path points to, which may be a virtual file.
+    ///
+    /// If the same file is already present in the stack, returns `ParseError::CircularImport`.
+    pub fn push_parser_path(&mut self, path: &ParserPath, span: Span) -> Result<(), ParseError> {
+        match path {
+            ParserPath::RealPath(path) => self.push(path.clone(), span),
+            ParserPath::VirtualFile(path, _) | ParserPath::VirtualDir(path, _) => {
+                self.push_identified(path.clone(), FileIdentity::Virtual(path.clone()), span)
+            }
+        }
+    }
+
+    fn push_identified(
+        &mut self,
+        path: PathBuf,
+        identity: FileIdentity,
+        span: Span,
+    ) -> Result<(), ParseError> {
         // Check for circular import.
-        if let Some(i) = self.0.iter().rposition(|p| p == &path) {
+        if let Some(i) = self.0.iter_mut().rposition(|f| f.is(&identity)) {
             let filenames: Vec<String> = self.0[i..]
                 .iter()
-                .chain(std::iter::once(&path))
+                .map(|f| f.path.as_path())
+                .chain(std::iter::once(path.as_path()))
                 .map(|p| p.to_string_lossy().to_string())
                 .collect();
             let msg = filenames.join("\nuses ");
             return Err(ParseError::CircularImport(msg, span));
         }
 
-        self.0.push(path);
+        self.0.push(StackedFile {
+            path,
+            identity: Some(identity),
+        });
         Ok(())
     }
 
     /// Removes a file from the stack and returns its path, or None if the stack is empty.
     pub fn pop(&mut self) -> Option<PathBuf> {
-        self.0.pop()
+        self.0.pop().map(|file| file.path)
     }
 
     /// Returns the active file (that is, the file on the top of the stack), or None if the stack is empty.
     pub fn top(&self) -> Option<&Path> {
-        self.0.last().map(PathBuf::as_path)
+        self.0.last().map(|file| file.path.as_path())
     }
 
     /// Returns the parent directory of the active file, or None if the stack is empty
     /// or the active file doesn't have a parent directory as part of its path.
     pub fn current_working_directory(&self) -> Option<&Path> {
-        self.0.last().and_then(|path| path.parent())
+        self.0.last().and_then(|file| file.path.parent())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command whose output is the custom value type `matrix`.
+    fn matrix_command() -> Box<dyn Command> {
+        Signature::new("make-matrix")
+            .input_output_type(Type::Nothing, Type::Custom("matrix".into()))
+            .predeclare()
+    }
+
+    #[test]
+    fn find_custom_type_sees_declarations_added_after_a_lookup() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        assert!(!working_set.find_custom_type(b"matrix"));
+        working_set.add_decl(matrix_command());
+        assert!(working_set.find_custom_type(b"matrix"));
+        assert!(!working_set.find_custom_type(b"not-a-type"));
+    }
+
+    #[test]
+    fn find_custom_type_sees_permanent_declarations() {
+        let mut engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(matrix_command());
+        let delta = working_set.render();
+        engine_state
+            .merge_delta(delta)
+            .expect("merging a declaration works");
+
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        assert!(working_set.find_custom_type(b"matrix"));
+    }
+
+    #[test]
+    fn find_custom_type_sees_nested_types_and_parameter_shapes() {
+        let ty = |name: &str| Type::Custom(name.into());
+        let shape = |name: &str| SyntaxShape::Custom(name.into());
+        // Each custom value type is named after the one place its command uses it.
+        let commands = [
+            Signature::new("a")
+                .input_output_type(Type::Nothing, Type::List(Box::new(ty("output-list")))),
+            Signature::new("b")
+                .input_output_type(Type::one_of([Type::Int, ty("input-oneof")]), Type::Nothing),
+            Signature::new("c").input_output_type(
+                Type::Nothing,
+                Type::Table([("x", ty("table-column"))].into()),
+            ),
+            Signature::new("d").required("x", shape("required"), "x"),
+            Signature::new("e").optional(
+                "x",
+                SyntaxShape::List(Box::new(shape("optional-list"))),
+                "x",
+            ),
+            Signature::new("f").rest(
+                "x",
+                SyntaxShape::Record([("x", shape("rest-record"))].into()),
+                "x",
+            ),
+            Signature::new("g").named(
+                "x",
+                SyntaxShape::OneOf(vec![SyntaxShape::String, shape("flag-oneof")]),
+                "x",
+                None,
+            ),
+            Signature::new("h").required(
+                "x",
+                SyntaxShape::Closure(Some(vec![shape("closure-parameter")])),
+                "x",
+            ),
+        ];
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        for command in commands {
+            working_set.add_decl(command.predeclare());
+        }
+
+        for name in [
+            "output-list",
+            "input-oneof",
+            "table-column",
+            "required",
+            "optional-list",
+            "rest-record",
+            "flag-oneof",
+            "closure-parameter",
+        ] {
+            assert!(working_set.find_custom_type(name.as_bytes()), "{name}");
+        }
+    }
+
+    /// A `def`'s signature can name a custom value type that no lookup found (a parameter's shape
+    /// can come from its default value), and `parse_def` replaces predeclared signatures in place,
+    /// so the lookup only trusts built-in and plugin commands.
+    #[test]
+    fn find_custom_type_skips_user_defined_commands() {
+        let engine_state = EngineState::new();
+        for command_type in [
+            CommandType::Custom,
+            CommandType::External,
+            CommandType::Alias,
+        ] {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            working_set.add_decl(
+                Signature::new("user-command")
+                    .input_output_type(Type::Nothing, Type::Custom("matrix".into()))
+                    .required("x", SyntaxShape::Custom("vector".into()), "x")
+                    .predeclare_with_command_type(command_type),
+            );
+
+            assert!(!working_set.find_custom_type(b"matrix"), "{command_type}");
+            assert!(!working_set.find_custom_type(b"vector"), "{command_type}");
+        }
+    }
+
+    #[test]
+    fn last_overlay_name_is_the_last_activated_overlay() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let empty = || ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]);
+        working_set.add_overlay(b"first-extra".to_vec(), ModuleId::new(0), empty(), false);
+        working_set.add_overlay(b"second-extra".to_vec(), ModuleId::new(0), empty(), false);
+
+        assert_eq!(working_set.last_overlay_name(), b"second-extra");
     }
 }

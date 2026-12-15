@@ -17,7 +17,7 @@ impl Command for TuiLabel {
     }
 
     fn extra_description(&self) -> &str {
-        "Without a flag the text is drawn where it appears in the layout. `--titlebar` puts it on the one-line bar at the top (also used as the dialog title). `--status` puts it on the bottom bar, where live focus/filter/row hints are appended.\n\
+        "Without a flag the text is drawn where it appears in the layout. `--titlebar` puts it on the one-line bar at the top (also used as the dialog title). `--status` puts it on the bottom bar, where live focus/filter/row hints are appended, and key hints for the keys that do something (`tab:focus` with more than one widget to focus, `[:page` with tab pages, `q:quit`) unless a `tui bind` takes the key. ANSI colors in the status text are drawn; the title bar drops them.\n\
          \n\
          A closure instead of text makes the label follow a list: it receives the highlighted row of `--from` (or the nearest table/tree/select) and its output is shown. A closure with no table, tree, or select to follow is an error when the TUI starts."
     }

@@ -1,10 +1,221 @@
-use std::path::PathBuf;
+use std::{
+    collections::{HashMap, hash_map::RandomState},
+    fmt,
+    hash::BuildHasher,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 
 use crate::{Record, Span, Value};
 
 pub const TABLE_WIDTH_PRIORITY_COLUMNS_METADATA_KEY: &str = "table_width_priority_columns";
+
+/// Maximum number of path entries retained in a single [`PathMetadataCache`].
+///
+/// Caps memory usage to ~2 MiB even on deep recursive listings (`ls **/*`).
+const MAX_CACHED_ENTRIES: usize = 65_536;
+
+/// Platform-agnostic file type cached by `ls` for downstream path column rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathFileType {
+    File,
+    Dir,
+    Symlink,
+    Fifo,
+    Socket,
+    BlockDevice,
+    CharDevice,
+    Other,
+}
+
+/// Compact per-entry filesystem metadata cached by `ls` (8 bytes).
+///
+/// On non-Unix platforms `mode` is `0` and `has_multiple_links` is `false`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedPathMeta {
+    pub file_type: PathFileType,
+    pub mode: u32,
+    pub has_multiple_links: bool,
+}
+
+impl PackedPathMeta {
+    /// Returns the expected `"type"` column string emitted by standard `ls`
+    /// for this file type, or `None` for [`PathFileType::Other`].
+    pub const fn expected_type_str(&self) -> Option<&'static str> {
+        match self.file_type {
+            PathFileType::File => Some("file"),
+            PathFileType::Dir => Some("dir"),
+            PathFileType::Symlink => Some("symlink"),
+            PathFileType::Fifo => Some("pipe"),
+            PathFileType::Socket => Some("socket"),
+            PathFileType::BlockDevice => Some("block device"),
+            PathFileType::CharDevice => Some("char device"),
+            PathFileType::Other => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct EntryKey {
+    h1: u64,
+    h2: u64,
+    len: usize,
+}
+
+struct PathMetadataCacheInner {
+    cwd: PathBuf,
+    check_type_column: bool,
+    hash_state: (RandomState, RandomState),
+    full: AtomicBool,
+    entries: Mutex<HashMap<EntryKey, PackedPathMeta, FxBuildHasher>>,
+}
+
+impl PathMetadataCacheInner {
+    fn key_for(&self, display_name: &str) -> EntryKey {
+        EntryKey {
+            h1: self.hash_state.0.hash_one(display_name),
+            h2: self.hash_state.1.hash_one(display_name),
+            len: display_name.len(),
+        }
+    }
+}
+
+/// Bounded, non-serialized cache of per-path filesystem metadata attached by `ls`
+/// so viewers such as `table` can style path columns without redundant `stat` syscalls.
+///
+/// Entries are keyed by a per-cache 128-bit keyed SipHash-1-3 of the display name
+/// plus its byte length, avoiding per-entry `String` allocations while remaining
+/// HashDoS-resistant.
+#[derive(Clone, Default)]
+pub struct PathMetadataCache(Option<Arc<PathMetadataCacheInner>>);
+
+impl PathMetadataCache {
+    /// Creates an active cache scoped to `cwd`.
+    ///
+    /// Set `check_type_column` to `true` for standard `ls` output and `false`
+    /// when `"type"` carries MIME types (`ls -m`).
+    pub fn new(cwd: PathBuf, check_type_column: bool) -> Self {
+        Self(Some(Arc::new(PathMetadataCacheInner {
+            cwd,
+            check_type_column,
+            hash_state: (RandomState::new(), RandomState::new()),
+            full: AtomicBool::new(false),
+            entries: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
+        })))
+    }
+
+    /// Working directory this cache was populated relative to, if active.
+    pub fn cwd(&self) -> Option<&Path> {
+        self.0.as_ref().map(|inner| inner.cwd.as_path())
+    }
+
+    /// Whether consumers should validate the record's `"type"` column against the cached type.
+    pub fn check_type_column(&self) -> bool {
+        self.0.as_ref().is_some_and(|inner| inner.check_type_column)
+    }
+
+    /// Returns whether this cache is active (`Some`).
+    pub fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Returns the number of cached entries.
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |inner| {
+            inner
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+        })
+    }
+
+    /// Returns `true` if the cache contains no entries (or is inactive).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Detaches and drops any cached entries from this handle.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// Reserves capacity for up to `additional` entries, clamped so the map never
+    /// over-allocates beyond the bounded cache limit.
+    pub fn reserve(&self, additional: usize) {
+        let Some(inner) = &self.0 else {
+            return;
+        };
+        if inner.full.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let remaining = MAX_CACHED_ENTRIES.saturating_sub(map.len());
+        let to_reserve = additional.min(remaining);
+        if to_reserve > 0 {
+            map.reserve(to_reserve);
+        }
+    }
+
+    /// Inserts metadata for `display_name` if the cache is active and below capacity.
+    pub fn insert(&self, display_name: &str, meta: PackedPathMeta) {
+        let Some(inner) = &self.0 else {
+            return;
+        };
+        if inner.full.load(Ordering::Relaxed) {
+            return;
+        }
+        let key = inner.key_for(display_name);
+        let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_CACHED_ENTRIES {
+            inner.full.store(true, Ordering::Relaxed);
+            return;
+        }
+        map.insert(key, meta);
+        if map.len() >= MAX_CACHED_ENTRIES {
+            inner.full.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Looks up cached metadata for `display_name`.
+    pub fn get(&self, display_name: &str) -> Option<PackedPathMeta> {
+        let inner = self.0.as_ref()?;
+        let key = inner.key_for(display_name);
+        let map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&key).copied()
+    }
+}
+
+impl fmt::Debug for PathMetadataCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(inner) => {
+                let len = inner
+                    .entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len();
+                f.debug_struct("PathMetadataCache")
+                    .field("cwd", &inner.cwd)
+                    .field("entries", &len)
+                    .finish()
+            }
+            None => f.write_str("PathMetadataCache(None)"),
+        }
+    }
+}
+
+impl PartialEq for PathMetadataCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
 
 /// Metadata that is valid for the whole [`PipelineData`](crate::PipelineData)
 ///
@@ -25,6 +236,9 @@ pub struct PipelineMetadata {
     pub content_type: Option<String>,
     #[serde(default)]
     pub custom: Record,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub path_metadata_cache: PathMetadataCache,
 }
 
 impl PipelineMetadata {
@@ -38,6 +252,7 @@ impl PipelineMetadata {
     pub fn with_path_columns(self, path_columns: Vec<String>) -> Self {
         Self {
             path_columns,
+            path_metadata_cache: PathMetadataCache::default(),
             ..self
         }
     }
@@ -95,6 +310,7 @@ impl PipelineMetadata {
             path_columns,
             content_type,
             custom,
+            mut path_metadata_cache,
         } = self;
 
         // Transform FilePath to None after collect
@@ -102,6 +318,10 @@ impl PipelineMetadata {
             DataSource::FilePath(_) => DataSource::None,
             other => other,
         };
+
+        if path_columns.is_empty() {
+            path_metadata_cache.clear();
+        }
 
         // Return None if completely empty
         if matches!(data_source, DataSource::None)
@@ -116,6 +336,7 @@ impl PipelineMetadata {
                 path_columns,
                 content_type,
                 custom,
+                path_metadata_cache,
             })
         }
     }
@@ -131,4 +352,177 @@ pub enum DataSource {
     FilePath(PathBuf),
     #[default]
     None,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_meta(file_type: PathFileType) -> PackedPathMeta {
+        PackedPathMeta {
+            file_type,
+            mode: 0o100755,
+            has_multiple_links: true,
+        }
+    }
+
+    #[test]
+    fn path_metadata_cache_insert_get_and_expected_type_str() {
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp/work"), true);
+        assert!(cache.is_active());
+        assert!(cache.is_empty());
+        assert_eq!(cache.cwd(), Some(Path::new("/tmp/work")));
+        assert!(cache.check_type_column());
+
+        let file_meta = sample_meta(PathFileType::File);
+        let dir_meta = PackedPathMeta {
+            file_type: PathFileType::Dir,
+            mode: 0o040755,
+            has_multiple_links: false,
+        };
+        cache.insert("Cargo.toml", file_meta);
+        cache.insert("src", dir_meta);
+
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get("Cargo.toml"), Some(file_meta));
+        assert_eq!(cache.get("src"), Some(dir_meta));
+        assert_eq!(cache.get("missing"), None);
+
+        assert_eq!(
+            sample_meta(PathFileType::File).expected_type_str(),
+            Some("file")
+        );
+        assert_eq!(
+            sample_meta(PathFileType::Dir).expected_type_str(),
+            Some("dir")
+        );
+        assert_eq!(
+            sample_meta(PathFileType::Symlink).expected_type_str(),
+            Some("symlink")
+        );
+        assert_eq!(
+            sample_meta(PathFileType::Fifo).expected_type_str(),
+            Some("pipe")
+        );
+        assert_eq!(
+            sample_meta(PathFileType::Socket).expected_type_str(),
+            Some("socket")
+        );
+        assert_eq!(
+            sample_meta(PathFileType::BlockDevice).expected_type_str(),
+            Some("block device")
+        );
+        assert_eq!(
+            sample_meta(PathFileType::CharDevice).expected_type_str(),
+            Some("char device")
+        );
+        assert_eq!(sample_meta(PathFileType::Other).expected_type_str(), None);
+    }
+
+    #[test]
+    fn path_metadata_cache_cap_reserve_clamping_and_full_fast_reject() {
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
+        // Huge reservation must clamp to MAX_CACHED_ENTRIES instead of OOMing.
+        cache.reserve(usize::MAX);
+        let inner = cache.0.as_ref().expect("active cache");
+        {
+            let map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
+            // HashMap capacity rounds up to a power-of-two bucket count, well below 4x cap.
+            assert!(map.capacity() <= MAX_CACHED_ENTRIES * 2);
+        }
+
+        let meta = sample_meta(PathFileType::File);
+        for i in 0..(MAX_CACHED_ENTRIES + 128) {
+            cache.insert(&format!("entry_{i}"), meta);
+        }
+
+        assert_eq!(cache.len(), MAX_CACHED_ENTRIES);
+        assert!(inner.full.load(Ordering::Relaxed));
+        // Entries beyond the cap were rejected.
+        assert_eq!(cache.get(&format!("entry_{MAX_CACHED_ENTRIES}")), None);
+        assert_eq!(cache.get("entry_0"), Some(meta));
+    }
+
+    #[test]
+    fn path_metadata_cache_debug_is_concise() {
+        let empty = PathMetadataCache::default();
+        assert_eq!(format!("{empty:?}"), "PathMetadataCache(None)");
+
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp/dir"), true);
+        cache.insert("a.txt", sample_meta(PathFileType::File));
+        cache.insert("b.txt", sample_meta(PathFileType::File));
+        let dbg = format!("{cache:?}");
+        assert!(dbg.contains("PathMetadataCache"));
+        assert!(dbg.contains("entries: 2"));
+        assert!(dbg.len() < 128, "Debug output should stay concise: {dbg}");
+    }
+
+    #[test]
+    fn path_metadata_cache_partial_eq_transparency_and_serde_skip() {
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
+        cache.insert("foo.rs", sample_meta(PathFileType::File));
+
+        let with_cache = PipelineMetadata {
+            path_columns: vec!["name".to_string()],
+            path_metadata_cache: cache,
+            ..Default::default()
+        };
+        let without_cache = PipelineMetadata {
+            path_columns: vec!["name".to_string()],
+            ..Default::default()
+        };
+
+        assert_eq!(with_cache, without_cache);
+
+        let json = serde_json::to_string(&with_cache).expect("serialize metadata");
+        assert!(!json.contains("path_metadata_cache"));
+        let roundtrip: PipelineMetadata =
+            serde_json::from_str(&json).expect("deserialize metadata");
+        assert!(!roundtrip.path_metadata_cache.is_active());
+        assert_eq!(roundtrip, with_cache);
+    }
+
+    #[test]
+    fn pipeline_metadata_clears_cache_on_with_path_columns_and_for_collect() {
+        let cache = PathMetadataCache::new(PathBuf::from("/tmp"), true);
+        cache.insert("a.rs", sample_meta(PathFileType::File));
+
+        let meta = PipelineMetadata {
+            path_columns: vec!["name".to_string()],
+            path_metadata_cache: cache.clone(),
+            ..Default::default()
+        };
+        let updated = meta.with_path_columns(vec!["path".to_string()]);
+        assert!(!updated.path_metadata_cache.is_active());
+
+        // for_collect ignores cache in emptiness check (returns None when only cache is set).
+        let only_cache = PipelineMetadata {
+            path_metadata_cache: cache.clone(),
+            ..Default::default()
+        };
+        assert!(only_cache.for_collect().is_none());
+
+        // for_collect drops cache when path_columns is empty even if content_type keeps metadata alive.
+        let content_only = PipelineMetadata {
+            content_type: Some("text/plain".to_string()),
+            path_metadata_cache: cache.clone(),
+            ..Default::default()
+        };
+        let collected = content_only
+            .for_collect()
+            .expect("content_type keeps metadata");
+        assert!(!collected.path_metadata_cache.is_active());
+
+        // for_collect preserves cache when path_columns is non-empty.
+        let with_paths = PipelineMetadata {
+            path_columns: vec!["name".to_string()],
+            path_metadata_cache: cache,
+            ..Default::default()
+        };
+        let collected = with_paths
+            .for_collect()
+            .expect("path_columns keeps metadata");
+        assert!(collected.path_metadata_cache.is_active());
+        assert_eq!(collected.path_metadata_cache.len(), 1);
+    }
 }

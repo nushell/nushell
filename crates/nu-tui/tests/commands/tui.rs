@@ -1,6 +1,4 @@
 use nu_protocol::ConfigError;
-use nu_test_support::fs::Stub::FileWithContent;
-use nu_test_support::playground::Playground;
 use nu_test_support::prelude::*;
 
 #[test]
@@ -10,6 +8,8 @@ fn parent_command_lists_subcommands() -> Result {
         "tui run",
         "tui debug",
         "tui bind",
+        "tui theme",
+        "tui context",
         "tui table",
         "tui search",
         "tui split",
@@ -22,6 +22,167 @@ fn parent_command_lists_subcommands() -> Result {
     ] {
         assert_contains(sub, &help);
     }
+    Ok(())
+}
+
+#[test]
+fn theme_slots_ride_in_the_tui_value_and_unknown_ones_are_errors() -> Result {
+    let bg: String = test().run(
+        "tui table | tui theme {selected: {bg: red}} | tui theme {file_styles: [{kind: dir, fg: cyan}]} | get theme.selected.bg",
+    )?;
+    assert_eq!(bg, "red");
+    let err = test()
+        .run("tui table | tui theme {not_a_slot: red}")
+        .expect_error()?;
+    assert_contains("not_a_slot", &format!("{err:?}"));
+    assert_contains("file_styles", &format!("{err:?}"));
+    let err = test()
+        .run("tui table | tui theme {file_styles: [{kind: folder}]}")
+        .expect_error()?;
+    assert_contains("symlink", &format!("{err:?}"));
+    let err = test()
+        .run("tui table | tui theme {border_type: wavy}")
+        .expect_error()?;
+    assert_contains("wavy", &format!("{err:?}"));
+    Ok(())
+}
+
+#[test]
+fn glyph_slots_shape_tabs_marks_caps_and_the_gauge() -> Result {
+    let screen: String = test().run(
+        r#"[a b] | tui label --titlebar app | tui tab one [(tui select --multi)] | tui tab two [(tui table)]
+            | tui theme {title_caps: {open: "<", close: ">"}, tab_caps: {open: "[", close: "]"}, selected_caps: {open: "(", close: ")"}, check: {on: "*", off: "-"}}
+            | tui debug --size [40 8] | get screen"#,
+    )?;
+    assert_contains("< app >", &screen);
+    assert_contains("[ one ]", &screen);
+    assert_contains("[ two ]", &screen);
+    // The highlighted row sits between its caps; the other row has none.
+    assert_contains("(- a", &screen);
+    assert_contains(")", &screen);
+    assert!(!screen.contains("(- b"), "{screen}");
+    let screen: String = test().run(
+        r#"tui progress --value 0.5 | tui theme {progress_fill: "="} | tui debug --size [20 3] | get screen"#,
+    )?;
+    assert_contains("====", &screen);
+    let screen: String = test().run(
+        r#"[a b] | tui select | tui theme {radio: {on: ">>", off: "  "}} | tui debug --size [20 5] | get screen"#,
+    )?;
+    assert_contains(">> a", &screen);
+    assert_contains("   b", &screen);
+    let err = test()
+        .run("tui table | tui theme {check: {on: x, off: oo}}")
+        .expect_error()?;
+    assert_contains("one width", &format!("{err:?}"));
+    let err = test()
+        .run("tui table | tui theme {progress_fill: ab}")
+        .expect_error()?;
+    assert_contains("1 cell wide", &format!("{err:?}"));
+    Ok(())
+}
+
+#[test]
+fn config_slots_are_checked_as_tui_theme_checks_them() -> Result {
+    for (setting, expected) in [
+        ("$env.config.tui.check = {on: xx, off: y}", "one width"),
+        (r#"$env.config.tui.tree_open = "xyz""#, "1 to 2 cells wide"),
+        ("$env.config.tui.file_styles = [{kind: nope}]", "symlink"),
+        ("$env.config.tui.bogus = 1", "bogus"),
+    ] {
+        let err = test()
+            .run(format!("{setting}; [a] | tui table | tui debug"))
+            .expect_error()?;
+        let err = format!("{err:?}");
+        assert_contains("invalid $env.config.tui", &err);
+        assert_contains(expected, &err);
+    }
+    Ok(())
+}
+
+#[test]
+fn bind_rejects_a_key_shadowing_a_sequence_and_an_unknown_when_id() -> Result {
+    for binds in [
+        r#"tui bind m {|| null } | tui bind "m s" {|| null }"#,
+        r#"tui bind "m s" {|| null } | tui bind m {|| null }"#,
+    ] {
+        let err = test()
+            .run(format!("[a] | tui table | {binds}"))
+            .expect_error()?;
+        assert_contains("both alone and as a sequence", &format!("{err:?}"));
+    }
+    // A bind without `--when` is live whatever is focused, so it meets a
+    // scoped one too; binds scoped to different widgets never meet.
+    let err = test()
+        .run(r#"[a] | tui table --id t | tui bind m {|| null } | tui bind --when t "m s" {|| null }"#)
+        .expect_error()?;
+    assert_contains("both alone and as a sequence", &format!("{err:?}"));
+    let selected: String = test().run(
+        r#"
+            [a] | tui split [(tui table --id t) (tui table --id u)]
+            | tui bind --when u m {|| {action: quit} }
+            | tui bind --when t "m s" {|| {action: submit, selected: seq} }
+            | tui debug --keys [m s] | get selected
+        "#,
+    )?;
+    assert_eq!(selected, "seq");
+    // A modifier on its own is a chord typed with spaces, not a key.
+    for chord in ["ctrl + s", "ctrl+ s", "ctrl +s"] {
+        let err = test()
+            .run(format!("[a] | tui table | tui bind '{chord}' {{|| null }}"))
+            .expect_error()?;
+        assert_contains("a modifier is not a key", &format!("{err:?}"));
+    }
+    // `+` is a key.
+    let action: String = test().run(
+        "[a] | tui table | tui bind '+' {|| {action: quit} } | tui debug --keys ['+'] | get action",
+    )?;
+    assert_eq!(action, "quit");
+    let err = test()
+        .run("[a] | tui table | tui bind --when nope x {|| null } | tui debug")
+        .expect_error()?;
+    assert_contains("nope", &format!("{err:?}"));
+    Ok(())
+}
+
+#[test]
+fn malformed_hook_actions_keep_the_rows_and_report_an_error() -> Result {
+    for hook in [
+        "{action: bogus}",
+        "[{action: select, id: t, index: 1} 5]",
+        "{action: context, value: 5}",
+        "{action: data}",
+    ] {
+        let state: Value = test().run(format!(
+            "[a b] | tui table --id t | tui label --status s | tui bind x {{|s| {hook} }} | tui debug --size [100 6] --keys x"
+        ))?;
+        let rows = state.get_data_by_key("rows").and_then(|r| r.as_int().ok());
+        assert_eq!(rows, Some(2), "{hook}");
+        let screen = state
+            .get_data_by_key("screen")
+            .and_then(|s| s.coerce_into_string().ok())
+            .unwrap_or_default();
+        assert_contains("error:", &screen);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_error_in_a_list_of_actions_stays_up() -> Result {
+    // An action that works after one that failed does not clear its error,
+    // nor does what follows a suspended hook that failed.
+    let run = |keys: &str| -> Result<String> {
+        test().run(format!(
+            "[a b c] | tui table --id t | tui label --status s
+                | tui bind x {{|| [{{action: focus, id: nope}} {{action: select, id: t, index: 2}}] }}
+                | tui bind z {{|| [{{action: suspend, hook: {{|| {{action: focus, id: nope}} }}}} {{action: focus, id: t}}] }}
+                | tui bind y {{|| [{{action: select, id: t, index: 0}}] }}
+                | tui debug --size [100 6] --keys {keys} | get screen"
+        ))
+    };
+    assert_contains("`nope` is not a focusable widget", &run("x")?);
+    assert_contains("`nope` is not a focusable widget", &run("z")?);
+    // A list that works clears an error from an earlier key.
+    assert!(!run("[x y]")?.contains("error:"));
     Ok(())
 }
 
@@ -434,54 +595,66 @@ fn box_is_a_bordered_group_and_tabs_cannot_nest() -> Result {
 }
 
 #[test]
-fn preview_shows_file_contents_on_selection() -> Result {
-    Playground::setup("tui_preview", |dirs, sandbox| {
-        sandbox.with_files(&[
-            FileWithContent("one.txt", "ONE-FILE-BODY"),
-            FileWithContent("two.txt", "TWO-FILE-BODY"),
-        ]);
+fn preview_shows_file_contents_on_selection(playground: Playground) -> Result {
+    playground.file("one.txt", "ONE-FILE-BODY")?;
+    playground.file("two.txt", "TWO-FILE-BODY")?;
 
-        let screen: String = test().cwd(dirs.test()).run(
-            "
-                ls
-                | sort-by name
-                | tui split [(tui table --columns [name type]) (tui preview)]
-                | tui debug --size [80 16]
-                | get screen
-            ",
-        )?;
-        assert_contains("ONE-FILE-BODY", &screen);
+    let screen: String = test().cwd(playground.path()).run(
+        "
+            ls
+            | sort-by name
+            | tui split [(tui table --columns [name type]) (tui preview)]
+            | tui debug --size [80 16]
+            | get screen
+        ",
+    )?;
+    assert_contains("ONE-FILE-BODY", &screen);
 
-        let screen: String = test().cwd(dirs.test()).run(
-            "
-                ls
-                | sort-by name
-                | tui split [(tui table --columns [name type]) (tui preview)]
-                | tui debug --keys down --size [80 16]
-                | get screen
-            ",
-        )?;
-        assert_contains("TWO-FILE-BODY", &screen);
-        Ok(())
-    })
+    let screen: String = test().cwd(playground.path()).run(
+        "
+            ls
+            | sort-by name
+            | tui split [(tui table --columns [name type]) (tui preview)]
+            | tui debug --keys down --size [80 16]
+            | get screen
+        ",
+    )?;
+    assert_contains("TWO-FILE-BODY", &screen);
+
+    // Text that starts with an image's magic number is still text.
+    let text: String = test().cwd(playground.path()).run(
+        r#"
+            "BMW notes" | save -f bmw.txt
+            [[name]; [bmw.txt]] | tui split [(tui table --id t) (tui preview --id v)]
+            | tui debug | get values.v.text
+        "#,
+    )?;
+    assert_eq!(text, "BMW notes");
+    let text: String = test().cwd(playground.path()).run(
+        r#"
+            "GIF89a is a format" | save -f gif.txt
+            [[name]; [gif.txt]] | tui split [(tui table --id t) (tui preview --id v)]
+            | tui debug | get values.v.text
+        "#,
+    )?;
+    assert_eq!(text, "GIF89a is a format");
+    Ok(())
 }
 
 #[test]
-fn preview_closure_transforms_file_contents() -> Result {
-    Playground::setup("tui_preview_closure", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent("note.txt", "hello-preview")]);
+fn preview_closure_transforms_file_contents(playground: Playground) -> Result {
+    playground.file("note.txt", "hello-preview")?;
 
-        let screen: String = test().cwd(dirs.test()).run(
-            r#"
-                [{name: "note.txt", type: "file"}]
-                | tui split [(tui table) (tui preview { $in | str upcase })]
-                | tui debug --size [80 16]
-                | get screen
-            "#,
-        )?;
-        assert_contains("HELLO-PREVIEW", &screen);
-        Ok(())
-    })
+    let screen: String = test().cwd(playground.path()).run(
+        r#"
+            [{name: "note.txt", type: "file"}]
+            | tui split [(tui table) (tui preview { $in | str upcase })]
+            | tui debug --size [80 16]
+            | get screen
+        "#,
+    )?;
+    assert_contains("HELLO-PREVIEW", &screen);
+    Ok(())
 }
 
 #[test]
@@ -495,6 +668,36 @@ fn preview_closure_with_row_param_is_the_source() -> Result {
         "#,
     )?;
     assert_contains("OpenHistory", &screen);
+    Ok(())
+}
+
+#[test]
+fn hyperlinks_show_only_their_text() -> Result {
+    // `ansi link` ends OSC 8 with ESC `\`; glow ends it with BEL, adds an
+    // `id=`, and prints text after the closing sequence (#19174).
+    let st = r#"$"('https://x.dev' | ansi link --text here) after""#;
+    let bel = r#"$"(char -u '1b')]8;id=7;https://x.dev(char -u '7')here(char -u '1b')]8;;(char -u '7') after""#;
+    for link in [st, bel] {
+        let widgets = [
+            format!("[x] | tui table | tui preview {{|v| {link} }}"),
+            format!("tui label {link}"),
+            format!("tui label --titlebar {link}"),
+            format!("[x] | tui table | tui label --status {link}"),
+            format!("[{link}] | tui log"),
+            format!("[{link}] | tui select"),
+            format!("[{link}] | tui tree"),
+            format!("tui menu [{link}] | tui table"),
+        ]
+        .map(|widget| format!("{widget} | tui debug"));
+        // The titlebar text is also the dialog's border title.
+        let dialog = format!("tui label --titlebar {link} | tui debug --dialog");
+        for run in widgets.into_iter().chain([dialog]) {
+            let screen: String = test().run(format!("{run} | get screen"))?;
+            assert_contains("here after", &screen);
+            assert_contains_not("]8;", &screen);
+            assert_contains_not("x.dev", &screen);
+        }
+    }
     Ok(())
 }
 
@@ -673,6 +876,69 @@ fn split_sizes_take_cells_percent_and_fractions() -> Result {
         .run("tui split --sizes [wide] [(tui label a)] | tui debug")
         .expect_error()?;
     assert_contains("size", &format!("{err:?}"));
+    Ok(())
+}
+
+/// Forty `1fr` children once left ratatui's solver looping forever.
+#[test]
+fn split_of_many_children_lays_out() -> Result {
+    let widths: Vec<i64> = test().run(
+        "tui split (0..<40 | each { [a] | tui table }) | tui debug --size [400 8] | get widgets.0.children.rect.width",
+    )?;
+    assert_eq!(widths.len(), 40);
+    assert_eq!(widths.iter().sum::<i64>(), 400 - 39, "{widths:?}");
+    Ok(())
+}
+
+#[test]
+fn size_flags_accept_dynamic_scalars() -> Result {
+    let sizes: Vec<Vec<i64>> = test().run(
+        "
+            let width: any = 10
+            [
+                (tui split --sizes $width [(tui label x)] | get widgets.0.sizes)
+                (tui table --column-sizes $width | get widgets.0.column_sizes)
+            ]
+        ",
+    )?;
+    assert_eq!(sizes, vec![vec![10], vec![10]]);
+    Ok(())
+}
+
+#[test]
+fn table_column_sizes_set_column_widths() -> Result {
+    let screen: String = test().run(
+        "[{a: x, b: 'a very long entry'}] | tui table --multi --column-sizes [3] | tui debug --size [30 5] | get screen",
+    )?;
+    assert_contains("[ ] x   a very long entry", &screen);
+    Ok(())
+}
+
+#[test]
+fn table_column_sizes_reject_invalid_sizes() -> Result {
+    let err = test()
+        .run("tui table --column-sizes [wide]")
+        .expect_error()?;
+    assert_contains("expected a size", &format!("{err:?}"));
+    Ok(())
+}
+
+#[test]
+fn table_of_many_columns_lays_out() -> Result {
+    for (flags, sizes) in [
+        ("", "[10]"),
+        ("--multi", "([10] ++ (1..<40 | each { '1fr' }))"),
+    ] {
+        let screen: String = test().run(format!(
+            r#"
+                [(0..<40 | each {{|i| {{name: $"c($i)", value: x}}}} | transpose -rd)]
+                | tui table {flags} --column-sizes {sizes}
+                | tui debug --size [200 5]
+                | get screen
+            "#,
+        ))?;
+        assert_eq!(screen.matches('x').count(), 40, "{screen}");
+    }
     Ok(())
 }
 
@@ -910,6 +1176,172 @@ fn on_select_hook_runs_when_the_highlight_moves() -> Result {
 }
 
 #[test]
+fn select_hook_moves_a_list_highlight() -> Result {
+    test()
+        .run("[a b c] | tui table --id t | tui bind g {|| {action: select, id: t, index: 2} } | tui debug --keys g | get values.t.row")
+        .expect_value_eq("c")?;
+    // Without an id the focused list moves.
+    test()
+        .run("[a b c] | tui table | tui bind g {|| {action: select, index: 1} } | tui debug --keys g | get values.table-0.index")
+        .expect_value_eq(1)?;
+    // A tree counts its shown nodes.
+    test()
+        .run("{a: 1, b: 2} | tui tree --id tr | tui bind g {|| {action: select, id: tr, index: 1} } | tui debug --keys g | get values.tr.index")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn select_hook_replaces_the_data_first() -> Result {
+    let code = "
+        let r = [a b]
+            | tui table --id t
+            | tui bind g {|| {action: select, id: t, index: 3, data: [w x y z]} }
+            | tui debug --keys g
+        {rows: $r.rows, row: $r.values.t.row}
+    ";
+    test()
+        .run(code)
+        .expect_value_eq(test_record! { "rows" => 4, "row" => "z" })
+}
+
+#[test]
+fn select_hook_refreshes_widgets_that_follow_the_list() -> Result {
+    let code = r#"
+        [a b c]
+        | tui split [(tui table --id t) (tui preview --id p --from t {|row| $"row ($row)" })]
+        | tui bind g {|| {action: select, id: t, index: 2} }
+        | tui debug --keys g
+        | get values.p.text
+    "#;
+    test().run(code).expect_value_eq("row c")
+}
+
+#[test]
+fn select_hook_errors_show_in_the_status_bar() -> Result {
+    // The status bar shows the error; the rows and the highlight stay.
+    let code = "
+        let case = $in
+        let r = [a b]
+            | tui table --id t
+            | tui label --status keys
+            | tui bind g {|| $case.hook }
+            | tui debug --keys [down g] --size [80 6]
+        {rows: $r.rows, index: $r.values.t.index, shown: ($r.screen | str contains $case.error)}
+    ";
+    let unchanged = test_record! { "rows" => 2, "index" => 1, "shown" => true };
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", id: "t", index: 5}, error: "row 5 is out of range"}),
+        )
+        .expect_value_eq(unchanged.clone())?;
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", id: "nope", index: 0}, error: "`nope` is not a table"}),
+        )
+        .expect_value_eq(unchanged.clone())?;
+    // Data that comes with a bad index is not kept either.
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", id: "t", index: 9, data: ["x", "y", "z"]}, error: "row 9 is out of range"}),
+        )
+        .expect_value_eq(unchanged.clone())?;
+    test()
+        .run_with_data(
+            code,
+            test_value!({hook: {action: "select", index: "x"}, error: "select index must be an int"}),
+        )
+        .expect_value_eq(unchanged)
+}
+
+#[test]
+fn select_hook_on_a_filtered_out_row_lands_on_the_next_shown_row() -> Result {
+    // `x` shows x1, x2, x3. Row 3 (y2) is hidden, so the highlight lands on
+    // x3, the first shown row after it, not on x1 where it started.
+    let code = "
+        [x1 y1 x2 y2 x3]
+        | tui search --focus
+        | tui table --id t
+        | tui bind ctrl+g {|| {action: select, id: t, index: 3} }
+        | tui debug --keys [type:x ctrl+g]
+        | get values.t.row
+    ";
+    test().run(code).expect_value_eq("x3")
+}
+
+#[test]
+fn select_hook_scrolls_so_the_next_key_moves_the_highlight() -> Result {
+    // Row 30 lands on the bottom line (8) of a 10-line table, as End would
+    // put row 39 there. Up then moves the highlight to line 7, rather than
+    // scrolling the rows under a highlight that stays on line 8. The cap
+    // marks the highlighted line.
+    let code = "
+        0..39
+        | tui table --id t
+        | tui theme {selected_caps: {open: '▶', close: ''}}
+        | tui bind g {|| {action: select, id: t, index: 30} }
+        | tui debug --size [30 10] --keys [g up]
+        | {line: ($in.screen | lines | enumerate | where item =~ '▶' | get 0.index), row: $in.values.t.row}
+    ";
+    test()
+        .run(code)
+        .expect_value_eq(test_record! { "line" => 7, "row" => 29 })
+}
+
+#[test]
+fn select_from_an_on_select_hook_does_not_run_it_again() -> Result {
+    // Each run moves one row further down; without the guard it would run
+    // again for every row it moves to and end on the last one.
+    let code = "
+        [a b c d e]
+        | tui table --id t --on-select {|s| {action: select, id: t, index: ($s.values.t.index + 1)} }
+        | tui debug --keys [down]
+        | get values.t.index
+    ";
+    test().run(code).expect_value_eq(2)
+}
+
+#[test]
+fn select_hook_runs_the_on_select_hook() -> Result {
+    let code = "
+        [a b c]
+        | tui table --id t --on-select {|s| [w x y z] }
+        | tui bind g {|| {action: select, id: t, index: 2} }
+        | tui debug --keys g
+        | get rows
+    ";
+    test().run(code).expect_value_eq(4)
+}
+
+#[test]
+fn select_hook_with_data_runs_the_on_select_hook_on_the_same_index() -> Result {
+    // Index 0 before and after, but the new data puts `x` there, not `a`.
+    let code = "
+        [a b]
+        | tui table --id t --on-select {|s| [p q r s t] }
+        | tui bind g {|| {action: select, id: t, index: 0, data: [x y z]} }
+        | tui debug --keys g
+        | get rows
+    ";
+    test().run(code).expect_value_eq(5)
+}
+
+#[test]
+fn table_cells_show_ansi_text_without_escapes() -> Result {
+    let screen: String = test().run(
+        r#"[{op: $"(ansi cyan)call(ansi reset)"}] | tui table | tui debug --size [40 6] | get screen"#,
+    )?;
+    assert_contains("call", &screen);
+    assert_contains_not("[36m", &screen);
+    // Search matches the text, not the escape codes.
+    test()
+        .run(r#"[$"(ansi cyan)call(ansi reset)"] | tui search --focus | tui table --id t | tui debug --keys type:36 | get values.t.row"#)
+        .expect_value_eq(())
+}
+
+#[test]
 fn multi_and_index_change_the_selection() -> Result {
     let selected: Vec<String> = test().run(
         "[a b c] | tui table --multi | tui debug --keys [space down space enter] | get selected",
@@ -918,6 +1350,195 @@ fn multi_and_index_change_the_selection() -> Result {
     let index: i64 =
         test().run("[a b c] | tui table --index | tui debug --keys [down enter] | get selected")?;
     assert_eq!(index, 1);
+    Ok(())
+}
+
+/// The screen line that shows `item`, for reading its check mark.
+fn line_with<'a>(screen: &'a str, item: &str) -> &'a str {
+    screen
+        .lines()
+        .find(|line| line.contains(item))
+        .unwrap_or_default()
+}
+
+#[test]
+fn checks_stay_on_their_rows_when_the_filter_widens() -> Result {
+    // Check `banana` while the filter shows only it, then clear the filter.
+    let fruit = "[apple banana cherry] | tui search --focus";
+    let keys = "type:an tab space shift+tab backspace backspace";
+    for list in ["tui table --multi", "tui select --multi"] {
+        let screen: String = test().run(format!(
+            "{fruit} | {list} | tui debug --size [30 9] --keys [{keys}] | get screen"
+        ))?;
+        assert_contains("[x]", line_with(&screen, "banana"));
+        assert_contains("[ ]", line_with(&screen, "apple"));
+        // Enter in the search box submits the list's checked rows.
+        let selected: Vec<String> = test().run(format!(
+            "{fruit} | {list} | tui debug --keys [{keys} enter] | get selected"
+        ))?;
+        assert_eq!(selected, vec!["banana".to_string()], "{list}");
+    }
+    Ok(())
+}
+
+#[test]
+fn checks_survive_a_filter_that_hides_them() -> Result {
+    let fruit = "[apple banana cherry] | tui search --focus | tui table --multi";
+    // Check `cherry`, filter it out, then bring it back.
+    let selected: Vec<String> = test().run(format!(
+        "{fruit} | tui debug --keys [tab end space shift+tab type:an backspace backspace enter] | get selected"
+    ))?;
+    assert_eq!(selected, vec!["cherry".to_string()]);
+    // Submitted while the filter hides it, it is still checked.
+    let selected: Vec<String> = test().run(format!(
+        "{fruit} | tui debug --keys [tab end space shift+tab type:an enter] | get selected"
+    ))?;
+    assert_eq!(selected, vec!["cherry".to_string()]);
+    // A filter that leaves no rows keeps the check too.
+    let selected: Vec<String> = test().run(format!(
+        "{fruit} | tui debug --keys [tab end space shift+tab type:zz enter] | get selected"
+    ))?;
+    assert_eq!(selected, vec!["cherry".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn checks_follow_rows_not_equal_values() -> Result {
+    // Two equal rows: checking the second must not check the first.
+    let selected: Vec<i64> = test().run(
+        "[b a a] | tui search --focus | tui table --multi --index | tui debug --keys [tab end space shift+tab type:a enter] | get selected",
+    )?;
+    assert_eq!(selected, vec![2]);
+    Ok(())
+}
+
+#[test]
+fn index_counts_rows_of_the_unfiltered_data() -> Result {
+    for list in ["tui table --index --id t", "tui select --index --id t"] {
+        let fruit = format!("[apple banana cherry] | tui search --focus | {list}");
+        let index: i64 = test().run(format!(
+            "{fruit} | tui debug --keys [type:an tab enter] | get selected"
+        ))?;
+        assert_eq!(index, 1, "{list}");
+        // `values.<id>.index` counts the same rows.
+        let index: i64 = test().run(format!(
+            "{fruit} | tui debug --keys [type:an tab] | get values.t.index"
+        ))?;
+        assert_eq!(index, 1, "{list}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_highlight_stays_on_its_row_when_the_filter_changes() -> Result {
+    let fruit = "[apple banana cherry date] | tui search --bind / | tui table --id t";
+    // `e` hides `banana` above the highlighted `cherry`; it stays on
+    // `cherry`, not on the row now at its old position.
+    for keys in [
+        r#"down down "/" type:e"#,
+        r#"down down "/" type:e backspace"#,
+    ] {
+        let row: String = test().run(format!(
+            "{fruit} | tui debug --keys [{keys}] | get values.t.row"
+        ))?;
+        assert_eq!(row, "cherry", "{keys}");
+    }
+    Ok(())
+}
+
+#[test]
+fn search_enter_submits_the_list_it_filters() -> Result {
+    // The search box filters `a` only; `b` sits outside its split. Enter
+    // submits `a`'s checks, whether or not the query hides them and
+    // whichever list comes first.
+    let inner = r#"(tui split --vertical [(tui search --bind "/") (tui table --id a --multi)])"#;
+    for (layout, query) in [
+        (format!("[{inner} (tui table --id b)]"), "zzz"),
+        (format!("[(tui table --id b) {inner}]"), "alp"),
+    ] {
+        let selected: Vec<String> = test().run(format!(
+            r#"[alpha beta] | tui split {layout} | tui debug --keys ["/" tab space "/" type:{query} enter] | get selected"#
+        ))?;
+        assert_eq!(selected, vec!["alpha".to_string()], "{layout} {query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn enter_on_a_log_submits_the_checked_rows() -> Result {
+    let selected: Vec<String> = test().run(
+        "[a b c] | tui split [(tui table --multi) (tui log)] | tui debug --keys [space down space tab enter] | get selected",
+    )?;
+    assert_eq!(selected, vec!["a".to_string(), "b".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn follower_checks_clear_when_the_followed_row_changes() -> Result {
+    // Check a node of row 0's detail tree, then highlight row 1: the tree
+    // now shows row 1's data and submits its highlighted node.
+    let tree = "tui split [(tui table --id t) (tui tree --id tr --multi --from t {|r| $r.n })]";
+    let selected: Vec<i64> = test().run(format!(
+        "[{{n: {{a: 1, b: 2}}}} {{n: {{c: 3}}}}] | {tree} | tui debug --keys [tab down space shift+tab down tab enter] | get selected"
+    ))?;
+    assert_eq!(selected, vec![3]);
+    // Row 1's data has a node at the checked path too; it is not checked.
+    let selected: Vec<i64> = test().run(format!(
+        "[{{n: {{a: 1, b: 2}}}} {{n: {{a: 5, b: 6}}}}] | {tree} | tui debug --keys [tab down space shift+tab down tab up enter] | get selected"
+    ))?;
+    assert_eq!(selected, vec![5]);
+    // A detail table drops its checks the same way.
+    let selected: Vec<String> = test().run(
+        "[{n: [x y]} {n: [z w]}] | tui split [(tui table --id t) (tui table --id d --multi --from t {|r| $r.n })] | tui debug --keys [tab space shift+tab down tab down enter] | get selected",
+    )?;
+    assert_eq!(selected, vec!["w".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn tree_keys_with_slashes_name_their_own_nodes() -> Result {
+    // `a/b` is one key; `b` inside `a` is another node.
+    let selected: Vec<i64> = test().run(
+        r#"{"a/b": 1, a: {b: 2}} | tui tree --multi | tui debug --keys [down right down space enter] | get selected"#,
+    )?;
+    assert_eq!(selected, vec![2]);
+    // Child `x` of an empty key is not the top-level `x`.
+    let selected: Vec<i64> = test().run(
+        r#"{"": {x: 1}, x: 2} | tui tree --multi | tui debug --keys [right down space enter] | get selected"#,
+    )?;
+    assert_eq!(selected, vec![1]);
+    // `values.<id>.path` still reads as the keys joined with `/`.
+    let path: String = test().run(
+        r#"{"a/b": 1, a: {b: 2}} | tui tree --id tr | tui debug --keys [down right down] | get values.tr.path"#,
+    )?;
+    assert_eq!(path, "a/b");
+    Ok(())
+}
+
+#[test]
+fn tree_checks_stay_on_their_nodes() -> Result {
+    let data = "{fruit: {apple: 1, banana: 2}, veg: {kale: 3}}";
+    // Filtered to `veg`, check it, then clear the filter.
+    let selected: Vec<i64> = test().run(format!(
+        "{data} | tui search --focus | tui tree --multi | tui debug --keys [type:veg tab space shift+tab backspace backspace backspace enter] | get selected.kale"
+    ))?;
+    assert_eq!(selected, vec![3]);
+    // Expand `fruit`, check `veg` below its children, then collapse `fruit`.
+    let screen: String = test().run(format!(
+        "{data} | tui tree --multi | tui debug --size [30 8] --keys [right down down down space up up up left] | get screen"
+    ))?;
+    assert_contains("[x]", line_with(&screen, "veg"));
+    assert_contains("[ ]", line_with(&screen, "fruit"));
+    // A checked child hidden by collapsing its parent is still submitted.
+    let selected: Vec<i64> = test().run(format!(
+        "{data} | tui tree --multi | tui debug --keys [right down space up left enter] | get selected"
+    ))?;
+    assert_eq!(selected, vec![1]);
+    // Checked nodes come back in tree order, not in path order ("11" < "2").
+    let selected: Vec<i64> = test().run(
+        "0..11 | tui tree --multi | tui debug --keys [end space home down down space enter] | get selected",
+    )?;
+    assert_eq!(selected, vec![2, 11]);
     Ok(())
 }
 
@@ -977,6 +1598,16 @@ fn log_shows_the_newest_lines_within_max_lines() -> Result {
         test().run("1..30 | tui log --max-lines 5 | tui debug --size [40 8] | get screen")?;
     assert_contains("30", &screen);
     assert!(!screen.contains("20"), "older lines are dropped: {screen}");
+    Ok(())
+}
+
+#[test]
+fn a_multi_line_log_row_keeps_every_line() -> Result {
+    // One row is one line of the log, so a line break in it becomes a space.
+    let screen: String =
+        test().run(r#"["first\nsecond" "x"] | tui log | tui debug --size [40 6] | get screen"#)?;
+    assert_contains("first second", &screen);
+    assert_contains("x", &screen);
     Ok(())
 }
 
@@ -1140,4 +1771,786 @@ fn closures_see_their_pane_size() -> Result {
     )?;
     assert_eq!(rows, 22);
     Ok(())
+}
+
+/// Writes `img.png`: 8 by 4 pixels, red on the left and blue on the right.
+const SAVE_PNG: &str = "0x[89504e470d0a1a0a0000000d4948445200000008000000040806000000b3cd7ef00000004a494441547801edc003a0245996c6f1ff77ee8dc8cca7724b63ae6ddbb66ddbb66ddbb66d698c9e964aaf9e323322eef976b76a7aa6873b6bd5af1acc0308f300042f1cc10b47f0c2f18f772e0309d0272ed70000000049454e44ae426082] | save -f img.png";
+
+#[test]
+fn preview_draws_an_image_file_headless_as_half_blocks(playground: Playground) -> Result {
+    let image: String = test().cwd(playground.path()).run(format!(
+        r#"
+            {SAVE_PNG}
+            ls
+            | tui split [(tui table --columns [name]) (tui preview)]
+            | tui debug --size [60 12]
+            | get values.preview-0.image
+            | $"($in.width)x($in.height) ($in.format) ($in.protocol) ($in.columns)x($in.rows)"
+        "#
+    ))?;
+    // Headless runs use half blocks at a 10x20 cell, so 8x4 pixels is one cell.
+    assert_eq!(image, "8x4 png halfblocks 1x1");
+
+    let screen: String = test().cwd(playground.path()).run(format!(
+        "
+            {SAVE_PNG}
+            ls
+            | tui split [(tui table --columns [name]) (tui preview)]
+            | tui debug --size [60 12]
+            | get screen
+        "
+    ))?;
+    assert_contains("img.png", &screen);
+    assert_contains("▀", &screen);
+    Ok(())
+}
+
+#[test]
+fn image_widget_scales_within_its_caps(playground: Playground) -> Result {
+    // The pane is 58 cells wide inside its border; `--image-width 10`
+    // caps the box at 10x10 cells, which is 100x200 pixels. The 2:1
+    // image scales to 100x50 pixels: 10 columns and 3 rows.
+    let image: String = test().cwd(playground.path()).run(format!(
+        r#"
+            {SAVE_PNG}
+            tui image img.png --image-fit scale --image-width 10
+            | tui debug --size [60 12]
+            | get values.image-0.image
+            | $"($in.columns)x($in.rows)"
+        "#
+    ))?;
+    assert_eq!(image, "10x3");
+
+    // The run allocates the Kitty id.
+    let auto_id: i64 = test().cwd(playground.path()).run(format!(
+        "{SAVE_PNG}; tui image img.png | tui debug | get values.image-0.image.id"
+    ))?;
+    assert!(auto_id > 0, "{auto_id}");
+
+    // Bytes work as the source too, and `describe` shows the options.
+    let from_bytes: String = test().cwd(playground.path()).run(format!(
+        r#"{SAVE_PNG}; tui image (open --raw img.png) --image-fit crop | tui debug | $"($in.values.image-0.image.format) ($in.widgets.0.image_fit)""#
+    ))?;
+    assert_eq!(from_bytes, "png crop");
+
+    // A cap is cells or a percentage above 0; split sizes mean nothing
+    // here, and the error does not suggest them.
+    for cap in ["0", "-3", "\"1fr\"", "\"min:10\"", "abc", "\"0%\""] {
+        let err = test()
+            .run(format!("tui image x.png --image-width {cap}"))
+            .expect_error()?;
+        let err = format!("{err:?}");
+        assert_contains("cells or a percentage above 0", &err);
+        assert!(!err.contains("max:40"), "{cap}: {err}");
+    }
+    Ok(())
+}
+
+#[test]
+fn image_that_cannot_be_decoded_or_drawn_is_described_instead(playground: Playground) -> Result {
+    let note: String = test().cwd(playground.path()).run(
+        "0x[89504e470d0a1a0a00] | save -f bad.png; tui image bad.png | tui debug | get values.image-0.text",
+    )?;
+    assert_contains("cannot decode", &note);
+
+    let described: String = test().cwd(playground.path()).run(format!(
+        r#"
+            {SAVE_PNG}
+            $env.config.tui.image_protocol = "none"
+            tui image img.png | tui debug | $"($in.values.image-0.text) ($in.values.image-0.image | describe)"
+        "#
+    ))?;
+    assert_eq!(described, "(image 8x4 png, 131 bytes) nothing");
+    Ok(())
+}
+
+#[test]
+fn scoped_binds_pass_the_key_on_when_the_hook_returns_nothing(playground: Playground) -> Result {
+    // PgDn is bound only while the preview is focused. The hook returns
+    // nothing for `lines.txt`, so the pane's own paging still happens;
+    // it submits for anything else.
+    let out: String = test().cwd(playground.path()).run(
+        r#"
+            1..60 | each { $"line ($in)" } | str join "
+" | save -f lines.txt
+            "other" | save -f other.txt
+            let app = {|| ls | tui split [(tui table --id files --columns [name]) (tui preview --id view)]
+                | tui bind --when view pagedown {|s| if $s.values.files.row.name == "lines.txt" { null } else { {action: submit, selected: claimed} } } }
+            let paged = do $app | tui debug --size [60 14] --keys [tab pagedown] | $"($in.values.view.scroll) ($in.action)"
+            let claimed = do $app | tui debug --size [60 14] --keys [down tab pagedown] | get selected
+            let unfocused = do $app | tui debug --size [60 14] --keys [down pagedown] | $"($in.action) ($in.selected.name)"
+            $"($paged) | ($claimed) | ($unfocused)"
+        "#,
+    )?;
+    // 12 inner rows paged once; claimed when focused on other.txt; and
+    // with the table focused the bind is dormant, so PgDn moves the table.
+    assert_eq!(out, "12 render | claimed | render other.txt");
+    Ok(())
+}
+
+#[test]
+fn context_is_shared_by_hooks_and_split_per_view(playground: Playground) -> Result {
+    // `tui context` merges into the `tui` value; hooks read it as
+    // `$state.context` and write it with an id-less `context` action.
+    let seeded: String = test().run(
+        "tui table | tui context {dir: /a, n: 0} | tui context {n: 1} | get context | to nuon",
+    )?;
+    assert_eq!(seeded, "{dir: /a, n: 1}");
+    let counted: String = test().run(
+        "[1 2] | tui table | tui context {n: 0}
+            | tui bind x {|s| {action: context, value: {n: ($s.context.n + 1)}} }
+            | tui debug --keys [x x x] | get context.n | into string",
+    )?;
+    assert_eq!(counted, "3");
+
+    // A preview's closure sees the shared keys under its own `views`
+    // part, which `--on-change` starts for the new file (`values.view.row`).
+    // It runs again for a change to either, not for a write to another
+    // widget's part; an unknown id is a hook error.
+    let out: String = test().cwd(playground.path()).run(
+        r#"
+            "x" | save -f a.txt
+            ls a.txt
+            | tui split [(tui table --id files --columns [name]) (tui preview --id view --on-change {|s| {page: 1, file: $s.values.view.row.name} } {|row, ctx| "." | save --append runs.txt; $"w($ctx.width) p($ctx.page)" })]
+            | tui label --status "demo"
+            | tui context {width: 10}
+            | tui bind w {|| {action: context, value: {width: 20}} }
+            | tui bind p {|| {action: context, id: view, value: {page: 2}} }
+            | tui bind o {|| {action: context, id: files, value: {x: 1}} }
+            | tui bind n {|| {action: context, id: nope, value: {x: 1}} }
+            | tui debug --size [60 8] --keys [o w p n]
+            | $"($in.values.view.text) | ($in.context | to nuon) | ($in.values.view.context | to nuon) | (open runs.txt) | ($in.screen | lines | last)"
+        "#,
+    )?;
+    assert_contains(
+        "w20 p2 | {width: 20, views: {view: {page: 2, file: \"a.txt\"}, files: {x: 1}}} | {width: 20, page: 2, file: \"a.txt\"} | ... |",
+        &out,
+    );
+    assert_contains("`nope` is not a widget", &out);
+
+    // Two files of one name are two files: `--on-change` runs for the
+    // second, so it does not inherit the first one's page.
+    let from: String = test().cwd(playground.path()).run(
+        r#"
+            mkdir a b; "alpha" | save -f a/notes.txt; "beta" | save -f b/notes.txt
+            [{name: a/notes.txt} {name: b/notes.txt}]
+            | tui split [(tui table --id t) (tui preview --id v --on-change {|s| {page: 1, from: $s.values.v.row.name} })]
+            | tui bind x {|| {action: context, id: v, value: {page: 2}} }
+            | tui debug --keys [x down]
+            | $"($in.values.v.text) ($in.values.v.context | to nuon)"
+        "#,
+    )?;
+    assert_eq!(from, r#"beta {page: 1, from: "b/notes.txt"}"#);
+
+    // A `--from` closure never sees the context, so a change to it
+    // does not run the closure again.
+    let runs: String = test().cwd(playground.path()).run(
+        "
+            [a b]
+            | tui split [(tui table --id files) (tui log --id d --from files {|row| 'x' | save --append count.txt; [$row] })]
+            | tui bind x {|| {action: context, value: {k: (random int)}} }
+            | tui debug --keys [x x] | ignore
+            open count.txt
+        ",
+    )?;
+    assert_eq!(runs, "x");
+    Ok(())
+}
+
+#[test]
+fn a_preview_with_no_context_of_its_own_leaves_none(playground: Playground) -> Result {
+    // A preview with no `--on-change` does not make a context for an app
+    // that never set one.
+    let none: String = test().cwd(playground.path()).run(
+        r#"
+            "x" | save -f a.txt
+            ls a.txt | tui split [(tui table) (tui preview)] | tui debug | get context | to nuon
+        "#,
+    )?;
+    assert_eq!(none, "null");
+    // A file whose `--on-change` returns nothing drops the last file's part.
+    let run = |keys: &str| -> Result<String> {
+        test().cwd(playground.path()).run(format!(
+            r#"
+                "x" | save -f a.txt; "y" | save -f b.txt
+                ls a.txt b.txt
+                | tui split [(tui table --id t) (tui preview --id v --on-change {{|s| if $s.values.v.row.name == a.txt {{ {{page: 1}} }} }})]
+                | tui debug --keys {keys} | $"($in.context | to nuon) ($in.values.v.context | to nuon)"
+            "#
+        ))
+    };
+    assert_eq!(run("[]")?, "{views: {v: {page: 1}}} {page: 1}");
+    assert_eq!(run("[down]")?, "null null");
+    Ok(())
+}
+
+#[test]
+fn a_row_with_no_file_is_followed_by_the_row_itself() -> Result {
+    // Rows with no `name` are told apart by what they hold: `--on-change`
+    // runs for each, and a new row starts the pane at the top.
+    let run = |keys: &str| -> Result<String> {
+        test().run(format!(
+            r#"
+                [{{a: 1}} {{a: 2}}]
+                | tui split [(tui table --id t) (tui preview --id v --on-change {{|s| {{n: $s.values.t.index}} }} {{|row, ctx| 1..30 | each {{ $"($row.a) ($ctx.n) line ($in)" }} | str join "\n" }})]
+                | tui bind g {{|| {{action: scroll, id: v, line: 5}} }}
+                | tui debug --size [60 10] --keys {keys}
+                | $"($in.values.v.row | to nuon) ($in.values.v.context | to nuon) ($in.values.v.scroll) ($in.values.v.text | lines | first)"
+            "#
+        ))
+    };
+    assert_eq!(run("[g]")?, "{a: 1} {n: 0} 5 1 0 line 1");
+    assert_eq!(run("[g down]")?, "{a: 2} {n: 1} 0 2 1 line 1");
+    Ok(())
+}
+
+#[test]
+fn hook_actions_change_one_widget(playground: Playground) -> Result {
+    // `context` merges into `$ctx` and re-runs the closure; `--on-change`
+    // seeds it per file, and its `hint` is the status hint.
+    let paged: String = test().cwd(playground.path()).run(
+        r#"
+            "x" | save -f a.pdf
+            ls a.pdf
+            | tui split [(tui table --columns [name]) (tui preview --id view --on-change {|| {page: 1, hint: "pgdn: page"} } {|row, ctx| $"($row.name) page ($ctx.page)" })]
+            | tui label --status "demo"
+            | tui bind --when view pagedown {|s| {action: context, id: view, value: {page: ($s.values.view.context.page + 1)}} }
+            | tui debug --size [60 10] --keys [tab pagedown pagedown]
+            | $"($in.values.view.text) | ($in.values.view.context | to nuon) | ($in.screen | lines | last)"
+        "#,
+    )?;
+    assert_contains("a.pdf page 3 | {page: 3, hint: \"pgdn: page\"} |", &paged);
+    assert_contains("pgdn: page", &paged);
+
+    // `scroll` moves the text, negative from the end; `resize` and
+    // `focus` as a list apply in order.
+    let moved: String = test().cwd(playground.path()).run(
+        r#"
+            1..60 | each { $"line ($in)" } | str join "
+" | save -f lines.txt
+            ls lines.txt
+            | tui split --id layout --sizes [50% 1fr] [(tui table --id files --columns [name]) (tui preview --id view)]
+            | tui bind g {|| {action: scroll, id: view, line: 40} }
+            | tui bind shift+g {|| {action: scroll, id: view, line: -1} }
+            | tui bind f {|| [{action: resize, id: layout, sizes: [0 1fr]} {action: focus, id: view}] }
+            | tui debug --size [60 14] --keys [g]
+            | $"($in.values.view.scroll)"
+        "#,
+    )?;
+    assert_eq!(moved, "40");
+    let end: String = test().cwd(playground.path()).run(
+        r#"
+            ls lines.txt
+            | tui split --id layout --sizes [50% 1fr] [(tui table --id files --columns [name]) (tui preview --id view)]
+            | tui bind shift+g {|| {action: scroll, id: view, line: -1} }
+            | tui bind f {|| [{action: resize, id: layout, sizes: [0 1fr]} {action: focus, id: view}] }
+            | tui debug --size [60 14] --keys [shift+g f]
+            | $"($in.values.view.scroll) ($in.values.layout | to nuon) ($in.focused)"
+        "#,
+    )?;
+    // 60 lines in 12 inner rows: the last page starts at 48.
+    assert_eq!(end, "48 [0, \"1fr\"] view");
+    Ok(())
+}
+
+#[test]
+fn preview_threads_gives_the_same_result_from_a_thread(playground: Playground) -> Result {
+    // Headless runs wait for every job, so the thread is invisible
+    // except in the result: a file read, a transform, and a closure
+    // that returns image bytes all match their synchronous twins.
+    let both: String = test().cwd(playground.path()).run(format!(
+        r#"
+            {SAVE_PNG}
+            "hello" | save -f notes.txt
+            let app = {{|flags| ls notes.txt | tui split [(tui table --columns [name]) (tui preview --id v ...$flags {{ str upcase }})] | tui debug --size [60 8] | get values.v.text }}
+            let img = {{|flags| ls img.png | tui split [(tui table --columns [name]) (tui preview --id v ...$flags {{|row| open --raw $row.name }})] | tui debug --size [60 8] | get values.v.image | $"($in.width)x($in.height) ($in.format)" }}
+            $"(do $app {{}}) (do $app {{threads: true}}) (do $img {{}}) (do $img {{threads: true}})"
+        "#
+    ))?;
+    assert_eq!(both, "HELLO HELLO 8x4 png 8x4 png");
+    Ok(())
+}
+
+#[test]
+fn focused_preview_scrolls_text_and_zooms_images(playground: Playground) -> Result {
+    // 60 lines in a 10-row pane: Tab to the preview, PageDown once.
+    let screen: String = test().cwd(playground.path()).run(
+        r#"
+            1..60 | each { $"line ($in)" } | str join "\n" | save -f lines.txt
+            ls lines.txt
+            | tui split [(tui table --columns [name]) (tui preview)]
+            | tui label --status "demo"
+            | tui debug --size [60 14] --keys [tab pagedown]
+            | $"($in.focused)\n($in.screen)"
+        "#,
+    )?;
+    assert_contains("preview-0\n", &screen);
+    assert_contains("pgdn:scroll", &screen);
+    assert_contains("line 15", &screen);
+    assert!(!screen.contains("line 1 "), "{screen}");
+
+    // Up at the top stays at the top rather than counting from the end.
+    let top: i64 = test().cwd(playground.path()).run(
+        "
+            ls lines.txt
+            | tui split [(tui table --columns [name]) (tui preview --id view)]
+            | tui debug --size [60 14] --keys [tab down up up pageup]
+            | get values.view.scroll
+        ",
+    )?;
+    assert_eq!(top, 0);
+
+    // `=` zooms in by 1.25 twice; `0` goes back to the first view.
+    let zoomed: String = test().cwd(playground.path()).run(format!(
+        r#"
+            {SAVE_PNG}
+            tui image img.png --focus
+            | tui debug --size [60 12] --keys [= =]
+            | get values.image-0.image
+            | $"($in.columns)x($in.rows) ($in.zoom)"
+        "#
+    ))?;
+    assert_eq!(zoomed, "2x1 1.5625");
+    let reset: f64 = test().cwd(playground.path()).run(format!(
+        "{SAVE_PNG}; tui image img.png --focus | tui debug --keys [= = 0] | get values.image-0.image.zoom"
+    ))?;
+    assert_eq!(reset, 1.0);
+    // `i` switches the resampling; `0` resets the zoom but keeps it.
+    let filters: String = test().cwd(playground.path()).run(format!(
+        r#"{SAVE_PNG}; [[] [i] [i i] [i "0"]] | each {{|keys| tui image img.png --focus | tui debug --keys $keys | get values.image-0.image.filter }} | str join ','"#
+    ))?;
+    assert_eq!(filters, "linear,nearest,linear,nearest");
+    Ok(())
+}
+
+#[test]
+fn bind_sequences_wait_for_their_second_key() -> Result {
+    // `m` alone shows the panel; `m s` runs the hook; a key that continues
+    // nothing ends the sequence and goes nowhere itself.
+    let run = |keys: &str| -> Result<String> {
+        test().run(format!(
+            r#"
+                [{{a: 1, b: 2}}]
+                | tui table --id t --columns [a]
+                | tui label --status "demo"
+                | tui bind "m b" --label "show b" {{|| {{action: columns, id: t, columns: [b]}} }}
+                | tui bind "m a" --label "show a" {{|| {{action: columns, id: t, columns: [a]}} }}
+                | tui bind x {{|| {{action: quit}} }}
+                | tui debug --size [40 10] --keys [{keys}]
+                | $"($in.action) ($in.widgets.0.resolved_columns | str join ',')\n($in.screen)"
+            "#
+        ))
+    };
+    let pending = run("m")?;
+    assert_contains("a → show a", &pending);
+    assert_contains("b → show b", &pending);
+    assert_contains("render a\n", &pending);
+    let done = run("m b")?;
+    assert_contains("render b\n", &done);
+    assert!(!done.contains("show b"), "{done}");
+    // `x` after `m` is swallowed with the sequence; the next `x` quits.
+    assert_contains("render a\n", &run("m x")?);
+    assert_contains("quit a\n", &run("m x x")?);
+    Ok(())
+}
+
+#[test]
+fn a_suspended_hook_gets_its_area_and_its_result_is_applied() -> Result {
+    // Headless there is no terminal to lend, but the hook still runs with
+    // the area of the widget it named, and its result lands as usual.
+    let out: String = test().run(
+        r#"
+            [{a: 1}]
+            | tui table --id t
+            | tui bind z {|| {action: suspend, area: t, hook: {|s| [{a: ($"($s.area | reject screen | values | str join x) of ($s.area.screen.width)")}] }} }
+            | tui bind q {|| {action: suspend, hook: {|s| {action: submit, selected: ($s | get -o area | describe)} }} }
+            | tui bind e {|| {action: suspend, area: nope, hook: {|| [] }} }
+            | tui debug --size [30 6] --keys [z] | get values.t.row.a
+        "#,
+    )?;
+    assert_eq!(out, "0x0x30x6 of 30");
+    let plain: String = test().run(
+        "
+            [{a: 1}] | tui table --id t
+            | tui bind q {|| {action: suspend, hook: {|s| {action: submit, selected: ($s | get -o area | describe)} }} }
+            | tui debug --keys [q] | get selected
+        ",
+    )?;
+    assert_eq!(plain, "nothing");
+    let bad: String = test().run(
+        r#"
+            [{a: 1}] | tui table --id t | tui label --status "demo"
+            | tui bind e {|| {action: suspend, area: nope, hook: {|| [] }} }
+            | tui debug --keys [e] | get screen
+        "#,
+    )?;
+    assert_contains("`nope` is not a widget on screen", &bad);
+    // In a list, what follows a `suspend` is applied after its hook.
+    let focused: String = test().run(
+        "
+            [a] | tui split [(tui table --id a) (tui table --id b)]
+            | tui bind x {|| [{action: suspend, hook: {|| {action: focus, id: a} }} {action: focus, id: b}] }
+            | tui debug --keys [x] | get focused
+        ",
+    )?;
+    assert_eq!(focused, "b");
+    // So is a second `suspend`, without waiting for another key.
+    let focused: String = test().run(
+        "
+            [a] | tui split [(tui table --id a) (tui table --id b)]
+            | tui bind x {|| [{action: suspend, hook: {|| {action: focus, id: b} }} {action: suspend, hook: {|| null }} {action: focus, id: a}] }
+            | tui debug --keys [x] | get focused
+        ",
+    )?;
+    assert_eq!(focused, "a");
+    Ok(())
+}
+
+#[test]
+fn debug_runs_a_suspend_from_the_first_hook_without_keys() -> Result {
+    // As `tui run` does after its first frame.
+    let rows: i64 = test().run(
+        "[a b] | tui table | tui debug {|| {action: suspend, hook: {|| [x y z] }} } | get rows",
+    )?;
+    assert_eq!(rows, 3);
+    Ok(())
+}
+
+#[test]
+fn a_hook_can_replace_the_rows_and_pick_the_highlight_together() -> Result {
+    let picked: i64 = test().run(
+        "
+            [{a: 1}] | tui table --id t
+            | tui bind b {|| [{action: data, value: [{a: 1} {a: 2} {a: 3}]} {action: select, id: t, index: 2}] }
+            | tui debug --keys [b] | get values.t.row.a
+        ",
+    )?;
+    assert_eq!(picked, 3);
+    Ok(())
+}
+
+#[test]
+fn icons_go_before_path_cells_and_path_columns_mark_bare_names(playground: Playground) -> Result {
+    // `--icons` draws devicons' icon before a path cell, the one
+    // `table --icons` draws: a file's by its name, a directory's for
+    // one on disk. With `--path-columns`, a column of bare names gets the
+    // same, looked up through the row's full `name`.
+    let rust = devicons::icon_for_file(std::path::Path::new("main.rs"), &None).icon;
+    let folder = devicons::icon_for_file(&playground.path().join("sub"), &None).icon;
+    assert_ne!(rust, folder);
+    let screen: String = test().cwd(playground.path()).run(
+        "
+            mkdir sub; 'fn main() {}' | save -f main.rs
+            ls
+            | insert file { $in.name | path basename }
+            | tui table --columns [file] --icons --path-columns [file]
+            | tui debug --size [30 6]
+            | get screen
+        ",
+    )?;
+    assert_contains(format!("{rust} main.rs"), &screen);
+    assert_contains(format!("{folder} sub"), &screen);
+
+    // Without `--icons` the names are bare, and a column that is not a
+    // path keeps its text as it is.
+    let plain: String = test().cwd(playground.path()).run(
+        "
+            ls | insert file { $in.name | path basename }
+            | tui table --columns [file]
+            | tui debug --size [30 6] | get screen
+        ",
+    )?;
+    assert!(!plain.contains(rust), "{plain}");
+    assert_contains("main.rs", &plain);
+
+    // A bare name stands for the row's own file, not for whatever has
+    // that name in the starting directory (here a directory `lib.rs`).
+    let screen: String = test().cwd(playground.path()).run(
+        "
+            mkdir deep lib.rs; 'x' | save -f deep/lib.rs
+            [{name: deep/lib.rs, file: lib.rs}]
+            | tui table --columns [file] --icons --path-columns [file]
+            | tui debug --size [30 6] | get screen
+        ",
+    )?;
+    let folder = devicons::icon_for_file(&playground.path().join("lib.rs"), &None).icon;
+    assert_ne!(rust, folder);
+    assert_contains(format!("{rust} lib.rs"), &screen);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn file_styles_rules_look_at_the_file_on_disk_and_set_its_icon(playground: Playground) -> Result {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = playground.path();
+    std::fs::create_dir(root.join("sub"))?;
+    for name in ["a.nu", "run.sh", "b.txt"] {
+        std::fs::write(root.join(name), "x")?;
+    }
+    std::fs::set_permissions(root.join("run.sh"), PermissionsExt::from_mode(0o755))?;
+    std::fs::set_permissions(root.join("a.nu"), PermissionsExt::from_mode(0o644))?;
+    std::fs::set_permissions(root.join("b.txt"), PermissionsExt::from_mode(0o644))?;
+    // A link to a directory is a symlink, not a directory.
+    symlink("sub", root.join("link"))?;
+    symlink("missing", root.join("gone"))?;
+    let screen: String = test().cwd(root).run(
+        r#"
+            ls
+            | tui table --columns [name] --icons
+            | tui theme {file_styles: [
+                {kind: orphan, icon: "O"}
+                {kind: symlink, icon: "L"}
+                {kind: dir, icon: "D"}
+                {mode: "??x*", icon: "X"}
+                {ext: NU, icon: "N"}
+            ]}
+            | tui debug --size [30 10]
+            | get screen
+        "#,
+    )?;
+    for cell in ["O gone", "L link", "D sub", "X run.sh", "N a.nu"] {
+        assert_contains(cell, &screen);
+    }
+    // No rule matches: devicons' own glyph.
+    let text = devicons::icon_for_file(std::path::Path::new("b.txt"), &None).icon;
+    assert_contains(format!("{text} b.txt"), &screen);
+    Ok(())
+}
+
+#[test]
+fn status_hints_name_only_keys_that_do_something() -> Result {
+    let cases = [
+        // One widget to focus, one page: only quitting is worth a hint.
+        ("[a b] | tui table --id t", " s  focus:t  rows:2  q:quit"),
+        (
+            "[a b] | tui split [(tui table --id t) (tui preview --from t)]",
+            " s  focus:t  rows:2  tab:focus  q:quit",
+        ),
+        (
+            r#"tui tab "one" [(tui table --id t)] | tui tab "two" [(tui label x)]"#,
+            " s  focus:t  page:1/2 one  [:page  q:quit",
+        ),
+        // A `tui bind` that takes a key takes its hint too.
+        (
+            "[a b] | tui table --id t | tui bind q {|| {action: quit} }",
+            " s  focus:t  rows:2",
+        ),
+    ];
+    for (code, expected) in cases {
+        let status: String = test().run(format!(
+            "{code} | tui label --status s | tui debug --size [60 6] | get screen | lines | last"
+        ))?;
+        assert_eq!(status, expected, "{code}");
+    }
+    Ok(())
+}
+
+#[test]
+fn hook_errors_show_on_the_bottom_border_without_a_status_bar() -> Result {
+    let code = "
+        [a b]
+        | tui table --id t
+        | tui bind g {|| {action: select, id: t, index: 9} }
+        | tui debug --keys g --size [60 6]
+        | get screen
+        | lines
+        | last
+    ";
+    let bottom: String = test().run(code)?;
+    assert_contains(
+        "└ error: select: row 9 is out of range, `t` has 2 rows ─",
+        &bottom,
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dialog_taller_than_the_screen_draws_its_widgets_on_it() -> Result {
+    // A dialog is at least 8 lines tall, so on 5 lines its bottom border is
+    // off screen. Widgets stop at the screen's last line: scrollbars and
+    // the hook error draw there rather than below it.
+    for widgets in [
+        "tui table --id t",
+        "tui log --id t",
+        "tui split [(tui table --id t) (tui preview --from t)]",
+    ] {
+        let lines: i64 = test().run(format!(
+            "0..99 | {widgets} | tui debug --dialog --keys [end] --size [30 5] | get screen | lines | length"
+        ))?;
+        assert_eq!(lines, 5, "{widgets}");
+    }
+    let code = "
+        [a b]
+        | tui table --id t
+        | tui bind g {|| {action: select, id: t, index: 9} }
+        | tui debug --dialog --keys g --size [30 5]
+        | get screen
+        | lines
+        | last
+    ";
+    let bottom: String = test().run(code)?;
+    assert_contains("error: select", &bottom);
+    Ok(())
+}
+
+#[test]
+fn widgets_following_a_tree_wait_for_its_streamed_rows() -> Result {
+    // `each` streams its rows, which reach the tree after the first layout.
+    // Before they do, the follower's closure must not run on `null`.
+    let code = "
+        [{name: a} {name: b}]
+        | each { $in }
+        | tui split [(tui tree --id src) (tui table --id t --from src {|node| [$node.name] })]
+        | tui label --status s
+        | tui debug --size [60 6]
+        | {error: ($in.screen | str contains error), row: $in.values.t.row}
+    ";
+    test().run(code).expect_value_eq(test_record! {
+        "error" => false,
+        "row" => "a",
+    })
+}
+
+#[test]
+fn scrollbars_show_where_the_view_is_when_content_overflows() -> Result {
+    let cases = [
+        // The table's track starts under its column names.
+        ("0..39 | tui table", vec![], vec![2]),
+        ("0..39 | tui table", vec!["end"], vec![8]),
+        ("0..39 | tui table --border heavy", vec![], vec![2]),
+        ("[a b] | tui table", vec![], vec![]),
+        // Forty lines in a pane of eight: the thumb is two rows.
+        (
+            "[x] | tui split [(tui table --id t) (tui preview --from t {|row| 1..40 | each { into string } | str join (char nl) })]",
+            vec![],
+            vec![1, 2],
+        ),
+        // A log follows its tail.
+        (
+            "1..40 | each { $'line ($in)' } | tui log",
+            vec![],
+            vec![7, 8],
+        ),
+    ];
+    for (app, keys, rows) in cases {
+        // The lines of the screen that end in the scrollbar thumb.
+        let code = format!(
+            "let keys = $in
+            {app}
+            | tui debug --size [30 10] --keys $keys
+            | get screen
+            | lines
+            | enumerate
+            | where item ends-with '█'
+            | get index"
+        );
+        let thumb: Vec<i64> = test().run_with_data(code, keys.clone())?;
+        assert_eq!(thumb, rows, "{app} {keys:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn esc_quits_a_tui_whose_only_widget_is_a_text_input() -> Result {
+    // A dialog that asks for one value closes on Esc.
+    test()
+        .run("tui textbox --focus | tui debug --keys [a esc] | get action")
+        .expect_value_eq("quit")?;
+    // With a list to go to, Esc leaves the text input for it.
+    test()
+        .run(
+            "[x] | tui textbox --focus | tui table --id t | tui debug --keys [a esc] | get focused",
+        )
+        .expect_value_eq("t")?;
+    // With another text input, Esc stays put and nothing typed is lost.
+    test()
+        .run("tui textbox --focus | tui textbox | tui debug --keys [a esc] | get action")
+        .expect_value_eq("render")
+}
+
+/// Every script in `examples/` still loads with `use`, `@example` blocks
+/// included. Nothing else reads them, so a renamed flag would go unnoticed.
+#[test]
+fn every_example_loads() -> Result {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut names: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".nu"))
+        .collect();
+    names.sort();
+    assert!(names.len() > 1, "{names:?}");
+    for name in names {
+        let loaded: Result = test()
+            .cwd("crates/nu-tui/examples")
+            .run(format!("use {name} *"));
+        assert!(loaded.is_ok(), "{name}: {loaded:?}");
+    }
+    Ok(())
+}
+
+/// `examples/explore_ir.nu`, an IR explorer built from `tui` commands, loads
+/// and its `]` and `[` keys move through the IR. Rows are found by their
+/// text, so changes to the compiler's output don't break it.
+#[test]
+fn explore_ir_example_follows_instructions_and_comes_back() -> Result {
+    let code = r#"
+        use explore_ir.nu *
+        def double [x: int] { $x * 2 }
+        let closure = {|x| if $x > 1 { [1 2] | each {|y| double $y } } else { 0 } }
+        let rows = view ir --json $closure | from json | get formatted_instructions
+        let row_of = {|pattern| $rows | enumerate | where item =~ $pattern | first | get index }
+        let literal = do $row_of '^load-literal .*closure\('
+        let branch = do $row_of '^branch-if '
+        let target = $rows | get $branch | parse --regex ', (?<t>\d+)$' | get 0.t | into int
+        let call = do $row_of '^call .*"each"'
+        let run = {|keys| explore ir build $closure | tui debug --size [120 30] --keys $keys }
+        let down = {|n| 0..<$n | each { 'down' } }
+        let title = {|r| $r.screen | lines | first | str trim }
+        let status = {|r| $r.screen | lines | last }
+        let start = do $run []
+        let entered = do $run (do $down $literal | append ']')
+        let back = do $run (do $down $literal | append [']' '['])
+        let followed = do $run (do $down $branch | append ']')
+        let returned = do $run (do $down $branch | append [']' '['])
+        let by_name = explore ir build double | tui debug --size [120 30]
+        let at_call = do $run (do $down $call)
+        let mark = $"(ansi reset)(ansi light_blue_reverse)(ansi attr_bold)"
+        let marked = $at_call.values.source.text | split row $mark | skip 1 | each { split row (ansi reset) | first }
+        {
+            start: ((do $title $start) starts-with 'explore ir: closure  ·')
+            colors_not_escapes: ($start.screen !~ '\[2m|\[96m')
+            entered: ((do $title $entered) starts-with 'explore ir: closure > closure ')
+            entered_at: $entered.values.ir.index
+            back: ((do $title $back) == (do $title $start))
+            back_at: ($back.values.ir.index == $literal)
+            followed_at: ($followed.values.ir.index == $target)
+            returned_at: ($returned.values.ir.index == $branch)
+            root: (do $status (do $run ['[']) | str contains "error:can't go back any further")
+            builtin: (do $status (do $run (do $down $call | append ']')) | str contains "error:Can't view IR for `each`")
+            by_name: ((do $title $by_name) starts-with 'explore ir: double  ·')
+            source_highlighted: ($at_call.values.source.text | str replace --all $mark "" | str replace --all (ansi reset) "" | str contains "\e[")
+            marked: ($marked | str join | ansi strip)
+            fields_highlighted: ($at_call.values.inspect.text | lines | skip 2 | str join | str contains "\e[")
+        }
+    "#;
+    test()
+        .cwd("crates/nu-tui/examples")
+        .run(code)
+        .expect_value_eq(test_record! {
+            "start" => true,
+            "colors_not_escapes" => true,
+            "entered" => true,
+            "entered_at" => 0,
+            "back" => true,
+            "back_at" => true,
+            "followed_at" => true,
+            "returned_at" => true,
+            "root" => true,
+            "builtin" => true,
+            "by_name" => true,
+            "source_highlighted" => true,
+            "marked" => "each",
+            "fields_highlighted" => true,
+        })
 }

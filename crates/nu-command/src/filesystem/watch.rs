@@ -162,7 +162,13 @@ impl Command for Watch {
             .map(|glob| {
                 let absolute_path = path.join(glob.item);
                 if verbose {
-                    eprintln!("Absolute glob path: {absolute_path:?}");
+                    let _ = nu_protocol::write_all_and_flush(
+                        format!("Absolute glob path: {absolute_path:?}\n"),
+                        &mut engine_state.job_output_writer(std::io::stderr()),
+                        "stderr",
+                        Some(glob.span),
+                        engine_state.signals(),
+                    );
                 }
                 let path_str = absolute_path.to_string_lossy();
                 if nu_experimental::DC_GLOB.get() {
@@ -306,11 +312,10 @@ impl Command for Watch {
 
 fn glob_filter(glob: Option<&WatchGlob>, ev: &WatchEvent) -> bool {
     let Some(glob) = glob else { return true };
-    let Some(path) = ev.path.as_deref().or(ev.new_path.as_deref()) else {
-        return false;
-    };
-
-    glob.matches_path(path)
+    let matches = |path: &Path| glob.matches_path(path);
+    // A rename carries both the old and the new path; either one matching the
+    // glob should report the event.
+    ev.path.as_deref().is_some_and(matches) || ev.new_path.as_deref().is_some_and(matches)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -482,5 +487,24 @@ impl Iterator for WatchIterator {
         }
         self.rx = None;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_filter_reports_rename_whose_new_path_matches() {
+        let glob = WatchGlob::Legacy(nu_glob::Pattern::new("/tmp/watch/**/*.rs").unwrap());
+        let ev = WatchEvent {
+            operation: WatchEventKind::Rename,
+            path: Some(PathBuf::from("/tmp/watch/foo.txt")),
+            new_path: Some(PathBuf::from("/tmp/watch/foo.rs")),
+        };
+        assert!(
+            glob_filter(Some(&glob), &ev),
+            "--glob should report a rename whose new path matches"
+        );
     }
 }

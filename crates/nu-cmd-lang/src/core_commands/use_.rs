@@ -1,11 +1,8 @@
 use nu_engine::{
-    command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block, redirect_env,
+    FileVarsGuard, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
+    redirect_env,
 };
-use nu_protocol::{
-    ast::{Expr, Expression},
-    engine::CommandType,
-    shell_error::generic::GenericError,
-};
+use nu_protocol::{engine::CommandType, ir::ParserInfo, shell_error::generic::GenericError};
 use std::path::Path;
 
 #[derive(Clone)]
@@ -70,10 +67,8 @@ This command is a parser keyword. For details, check:
         if call.get_parser_info(caller_stack, "noop").is_some() {
             return Ok(PipelineData::empty());
         }
-        let Some(Expression {
-            expr: Expr::ImportPattern(import_pattern),
-            ..
-        }) = call.get_parser_info(caller_stack, "import_pattern")
+        let Some(ParserInfo::ImportPattern(import_pattern)) =
+            call.get_parser_info(caller_stack, "import_pattern")
         else {
             return Err(ShellError::Generic(GenericError::new(
                 "Unexpected import",
@@ -83,7 +78,7 @@ This command is a parser keyword. For details, check:
         };
 
         // Necessary so that we can modify the stack.
-        let import_pattern = import_pattern.clone();
+        let import_pattern = import_pattern.as_ref().clone();
 
         if let Some(module_id) = import_pattern.head.id {
             // Add constants
@@ -156,8 +151,11 @@ This command is a parser keyword. For details, check:
                 // Run the block (discard the result)
                 let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
 
-                // Merge the block's environment to the current stack
-                redirect_env(engine_state, caller_stack, &callee_stack);
+                // Merge the block's environment to the current stack, apart from the file
+                // variables set above for the module. The guard puts those back when it's
+                // dropped at the end of this block.
+                let mut caller_stack = FileVarsGuard::new(engine_state, caller_stack);
+                redirect_env(engine_state, &mut caller_stack, &callee_stack);
             }
         } else {
             return Err(ShellError::Generic(GenericError::new(

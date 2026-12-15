@@ -1,4 +1,6 @@
-use reedline::{Completer, Editor, InputMode, Menu, MenuEvent, MenuSettings, Painter, Suggestion};
+use reedline::{
+    Completer, Editor, InputMode, Menu, MenuEvent, MenuPlacement, MenuSettings, Painter, Suggestion,
+};
 use std::sync::Arc;
 
 /// Shared command line for menu source.
@@ -284,6 +286,25 @@ impl<M: Menu> Menu for SourcedMenu<M> {
     fn set_cursor_pos(&mut self, pos: (u16, u16)) {
         self.menu.set_cursor_pos(pos);
     }
+
+    fn placement(&self, use_ansi_coloring: bool) -> MenuPlacement {
+        self.menu.placement(use_ansi_coloring)
+    }
+
+    fn selection_at(
+        &self,
+        column: u16,
+        menu_row: u16,
+        terminal_columns: u16,
+        available_lines: u16,
+    ) -> Option<usize> {
+        self.menu
+            .selection_at(column, menu_row, terminal_columns, available_lines)
+    }
+
+    fn set_selection(&mut self, index: usize) {
+        self.menu.set_selection(index);
+    }
 }
 
 #[cfg(test)]
@@ -338,6 +359,22 @@ mod tests {
                 },
             ])
         }
+    }
+
+    /// An IDE menu with values asks to be drawn over the lines below the cursor. Wrapped, it
+    /// still does: the frame painter asks the wrapper, and would draw a block otherwise.
+    #[test]
+    fn the_placement_is_the_wrapped_menus() {
+        let mut editor = Editor::default();
+        let mut menu = SourcedMenu::abandoning(reedline::IdeMenu::default());
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut Recorder::default());
+
+        assert!(matches!(
+            menu.placement(true),
+            MenuPlacement::Anchored { .. }
+        ));
+        assert_eq!(menu.placement(true), menu.menu.placement(true));
     }
 
     fn active_menu() -> (Editor, SourcedMenu<ColumnarMenu>) {
@@ -557,14 +594,17 @@ mod tests {
                 .map(|s| (s.value.clone(), s.span))
                 .collect::<Vec<_>>()
         );
+        // The inner menu keeps `rol` and `ror` over the spliced `o`, which both
+        // extend (nushell/reedline#1359), so only the wrapper asks again.
         assert_eq!(
-            completer.calls, 3,
-            "a Diff splice refreshes pre, post, and wrapper post"
+            completer.calls, 2,
+            "a Diff splice refreshes pre and wrapper post"
         );
     }
 
-    /// Outside `Diff` reedline hands the live buffer, so the inner post-splice
-    /// evaluation already answers against it: no wrapper re-evaluation.
+    /// Outside `Diff` reedline hands the live buffer, and the inner menu keeps
+    /// its values over the spliced prefix: neither it nor the wrapper evaluates
+    /// again.
     #[test]
     fn cursor_prefix_partial_completion_reuses_the_handed_line() {
         let mut editor = Editor::default();
@@ -609,13 +649,13 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            completer.calls, 2,
-            "a non-Diff splice pays only for the inner pre/post evaluations"
+            completer.calls, 1,
+            "a non-Diff splice pays only for the inner pre evaluation"
         );
     }
 
-    /// Sourceless menus carry no line and already saw the spliced buffer, so a
-    /// splicing Tab must not pay for a third engine evaluation.
+    /// Sourceless menus carry no line and keep their values over the spliced
+    /// prefix, so a splicing Tab must not pay for another engine evaluation.
     #[test]
     fn abandoning_partial_completion_skips_the_third_evaluation() {
         let mut editor = Editor::default();
@@ -640,7 +680,7 @@ mod tests {
         );
         assert_eq!(editor.get_buffer(), "bits ro");
         assert_eq!(
-            completer.calls, 2,
+            completer.calls, 1,
             "abandoning menus must not add a wrapper evaluation"
         );
     }

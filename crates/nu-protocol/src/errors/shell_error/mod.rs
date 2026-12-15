@@ -183,6 +183,14 @@ pub enum ShellError {
     /// ## Resolution
     ///
     /// Assignment requires that you assign to a variable or variable cell path.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::AssignmentRequiresVar`. Kept for compatibility, and will be removed in a
+    /// future release.
+    #[deprecated(
+        since = "0.117.1",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresVar`"
+    )]
     #[error("Assignment operations require a variable.")]
     #[diagnostic(code(nu::shell::assignment_requires_variable))]
     AssignmentRequiresVar {
@@ -195,6 +203,14 @@ pub enum ShellError {
     /// ## Resolution
     ///
     /// Assignment requires that you assign to a mutable variable or cell path.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::AssignmentRequiresMutableVar`. Kept for compatibility, and will be removed in
+    /// a future release.
+    #[deprecated(
+        since = "0.117.1",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresMutableVar`"
+    )]
     #[error("Assignment to an immutable variable.")]
     #[diagnostic(code(nu::shell::assignment_requires_mutable_variable))]
     AssignmentRequiresMutableVar {
@@ -519,6 +535,14 @@ pub enum ShellError {
     ///
     /// Setting the entire environment is not allowed. Change environment variables individually
     /// instead.
+    ///
+    /// No longer raised: assignments are checked when they compile, which reports
+    /// `CompileError::CannotReplaceEnv`. Kept for compatibility, and will be removed in a future
+    /// release.
+    #[deprecated(
+        since = "0.117.1",
+        note = "the engine no longer raises this; compiling an assignment reports `CompileError::CannotReplaceEnv`"
+    )]
     #[error("Cannot replace environment.")]
     #[diagnostic(
         code(nu::shell::cannot_replace_env),
@@ -553,6 +577,22 @@ pub enum ShellError {
     CannotCreateRange {
         #[label = "can't convert to countable values"]
         span: Span,
+    },
+
+    /// A range's step counts down, as in `5..4..1`. Ranges count up, so a step must be positive.
+    /// A range whose end is below its start, like `5..1`, is fine: it counts nothing.
+    ///
+    /// ## Resolution
+    ///
+    /// Count up and reverse the result, as in `1..5 | reverse`.
+    #[error("Ranges count up")]
+    #[diagnostic(code(nu::shell::range_counts_up))]
+    RangeCountsUp {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
     },
 
     /// You attempted to access an index beyond the available length of a value.
@@ -1236,6 +1276,23 @@ pub enum ShellError {
         span: Span,
     },
 
+    /// A destructuring pattern, as in `let {$name} = $record`, doesn't fit its value.
+    ///
+    /// ## Resolution
+    ///
+    /// Check the shape of the value against the pattern. Add `?` after a part that may be missing,
+    /// add `..` to a list pattern to ignore extra items, or use `match` for a value that can have
+    /// more than one shape.
+    #[error("Pattern doesn't fit the value")]
+    #[diagnostic(code(nu::shell::pattern_mismatch))]
+    PatternMismatch {
+        msg: String,
+        #[label = "{msg}"]
+        span: Span,
+        #[help]
+        help: Option<String>,
+    },
+
     /// An attempt to run a command marked for constant evaluation lacking the const. eval.
     /// implementation.
     ///
@@ -1547,14 +1604,16 @@ impl ShellError {
         Value::record(record, span)
     }
 
-    // TODO: Implement as From trait
+    /// Convert this error from parse-time evaluation to a [`ParseError::ParseTimeEval`] at
+    /// `span`. Its message is this error rendered as a full report against `working_set`, and it
+    /// keeps this error for places that show errors on one line.
     pub fn wrap(self, working_set: &StateWorkingSet, span: Span) -> ParseError {
-        let msg = format_cli_error(None, working_set, &self, None);
-        ParseError::LabeledError(
-            msg,
-            "Encountered error during parse-time evaluation".into(),
+        let report = format_cli_error(None, working_set, &self, None);
+        ParseError::ParseTimeEval {
+            report,
+            error: Box::new(self),
             span,
-        )
+        }
     }
 
     /// Convert self error to a [`ShellError::ChainedError`] variant.

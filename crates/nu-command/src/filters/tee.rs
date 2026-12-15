@@ -6,7 +6,7 @@ use nu_protocol::shell_error;
 use nu_protocol::{
     ByteStream, ByteStreamSource, OutDest, PipelineMetadata, Signals,
     byte_stream::copy_with_signals,
-    engine::Closure,
+    engine::{Closure, RunningJob},
     report_shell_error,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
@@ -139,7 +139,8 @@ use it in your pipeline."
                         return stderr_misuse(span, head);
                     }
 
-                    let tee_thread = spawn_tee(info, eval_block)?;
+                    let running = engine_state.routed_running_job();
+                    let tee_thread = spawn_tee(info, running, eval_block)?;
                     let tee = IoTee::new(read, tee_thread);
 
                     Ok(PipelineData::byte_stream(
@@ -152,7 +153,8 @@ use it in your pipeline."
                         return stderr_misuse(span, head);
                     }
 
-                    let tee_thread = spawn_tee(info, eval_block)?;
+                    let running = engine_state.routed_running_job();
+                    let tee_thread = spawn_tee(info, running, eval_block)?;
                     let tee = IoTee::new(file, tee_thread);
 
                     Ok(PipelineData::byte_stream(
@@ -164,7 +166,8 @@ use it in your pipeline."
                 ByteStreamSource::Child(mut child) => {
                     let stderr_thread = if use_stderr {
                         let stderr_thread = if let Some(stderr) = child.stderr.take() {
-                            let tee_thread = spawn_tee(info.clone(), eval_block)?;
+                            let running = engine_state.routed_running_job();
+                            let tee_thread = spawn_tee(info.clone(), running, eval_block)?;
                             let tee = IoTee::new(stderr, tee_thread);
                             match stack.stderr() {
                                 OutDest::Pipe
@@ -230,7 +233,8 @@ use it in your pipeline."
                         };
 
                         if let Some(stdout) = child.stdout.take() {
-                            let tee_thread = spawn_tee(info.clone(), eval_block)?;
+                            let running = engine_state.routed_running_job();
+                            let tee_thread = spawn_tee(info.clone(), running, eval_block)?;
                             let tee = IoTee::new(stdout, tee_thread);
                             match stack.stdout() {
                                 OutDest::Pipe
@@ -277,8 +281,9 @@ use it in your pipeline."
                 // to preserve errors as much as possible, and only the stream implementations can
                 // really do that
                 let signals = engine_state.signals().clone();
+                let running = engine_state.routed_running_job();
 
-                Ok(tee(input.into_iter(), move |rx| {
+                Ok(tee(input.into_iter(), running, move |rx| {
                     let input = rx.into_pipeline_data_with_metadata(span, signals, metadata_clone);
                     eval_block(input)
                 })
@@ -320,6 +325,7 @@ fn panic_error() -> ShellError {
 /// point.
 fn tee<T, I: Iterator<Item = T>>(
     input: I,
+    running: Option<RunningJob>,
     with_cloned_stream: impl FnOnce(mpsc::Receiver<T>) -> Result<(), ShellError> + Send + 'static,
 ) -> Result<TeeIterator<I>, std::io::Error>
 where
@@ -329,11 +335,10 @@ where
     let (tx, rx) = mpsc::channel();
 
     Ok(TeeIterator {
-        thread: Some(
-            thread::Builder::new()
-                .name("tee".into())
-                .spawn(move || with_cloned_stream(rx))?,
-        ),
+        thread: Some(thread::Builder::new().name("tee".into()).spawn(move || {
+            let _running = running;
+            with_cloned_stream(rx)
+        })?),
         iter: input.into_iter(),
         tx: Some(tx),
     })
@@ -408,7 +413,9 @@ fn tee_once(
     engine_state: Arc<EngineState>,
     on_thread: impl FnOnce() -> Result<(), ShellError> + Send + 'static,
 ) -> Result<JoinHandle<()>, std::io::Error> {
+    let running = engine_state.routed_running_job();
     thread::Builder::new().name("tee".into()).spawn(move || {
+        let _running = running;
         if let Err(err) = on_thread() {
             report_shell_error(Some(&stack), &engine_state, &err);
         }
@@ -475,6 +482,7 @@ struct TeeThread {
 
 fn spawn_tee(
     info: StreamInfo,
+    running: Option<RunningJob>,
     mut eval_block: impl FnMut(PipelineData) -> Result<(), ShellError> + Send + 'static,
 ) -> Result<TeeThread, ShellError> {
     let (sender, receiver) = mpsc::channel();
@@ -482,6 +490,7 @@ fn spawn_tee(
     let thread = thread::Builder::new()
         .name("tee".into())
         .spawn(move || {
+            let _running = running;
             // We use Signals::empty() here because we assume there already is a Signals on the other side
             let stream = ByteStream::from_iter(receiver, info.span, Signals::empty(), info.type_);
             eval_block(PipelineData::byte_stream(stream, info.metadata))
@@ -551,7 +560,7 @@ fn tee_copies_values_to_other_thread_and_passes_them_through() {
 
     let expected_values = vec![1, 2, 3, 4];
 
-    let my_result = tee(expected_values.clone().into_iter(), move |rx| {
+    let my_result = tee(expected_values.clone().into_iter(), None, move |rx| {
         for val in rx {
             let _ = tx.send(val);
         }
@@ -573,7 +582,7 @@ fn tee_copies_values_to_other_thread_and_passes_them_through() {
 fn tee_forwards_errors_back_immediately() {
     use std::time::Duration;
     let slow_input = (0..100).inspect(|_| std::thread::sleep(Duration::from_millis(1)));
-    let iter = tee(slow_input, |_| {
+    let iter = tee(slow_input, None, |_| {
         Err(ShellError::Io(IoError::new_with_additional_context(
             shell_error::io::ErrorKind::from_std(std::io::ErrorKind::Other),
             Span::test_data(),
@@ -603,7 +612,7 @@ fn tee_waits_for_the_other_thread() {
     use std::time::Duration;
     let waited = Arc::new(AtomicBool::new(false));
     let waited_clone = waited.clone();
-    let iter = tee(0..100, move |_| {
+    let iter = tee(0..100, None, move |_| {
         std::thread::sleep(Duration::from_millis(10));
         waited_clone.store(true, Ordering::Relaxed);
         Err(ShellError::Io(IoError::new_with_additional_context(
@@ -630,7 +639,7 @@ fn tee_output_is_ignored_but_other_thread_get_values() {
     let input = 0u32..100u32;
     let expected_values: Vec<_> = input.clone().collect();
 
-    let my_result = tee(input, move |rx| {
+    let my_result = tee(input, None, move |rx| {
         for val in rx {
             let _ = tx.send(val);
         }
@@ -659,7 +668,7 @@ fn tee_other_thread_ignore_values_but_output_all_others() {
     let input = 0u32..100u32;
     let expected_values: Vec<_> = input.clone().collect();
 
-    let my_result = tee(input, move |rx| {
+    let my_result = tee(input, None, move |rx| {
         for val in rx {
             let _ = tx.send(val);
         }

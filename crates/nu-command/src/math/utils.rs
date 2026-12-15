@@ -253,7 +253,7 @@ pub fn run_with_function_with_cell_paths_const(
     input: PipelineData,
     mf: impl Fn(&[Value], Span, Span) -> Result<Value, ShellError> + Send + Sync + 'static,
 ) -> Result<PipelineData, ShellError> {
-    let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+    let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
     run_with_function_and_cell_paths(
         call,
         input,
@@ -375,14 +375,12 @@ pub fn expand_range_input(
     input: PipelineData,
     call_span: Span,
 ) -> Result<PipelineData, ShellError> {
-    let span = input.span().unwrap_or(call_span);
-    match input.try_expand_range() {
-        Ok(val) => Ok(val),
-        Err(_) => Err(ShellError::IncorrectValue {
-            msg: "Range must be bounded".to_string(),
-            val_span: span,
-            call_span,
-        }),
+    match input {
+        PipelineData::Value(value @ Value::Range { .. }, _) => Ok(PipelineData::value(
+            value.expand_bounded_range(call_span)?,
+            None,
+        )),
+        _ => Ok(input),
     }
 }
 

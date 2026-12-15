@@ -1,22 +1,26 @@
 mod into_string;
 mod join;
 
-use nu_test_support::{fs::Stub::FileWithContent, prelude::*};
+#[cfg(unix)]
+use nu_experimental::PIPE_FAIL;
+use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
-fn trims() -> Result {
-    Playground::setup("str_test_1", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                    [dependency]
-                    name = "nu "
-                "#,
-        )]);
+fn trims(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [dependency]
+            name = "nu "
+        "#,
+    )?;
 
-        let code = "open sample.toml | str trim dependency.name | get dependency.name";
-        test().cwd(dirs.test()).run(code).expect_value_eq("nu")
-    })
+    let code = "open sample.toml | str trim dependency.name | get dependency.name";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("nu")
 }
 
 #[test]
@@ -31,35 +35,37 @@ fn error_trim_multiple_chars() -> Result {
 }
 
 #[test]
-fn capitalizes() -> Result {
-    Playground::setup("str_test_2", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                    [dependency]
-                    name = "nu"
-                "#,
-        )]);
+fn capitalizes(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [dependency]
+            name = "nu"
+        "#,
+    )?;
 
-        let code = "open sample.toml | str capitalize dependency.name | get dependency.name";
-        test().cwd(dirs.test()).run(code).expect_value_eq("Nu")
-    })
+    let code = "open sample.toml | str capitalize dependency.name | get dependency.name";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("Nu")
 }
 
 #[test]
-fn downcases() -> Result {
-    Playground::setup("str_test_3", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                    [dependency]
-                    name = "LIGHT"
-                "#,
-        )]);
+fn downcases(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [dependency]
+            name = "LIGHT"
+        "#,
+    )?;
 
-        let code = "open sample.toml | str downcase dependency.name | get dependency.name";
-        test().cwd(dirs.test()).run(code).expect_value_eq("light")
-    })
+    let code = "open sample.toml | str downcase dependency.name | get dependency.name";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("light")
 }
 
 #[test]
@@ -69,19 +75,20 @@ fn non_ascii_downcase() -> Result {
 }
 
 #[test]
-fn upcases() -> Result {
-    Playground::setup("str_test_4", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                    [package]
-                    name = "nushell"
-                "#,
-        )]);
+fn upcases(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [package]
+            name = "nushell"
+        "#,
+    )?;
 
-        let code = "open sample.toml | str upcase package.name | get package.name";
-        test().cwd(dirs.test()).run(code).expect_value_eq("NUSHELL")
-    })
+    let code = "open sample.toml | str upcase package.name | get package.name";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("NUSHELL")
 }
 
 #[test]
@@ -92,22 +99,20 @@ fn non_ascii_upcase() -> Result {
 
 #[test]
 // #[ignore = "Playgrounds are not supported in nu-cmd-extra"]
-fn camelcases() -> Result {
-    Playground::setup("str_test_3", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                [dependency]
-                name = "THIS_IS_A_TEST"
-            "#,
-        )]);
+fn camelcases(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [dependency]
+            name = "THIS_IS_A_TEST"
+        "#,
+    )?;
 
-        let code = "open sample.toml | str camel-case dependency.name | get dependency.name";
-        test()
-            .cwd(dirs.test())
-            .run(code)
-            .expect_value_eq("thisIsATest")
-    })
+    let code = "open sample.toml | str camel-case dependency.name | get dependency.name";
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("thisIsATest")
 }
 
 #[test]
@@ -139,65 +144,62 @@ fn converts_to_float() -> Result {
 }
 
 #[test]
-fn find_and_replaces() -> Result {
-    Playground::setup("str_test_6", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [fortune.teller]
-                     phone = "1-800-KATZ"
-                 "#,
-        )]);
+fn find_and_replaces(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [fortune.teller]
+            phone = "1-800-KATZ"
+        "#,
+    )?;
 
-        let code = r#"
-             open sample.toml
-             | str replace KATZ "5289" fortune.teller.phone
-             | get fortune.teller.phone
-         "#;
+    let code = r#"
+        open sample.toml
+        | str replace KATZ "5289" fortune.teller.phone
+        | get fortune.teller.phone
+    "#;
 
-        test()
-            .cwd(dirs.test())
-            .run(code)
-            .expect_value_eq("1-800-5289")
-    })
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("1-800-5289")
 }
 
 #[test]
-fn find_and_replaces_without_passing_field() -> Result {
-    Playground::setup("str_test_7", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [fortune.teller]
-                     phone = "1-800-KATZ"
-                 "#,
-        )]);
+fn find_and_replaces_without_passing_field(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [fortune.teller]
+            phone = "1-800-KATZ"
+        "#,
+    )?;
 
-        let code = r#"
-             open sample.toml
-             | get fortune.teller.phone
-             | str replace KATZ "5289"
-         "#;
+    let code = r#"
+        open sample.toml
+        | get fortune.teller.phone
+        | str replace KATZ "5289"
+    "#;
 
-        test()
-            .cwd(dirs.test())
-            .run(code)
-            .expect_value_eq("1-800-5289")
-    })
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("1-800-5289")
 }
 
 #[test]
-fn regex_error_in_pattern() -> Result {
-    Playground::setup("str_test_8", |dirs, _sandbox| {
-        let code = r#"
-             'source string'
-             | str replace -r 'source \Ufoo' "destination"
-         "#;
+fn regex_error_in_pattern(playground: Playground) -> Result {
+    let code = r#"
+        'source string'
+        | str replace -r 'source \Ufoo' "destination"
+    "#;
 
-        let err = test().cwd(dirs.test()).run(code).expect_shell_error()?;
-        assert_contains("Invalid value", err.to_string());
-        Ok(())
-    })
+    let err = test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_shell_error()?;
+    assert_contains("Invalid value", err.to_string());
+    Ok(())
 }
 
 #[test]
@@ -280,148 +282,148 @@ fn find_and_replaces_regex_closure_type_mismatch() -> Result {
 }
 
 #[test]
-fn substrings_the_input() -> Result {
-    Playground::setup("str_test_8", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [fortune.teller]
-                     phone = "1-800-ROBALINO"
-                 "#,
-        )]);
+fn substrings_the_input(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [fortune.teller]
+            phone = "1-800-ROBALINO"
+        "#,
+    )?;
 
-        let code = "
-             open sample.toml
-             | str substring 6..14 fortune.teller.phone
-             | get fortune.teller.phone
-         ";
+    let code = "
+        open sample.toml
+        | str substring 6..14 fortune.teller.phone
+        | get fortune.teller.phone
+    ";
 
-        test()
-            .cwd(dirs.test())
-            .run(code)
-            .expect_value_eq("ROBALINO")
-    })
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("ROBALINO")
 }
 
 #[test]
-fn substring_empty_if_start_index_is_greater_than_end_index() -> Result {
-    Playground::setup("str_test_9", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [fortune.teller]
-                     phone = "1-800-ROBALINO"
-                 "#,
-        )]);
+fn substring_empty_if_start_index_is_greater_than_end_index(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [fortune.teller]
+            phone = "1-800-ROBALINO"
+        "#,
+    )?;
 
-        let code = "
-             open sample.toml
-             | str substring 6..4 fortune.teller.phone
-             | get fortune.teller.phone
-         ";
+    let code = "
+        open sample.toml
+        | str substring 6..4 fortune.teller.phone
+        | get fortune.teller.phone
+    ";
 
-        test().cwd(dirs.test()).run(code).expect_value_eq("")
-    })
+    test().cwd(playground.path()).run(code).expect_value_eq("")
 }
 
 #[test]
-fn substrings_the_input_and_returns_the_string_if_end_index_exceeds_length() -> Result {
-    Playground::setup("str_test_10", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [package]
-                     name = "nu-arepas"
-                 "#,
-        )]);
+fn substrings_the_input_and_returns_the_string_if_end_index_exceeds_length(
+    playground: Playground,
+) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [package]
+            name = "nu-arepas"
+        "#,
+    )?;
 
-        let code = "
-             open sample.toml
-             | str substring 0..999 package.name
-             | get package.name
-         ";
+    let code = "
+        open sample.toml
+        | str substring 0..999 package.name
+        | get package.name
+    ";
 
-        test()
-            .cwd(dirs.test())
-            .run(code)
-            .expect_value_eq("nu-arepas")
-    })
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("nu-arepas")
 }
 
 #[test]
-fn substrings_the_input_and_returns_blank_if_start_index_exceeds_length() -> Result {
-    Playground::setup("str_test_11", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [package]
-                     name = "nu-arepas"
-                 "#,
-        )]);
+fn substrings_the_input_and_returns_blank_if_start_index_exceeds_length(
+    playground: Playground,
+) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [package]
+            name = "nu-arepas"
+        "#,
+    )?;
 
-        let code = "
-             open sample.toml
-             | str substring 50..999 package.name
-             | get package.name
-         ";
+    let code = "
+        open sample.toml
+        | str substring 50..999 package.name
+        | get package.name
+    ";
 
-        test().cwd(dirs.test()).run(code).expect_value_eq("")
-    })
+    test().cwd(playground.path()).run(code).expect_value_eq("")
 }
 
 #[test]
-fn substrings_the_input_and_treats_start_index_as_zero_if_blank_start_index_given() -> Result {
-    Playground::setup("str_test_12", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [package]
-                     name = "nu-arepas"
-                 "#,
-        )]);
+fn substrings_the_input_and_treats_start_index_as_zero_if_blank_start_index_given(
+    playground: Playground,
+) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [package]
+            name = "nu-arepas"
+        "#,
+    )?;
 
-        let code = "
-             open sample.toml
-             | str substring ..1 package.name
-             | get package.name
-         ";
+    let code = "
+        open sample.toml
+        | str substring ..1 package.name
+        | get package.name
+    ";
 
-        test().cwd(dirs.test()).run(code).expect_value_eq("nu")
-    })
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("nu")
 }
 
 #[test]
-fn substrings_the_input_and_treats_end_index_as_length_if_blank_end_index_given() -> Result {
-    Playground::setup("str_test_13", |dirs, sandbox| {
-        sandbox.with_files(&[FileWithContent(
-            "sample.toml",
-            r#"
-                     [package]
-                     name = "nu-arepas"
-                 "#,
-        )]);
+fn substrings_the_input_and_treats_end_index_as_length_if_blank_end_index_given(
+    playground: Playground,
+) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"
+            [package]
+            name = "nu-arepas"
+        "#,
+    )?;
 
-        let code = "
-             open sample.toml
-             | str substring 3.. package.name
-             | get package.name
-         ";
+    let code = "
+        open sample.toml
+        | str substring 3.. package.name
+        | get package.name
+    ";
 
-        test().cwd(dirs.test()).run(code).expect_value_eq("arepas")
-    })
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq("arepas")
 }
 
 #[test]
-fn substring_by_negative_index() -> Result {
-    Playground::setup("str_test_13", |dirs, _| {
-        let mut tester = test().cwd(dirs.test());
-        tester
-            .run("'apples' | str substring 0..-1")
-            .expect_value_eq("apples")?;
-        tester
-            .run("'apples' | str substring 0..<-1")
-            .expect_value_eq("apple")
-    })
+fn substring_by_negative_index(playground: Playground) -> Result {
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run("'apples' | str substring 0..-1")
+        .expect_value_eq("apples")?;
+    tester
+        .run("'apples' | str substring 0..<-1")
+        .expect_value_eq("apple")
 }
 
 #[test]
@@ -460,4 +462,224 @@ fn test_redirection_trim() -> Result {
     ";
 
     test().run(code).expect_value_eq(7)
+}
+
+#[rstest]
+#[case::bare_negative_ends("'abcde' | str substring -3..-1", "cde")]
+#[case::negative_end_on_short_input(r#"'"x"' | str substring 1..-2"#, "x")]
+#[case::ends_cross_on_shorter_input(r#"'""' | str substring 1..-2"#, "")]
+#[case::exclusive_on_short_input(r#"'""' | str substring 1..<-1"#, "")]
+#[case::ends_cross("'abcde' | str substring (-1)..0", "")]
+#[case::stepped("'abcdef' | str substring 0..2..5", "ace")]
+#[case::stepped_to_a_negative_end("'abcdef' | str substring 1..3..-1", "bdf")]
+#[case::stepped_graphemes("'aébc' | str substring --grapheme-clusters 1..3..3", "éc")]
+#[case::keeps_characters_whole("'aéb' | str substring 1..2", "é")]
+#[case::graphemes("'🇯🇵ほげ' | str substring --grapheme-clusters 0..1", "🇯🇵ほ")]
+fn substring_takes_the_positions_of_the_range(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+// A slice whose start comes after its end is empty.
+#[rstest]
+#[case::descending("'abcde' | str substring 3..1")]
+#[case::descending_negative("'abcde' | str substring (-1)..(-3)")]
+#[case::ends_cross("'abcde' | str substring 3..-4")]
+fn substring_range_ending_before_its_start_is_empty(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq("")
+}
+
+#[test]
+fn substring_range_stepping_down_is_an_error() -> Result {
+    test()
+        .run("'abcdef' | str substring 5..3..0")
+        .expect_error_code_eq("nu::shell::range_counts_up")
+}
+
+#[rstest]
+#[case::forward("'abcabc' | str index-of --range 1..3 c", 2)]
+#[case::from_the_end("'abcabc' | str index-of --range 1..-1 c", 2)]
+#[case::ends_cross("'abcabc' | str index-of --range (-1)..0 c", -1)]
+#[case::descending("'abcabc' | str index-of --range 3..1 c", -1)]
+#[case::descending_negative("'abcabc' | str index-of --range (-1)..(-3) c", -1)]
+// A range that selects nothing still has a place, where `''` is found.
+#[case::empty_window("'abcabc' | str index-of --range 3..<3 ''", 3)]
+#[case::empty_window_past_end("'abcabc' | str index-of --range 9.. ''", 6)]
+#[case::empty_window_descending("'abcabc' | str index-of --range 4..2 ''", 4)]
+#[case::empty_window_negative("'abcabc' | str index-of --range (-2)..<(-2) ''", 4)]
+#[case::empty_string("'' | str index-of --range 0.. ''", 0)]
+fn index_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::inside_emoji("'👩‍💻X' | str index-of -g '💻'", -1)]
+#[case::inside_flag("'🇯🇵x' | str index-of -g -e '🇵'", -1)]
+#[case::later_match("'👩‍💻X💻' | str index-of -g '💻'", 2)]
+#[case::earlier_match("'💻X👩‍💻' | str index-of -g -e '💻'", 0)]
+#[case::range_starts_inside_flag("'🇯🇵x🇵' | str index-of -g --range 4.. '🇵'", 2)]
+#[case::empty_needle_at_end("'🇯🇵x' | str index-of -g -e ''", 2)]
+#[case::empty_input("'' | str index-of -g ''", 0)]
+#[case::overlapping_match("'🇯🇵🇵🇵' | str index-of -g '🇵🇵'", 1)]
+#[case::reverse_overlap("'🇵🇵🇵' | str index-of -g -e '🇵🇵'", 0)]
+#[case::stop_at_range_start("'💻X👩‍💻' | str index-of -g -e --range 4.. '💻'", -1)]
+#[case::stop_at_range_end("'👩‍💻X💻' | str index-of -g --range 7..<12 '💻'", -1)]
+#[case::empty_window("'🇯🇵x' | str index-of -g --range 8..<8 ''", 1)]
+#[case::byte_index("'🇯🇵x' | str index-of -b '🇵'", 4)]
+fn index_of_grapheme_boundaries(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn index_of_rejects_stepped_range() -> Result {
+    test()
+        .run("'abcabc' | str index-of --range 0..2..4 c")
+        .expect_error_code_eq("nu::shell::incorrect_value")
+}
+
+#[test]
+fn str_length_and_stats_stream_byte_streams(playground: Playground) -> Result {
+    let content = "Ame\u{0301}lie 🇯🇵\r\n今天天气真好\n";
+    playground.file("unicode.txt", content)?;
+    playground.file("empty.txt", "")?;
+    playground.file("invalid.bin", [0x61u8, 0xFF, 0x62])?;
+
+    let mut tester = test().cwd(playground.path());
+
+    // str length across -b, -c, -g on Unknown (file) and String (str join) byte streams
+    tester
+        .run("open --raw unicode.txt | str length")
+        .expect_value_eq(content.len() as i64)?;
+    tester
+        .run("open --raw unicode.txt | str length --chars")
+        .expect_value_eq(content.chars().count() as i64)?;
+    tester
+        .run("open --raw unicode.txt | str length --grapheme-clusters")
+        .expect_value_eq(16)?;
+    tester
+        .run("open --raw empty.txt | str length")
+        .expect_value_eq(0)?;
+    tester
+        .run("open --raw empty.txt | str length --grapheme-clusters")
+        .expect_value_eq(0)?;
+    tester
+        .run(r#"['hello' 'world'] | str join "\n" | str length"#)
+        .expect_value_eq(11)?;
+
+    // str stats on Unknown (file) byte stream matches in-memory string stats
+    tester
+        .run("let s = open --raw unicode.txt | into string; (open --raw unicode.txt | str stats) == ($s | str stats)")
+        .expect_value_eq(true)?;
+    tester
+        .run("(open --raw empty.txt | str stats) == ('' | str stats)")
+        .expect_value_eq(true)?;
+
+    // PipelineMetadata (file provenance) is preserved for both commands
+    tester
+        .run("(open --raw unicode.txt | str length | metadata | get source) == (open --raw unicode.txt | metadata | get source)")
+        .expect_value_eq(true)?;
+    tester
+        .run("(open --raw unicode.txt | str stats | metadata | get source) == (open --raw unicode.txt | metadata | get source)")
+        .expect_value_eq(true)?;
+
+    // Binary stream rejected at runtime by str length
+    tester
+        .run("do { open --raw unicode.txt | into binary } | str length")
+        .expect_error_code_eq("nu::shell::only_supports_this_input_type")?;
+
+    // Malformed UTF-8 Unknown streams coerce to binary and produce legacy Value::Error
+    for code in [
+        "open --raw invalid.bin | str length",
+        "open --raw invalid.bin | str stats",
+    ] {
+        let val: Value = tester.run(code)?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                ..
+            } if exp_input_type == "string" && wrong_type == "binary"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO, TESTBIN_FAIL)]
+fn str_length_and_stats_external_stream_trim_and_exit() -> Result {
+    let mut tester = test();
+    // External command trailing newline is trimmed (matching ByteStream::into_value)
+    tester
+        .run("cococo 'hello world' | str length")
+        .expect_value_eq(11)?;
+    tester
+        .run("cococo 'hello world' | str stats | get words")
+        .expect_value_eq(2)?;
+    tester
+        .run("cococo 'hello world' | str stats | get bytes")
+        .expect_value_eq(11)?;
+
+    // Non-zero exit code from external command propagates
+    tester
+        .run("fail 3 | str length")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")?;
+    tester
+        .run("fail 3 | str stats")
+        .expect_error_code_eq("nu::shell::non_zero_exit_code")
+}
+
+#[cfg(unix)]
+#[test]
+fn str_length_and_stats_child_exit_precedes_utf8_errors() -> Result {
+    let mut tester = test();
+
+    // Child exiting 7 with malformed or valid payload must report exit code 7, not UTF-8/type error.
+    for cmd in [
+        "str length",
+        "str length --chars",
+        "str length --grapheme-clusters",
+        "str stats",
+    ] {
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "hello"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+        // Same malformed payload with normal exit 0 produces legacy Value::Error type mismatch.
+        let val: Value = tester.run(format!(r#"^/bin/sh -c 'printf "\377"' | {cmd}"#))?;
+        let err = val.unwrap_error().unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::OnlySupportsThisInputType {
+                ref exp_input_type,
+                ref wrong_type,
+                ..
+            } if exp_input_type == "string" && wrong_type == "binary"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[nu_test_support::test]
+#[exp(PIPE_FAIL)]
+fn str_length_and_stats_child_exit_precedes_errors_pipefail() -> Result {
+    let mut tester = test();
+    for cmd in ["str length", "str length --grapheme-clusters", "str stats"] {
+        tester
+            .run(format!(
+                r#"try {{ ^/bin/sh -c 'printf "\377"; exit 7' | {cmd} }} catch {{ |e| $e.exit_code }}"#
+            ))
+            .expect_value_eq(7)?;
+    }
+    Ok(())
 }

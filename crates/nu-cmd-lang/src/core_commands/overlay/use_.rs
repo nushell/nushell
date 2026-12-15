@@ -1,8 +1,9 @@
 use nu_engine::{
-    command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block, redirect_env,
+    FileVarsGuard, command_prelude::*, find_in_dirs_env, get_dirs_var_from_call, get_eval_block,
+    redirect_env,
 };
 use nu_parser::trim_quotes_str;
-use nu_protocol::{ModuleId, ast::Expr, engine::CommandType};
+use nu_protocol::{ModuleId, engine::CommandType, ir::ParserInfo};
 
 use super::keep_cwd;
 use std::path::Path;
@@ -80,14 +81,14 @@ This command is a parser keyword. For details, check:
         let name_arg_item = trim_quotes_str(&name_arg.item);
 
         let maybe_origin_module_id: Option<ModuleId> =
-            if let Some(overlay_expr) = call.get_parser_info(caller_stack, "overlay_expr") {
-                if let Expr::Overlay(module_id) = &overlay_expr.expr {
+            if let Some(overlay_info) = call.get_parser_info(caller_stack, "overlay_expr") {
+                if let ParserInfo::Overlay(module_id) = overlay_info {
                     *module_id
                 } else {
                     return Err(ShellError::NushellFailedSpanned {
                         msg: "Not an overlay".to_string(),
                         label: "requires an overlay (path or a string)".to_string(),
-                        span: overlay_expr.span,
+                        span: call.head,
                     });
                 }
             } else {
@@ -172,13 +173,19 @@ This command is a parser keyword. For details, check:
                 let eval_block = get_eval_block(engine_state);
                 let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
 
+                // Saved before the overlay is activated, so the file variables go back into
+                // the overlay on top now. The guard puts them back when it's dropped at the
+                // end of this block.
+                let mut caller_stack = FileVarsGuard::new(engine_state, caller_stack);
+
                 // The export-env block should see the env vars *before* activating this overlay
-                keep_cwd(engine_state, caller_stack, |stack| {
+                keep_cwd(engine_state, &mut caller_stack, |stack| {
                     stack.add_overlay(overlay_name)
                 });
 
-                // Merge the block's environment to the current stack
-                redirect_env(engine_state, caller_stack, &callee_stack);
+                // Merge the block's environment to the current stack, apart from the file
+                // variables set above for the module
+                redirect_env(engine_state, &mut caller_stack, &callee_stack);
             } else {
                 keep_cwd(engine_state, caller_stack, |stack| {
                     stack.add_overlay(overlay_name)

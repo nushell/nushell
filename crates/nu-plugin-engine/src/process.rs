@@ -1,7 +1,7 @@
-use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicU32};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use nu_protocol::{ShellError, Span, shell_error::generic::GenericError};
-use nu_system::ForegroundGuard;
+use nu_system::{ForegroundGuard, ForegroundState};
 
 /// Provides a utility interface for a plugin interface to manage the process the plugin is running
 /// in.
@@ -47,7 +47,7 @@ impl PluginProcess {
     pub(crate) fn enter_foreground(
         &self,
         span: Span,
-        pipeline_state: &Arc<(AtomicU32, AtomicU32)>,
+        pipeline_state: &Arc<ForegroundState>,
     ) -> Result<Option<u32>, ShellError> {
         let pid = self.pid;
         let mut mutable = self.lock_mutable()?;

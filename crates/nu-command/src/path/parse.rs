@@ -76,7 +76,7 @@ On Windows, an extra 'prefix' column is added."
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let args = Arguments {
-            extension: call.get_flag_const(working_set, stack, "extension")?,
+            extension: call.get_flag_const(stack, "extension")?,
         };
 
         // This doesn't match explicit nulls
@@ -218,8 +218,10 @@ fn parse(path: &Path, span: Span, args: &Arguments) -> Value {
             span: extension_span,
         }) => {
             let ext_with_dot = [".", extension].concat();
-            if basename.ends_with(&ext_with_dot) && !extension.is_empty() {
-                let stem = basename.trim_end_matches(&ext_with_dot);
+            if let Some(stem) = basename
+                .strip_suffix(&ext_with_dot)
+                .filter(|_| !extension.is_empty())
+            {
                 record.push("stem", Value::string(stem, span));
                 record.push("extension", Value::string(extension, *extension_span));
             } else {
@@ -228,14 +230,14 @@ fn parse(path: &Path, span: Span, args: &Arguments) -> Value {
             }
         }
         None => {
-            let stem = path
-                .file_stem()
-                .unwrap_or_else(|| "".as_ref())
-                .to_string_lossy();
-            let extension = path
-                .extension()
-                .unwrap_or_else(|| "".as_ref())
-                .to_string_lossy();
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            // `path join` only adds a dot for a non-empty extension. Keep any
+            // trailing dot in the stem so joining the record preserves the name.
+            let stem = if extension.is_empty() {
+                basename
+            } else {
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            };
 
             record.push("stem", Value::string(stem, span));
             record.push("extension", Value::string(extension, span));

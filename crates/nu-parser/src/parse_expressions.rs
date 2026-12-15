@@ -17,15 +17,18 @@ use crate::{
         parse_where, parse_where_expr,
     },
     parse_literals::{has_range_operator, is_unmatched_paren},
-    parse_patterns::parse_pattern,
+    parse_patterns::{
+        annotate_binding, check_assignment_types, parse_assignment_pattern, parse_pattern,
+    },
     parse_pipelines::{parse_block, parse_pipeline_element, redirecting_builtin_error},
+    parse_signatures::parse_closure_signature,
     parser::{
         compile_block, expand_to_cell_path, parse_binary, parse_brace_expr, parse_call,
         parse_datetime, parse_directory, parse_dollar_expr, parse_duration, parse_filepath,
         parse_filesize, parse_float, parse_full_cell_path, parse_glob_pattern, parse_int,
         parse_multispan_value, parse_number, parse_oneof, parse_paren_expr, parse_range,
-        parse_raw_string, parse_regular_external_arg, parse_signature, parse_signature_helper,
-        parse_simple_cell_path, parse_string, parse_string_strict,
+        parse_raw_string, parse_regular_external_arg, parse_signature, parse_simple_cell_path,
+        parse_string, parse_string_strict,
     },
     type_check::{math_result_type, negation_type},
 };
@@ -227,6 +230,7 @@ fn parse_list_expression_lexed(
                     );
                     let elem_ty = match &spread_arg.ty {
                         Type::List(elem_ty) => *elem_ty.clone(),
+                        Type::Range => Type::Number,
                         _ => Type::Any,
                     };
                     let span = Span::new(curr_span.start, curr_span.start + 3);
@@ -680,11 +684,11 @@ pub fn parse_match_block_expression(
 
             pattern = MatchPattern {
                 pattern: Pattern::Or(or_pattern),
-                guard: None,
                 span: Span::new(start, end),
             }
         }
         // A match guard
+        let mut guard = None;
         if connector == b"if" {
             let if_end = {
                 let end = output[position].span.end;
@@ -720,15 +724,13 @@ pub fn parse_match_block_expression(
             };
 
             let mut start = 0;
-            let guard = parse_multispan_value(
+            guard = Some(Box::new(parse_multispan_value(
                 working_set,
                 &tokens.iter().map(|tok| tok.span).collect_vec(),
                 &mut start,
                 &SyntaxShape::MathExpression,
                 None,
-            );
-
-            pattern.guard = Some(Box::new(guard));
+            )));
             position += if found { start + 1 } else { start };
             connector = working_set.get_span_contents(output[position].span);
         }
@@ -755,7 +757,7 @@ pub fn parse_match_block_expression(
             break;
         }
 
-        let result = parse_multispan_value(
+        let body = parse_multispan_value(
             working_set,
             &[output[position].span],
             &mut 0,
@@ -767,7 +769,7 @@ pub fn parse_match_block_expression(
             working_set.exit_scope();
         }
 
-        let branch_output_type = match &result.expr {
+        let branch_output_type = match &body.expr {
             Expr::Block(block_id) => {
                 let block = working_set.get_block(*block_id);
                 match block.pipelines.is_empty() {
@@ -775,14 +777,18 @@ pub fn parse_match_block_expression(
                     true => input_type.cloned().unwrap_or(Type::Any),
                 }
             }
-            _ => result.ty.clone(),
+            _ => body.ty.clone(),
         };
         output_type = output_type.union(branch_output_type);
 
-        output_matches.push((pattern, result));
+        output_matches.push(MatchArm {
+            pattern,
+            guard,
+            body,
+        });
     }
 
-    let has_wildcard = output_matches.iter().any(|(pat, _)| pat.is_wildcard());
+    let has_wildcard = output_matches.iter().any(MatchArm::is_wildcard);
     if !has_wildcard {
         output_type = output_type.union(Type::Nothing);
     }
@@ -832,6 +838,8 @@ pub fn parse_closure_expression(
 
     working_set.enter_scope();
 
+    let mut parameter_patterns = vec![];
+
     // Check to see if we have parameters
     let (signature, amt_to_skip): (Option<(Box<Signature>, Span)>, usize) = match output.first() {
         Some(Token {
@@ -840,32 +848,38 @@ pub fn parse_closure_expression(
         }) => {
             // We've found a parameter list
             let start_point = span.start;
-            let mut token_iter = output.iter().enumerate().skip(1);
-            let mut end_span = None;
-            let mut amt_to_skip = 1;
+            let closing_pipe =
+                output
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find_map(|(idx, token)| match token {
+                        Token {
+                            contents: TokenContents::Pipe,
+                            span,
+                        } => Some((idx, *span)),
+                        _ => None,
+                    });
 
-            for token in &mut token_iter {
-                if let Token {
-                    contents: TokenContents::Pipe,
-                    span,
-                } = token.1
-                {
-                    end_span = Some(span);
-                    amt_to_skip += token.0;
-                    break;
-                }
-            }
-
-            let end_point = if let Some(span) = end_span {
-                span.end
+            let (end_point, amt_to_skip) = if let Some((idx, span)) = closing_pipe {
+                (span.end, idx + 1)
             } else {
                 let open = Span::new(start_point, start_point.saturating_add(1).min(end));
                 working_set.error(ParseError::unclosed("|", open, Span::new(end, end)));
-                end
+                // The unclosed signature consumes the rest of the closure, so skip all
+                // remaining tokens rather than re-parsing them as the closure body.
+                (end, output.len())
             };
 
             let signature_span = Span::new(start_point, end_point);
-            let signature = parse_signature_helper(working_set, signature_span, false);
+            let (signature, patterns) = parse_closure_signature(working_set, signature_span);
+            // A pattern parameter's annotation is the type of the value it takes apart, and its
+            // variables take their types from it, as in `let`.
+            for (var_id, pattern) in &patterns {
+                let ty = working_set.get_variable(*var_id).ty.clone();
+                annotate_binding(working_set, pattern, &ty, pattern.span);
+            }
+            parameter_patterns = patterns;
 
             (Some((signature, signature_span)), amt_to_skip)
         }
@@ -916,6 +930,7 @@ pub fn parse_closure_expression(
         false,
         input_type,
     );
+    output.parameter_patterns = parameter_patterns;
 
     // NOTE: closures need to be compiled eagerly due to these reasons:
     //  - their `Block`s (which contains their `IrBlock`) are stored in the working_set
@@ -1243,22 +1258,58 @@ pub fn parse_assignment_expression(
         );
     }
 
-    // Parse the lhs and operator as usual for a math expression
-    let mut lhs = parse_expression(working_set, lhs_spans, None);
-    // make sure that lhs is a mutable variable.
-    match &lhs.expr {
-        Expr::FullCellPath(p) => {
-            if let Expr::Var(var_id) = p.head.expr
-                && var_id != nu_protocol::ENV_VARIABLE_ID
-                && !working_set.get_variable(var_id).mutable
-            {
-                working_set.error(ParseError::AssignmentRequiresMutableVar(lhs.span))
-            }
+    // `[$a, $b] = [$b, $a]` and `{$x, $y} = $point` assign to existing `mut` variables.
+    let pattern_span = match lhs_spans {
+        [span]
+            if matches!(
+                working_set.get_span_contents(*span).first(),
+                Some(b'[' | b'{')
+            ) =>
+        {
+            Some(*span)
         }
-        _ => working_set.error(ParseError::AssignmentRequiresVar(lhs.span)),
-    }
+        _ => None,
+    };
+    let mut lhs = if let Some(span) = pattern_span {
+        let pattern = parse_assignment_pattern(working_set, span);
+        Expression::new(
+            working_set,
+            Expr::AssignmentPattern(Box::new(pattern)),
+            span,
+            Type::Any,
+        )
+    } else {
+        // Parse the lhs and operator as usual for a math expression
+        let lhs = parse_expression(working_set, lhs_spans, None);
+        // make sure that lhs is a mutable variable.
+        match &lhs.expr {
+            Expr::FullCellPath(p) => {
+                if let Expr::Var(var_id) = p.head.expr
+                    && var_id != nu_protocol::ENV_VARIABLE_ID
+                    && !working_set.get_variable(var_id).mutable
+                {
+                    working_set.error(ParseError::AssignmentRequiresMutableVar(lhs.span))
+                }
+            }
+            _ => working_set.error(ParseError::AssignmentRequiresVar(lhs.span)),
+        }
+        lhs
+    };
 
     let mut operator = parse_assignment_operator(working_set, op_span);
+    if pattern_span.is_some()
+        && !matches!(
+            operator.expr,
+            Expr::Operator(Operator::Assignment(Assignment::Assign))
+        )
+    {
+        working_set.error(ParseError::LabeledErrorWithHelp {
+            error: "Only `=` can assign to a pattern".into(),
+            label: "not `=`".into(),
+            help: "Update each variable on its own, as in `$a += 1`.".into(),
+            span: op_span,
+        });
+    }
 
     // Re-parse the right-hand side as a subexpression
     let rhs_span = Span::concat(rhs_spans);
@@ -1300,6 +1351,10 @@ pub fn parse_assignment_expression(
         rhs_span,
         rhs_ty,
     );
+
+    if let Expr::AssignmentPattern(pattern) = &lhs.expr {
+        check_assignment_types(working_set, pattern, &rhs.ty, rhs.span);
+    }
 
     let (result_ty, err) = math_result_type(working_set, &mut lhs, &mut operator, &mut rhs);
     if let Some(err) = err {
@@ -1514,8 +1569,16 @@ fn parse_math_operand(
 
     // Find where the negated operand ends: at the first operator that binds looser than `not`,
     // or anything else that isn't an operator. Operands in between may start with `not` too.
+    // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
+    let operand_end = |working_set: &StateWorkingSet, at: usize| match spans
+        .get(at)
+        .map(|span| working_set.get_span_contents(*span))
+    {
+        Some(b"if" | b"match") | None => spans.len(),
+        Some(_) => at + 1,
+    };
     let start = *idx;
-    let mut end = start + 1;
+    let mut end = operand_end(working_set, start);
     while let Some(&op_span) = spans.get(end)
         && operator_from_bytes(working_set.get_span_contents(op_span))
             .is_some_and(|op| op.precedence() > NOT_PRECEDENCE)
@@ -1524,14 +1587,7 @@ fn parse_math_operand(
         while end < spans.len() && is_not(working_set, spans[end]) {
             end += 1;
         }
-        // `if` and `match` take the rest of the expression, as in `parse_math_expression`.
-        end = match spans
-            .get(end)
-            .map(|span| working_set.get_span_contents(*span))
-        {
-            Some(b"if" | b"match") | None => spans.len(),
-            Some(_) => end + 1,
-        };
+        end = operand_end(working_set, end);
     }
 
     let mut operand =
@@ -1621,18 +1677,19 @@ pub fn parse_math_expression(
         }
 
         let content = working_set.get_span_contents(spans[idx]);
-        // allow `if` to be a special value for assignment.
-
-        if content == b"if" || content == b"match" {
+        // `if` and `match` consume the rest of the expression, but must still go through the
+        // precedence-collapse loop below so higher- or equal-precedence operations fold first.
+        let rhs = if content == b"if" || content == b"match" {
             let rhs = parse_call(working_set, &spans[idx..], spans[0], None);
-            expr_stack.push(op);
-            expr_stack.push(rhs);
-            break;
-        }
-        let Some(rhs) =
-            parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
-        else {
-            return garbage(working_set, spans[spans.len() - 1]);
+            idx = spans.len();
+            rhs
+        } else {
+            let Some(rhs) =
+                parse_math_operand(working_set, spans, &mut idx, lhs_row_var_id, input_type)
+            else {
+                return garbage(working_set, spans[spans.len() - 1]);
+            };
+            rhs
         };
 
         // Parsing power must be right-associative unlike most operations which are left

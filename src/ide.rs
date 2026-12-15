@@ -58,11 +58,10 @@ fn read_in_file<'a>(
     // No source span — this is the IDE entry point reading the file from disk
     let file = std::fs::read(file_path)
         .map_err(|err| {
-            ShellError::Io(IoError::new_with_additional_context(
+            ShellError::Io(IoError::new_internal_with_path(
                 err.not_found_as(NotFound::File),
-                Span::unknown(),
-                PathBuf::from(file_path),
                 "Could not read file",
+                PathBuf::from(file_path),
             ))
         })
         .unwrap_or_else(|err| {
@@ -111,11 +110,11 @@ pub fn check(
             // eprintln!("Too many errors, stopping here. idx: {idx} max_errors: {max_errors}");
             break;
         }
-        let mut span = err.span();
+        let mut span = err.one_line_span();
         span.start -= offset;
         span.end -= offset;
 
-        let msg = err.to_string();
+        let msg = err.one_line_message();
 
         println!(
             "{}",

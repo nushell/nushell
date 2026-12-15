@@ -1,10 +1,13 @@
 use nu_engine::{command_prelude::*, eval_ir_call};
 use nu_path::is_windows_device_path;
 use nu_protocol::{
-    DataSource, NuGlob, PipelineMetadata, ir,
+    DataSource, NuGlob, PipelineMetadata, Reader, ir,
     shell_error::{self, generic::GenericError, io::IoError},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[cfg(feature = "sqlite")]
 use crate::database::SQLiteDatabase;
@@ -100,9 +103,10 @@ impl Command for Open {
             let arg_span = path.span;
             // let path_no_whitespace = &path.item.trim_end_matches(|x| matches!(x, '\x09'..='\x0d'));
 
+            let raw_path = path.item.to_string();
             let matches: Box<dyn Iterator<Item = Result<PathBuf, ShellError>> + Send> =
-                if is_windows_device_path(Path::new(&path.item.to_string())) {
-                    Box::new(vec![Ok(PathBuf::from(path.item.to_string()))].into_iter())
+                if is_windows_device_or_pipe_path(Path::new(&raw_path)) {
+                    Box::new(std::iter::once(Ok(PathBuf::from(raw_path))))
                 } else {
                     nu_engine::glob_from(
                         &path,
@@ -150,21 +154,7 @@ impl Command for Open {
 
                     return Err(err.into());
                 } else {
-                    #[cfg(feature = "sqlite")]
-                    if !raw {
-                        let res = SQLiteDatabase::try_from_path(
-                            path,
-                            arg_span,
-                            engine_state.signals().clone(),
-                        )
-                        .map(|db| db.into_value(call.head).into_pipeline_data());
-
-                        if res.is_ok() {
-                            return res;
-                        }
-                    }
-
-                    if path.is_dir() {
+                    if !is_windows_device_or_pipe_path(path) && path.is_dir() {
                         // At least under windows this check ensures that we don't get a
                         // permission denied error on directories
                         return Err(ShellError::Io(IoError::new(
@@ -180,6 +170,18 @@ impl Command for Open {
 
                     let file = std::fs::File::open(path)
                         .map_err(|err| IoError::new(err, arg_span, PathBuf::from(path)))?;
+
+                    #[cfg(feature = "sqlite")]
+                    if !raw
+                        && let Some(db) = SQLiteDatabase::try_from_file(
+                            &file,
+                            path,
+                            arg_span,
+                            engine_state.signals().clone(),
+                        )?
+                    {
+                        return Ok(db.into_value(call.head).into_pipeline_data());
+                    }
 
                     // No content_type by default - Is added later if no converter is found
                     let stream = PipelineData::byte_stream(
@@ -296,6 +298,38 @@ impl Command for Open {
             Ok(PipelineData::empty())
         } else if output.len() == 1 {
             Ok(output.remove(0))
+        } else if output
+            .iter()
+            .all(|pipeline| matches!(pipeline, PipelineData::ByteStream(..)))
+        {
+            // Chain the files into one byte stream like `cat`, as flattening a byte stream
+            // would split it into read-buffer chunks (#10027).
+            let mut types = output.iter().filter_map(|pipeline| match pipeline {
+                PipelineData::ByteStream(stream, ..) => Some(stream.type_()),
+                _ => None,
+            });
+            let first = types.next().unwrap_or_default();
+            let type_ = if types.all(|type_| type_ == first) {
+                first
+            } else {
+                ByteStreamType::Unknown
+            };
+            let streams = output
+                .into_iter()
+                .filter_map(|pipeline| match pipeline {
+                    PipelineData::ByteStream(stream, ..) => Some(stream),
+                    _ => None,
+                })
+                .collect();
+            Ok(PipelineData::byte_stream(
+                ByteStream::read(
+                    ChainedReaders::new(streams),
+                    call_span,
+                    engine_state.signals().clone(),
+                    type_,
+                ),
+                None,
+            ))
         } else {
             Ok(output
                 .into_iter()
@@ -314,6 +348,11 @@ impl Command for Open {
             Example {
                 description: "Open a file, as raw bytes.",
                 example: "open myfile.json --raw",
+                result: None,
+            },
+            Example {
+                description: "Open several files as one byte stream, like `cat`.",
+                example: "open --raw first.txt second.txt",
                 result: None,
             },
             Example {
@@ -342,6 +381,72 @@ impl Command for Open {
                 result: None,
             },
         ]
+    }
+}
+
+/// Reads several byte streams one after another, like nested [`Read::chain`] calls but without
+/// nesting. Each stream's reader (and its buffer) is created only when the stream before it ends.
+struct ChainedReaders {
+    streams: std::vec::IntoIter<ByteStream>,
+    current: Option<Reader>,
+}
+
+impl ChainedReaders {
+    fn new(streams: Vec<ByteStream>) -> Self {
+        Self {
+            streams: streams.into_iter(),
+            current: None,
+        }
+    }
+}
+
+impl Read for ChainedReaders {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(reader) = &mut self.current {
+                let read = reader.read(buf)?;
+                if read > 0 || buf.is_empty() {
+                    return Ok(read);
+                }
+            }
+            match self.streams.next() {
+                Some(stream) => self.current = stream.reader(),
+                None => {
+                    self.current = None;
+                    return Ok(0);
+                }
+            }
+        }
+    }
+}
+
+/// Returns `true` when `path` targets a Windows device path or the Windows named-pipe
+/// namespace (`\\.\pipe\...`, `\\?\pipe\...`, `\\server\pipe\...`, or
+/// `\\?\UNC\server\pipe\...`).
+fn is_windows_device_or_pipe_path(path: &Path) -> bool {
+    if is_windows_device_path(path) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(
+                    prefix.kind(),
+                    Prefix::DeviceNS(ns)
+                        | Prefix::Verbatim(ns)
+                        | Prefix::UNC(_, ns)
+                        | Prefix::VerbatimUNC(_, ns)
+                        if ns.eq_ignore_ascii_case("pipe")
+                )
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
@@ -375,13 +480,14 @@ fn extract_extensions(filename: &str) -> Vec<String> {
 fn detect_content_type(extension: &str) -> Option<String> {
     // This will allow the overriding of metadata to be consistent with
     // the content type
-    match extension {
+    let extension = extension.to_ascii_lowercase();
+    match extension.as_str() {
         // Per RFC-9512, application/yaml should be used
         "yaml" | "yml" => Some("application/yaml".to_string()),
         "nu" => Some("application/x-nuscript".to_string()),
         "json" | "jsonl" | "ndjson" => Some("application/json".to_string()),
         "nuon" => Some("application/x-nuon".to_string()),
-        _ => mime_guess::from_ext(extension)
+        _ => mime_guess::from_ext(&extension)
             .first()
             .map(|mime| mime.to_string()),
     }
@@ -389,7 +495,48 @@ fn detect_content_type(extension: &str) -> Option<String> {
 
 #[cfg(test)]
 mod test {
+    use super::*;
 
     #[test]
-    fn test_content_type() {}
+    fn test_content_type_with_uppercase_extension() {
+        assert_eq!(detect_content_type("YML"), Some("application/yaml".into()));
+        assert_eq!(
+            detect_content_type("NU"),
+            Some("application/x-nuscript".into())
+        );
+        assert_eq!(detect_content_type("CSV"), Some("text/csv".into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_named_pipe_path_recognition() {
+        use super::is_windows_device_or_pipe_path;
+        use std::path::Path;
+
+        for pipe_path in [
+            r"\\.\pipe\foo",
+            r"\\.\PIPE\foo",
+            r"\\?\pipe\foo",
+            r"\\localhost\pipe\foo",
+            r"\\?\UNC\server\PIPE\foo",
+            "//./pipe/foo",
+            "//localhost/pipe/foo",
+        ] {
+            assert!(
+                is_windows_device_or_pipe_path(Path::new(pipe_path)),
+                "expected {pipe_path} to be recognized as a Windows named pipe"
+            );
+        }
+
+        for non_pipe_path in [
+            r"\\?\C:\pipe\foo",
+            r"\\server\share\pipe\foo",
+            r"C:\pipe\foo",
+        ] {
+            assert!(
+                !is_windows_device_or_pipe_path(Path::new(non_pipe_path)),
+                "expected {non_pipe_path} not to be recognized as a Windows named pipe"
+            );
+        }
+    }
 }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DeclId, FromValue, ShellError, Span, Spanned, Value, ast::Expression, engine::StateWorkingSet,
+    DeclId, ShellError, Span, Spanned, Value, ast::Expression, engine::StateWorkingSet,
     eval_const::eval_constant,
 };
 
@@ -161,22 +161,6 @@ impl Call {
         })
     }
 
-    pub fn named_iter_mut(
-        &mut self,
-    ) -> impl Iterator<Item = &mut (Spanned<String>, Option<Spanned<String>>, Option<Expression>)>
-    {
-        self.arguments.iter_mut().filter_map(|arg| match arg {
-            Argument::Named(named) => Some(named),
-            Argument::Positional(_) => None,
-            Argument::Unknown(_) => None,
-            Argument::Spread(_) => None,
-        })
-    }
-
-    pub fn named_len(&self) -> usize {
-        self.named_iter().count()
-    }
-
     pub fn add_named(
         &mut self,
         named: (Spanned<String>, Option<Spanned<String>>, Option<Expression>),
@@ -211,24 +195,6 @@ impl Call {
             })
     }
 
-    /// Returns every argument to the rest parameter, as well as whether each argument
-    /// is spread or a normal positional argument (true for spread, false for normal)
-    pub fn rest_iter(&self, start: usize) -> impl Iterator<Item = (&Expression, bool)> {
-        // todo maybe rewrite to be more elegant or something
-        let args = self
-            .arguments
-            .iter()
-            .filter_map(|arg| match arg {
-                Argument::Named(_) => None,
-                Argument::Positional(positional) => Some((positional, false)),
-                Argument::Unknown(unknown) => Some((unknown, false)),
-                Argument::Spread(args) => Some((args, true)),
-            })
-            .collect::<Vec<_>>();
-        let spread_start = args.iter().position(|(_, spread)| *spread).unwrap_or(start);
-        args.into_iter().skip(start.min(spread_start))
-    }
-
     pub fn get_parser_info(&self, name: &str) -> Option<&Expression> {
         self.parser_info.get(name)
     }
@@ -239,16 +205,6 @@ impl Call {
 
     pub fn set_kth_argument(&mut self, k: usize, arg: Argument) -> bool {
         self.arguments.get_mut(k).map(|a| *a = arg).is_some()
-    }
-
-    pub fn get_flag_expr(&self, flag_name: &str) -> Option<&Expression> {
-        for name in self.named_iter().rev() {
-            if flag_name == name.0.item {
-                return name.2.as_ref();
-            }
-        }
-
-        None
     }
 
     pub fn get_named_arg(&self, flag_name: &str) -> Option<Spanned<String>> {
@@ -289,80 +245,6 @@ impl Call {
         }
 
         Ok(false)
-    }
-
-    pub fn get_flag_const<T: FromValue>(
-        &self,
-        working_set: &StateWorkingSet,
-        name: &str,
-    ) -> Result<Option<T>, ShellError> {
-        if let Some(expr) = self.get_flag_expr(name) {
-            let result = eval_constant(working_set, expr)?;
-            FromValue::from_value(result).map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
-    pub fn rest_const<T: FromValue>(
-        &self,
-        working_set: &StateWorkingSet,
-        starting_pos: usize,
-    ) -> Result<Vec<T>, ShellError> {
-        let mut output = vec![];
-
-        for result in
-            self.rest_iter_flattened(starting_pos, |expr| eval_constant(working_set, expr))?
-        {
-            output.push(FromValue::from_value(result)?);
-        }
-
-        Ok(output)
-    }
-
-    pub fn rest_iter_flattened<F>(
-        &self,
-        start: usize,
-        mut eval: F,
-    ) -> Result<Vec<Value>, ShellError>
-    where
-        F: FnMut(&Expression) -> Result<Value, ShellError>,
-    {
-        let mut output = Vec::new();
-
-        for (expr, spread) in self.rest_iter(start) {
-            let result = eval(expr)?;
-            if spread {
-                match result {
-                    Value::List { vals, .. } => output.extend(vals),
-                    Value::Nothing { .. } => (),
-                    _ => return Err(ShellError::CannotSpreadAsList { span: expr.span }),
-                }
-            } else {
-                output.push(result);
-            }
-        }
-
-        Ok(output)
-    }
-
-    pub fn req_const<T: FromValue>(
-        &self,
-        working_set: &StateWorkingSet,
-        pos: usize,
-    ) -> Result<T, ShellError> {
-        let expr = self.positional_iter().nth(pos).ok_or_else(|| {
-            match self.positional_iter().count().checked_sub(1) {
-                None => ShellError::AccessEmptyContent { span: self.head },
-                Some(n) => ShellError::AccessBeyondEnd {
-                    max_idx: n,
-                    span: self.head,
-                },
-            }
-        })?;
-
-        let result = eval_constant(working_set, expr)?;
-        FromValue::from_value(result)
     }
 
     pub fn span(&self) -> Span {

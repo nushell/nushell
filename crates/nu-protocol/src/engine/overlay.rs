@@ -202,6 +202,11 @@ impl Visibility {
         }
     }
 
+    /// Whether this visibility layer records no declaration hide/unhide entries.
+    pub fn is_decl_empty(&self) -> bool {
+        self.decl_ids.is_empty()
+    }
+
     pub fn is_decl_id_visible(&self, decl_id: &DeclId) -> bool {
         *self.decl_ids.get(decl_id).unwrap_or(&true) // by default it's visible
     }
@@ -522,7 +527,11 @@ impl OverlayFrame {
 
     pub fn insert_variable(&mut self, name: Vec<u8>, variable_id: VarId) -> Option<VarId> {
         let res = self.vars.insert(name, variable_id);
-        if let Some(old_id) = res {
+        // Binding a name to the variable it already has (`source` of a file read before) shadows
+        // nothing.
+        if let Some(old_id) = res
+            && old_id != variable_id
+        {
             self.shadowed_vars.push(old_id);
         }
         res

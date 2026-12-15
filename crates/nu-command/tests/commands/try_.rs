@@ -225,6 +225,40 @@ fn exit_code_of_external_failing_in_each(#[case] expr: &str) -> Result {
         .expect_value_eq(42)
 }
 
+/// A failure that `try` handles sets `$env.LAST_EXIT_CODE` to its exit code (1 when it has none),
+/// with or without `catch`. `catch` can keep it or reset it, and a `try` that doesn't fail leaves
+/// it alone.
+#[rstest]
+#[case::without_catch_external("try { fail 42 }", 42)]
+#[case::without_catch_internal("try { error make {msg: x} }", 1)]
+#[case::catch_keeps_it("try { fail 42 } catch { }", 42)]
+#[case::catch_resets_it("try { fail 42 } catch { $env.LAST_EXIT_CODE = 0 }", 0)]
+#[case::no_failure("try { 'fine' }", 5)]
+#[nu_test_support::test]
+#[deps(TESTBIN_FAIL)]
+fn try_sets_last_exit_code(#[case] code: &str, #[case] expected: i64) -> Result {
+    test()
+        .run(format!(
+            "$env.LAST_EXIT_CODE = 5; {code}; $env.LAST_EXIT_CODE"
+        ))
+        .expect_value_eq(expected)
+}
+
+/// `finally` sees the code of the failure that led to it, and the failure carries on afterwards.
+#[test]
+#[deps(TESTBIN_FAIL)]
+fn finally_sees_last_exit_code() -> Result {
+    let code = "
+        $env.LAST_EXIT_CODE = 5
+        let caught = try {
+            try { fail 42 } finally { $env.SEEN = $env.LAST_EXIT_CODE }
+            false
+        } catch { true }
+        [$env.SEEN $caught]
+    ";
+    test().run(code).expect_value_eq(test_value!([42, true]))
+}
+
 #[test]
 #[deps(NU)]
 fn exit_in_each_is_not_caught() -> Result {
@@ -854,6 +888,35 @@ fn exit_in_nested_try_skips_catch_but_runs_finally() -> Result {
     Ok(())
 }
 
+/// Ctrl-C reaches Nu while the `try` body runs an external that handles SIGINT itself and exits,
+/// so the interrupt is still pending when the body ends, returns or fails. `finally` runs to
+/// completion and the interrupt is raised after it, without running `catch`, returning a value
+/// or reporting the external's failure (#19661). The external sends SIGINT to Nu, then waits so
+/// that Nu's handler has set the interrupt flag before the body ends.
+#[cfg(unix)]
+#[rstest]
+#[case::finally("try { ^sh -c 'kill -INT $PPID; sleep 0.5' } finally { print cleanup }")]
+#[case::failed_external(
+    "try { ^sh -c 'kill -INT $PPID; sleep 0.5; exit 255' } finally { print cleanup }"
+)]
+#[case::catch_finally(
+    "try { ^sh -c 'kill -INT $PPID; sleep 0.5' } catch { print caught } finally { print cleanup }"
+)]
+#[case::return_(
+    "def f [] { try { ^sh -c 'kill -INT $PPID; sleep 0.5'; return 1 } finally { print cleanup } }; f"
+)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn finally_runs_when_interrupted_during_try_body(#[case] code: &str) -> Result {
+    let result: CompleteResult = test()
+        .inherit_path()
+        .run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout.trim_end(), "cleanup");
+    assert_contains("Operation interrupted", result.stderr);
+    assert_ne!(result.exit_code, 0);
+    Ok(())
+}
+
 // `complete`, `ignore`, `save` and `tee` read an external's stdout and stderr on separate pipes.
 // A `try` with a handler sits between the two and must hand the external through untouched
 // (#19335). `ignore` swallows the `catch` output as well, so `$env.LOG` records whether the
@@ -928,19 +991,23 @@ fn failing_external_piped_to_ignore_still_runs_catch() -> Result {
 
 #[test]
 #[deps(TESTBIN_ECHO_ENV_MIXED)]
-fn try_with_catch_passes_external_to_save_stderr() -> Result {
-    Playground::setup("try_catch_save_stderr", |dirs, _sandbox| {
-        let code = "
-            $env.OUT = 'out'
-            $env.ERR = 'err'
-            try { echo_env_mixed out-err OUT ERR } catch { 'catch' } | save -r out.txt --stderr err.txt
-        ";
+fn try_with_catch_passes_external_to_save_stderr(playground: Playground) -> Result {
+    let code = "
+        $env.OUT = 'out'
+        $env.ERR = 'err'
+        try { echo_env_mixed out-err OUT ERR } catch { 'catch' } | save -r out.txt --stderr err.txt
+    ";
 
-        let () = test().cwd(dirs.test()).run(code)?;
-        assert_eq!(fs::read_to_string(dirs.test().join("out.txt"))?, "out\n");
-        assert_eq!(fs::read_to_string(dirs.test().join("err.txt"))?, "err\n");
-        Ok(())
-    })
+    let () = test().cwd(playground.path()).run(code)?;
+    assert_eq!(
+        fs::read_to_string(playground.path().join("out.txt"))?,
+        "out\n"
+    );
+    assert_eq!(
+        fs::read_to_string(playground.path().join("err.txt"))?,
+        "err\n"
+    );
+    Ok(())
 }
 
 /// `finally` gets what the stdout collects to, while the stream goes on with stdout and stderr.
@@ -1007,16 +1074,15 @@ fn try_pipefail_does_not_hang_on_big_output(
 #[nu_test_support::test]
 #[exp(PIPE_FAIL)]
 #[deps(TESTBIN_COCOCO, TESTBIN_ECHO_ENV_STDERR_FAIL)]
-fn try_runs_later_steps_as_their_output_is_read(#[case] code: &str, #[case] runs: &str) -> Result {
-    Playground::setup(
-        "try_runs_later_steps_as_their_output_is_read",
-        |dirs, _sandbox| {
-            let _: Value = test().cwd(dirs.test()).run(code)?;
-            let log = fs::read_to_string(dirs.test().join("log.txt")).unwrap_or_default();
-            assert_eq!(log, runs);
-            Ok(())
-        },
-    )
+fn try_runs_later_steps_as_their_output_is_read(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+    #[case] runs: &str,
+) -> Result {
+    let _: Value = test().cwd(playground.path()).run(code)?;
+    let log = fs::read_to_string(playground.path().join("log.txt")).unwrap_or_default();
+    assert_eq!(log, runs);
+    Ok(())
 }
 
 /// A plain `try` doesn't wait for the externals of a stream it hands on: they may only exit once
@@ -1064,15 +1130,147 @@ fn failing_external_stderr_is_shown_when_try_takes_over(#[case] child_code: &str
 
 #[test]
 #[deps(TESTBIN_ECHO_ENV_STDERR_FAIL)]
-fn failing_external_stderr_follows_stderr_redirection() -> Result {
-    Playground::setup("try_catch_failed_stderr_redirect", |dirs, _sandbox| {
-        let code = "
-            $env.ERR = 'boom'
-            do { try { echo_env_stderr_fail ERR } catch { 'catch' } | ignore } e> err.txt
-        ";
+fn failing_external_stderr_follows_stderr_redirection(playground: Playground) -> Result {
+    let code = "
+        $env.ERR = 'boom'
+        do { try { echo_env_stderr_fail ERR } catch { 'catch' } | ignore } e> err.txt
+    ";
 
-        let () = test().cwd(dirs.test()).run(code)?;
-        assert_eq!(fs::read_to_string(dirs.test().join("err.txt"))?, "boom\n");
-        Ok(())
-    })
+    let () = test().cwd(playground.path()).run(code)?;
+    assert_eq!(
+        fs::read_to_string(playground.path().join("err.txt"))?,
+        "boom\n"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::inline("try { error make {msg: boom} } catch {|{$msg}| $msg }")]
+#[case::closure_value(
+    "let handler = {|{$msg}| $msg }; try { error make {msg: boom} } catch $handler"
+)]
+fn catch_destructures_error(#[case] code: &str) -> Result {
+    test().run(code).expect_value_eq("boom")
+}
+
+// The last call in a `try` block runs with the stderr mode of the command after the `try`. When
+// that command is `complete`, `ignore`, `save` or `tee`, a failing internal call returns its error
+// as a value for it to handle. `try` raises that value, so `catch` and `finally` still run.
+#[rstest]
+#[case::direct("try { error make {msg: 'boom'} } catch { $env.LOG ++= ['catch'] } | ignore", vec!["catch"])]
+#[case::custom_command_in_body(
+    "def boom [] { error make {msg: 'boom'} }; try { boom } catch { $env.LOG ++= ['catch'] } | ignore",
+    vec!["catch"]
+)]
+#[case::closure(
+    "do --env { try { error make {msg: 'boom'} } catch { $env.LOG ++= ['catch'] } } | ignore",
+    vec!["catch"]
+)]
+#[case::custom_command(
+    "def --env f [] { try { error make {msg: 'boom'} } catch { $env.LOG ++= ['catch'] } }; f | ignore",
+    vec!["catch"]
+)]
+#[case::finally(
+    "try { error make {msg: 'boom'} } catch { $env.LOG ++= ['catch'] } finally { $env.LOG ++= ['finally'] } | ignore",
+    vec!["catch", "finally"]
+)]
+fn internal_error_piped_to_ignore_runs_handlers(
+    #[case] code: &str,
+    #[case] expected: Vec<&str>,
+) -> Result {
+    test()
+        .run_multiple(["$env.LOG = []", code, "$env.LOG"])
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::plain_try("try { error make {msg: 'boom'} } | ignore", ())]
+#[case::tee(
+    "try { error make {msg: 'boom'} } catch { 'caught' } | tee { ignore }",
+    "caught"
+)]
+#[case::ignore_stderr(
+    "try { error make {msg: 'boom'} } catch { 'caught' } | ignore --stderr",
+    "caught"
+)]
+fn internal_error_piped_on_gives_the_catch_output(
+    #[case] code: &str,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn internal_error_piped_to_save_saves_the_catch_output(playground: Playground) -> Result {
+    let () = test()
+        .cwd(playground.path())
+        .run("try { error make {msg: 'boom'} } catch { 'caught' } | save out.txt")?;
+    assert_eq!(
+        fs::read_to_string(playground.path().join("out.txt"))?,
+        "caught"
+    );
+    Ok(())
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn internal_error_piped_to_complete_completes_the_catch_external() -> Result {
+    let result: CompleteResult =
+        test().run("try { error make {msg: 'boom'} } catch { cococo caught } | complete")?;
+    assert_eq!(result.stdout, "caught\n");
+    assert_eq!(result.exit_code, 0);
+    Ok(())
+}
+
+/// Without `catch`, `finally` gets the error as a record, as it does without the pipe, and the error
+/// still leaves the `try`.
+#[test]
+fn finally_gets_the_internal_error_piped_to_ignore(playground: Playground) -> Result {
+    let code = "try { error make {msg: 'boom'} } finally {|err| $err.msg | save msg.txt } | ignore";
+
+    let err = test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_labeled_error()?;
+    assert_eq!(err.msg, "boom");
+    assert_eq!(
+        fs::read_to_string(playground.path().join("msg.txt"))?,
+        "boom"
+    );
+    Ok(())
+}
+
+/// An error raised in `catch` gets the same treatment before `finally` runs: it is the one that
+/// leaves the `try`, not the error the `try` block raised.
+#[test]
+fn error_raised_in_catch_piped_to_ignore_leaves_the_try() -> Result {
+    let code = "
+        try { error make {msg: 'from try'} } catch { error make {msg: 'from catch'} } finally { null }
+        | ignore
+    ";
+
+    let err = test().run(code).expect_labeled_error()?;
+    assert_eq!(err.msg, "from catch");
+    Ok(())
+}
+
+/// When only `finally` handles an error that the `try` got as a value, `finally` gets it as a
+/// record, and then it goes on to the next command as that value, as it would without `finally`:
+/// `ignore --stderr` swallows it.
+#[rstest]
+#[case::try_block(
+    "try { error make {msg: 'boom'} } finally {|err| $env.LOG ++= [$err.msg] } | ignore --stderr",
+    vec!["boom"]
+)]
+#[case::catch_block(
+    "try { error make {msg: 'boom'} } catch { error make {msg: 'from catch'} } finally {|err| $env.LOG ++= [$err.msg] } | ignore --stderr",
+    vec!["from catch"]
+)]
+fn internal_error_through_finally_reaches_ignore_stderr(
+    #[case] code: &str,
+    #[case] expected: Vec<&str>,
+) -> Result {
+    test()
+        .run_multiple(["$env.LOG = []", code, "$env.LOG"])
+        .expect_value_eq(expected)
 }

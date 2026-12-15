@@ -1,6 +1,7 @@
 //! An item that holds an error (or an `exit`) must not disappear once something has read it, even
 //! when the consumer doesn't return that item. See <https://github.com/nushell/nushell/issues/19463>.
 
+use nu_protocol::{PipelineData, Signals, Span, Value};
 use nu_test_support::prelude::*;
 use nu_utils::consts::LINE_SEPARATOR_STR;
 use pretty_assertions::assert_matches;
@@ -102,6 +103,8 @@ const RECOVER: &str = "each {|c| try { $c | ignore; $c } catch { 'caught' } }";
 #[case::chunk_by_returned("[1 2 3] | chunk-by {|x| errval }")]
 #[case::split_list_returned("[1 2 3] | split list {|x| errval }")]
 #[case::where_returned("[1 2 3] | where {|x| errval }")]
+#[case::any_returned("[1 2 3] | any {|x| errval }")]
+#[case::all_returned("[1 2 3] | all {|x| errval }")]
 // A statement in a closure that discards an error input is a `;` like any other.
 #[case::each_discarding_param("failing 1 | each {|y| $y; 'ok' }")]
 #[case::each_discarding_in("failing 1 | each { $in; 'ok' }")]
@@ -114,15 +117,20 @@ const RECOVER: &str = "each {|c| try { $c | ignore; $c } catch { 'caught' } }";
 #[case::to_text_is_empty("failing 1 | to text | is-empty")]
 #[case::to_text_is_not_empty("failing 1 | to text | is-not-empty")]
 #[case::to_text_from_csv("failing 2 | to text | from csv")]
+#[case::to_text_from_ssv("failing 2 | to text | from ssv")]
 #[case::to_text_from_json_objects("failing 2 | to text | from json --objects")]
 #[case::to_text_binary_chunks("failing 2 | to text | into binary | each { $in }")]
 #[case::to_text_bytes_split("failing 2 | to text | into binary | bytes split 0x[0a]")]
 #[case::to_text_binary_first("failing 1 | to text | into binary | first")]
+#[case::first_strict_binary("failing 1 | to text | into binary | first -s 2")]
+#[case::first_strict_zero("failing 1 | first -s 0")]
 #[case::to_text_binary_last("failing 2 | to text | into binary | last 1")]
 #[case::to_text_binary_length("failing 2 | to text | into binary | length")]
 #[case::to_text_binary_chunks_n("failing 2 | to text | into binary | chunks 2")]
 #[case::to_text_binary_starts_with("failing 1 | to text | into binary | bytes starts-with 0x[31]")]
 #[case::to_text_binary_ends_with("failing 2 | to text | into binary | bytes ends-with 0x[31]")]
+#[case::last_strict_binary("failing 1 | to text | into binary | last -s 2")]
+#[case::last_strict_zero("failing 1 | last -s 0")]
 #[case::to_text_binary_format_bits("failing 2 | to text | into binary | format bits")]
 #[case::to_text_binary_msgpack_objects(
     "failing 2 | to text | into binary | from msgpack --objects"
@@ -156,6 +164,7 @@ fn catch_sees_the_error(#[case] pipeline: &str) -> Result {
 #[case::take("failing 3 | take 2", test_value!([1, 2]))]
 #[case::take_while("failing 3 | take while {|x| $x < 2 }", test_value!([1]))]
 #[case::last_zero("failing 1 | last 0", test_value!([]))]
+#[case::last_strict_zero("failing 2 | last -s 0", test_value!([]))]
 #[case::skip_then_first("failing 3 | skip 1 | first", test_value!(2))]
 #[case::select_row("failing 3 | select 0", test_value!([1]))]
 #[case::drop_nth_open_range("failing 3 | drop nth 1..", test_value!([1]))]
@@ -184,6 +193,15 @@ fn catch_sees_the_error(#[case] pipeline: &str) -> Result {
 #[case::streams_split_list("failing 3 | split list 2 | first", test_value!([1]))]
 #[case::streams_lines("failing 3 | each { into string } | lines | first", test_value!("1"))]
 #[case::streams_to_text_lines("failing 3 | to text | lines | first", test_value!("1"))]
+#[case::streams_from_ssv_noheaders(
+    "failing 2 | to text | from ssv --noheaders | first",
+    test_value!({column0: "1"})
+)]
+#[case::streams_from_ssv("failing 3 | to text | from ssv | first", test_value!({"1": "2"}))]
+#[case::streams_from_ssv_aligned(
+    "failing 3 | to text | from ssv --aligned-columns | first",
+    test_value!({"1": "2"})
+)]
 #[case::streams_do_ignore_errors("do --ignore-errors { failing 3 } | first", test_value!(1))]
 #[case::streams_do_ignore_errors_to_text(
     "do --ignore-errors { failing 3 | to text } | lines | first",
@@ -199,9 +217,21 @@ fn item_that_never_ran_stays_unevaluated(
 }
 
 #[rstest]
+#[case::to_text_lines("failing 2 | to text | lines", test_value!(["1", "caught", "3"]))]
+#[case::to_text_from_ssv(
+    "failing 2 | to text | from ssv -n",
+    test_value!([{column0: "1"}, "caught", {column0: "3"}])
+)]
 // An error from the skipped items doesn't take the place of an item that wasn't skipped.
 #[case::slice("failing 1 | slice 1..2", test_value!(["caught", 2, 3]))]
+#[case::slice_stepped("failing 2 | slice 0..2..2", test_value!([1, "caught", 3]))]
 #[case::window_gap("failing 2 | window 1 --stride 2", test_value!([[1], "caught", [3]]))]
+// An error takes a place among the rows, so drop counts it and keeps the rows around it.
+#[case::drop("failing 3 | drop", test_value!([1, 2, "caught"]))]
+#[case::drop_early_error("failing 2 | drop", test_value!([1, "caught"]))]
+#[case::drop_two("failing 3 | drop 2", test_value!([1, "caught"]))]
+// The error goes out at once, so it can come before a row that arrived just ahead of it.
+#[case::drop_two_early_error("failing 2 | drop 2", test_value!(["caught", 1]))]
 // An error item doesn't end the skipping.
 #[case::skip_while("failing 1 | skip while {|x| true }", test_value!(["caught"]))]
 #[case::skip_until("failing 1 | skip until {|x| false }", test_value!(["caught"]))]
@@ -289,6 +319,7 @@ fn describe_still_shows_an_error_item() -> Result {
 #[case::to_text_from_json_objects("exiting 2 | to text | from json --objects")]
 #[case::to_text_binary_length("exiting 2 | to text | into binary | length")]
 #[case::to_text_binary_last("exiting 2 | to text | into binary | last 1")]
+#[case::last_strict_binary("exiting 1 | to text | into binary | last -s 2")]
 #[case::to_text_binary_msgpack("exiting 1 | to text | into binary | from msgpack")]
 // An ordinary error earlier in the group doesn't hide it.
 #[case::chunks_after_error(
@@ -303,6 +334,7 @@ fn describe_still_shows_an_error_item() -> Result {
 #[case::window_gap_tail_after_error(
     "[1 2] | each {|x| if $x == 1 { error make {msg: boom} } else { exit 7 } } | window 3 --stride 4"
 )]
+#[case::first_strict_binary("exiting 1 | to text | into binary | first -s 2")]
 fn exit_is_not_lost(#[case] pipeline: &str) -> Result {
     let err = test()
         .run(format!("{STREAMS}\n{pipeline}"))
@@ -434,5 +466,92 @@ fn exit_in_the_input_of_an_external_ends_the_process() -> Result {
         test().run_with_data("let code; nu -n -c $code | complete", code)?;
     assert_contains_not("continued", &result.stdout);
     assert_eq!(result.exit_code, 7);
+    Ok(())
+}
+
+#[rstest]
+#[case::ssv("failing 1 | to text | relay | from ssv -n")]
+// The feed error takes precedence over the exit status it may have caused.
+#[case::ssv_failing_child(
+    "failing 1 | to text | nu -n --stdin -c '$in | print -n; exit 3' | from ssv -n"
+)]
+#[case::lines("failing 1 | to text | relay | lines")]
+#[case::upstream_non_utf8(
+    "open invalid_utf8.txt | lines --strict | skip 1 | to text | relay | from ssv -n"
+)]
+#[nu_test_support::test]
+#[deps(NU, TESTBIN_RELAY)]
+fn line_readers_report_a_failed_stdin_feed_once(#[case] pipeline: &str) -> Result {
+    // Bound the stream so a repeated error fails the test instead of hanging it.
+    test()
+        .cwd("tests/fixtures/formats")
+        .run(format!(
+            "{STREAMS}\ndo -i {{ {pipeline} }} | take 2 | length"
+        ))
+        .expect_value_eq(1)
+}
+
+#[rstest]
+#[case::empty("let t = (fail 42 | from ssv); $t | length")]
+#[case::partial(
+    r#"let t = (nu -n -c 'print "A  B"; print "1  2"; exit 42' | from ssv); $t | length"#
+)]
+#[case::from_def(
+    r#"def rows [] { nu -n -c 'print "1  2"; exit 42' | from ssv --noheaders }; let t = (rows); $t | length"#
+)]
+#[nu_test_support::test]
+#[deps(NU, TESTBIN_FAIL)]
+fn from_ssv_keeps_external_exit_code_when_collected(#[case] code: &str) -> Result {
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.exit_code, 42);
+    assert_eq!(result.stdout, "");
+    Ok(())
+}
+
+#[rstest]
+#[case::strict_rows("last -s 2")]
+#[case::strict_zero("last -s 0")]
+#[case::strict("last -s")]
+#[case::single("last")]
+#[nu_test_support::test]
+#[deps(TESTBIN_FAIL)]
+fn failed_external_with_no_output_keeps_exit_code(#[case] last: &str) -> Result {
+    test()
+        .run(format!(
+            "try {{ fail 42 | {last} }} catch {{|e| $e.exit_code }}"
+        ))
+        .expect_value_eq(42)
+}
+
+/// Gives one byte, then fails if read again.
+struct OneByteThenError(bool);
+
+impl std::io::Read for OneByteThenError {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if std::mem::replace(&mut self.0, true) {
+            return Err(std::io::Error::other("read past the first byte"));
+        }
+        buf[0] = b'x';
+        Ok(1)
+    }
+}
+
+#[test]
+fn strict_zero_stops_after_one_byte() -> Result {
+    let stream = PipelineData::byte_stream(
+        nu_protocol::ByteStream::read(
+            OneByteThenError(false),
+            Span::test_data(),
+            Signals::empty(),
+            nu_protocol::ByteStreamType::Binary,
+        ),
+        None,
+    );
+    let out = test()
+        .run_raw_with_data("last -s 0", stream)?
+        .body
+        .into_value(Span::test_data())?;
+    assert_eq!(out, Value::binary(Vec::<u8>::new(), Span::test_data()));
     Ok(())
 }

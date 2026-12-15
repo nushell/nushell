@@ -1597,3 +1597,95 @@ fn prepare_plugin_call_custom_value_op() {
         }
     }
 }
+
+#[test]
+fn interface_writes_date_zones_only_to_a_plugin_that_reads_them() -> Result<(), ShellError> {
+    use nu_plugin_core::interface_test_util::JsonCapture;
+    use nu_plugin_protocol::Feature;
+
+    let date = nu_protocol::DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
+        .expect("date");
+    for (features, zones) in [
+        (vec![Feature::DateTimeZones], true),
+        (vec![Feature::Unknown], false),
+        (vec![], false),
+    ] {
+        let writer = JsonCapture::default();
+        let mut manager = PluginInterfaceManager::new(
+            PluginSource::new_fake("test").into(),
+            None,
+            writer.clone(),
+        );
+        manager.consume(PluginOutput::Hello(ProtocolInfo {
+            features,
+            ..ProtocolInfo::default()
+        }))?;
+        manager.get_interface().write(PluginInput::Data(
+            0,
+            StreamData::List(Value::test_date(date)),
+        ))?;
+        assert_eq!(
+            writer.text().contains("[America/New_York]"),
+            zones,
+            "{}",
+            writer.text()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn set_foreground_rejects_suppressed_stdin_stack() {
+    use super::set_foreground;
+    use crate::context::{PluginExecutionCommandContext, PluginGetDynamicCompletionContext};
+    use nu_protocol::{
+        DeclId, DynamicCompletionCallRef, PluginIdentity,
+        ast::Call as AstCall,
+        engine::{EngineState, Stack},
+        ir,
+    };
+
+    let identity = Arc::new(PluginIdentity::new_fake("test"));
+    let engine_state = EngineState::new();
+
+    {
+        let mut stack = Stack::new().suppress_stdin();
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
+        let mut ctx = PluginExecutionCommandContext::new(
+            Arc::clone(&identity),
+            &engine_state,
+            &mut stack,
+            &call,
+        );
+        let err = set_foreground(None, &mut ctx, true)
+            .expect_err("EnterForeground must fail on a detached command stack");
+        assert!(
+            err.to_string()
+                .contains("Interactive input is unavailable in this context"),
+            "expected require_stdin error, got: {err}"
+        );
+    }
+
+    {
+        let mut stack = Stack::new().suppress_stdin();
+        let ast_call = AstCall::new(Span::test_data());
+        let dynamic_call = DynamicCompletionCallRef {
+            call: &ast_call,
+            strip: false,
+            pos: 0,
+        };
+        let mut ctx = PluginGetDynamicCompletionContext::new(
+            identity,
+            &engine_state,
+            &mut stack,
+            &dynamic_call,
+        );
+        let err = set_foreground(None, &mut ctx, true)
+            .expect_err("EnterForeground must fail on a detached dynamic completion stack");
+        assert!(
+            err.to_string()
+                .contains("Interactive input is unavailable in this context"),
+            "expected require_stdin error, got: {err}"
+        );
+    }
+}

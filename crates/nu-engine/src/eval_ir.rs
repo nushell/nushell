@@ -11,7 +11,7 @@ use nu_protocol::{
     combined_type_string,
     debugger::{DebugContext, WithDebug, WithoutDebug},
     engine::{
-        Argument, Closure, EngineState, EnvName, ErrorHandler, Matcher, Redirection, Stack,
+        Argument, Closure, EngineState, EnvName, ErrorHandler, PatternMismatch, Redirection, Stack,
         StateWorkingSet, TryHandler, env_var_eq,
     },
     ir::{Call, CallBuilder, DataSlice, Instruction, IrBlock, Literal, RedirectMode},
@@ -22,7 +22,9 @@ use nu_protocol::{
 
 use crate::env::{is_automatic_env_var, var};
 use crate::{
-    convert_env_vars, eval_block_with_early_return, named_flags::normalize_engine_arguments,
+    convert_env_vars, eval_block_with_early_return,
+    named_flags::{check_switch_value, normalize_engine_arguments},
+    redirect_env,
 };
 
 /// For `def --wrapped` and `known extern` rest params (`SyntaxShape::ExternalArgument`), convert
@@ -115,7 +117,8 @@ fn eval_ir_block_inner<D: DebugContext>(
         // Initialize file storage.
         let mut files = vec![None; ir_block.file_count as usize];
 
-        let mut record_items = vec![Vec::new(); ir_block.register_count as usize];
+        // Filled in by the first record literal, so blocks without one don't allocate it.
+        let mut record_items = Vec::new();
 
         let result = eval_ir_block_impl::<D>(
             &mut EvalContext {
@@ -131,7 +134,7 @@ fn eval_ir_block_inner<D: DebugContext>(
                 matches: vec![],
                 registers: &mut registers[..],
                 files: &mut files[..],
-                record_items: &mut record_items[..],
+                record_items: &mut record_items,
             },
             ir_block,
             input,
@@ -195,8 +198,9 @@ struct EvalContext<'a> {
     /// Holds open files used by redirections
     files: &'a mut [Option<Arc<File>>],
     /// The items added so far to the record literal being built in each register. Used to point
-    /// duplicate-key errors at the item that brought the key in.
-    record_items: &'a mut [Vec<RecordLiteralItem>],
+    /// duplicate-key errors at the item that brought the key in. Empty until the first record
+    /// literal, then one entry per register.
+    record_items: &'a mut Vec<Vec<RecordLiteralItem>>,
 }
 
 /// One item of a record literal under construction: a `key: value` pair or a spread.
@@ -221,7 +225,7 @@ impl<'a> EvalContext<'a> {
         key: &str,
     ) -> Option<RecordLiteralItem> {
         let index = record.index_of(key)?;
-        let items = &self.record_items[reg.get() as usize];
+        let items = self.record_items.get(reg.get() as usize)?;
         items
             .get(items.partition_point(|item| item.end <= index))
             .copied()
@@ -229,6 +233,10 @@ impl<'a> EvalContext<'a> {
 
     /// Remember the item that was just added to the record literal being built in `reg`.
     fn push_record_item(&mut self, reg: RegId, end: usize, span: Span, is_spread: bool) {
+        if self.record_items.is_empty() {
+            self.record_items
+                .resize_with(self.registers.len(), Vec::new);
+        }
         self.record_items[reg.get() as usize].push(RecordLiteralItem {
             end,
             span,
@@ -241,6 +249,19 @@ impl<'a> EvalContext<'a> {
     fn put_reg(&mut self, reg_id: RegId, new_value: PipelineExecutionData) {
         // log::trace!("{reg_id} <- {new_value:?}");
         self.registers[reg_id.get() as usize] = new_value;
+    }
+
+    /// Replace the contents of a register with a value.
+    ///
+    /// This is the most common register write, so it updates the register in place instead of
+    /// building a new [`PipelineExecutionData`] and dropping the old one.
+    #[inline]
+    fn put_value(&mut self, reg_id: RegId, value: Value) {
+        let reg = &mut self.registers[reg_id.get() as usize];
+        reg.body = PipelineData::value(value, None);
+        #[cfg(feature = "os")]
+        reg.exit.clear();
+        reg.early_return = false;
     }
 
     /// Borrow the contents of a register.
@@ -296,14 +317,13 @@ impl<'a> EvalContext<'a> {
     fn collect_reg(&mut self, reg_id: RegId, fallback_span: Span) -> Result<Value, ShellError> {
         // NOTE: collect_reg is used to collect the reg to a variable.
         // So it's good to pick the inner PipelineData directly, and drop the ExitStatus queue.
+        // The register is emptied in place rather than replaced, since this runs for most
+        // instructions.
+        let reg = &mut self.registers[reg_id.get() as usize];
         #[cfg(feature = "os")]
-        let body = {
-            let mut data = self.take_reg(reg_id);
-            data.exit.clear();
-            data.body
-        };
-        #[cfg(not(feature = "os"))]
-        let body = self.take_reg(reg_id).body;
+        reg.exit.clear();
+        reg.early_return = false;
+        let body = std::mem::replace(&mut reg.body, PipelineData::empty());
         let span = body.span().unwrap_or(fallback_span);
         body.into_value(span)
     }
@@ -329,7 +349,6 @@ fn eval_ir_block_impl<D: DebugContext>(
 
     // Program counter, starts at zero.
     let mut pc = 0;
-    let need_backtrace = ctx.engine_state.get_env_var("NU_BACKTRACE").is_some();
 
     while pc < ir_block.instructions.len() {
         let instruction = &ir_block.instructions[pc];
@@ -340,7 +359,7 @@ fn eval_ir_block_impl<D: DebugContext>(
 
         D::enter_instruction(ctx.engine_state, ctx.stack, ir_block, pc, ctx.registers);
 
-        let result = eval_instruction::<D>(ctx, instruction, span, need_backtrace);
+        let result = eval_instruction::<D>(ctx, instruction, span);
 
         D::leave_instruction(
             ctx.engine_state,
@@ -371,6 +390,10 @@ fn eval_ir_block_impl<D: DebugContext>(
             Ok(InstructionResult::UnwindJump { index, handlers }) => {
                 Unwind::Jump { index, handlers }
             }
+            Ok(InstructionResult::RaiseErrorValue { error, reg }) => Unwind::ErrorValue {
+                error: (*error).into_spanned(*span),
+                reg,
+            },
             Ok(InstructionResult::EndFinally) => {
                 match ctx.stack.error_handlers.pop(ctx.error_handler_base) {
                     Some(TryHandler::RunningFinally) => {}
@@ -386,6 +409,18 @@ fn eval_ir_block_impl<D: DebugContext>(
                 match ctx.finally_resumes.pop() {
                     // Entered from `try`/`catch` normally: carry on after the block.
                     Some(None) => {
+                        pc += 1;
+                        continue;
+                    }
+                    // An error that reached the end of the `try` as a value goes on as that value
+                    // now that `finally` has seen it, as it would without `finally`.
+                    Some(Some(Unwind::ErrorValue { error, reg })) => {
+                        ctx.put_reg(
+                            reg,
+                            PipelineExecutionData::from(
+                                Value::error(error.item, error.span).into_pipeline_data(),
+                            ),
+                        );
                         pc += 1;
                         continue;
                     }
@@ -408,7 +443,7 @@ fn eval_ir_block_impl<D: DebugContext>(
             Err(err) => Unwind::Error(err.into_spanned(*span)),
         };
 
-        match unwind_through_handlers(ctx, unwind, *span, need_backtrace) {
+        match unwind_through_handlers(ctx, unwind, *span) {
             Unwound::Branch(next_pc) => pc = next_pc,
             Unwound::Return(result) => return *result,
         }
@@ -430,6 +465,13 @@ enum Unwind {
     /// An error propagating outward, with the span of the instruction that raised it. This
     /// includes `exit`, which only `finally` handlers get to see.
     Error(Spanned<ShellError>),
+    /// An error that reached the end of a `try` body or `catch` block as a value (see
+    /// [`raise_error_value`]). Handlers take it like any error, but once a `finally` block is done
+    /// with it, `end-finally` puts it back in `reg` as a value instead of unwinding further.
+    ErrorValue {
+        error: Spanned<ShellError>,
+        reg: RegId,
+    },
     /// A `return`, carrying its (early-return flagged) value.
     Return(PipelineExecutionData),
     /// A `break` or `continue`: jump to `index` once `handlers` more entries have been unwound.
@@ -452,12 +494,7 @@ enum Unwound {
 /// by `end-finally`. Unwinding out of a `finally` block that is itself running abandons what
 /// that block was going to resume, so e.g. `return` inside `finally` wins over the error that
 /// led there.
-fn unwind_through_handlers(
-    ctx: &mut EvalContext<'_>,
-    mut unwind: Unwind,
-    span: Span,
-    need_backtrace: bool,
-) -> Unwound {
+fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: Span) -> Unwound {
     loop {
         if let Unwind::Jump { index, handlers: 0 } = unwind {
             return Unwound::Branch(index);
@@ -465,10 +502,12 @@ fn unwind_through_handlers(
 
         let Some(handler) = ctx.stack.error_handlers.pop(ctx.error_handler_base) else {
             return Unwound::Return(Box::new(match unwind {
-                Unwind::Error(err) if need_backtrace => {
+                Unwind::Error(err) | Unwind::ErrorValue { error: err, .. }
+                    if need_backtrace(ctx.engine_state) =>
+                {
                     Err(ShellError::into_chained(err.item, err.span))
                 }
-                Unwind::Error(err) => Err(err.item),
+                Unwind::Error(err) | Unwind::ErrorValue { error: err, .. } => Err(err.item),
                 Unwind::Return(data) => Ok(data),
                 Unwind::Jump { .. } => Err(ShellError::IrEvalError {
                     msg: "unwind-jump ran out of handlers before reaching its target".into(),
@@ -484,7 +523,9 @@ fn unwind_through_handlers(
         match handler {
             TryHandler::Catch(handler) => match unwind {
                 // `exit` is not something `catch` can handle; only `finally` runs for it.
-                Unwind::Error(err) if !matches!(err.item, ShellError::Exit { .. }) => {
+                Unwind::Error(err) | Unwind::ErrorValue { error: err, .. }
+                    if !matches!(err.item, ShellError::Exit { .. }) =>
+                {
                     reset_signals_if_interrupted(ctx, &err.item);
                     prepare_error_handler(ctx, handler, Some(err));
                     return Unwound::Branch(handler.handler_index);
@@ -497,7 +538,7 @@ fn unwind_through_handlers(
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
                     #[cfg(feature = "os")]
-                    let collected = try_collect(data, span, ctx.stack.stderr());
+                    let collected = try_collect(data, span, ctx.engine_state, ctx.stack.stderr());
                     #[cfg(not(feature = "os"))]
                     let collected = collect(data, span);
                     unwind = match collected {
@@ -507,10 +548,24 @@ fn unwind_through_handlers(
                         Err(err) => Unwind::Error(err.into_spanned(span)),
                     };
                 }
+                // An external that handles Ctrl-C itself, like `ssh`, can fail because of it
+                // while the interrupt is still pending. The interrupt wins over that failure, as
+                // it does when such an external exits 0: `finally` runs with it cleared, and it is
+                // raised afterwards. Only `finally` does this; `catch` would swallow the Ctrl-C.
+                if let Unwind::Error(err) | Unwind::ErrorValue { error: err, .. } = &unwind
+                    && !matches!(err.item, ShellError::Exit { .. })
+                    && !err.item.is_interrupt()
+                    && ctx.engine_state.signals().interrupted()
+                {
+                    let span = err.span;
+                    unwind = Unwind::Error(ShellError::Interrupted { span }.into_spanned(span));
+                }
                 // The block gets to see the error that led to it (but not `exit`), otherwise
                 // its register is set to empty.
                 let error = match &unwind {
-                    Unwind::Error(err) if !matches!(err.item, ShellError::Exit { .. }) => {
+                    Unwind::Error(err) | Unwind::ErrorValue { error: err, .. }
+                        if !matches!(err.item, ShellError::Exit { .. }) =>
+                    {
                         reset_signals_if_interrupted(ctx, &err.item);
                         Some(err.clone())
                     }
@@ -544,10 +599,13 @@ fn prepare_error_handler(
     error_handler: ErrorHandler,
     error: Option<Spanned<ShellError>>,
 ) {
+    // A handled failure still sets $env.LAST_EXIT_CODE, also for a `try` without `catch`, which
+    // has no register to put the error in.
+    if let Some(error) = &error {
+        ctx.stack.set_last_error(&error.item);
+    }
     if let Some(reg_id) = error_handler.error_register {
         if let Some(error) = error {
-            // Stack state has to be updated for stuff like LAST_EXIT_CODE
-            ctx.stack.set_last_error(&error.item);
             // Create the error value and put it in the register
             ctx.put_reg(
                 reg_id,
@@ -591,13 +649,26 @@ enum InstructionResult {
     },
     /// Leave a `finally` block, resuming whatever control flow led into it.
     EndFinally,
+    /// Raise an error that reached the end of a `try` body or `catch` block as a value, from
+    /// `reg` (see [`raise_error_value`]).
+    RaiseErrorValue {
+        error: Box<ShellError>,
+        reg: RegId,
+    },
+}
+
+/// Whether `$env.NU_BACKTRACE` is set, so errors and streams should record their callers.
+///
+/// It's an environment lookup, so it's only done where the answer is used: every custom command
+/// call runs a block, and looking it up per block was a visible part of the call's cost.
+fn need_backtrace(engine_state: &EngineState) -> bool {
+    engine_state.get_env_var("NU_BACKTRACE").is_some()
 }
 
 fn eval_instruction<D: DebugContext>(
     ctx: &mut EvalContext<'_>,
     instruction: &Instruction,
     span: &Span,
-    need_backtrace: bool,
 ) -> Result<InstructionResult, ShellError> {
     use self::InstructionResult::*;
 
@@ -656,16 +727,18 @@ fn eval_instruction<D: DebugContext>(
         Instruction::TryCollect { src_dst } => {
             let data = ctx.take_reg(*src_dst);
             #[cfg(feature = "os")]
-            let value = try_collect(data, *span, ctx.stack.stderr())?;
+            let value = try_collect(data, *span, ctx.engine_state, ctx.stack.stderr())?;
             #[cfg(not(feature = "os"))]
             let value = collect(data, *span)?;
-            ctx.put_reg(*src_dst, PipelineExecutionData::from(value));
-            Ok(Continue)
+            raise_error_value(ctx, *src_dst, value)
         }
         Instruction::Span { src_dst } => {
-            let mut data = ctx.take_reg(*src_dst);
-            data.body = data.body.with_span(*span);
-            ctx.put_reg(*src_dst, data);
+            let body = &mut ctx.registers[src_dst.get() as usize].body;
+            if let PipelineData::Value(value, _) = body {
+                value.set_span(*span);
+            } else {
+                *body = std::mem::replace(body, PipelineData::empty()).with_span(*span);
+            }
             Ok(Continue)
         }
         Instruction::Drop { src } => {
@@ -679,8 +752,7 @@ fn eval_instruction<D: DebugContext>(
         Instruction::DrainIfEnd { src } => {
             let data = ctx.take_reg(*src);
             let res = drain_if_end(ctx, data)?;
-            ctx.put_reg(*src, PipelineExecutionData::from(res));
-            Ok(Continue)
+            raise_error_value(ctx, *src, res)
         }
         Instruction::LoadVariable {
             dst,
@@ -689,18 +761,18 @@ fn eval_instruction<D: DebugContext>(
         } => {
             // Restore pipeline metadata for `$ans` (e.g. ls path_columns / colors on `.last`).
             // Truncation warning is deferred until after print so data is visible first.
-            let data = if *var_id == nu_protocol::LAST_VARIABLE_ID {
+            if *var_id == nu_protocol::LAST_VARIABLE_ID {
                 ctx.stack.defer_last_result_truncation_warning();
-                ctx.stack.last_result_pipeline_data(*span)
+                let data = ctx.stack.last_result_pipeline_data(*span);
+                ctx.put_reg(*dst, PipelineExecutionData::from(data));
             } else if *preserve_origin {
                 // Keep definition span (e.g. `metadata $x`).
                 let value = get_var_with_origin(ctx, *var_id, *span)?;
-                value.into_pipeline_data()
+                ctx.put_value(*dst, value);
             } else {
                 let value = get_var(ctx, *var_id, *span)?;
-                value.into_pipeline_data()
-            };
-            ctx.put_reg(*dst, PipelineExecutionData::from(data));
+                ctx.put_value(*dst, value);
+            }
             Ok(Continue)
         }
         Instruction::StoreVariable { var_id, src } => {
@@ -766,6 +838,9 @@ fn eval_instruction<D: DebugContext>(
             if !is_automatic_env_var(&key) {
                 let is_config = env_var_eq(&key, var::CONFIG);
                 let update_conversions = env_var_eq(&key, var::ENV_CONVERSIONS);
+                if env_var_eq(&key, var::LAST_EXIT_CODE) {
+                    ctx.stack.last_exit_code_written = true;
+                }
 
                 ctx.stack.add_env_var(key.into_owned(), value.clone());
 
@@ -938,12 +1013,14 @@ fn eval_instruction<D: DebugContext>(
             // take out exit status future first.
             let input_data = input.body;
             let mut result = eval_call::<D>(ctx, *decl_id, *span, input_data)?;
-            if need_backtrace {
-                match &mut result {
-                    PipelineData::ByteStream(s, ..) => s.push_caller_span(*span),
-                    PipelineData::ListStream(s, ..) => s.push_caller_span(*span),
-                    _ => (),
-                };
+            match &mut result {
+                PipelineData::ByteStream(s, ..) if need_backtrace(ctx.engine_state) => {
+                    s.push_caller_span(*span)
+                }
+                PipelineData::ListStream(s, ..) if need_backtrace(ctx.engine_state) => {
+                    s.push_caller_span(*span)
+                }
+                _ => (),
             }
             // After eval_call, attach result's exit_status_future
             // to `original_exit`, so all exit_status_future are tracked
@@ -954,13 +1031,16 @@ fn eval_instruction<D: DebugContext>(
                 // `complete` converts external process status into data (`exit_code`).
                 // Drop inherited exit futures so downstream collect/print/assignment
                 // does not re-raise the same non-zero status via `pipefail`.
-                if ctx.engine_state.get_decl(*decl_id).name() == "complete" {
+                if !original_exit.is_empty()
+                    && ctx.engine_state.get_decl(*decl_id).name() == "complete"
+                {
                     original_exit.clear();
                 }
-                let result_exit_status_future = result
-                    .clone_exit_status_future()
-                    .map(|f| f.with_span(*span));
-                original_exit.push(result_exit_status_future);
+                // Only an external's output has an exit status. Skipping the rest keeps `exit`
+                // from allocating on every internal command call.
+                if let Some(future) = result.clone_exit_status_future() {
+                    original_exit.push(Some(future.with_span(*span)));
+                }
                 ctx.put_reg(
                     *src_dst,
                     PipelineExecutionData {
@@ -1031,7 +1111,9 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::ListSpread { src_dst, items } => {
             let list_value = ctx.collect_reg(*src_dst, *span)?;
-            let items = ctx.collect_reg(*items, *span)?;
+            let items = ctx
+                .collect_reg(*items, *span)?
+                .expand_bounded_range(*span)?;
             let list_span = list_value.span();
             let items_span = items.span();
             let items = match items {
@@ -1283,7 +1365,7 @@ fn eval_instruction<D: DebugContext>(
         } => {
             let value = ctx.clone_reg_value(*src, *span)?;
             ctx.matches.clear();
-            if pattern.match_value(&value, &mut ctx.matches) {
+            if pattern.check(*span, &value, &mut ctx.matches).is_ok() {
                 // Match succeeded: set variables and branch
                 for (var_id, match_value) in ctx.matches.drain(..) {
                     ctx.stack.add_var(var_id, match_value);
@@ -1294,6 +1376,53 @@ fn eval_instruction<D: DebugContext>(
                 ctx.matches.clear();
                 Ok(Continue)
             }
+        }
+        Instruction::Destructure { pattern, src } => {
+            // Match against a borrow of the register, so the value stays in `src` for the
+            // pass-through form (`$value | let {$a}`) and only the bound parts are cloned.
+            let nothing;
+            let value = match ctx.borrow_reg(*src) {
+                // An error value raises its error, as storing it in a variable does.
+                PipelineData::Value(Value::Error { error, .. }, _) => return Err(*error.clone()),
+                PipelineData::Value(value, _) => value,
+                PipelineData::Empty => {
+                    nothing = Value::nothing(*span);
+                    &nothing
+                }
+                _ => {
+                    return Err(ShellError::IrEvalError {
+                        msg: "Must collect to value before destructuring".into(),
+                        span: Some(*span),
+                    });
+                }
+            };
+            let mut matches = vec![];
+            pattern
+                .check(*span, value, &mut matches)
+                .map_err(PatternMismatch::into_shell_error)?;
+            // Convert and check every value before storing any, so a failure assigns nothing.
+            let mut bindings = Vec::with_capacity(matches.len());
+            for (var_id, value) in matches {
+                let variable_ty = &ctx.engine_state.get_var(var_id).ty;
+                // A string bound to a variable typed `glob` becomes a glob, as in `let g: glob`.
+                let value = match value {
+                    Value::String {
+                        val, internal_span, ..
+                    } if *variable_ty == Type::Glob => Value::glob(val, false, internal_span),
+                    value => value,
+                };
+                // Check the variable's type, as `store-variable` does.
+                let value = if nu_experimental::ENFORCE_RUNTIME_ANNOTATIONS.get() {
+                    check_assignment_type(value, variable_ty, *span)?
+                } else {
+                    value
+                };
+                bindings.push((var_id, value));
+            }
+            for (var_id, value) in bindings {
+                ctx.stack.add_var(var_id, value);
+            }
+            Ok(Continue)
         }
         Instruction::CheckMatchGuard { src } => {
             if matches!(
@@ -1384,17 +1513,16 @@ fn load_literal(
     // Some commands (like `metadata`) distinguish between these when deciding
     // whether positional args are allowed.
     // A new record literal starts here: forget the items of an earlier one.
-    if matches!(lit, Literal::Record { .. }) {
-        ctx.record_items[dst.get() as usize].clear();
+    if matches!(lit, Literal::Record { .. })
+        && let Some(items) = ctx.record_items.get_mut(dst.get() as usize)
+    {
+        items.clear();
     }
     if matches!(lit, Literal::Empty) {
         ctx.put_reg(dst, PipelineExecutionData::empty());
     } else {
         let value = literal_value(ctx, lit, span)?;
-        ctx.put_reg(
-            dst,
-            PipelineExecutionData::from(PipelineData::value(value, None)),
-        );
+        ctx.put_value(dst, value);
     }
     Ok(InstructionResult::Continue)
 }
@@ -1439,8 +1567,11 @@ fn literal_value(
             let start = ctx.collect_reg(*start, span)?;
             let step = ctx.collect_reg(*step, span)?;
             let end = ctx.collect_reg(*end, span)?;
-            let range = Range::new(start, step, end, *inclusion, span)?;
-            Value::range(range, span)
+            let mut range = Value::range(Range::new(start, step, end, *inclusion, span)?, span);
+            // Counting through the range later, as a spread, a comparison or a command that takes
+            // a list as input does, then stops on Ctrl-C.
+            range.inject_signals(ctx.engine_state);
+            range
         }
         Literal::List { capacity } => Value::list(Vec::with_capacity(*capacity), span),
         Literal::Record { capacity } => Value::record(Record::with_capacity(*capacity), span),
@@ -1490,67 +1621,98 @@ fn binary_op(
     rhs: RegId,
     span: Span,
 ) -> Result<InstructionResult, ShellError> {
-    let lhs_val = ctx.collect_reg(lhs_dst, span)?;
-    let rhs_val = ctx.collect_reg(rhs, span)?;
+    // The operands are almost always values already, so compute from them where they are instead
+    // of moving them out of their registers first. An error value has to be moved out to be
+    // returned, so that takes the slow path.
+    let is_error = |val: &Value| matches!(val, Value::Error { .. });
+    let in_place = match (ctx.borrow_reg(lhs_dst), ctx.borrow_reg(rhs)) {
+        (PipelineData::Value(lhs_val, _), PipelineData::Value(rhs_val, _))
+            if !is_error(lhs_val) && !is_error(rhs_val) =>
+        {
+            Some(eval_binary_op(ctx.engine_state, lhs_val, op, rhs_val, span))
+        }
+        _ => None,
+    };
+    let result = if let Some(result) = in_place {
+        ctx.take_reg(rhs);
+        result?
+    } else {
+        let lhs_val = ctx.collect_reg(lhs_dst, span)?;
+        let rhs_val = ctx.collect_reg(rhs, span)?;
 
-    // Handle binary op errors early
-    if let Value::Error { error, .. } = lhs_val {
-        return Err(*error);
-    }
-    if let Value::Error { error, .. } = rhs_val {
-        return Err(*error);
-    }
+        // Handle binary op errors early
+        if let Value::Error { error, .. } = lhs_val {
+            return Err(*error);
+        }
+        if let Value::Error { error, .. } = rhs_val {
+            return Err(*error);
+        }
+        eval_binary_op(ctx.engine_state, &lhs_val, op, &rhs_val, span)?
+    };
 
+    ctx.put_value(lhs_dst, result);
+
+    Ok(InstructionResult::Continue)
+}
+
+/// Apply a binary operator to two values.
+fn eval_binary_op(
+    engine_state: &EngineState,
+    lhs_val: &Value,
+    op: &Operator,
+    rhs_val: &Value,
+    span: Span,
+) -> Result<Value, ShellError> {
     // We only have access to one span here, but the generated code usually adds a `span`
     // instruction to set the output span to the right span.
     let op_span = span;
 
     let result = match op {
         Operator::Comparison(cmp) => match cmp {
-            Comparison::Equal => lhs_val.eq(op_span, &rhs_val, span)?,
-            Comparison::NotEqual => lhs_val.ne(op_span, &rhs_val, span)?,
-            Comparison::LessThan => lhs_val.lt(op_span, &rhs_val, span)?,
-            Comparison::GreaterThan => lhs_val.gt(op_span, &rhs_val, span)?,
-            Comparison::LessThanOrEqual => lhs_val.lte(op_span, &rhs_val, span)?,
-            Comparison::GreaterThanOrEqual => lhs_val.gte(op_span, &rhs_val, span)?,
+            Comparison::Equal => lhs_val.eq(op_span, rhs_val, span)?,
+            Comparison::NotEqual => lhs_val.ne(op_span, rhs_val, span)?,
+            Comparison::LessThan => lhs_val.lt(op_span, rhs_val, span)?,
+            Comparison::GreaterThan => lhs_val.gt(op_span, rhs_val, span)?,
+            Comparison::LessThanOrEqual => lhs_val.lte(op_span, rhs_val, span)?,
+            Comparison::GreaterThanOrEqual => lhs_val.gte(op_span, rhs_val, span)?,
             Comparison::RegexMatch => {
-                lhs_val.regex_match(ctx.engine_state, op_span, &rhs_val, false, span)?
+                lhs_val.regex_match(engine_state, op_span, rhs_val, false, span)?
             }
             Comparison::NotRegexMatch => {
-                lhs_val.regex_match(ctx.engine_state, op_span, &rhs_val, true, span)?
+                lhs_val.regex_match(engine_state, op_span, rhs_val, true, span)?
             }
-            Comparison::In => lhs_val.r#in(op_span, &rhs_val, span)?,
-            Comparison::NotIn => lhs_val.not_in(op_span, &rhs_val, span)?,
-            Comparison::Has => lhs_val.has(op_span, &rhs_val, span)?,
-            Comparison::NotHas => lhs_val.not_has(op_span, &rhs_val, span)?,
-            Comparison::StartsWith => lhs_val.starts_with(op_span, &rhs_val, span)?,
-            Comparison::NotStartsWith => lhs_val.not_starts_with(op_span, &rhs_val, span)?,
-            Comparison::EndsWith => lhs_val.ends_with(op_span, &rhs_val, span)?,
-            Comparison::NotEndsWith => lhs_val.not_ends_with(op_span, &rhs_val, span)?,
-            Comparison::OlderThan => lhs_val.older_than(op_span, &rhs_val, span)?,
-            Comparison::NewerThan => lhs_val.newer_than(op_span, &rhs_val, span)?,
+            Comparison::In => lhs_val.r#in(op_span, rhs_val, span)?,
+            Comparison::NotIn => lhs_val.not_in(op_span, rhs_val, span)?,
+            Comparison::Has => lhs_val.has(op_span, rhs_val, span)?,
+            Comparison::NotHas => lhs_val.not_has(op_span, rhs_val, span)?,
+            Comparison::StartsWith => lhs_val.starts_with(op_span, rhs_val, span)?,
+            Comparison::NotStartsWith => lhs_val.not_starts_with(op_span, rhs_val, span)?,
+            Comparison::EndsWith => lhs_val.ends_with(op_span, rhs_val, span)?,
+            Comparison::NotEndsWith => lhs_val.not_ends_with(op_span, rhs_val, span)?,
+            Comparison::OlderThan => lhs_val.older_than(op_span, rhs_val, span)?,
+            Comparison::NewerThan => lhs_val.newer_than(op_span, rhs_val, span)?,
         },
         Operator::Math(mat) => match mat {
-            Math::Add => lhs_val.add(op_span, &rhs_val, span)?,
-            Math::Subtract => lhs_val.sub(op_span, &rhs_val, span)?,
-            Math::Multiply => lhs_val.mul(op_span, &rhs_val, span)?,
-            Math::Divide => lhs_val.div(op_span, &rhs_val, span)?,
-            Math::FloorDivide => lhs_val.floor_div(op_span, &rhs_val, span)?,
-            Math::Modulo => lhs_val.modulo(op_span, &rhs_val, span)?,
-            Math::Pow => lhs_val.pow(op_span, &rhs_val, span)?,
-            Math::Concatenate => lhs_val.concat(op_span, &rhs_val, span)?,
+            Math::Add => lhs_val.add(op_span, rhs_val, span)?,
+            Math::Subtract => lhs_val.sub(op_span, rhs_val, span)?,
+            Math::Multiply => lhs_val.mul(op_span, rhs_val, span)?,
+            Math::Divide => lhs_val.div(op_span, rhs_val, span)?,
+            Math::FloorDivide => lhs_val.floor_div(op_span, rhs_val, span)?,
+            Math::Modulo => lhs_val.modulo(op_span, rhs_val, span)?,
+            Math::Pow => lhs_val.pow(op_span, rhs_val, span)?,
+            Math::Concatenate => lhs_val.concat(op_span, rhs_val, span)?,
         },
         Operator::Boolean(bl) => match bl {
-            Boolean::Or => lhs_val.or(op_span, &rhs_val, span)?,
-            Boolean::Xor => lhs_val.xor(op_span, &rhs_val, span)?,
-            Boolean::And => lhs_val.and(op_span, &rhs_val, span)?,
+            Boolean::Or => lhs_val.or(op_span, rhs_val, span)?,
+            Boolean::Xor => lhs_val.xor(op_span, rhs_val, span)?,
+            Boolean::And => lhs_val.and(op_span, rhs_val, span)?,
         },
         Operator::Bits(bit) => match bit {
-            Bits::BitOr => lhs_val.bit_or(op_span, &rhs_val, span)?,
-            Bits::BitXor => lhs_val.bit_xor(op_span, &rhs_val, span)?,
-            Bits::BitAnd => lhs_val.bit_and(op_span, &rhs_val, span)?,
-            Bits::ShiftLeft => lhs_val.bit_shl(op_span, &rhs_val, span)?,
-            Bits::ShiftRight => lhs_val.bit_shr(op_span, &rhs_val, span)?,
+            Bits::BitOr => lhs_val.bit_or(op_span, rhs_val, span)?,
+            Bits::BitXor => lhs_val.bit_xor(op_span, rhs_val, span)?,
+            Bits::BitAnd => lhs_val.bit_and(op_span, rhs_val, span)?,
+            Bits::ShiftLeft => lhs_val.bit_shl(op_span, rhs_val, span)?,
+            Bits::ShiftRight => lhs_val.bit_shr(op_span, rhs_val, span)?,
         },
         Operator::Assignment(_asg) => {
             return Err(ShellError::IrEvalError {
@@ -1560,12 +1722,7 @@ fn binary_op(
         }
     };
 
-    ctx.put_reg(
-        lhs_dst,
-        PipelineExecutionData::from(PipelineData::value(result, None)),
-    );
-
-    Ok(InstructionResult::Continue)
+    Ok(result)
 }
 
 /// Evaluate a call
@@ -1586,7 +1743,8 @@ fn eval_call<D: DebugContext>(
 
     let args_len = caller_stack.arguments.get_len(*args_base);
     // Commands such as `ignore --stderr` need errors as pipeline values so they can decide
-    // whether to suppress or rethrow.
+    // whether to suppress or rethrow. A `try` that ends in such a call raises the error value
+    // first, so that its handlers still run (see `raise_error_value`).
     let stderr_pipe_separate = matches!(
         redirect_err.as_ref(),
         Some(Redirection::Pipe(OutDest::PipeSeparate))
@@ -1704,6 +1862,7 @@ fn eval_call_frame<D: DebugContext>(
         let block = engine_state.get_block(block_id);
 
         // check types after acquiring block to avoid unnecessarily cloning Signature
+        input = input.prepare_range_input(&block.signature, engine_state);
         check_input_types(&input, &block.signature, head)?;
 
         // Expand record spreads into named flags; drop null named values.
@@ -1711,7 +1870,8 @@ fn eval_call_frame<D: DebugContext>(
             normalize_call_arguments(&block.signature, caller_stack, args_base, args_len)?;
 
         // Set up a callee stack with the captures and move arguments from the stack into variables
-        let mut callee_stack = caller_stack.gather_captures(engine_state, &block.captures);
+        let mut callee_stack =
+            caller_stack.gather_captures_without_parent(engine_state, &block.captures);
 
         gather_arguments(
             engine_state,
@@ -1733,9 +1893,14 @@ fn eval_call_frame<D: DebugContext>(
         // recoverable in Rust.
         callee_stack.recursion_count += 1;
 
-        let result =
-            eval_block_with_early_return::<D>(engine_state, &mut callee_stack, block, input)
-                .map(|p| p.body);
+        // The callee keeps the caller as its parent, so `scope variables` can list the caller's
+        // variables. Lend them for the call instead of copying them; the guard takes them back
+        // when it drops at the end of this block, even if the body panics.
+        let result = {
+            let mut lent = caller_stack.lend_vars(&mut callee_stack);
+            eval_block_with_early_return::<D>(engine_state, lent.callee(), block, input)
+                .map(|p| p.body)
+        };
 
         // Move environment variables back into the caller stack scope if requested to do so
         if block.redirect_env {
@@ -1754,6 +1919,7 @@ fn eval_call_frame<D: DebugContext>(
                 .find_decl(b"ignore", &[])
                 .is_some_and(|ignore_decl_id| ignore_decl_id == decl_id);
         if !allow_error_input {
+            input = input.prepare_range_input(&signature, engine_state);
             check_input_types(&input, &signature, head)?;
         }
 
@@ -1785,16 +1951,17 @@ fn eval_call_frame<D: DebugContext>(
             v.inject_signals(engine_state);
         }
         // Run the call
-        decl.run(engine_state, caller_stack, &(&call).into(), input)
+        decl.run(engine_state, caller_stack, &call, input)
     }
 }
 
-fn find_named_var_id(
-    sig: &Signature,
+/// Find the flag of a custom command's signature that a named argument sets.
+fn find_named_flag<'a>(
+    sig: &'a Signature,
     name: &[u8],
     short: &[u8],
     span: Span,
-) -> Result<VarId, ShellError> {
+) -> Result<&'a Flag, ShellError> {
     sig.named
         .iter()
         .find(|n| match (n.long_name(), n.short) {
@@ -1810,7 +1977,6 @@ fn find_named_var_id(
             ),
             span: Some(span),
         })
-        .and_then(|flag| expect_named_var_id(flag, span))
 }
 
 pub(crate) fn expect_named_var_id(arg: &Flag, span: Span) -> Result<VarId, ShellError> {
@@ -1843,6 +2009,25 @@ fn normalize_call_arguments(
     args_base: usize,
     args_len: usize,
 ) -> Result<usize, ShellError> {
+    // Only spreads and null named values are rewritten. Most calls have neither, so leave
+    // their arguments in place instead of moving them out and back.
+    let needs_rewrite = stack
+        .arguments
+        .get_args(args_base, args_len)
+        .iter()
+        .any(|arg| {
+            matches!(
+                arg,
+                Argument::Spread { .. }
+                    | Argument::Named {
+                        val: Value::Nothing { .. },
+                        ..
+                    }
+            )
+        });
+    if !needs_rewrite {
+        return Ok(args_len);
+    }
     let raw: Vec<Argument> = stack.arguments.drain_args(args_base, args_len).collect();
     let expanded = normalize_engine_arguments(signature, raw)?;
     let new_len = expanded.len();
@@ -1962,8 +2147,8 @@ fn gather_arguments(
                 short,
                 span,
             } => {
-                let var_id = find_named_var_id(&block.signature, &data[name], &data[short], span)?;
-                callee_stack.add_var(var_id, Value::bool(true, span))
+                let flag = find_named_flag(&block.signature, &data[name], &data[short], span)?;
+                callee_stack.add_var(expect_named_var_id(flag, span)?, Value::bool(true, span))
             }
             Argument::Named {
                 data,
@@ -1975,8 +2160,9 @@ fn gather_arguments(
             } => {
                 // Null should already have been dropped in `normalize_call_arguments`
                 // when the flag type does not accept nothing. If still present, bind it.
-                let var_id = find_named_var_id(&block.signature, &data[name], &data[short], span)?;
-                callee_stack.add_var(var_id, val)
+                let flag = find_named_flag(&block.signature, &data[name], &data[short], span)?;
+                check_switch_value(flag, &val, span)?;
+                callee_stack.add_var(expect_named_var_id(flag, span)?, val)
             }
             Argument::ParserInfo { .. } => (),
         }
@@ -2031,7 +2217,7 @@ fn check_type(val: &Value, ty: &Type) -> Result<(), ShellError> {
             to_type: ty.to_string(),
             from_type: val.get_type().to_string(),
             span: val.span(),
-            help: None,
+            help: val.explain_type_mismatch(ty),
         }),
     }
 }
@@ -2063,6 +2249,10 @@ fn check_assignment_type(
                 format!("expected {expected}, got {actual}"),
                 assignment_span,
             );
+
+            if let Some(help) = val.explain_type_mismatch(target_ty) {
+                err = err.with_help(help);
+            }
 
             Err(ShellError::LabeledError(err.into()))
         }
@@ -2187,7 +2377,7 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
     }
 }
 
-/// Get an environment variable (case-insensitive lookup is handled by EnvName)
+/// Get an environment variable ([`EnvName`] compares names as the platform does)
 fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value> {
     // Read scopes in order
     for overlays in ctx
@@ -2207,7 +2397,7 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
             let is_hidden = |key: &EnvName| hidden.is_some_and(|hidden| hidden.contains(key));
 
             if let Some(val) = map
-                // Check for exact match (now case-insensitive due to EnvName)
+                // `EnvName` decides whether case matters
                 .get(&EnvName::from(key))
                 // Skip when encountering an overlay where the key is hidden
                 .filter(|_| !is_hidden(&EnvName::from(key)))
@@ -2262,7 +2452,7 @@ fn collect(
 /// captured for the next command, so write that to `stderr`, where it would have gone
 /// uncaptured.
 #[cfg(feature = "os")]
-fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
+fn show_failed_stderr(data: PipelineData, engine_state: &EngineState, stderr: &OutDest) {
     let PipelineData::ByteStream(mut stream, ..) = data else {
         return;
     };
@@ -2273,7 +2463,44 @@ fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
         let mut bytes = Vec::new();
         // The error is what reaches `catch`, so a failure to show stderr isn't reported.
         if std::io::Read::read_to_end(&mut pipe, &mut bytes).is_ok() {
-            let _ = nu_protocol::write_to_out_dest(&bytes, stderr, child.span(), false, &signals);
+            let _ = nu_protocol::write_to_out_dest(
+                &bytes,
+                stderr,
+                child.span(),
+                false,
+                engine_state,
+                &signals,
+            );
+        }
+    }
+}
+
+/// Put the data at the end of a `try` body or `catch` block back in `reg`, unless it is an error
+/// value: raise that instead, so that `catch` and `finally` handle it.
+///
+/// The error value usually comes from the last call there, which runs with the stderr mode of the
+/// command after the `try`. When that command is `complete`, `ignore`, `save` or `tee`, a failing
+/// call returns its error as a value for it to handle, and the error would otherwise pass through
+/// the `try` without reaching the handlers. If only `finally` handles it, `end-finally` puts it
+/// back in `reg` as a value, so the next command still gets it as it would without `finally`.
+///
+/// `break`, `continue` and `exit` are raised as plain errors: they leave the `try` as usual and
+/// never come back as a value.
+fn raise_error_value(
+    ctx: &mut EvalContext<'_>,
+    reg: RegId,
+    data: PipelineData,
+) -> Result<InstructionResult, ShellError> {
+    match data {
+        PipelineData::Value(Value::Error { error, .. }, _) => match *error {
+            error @ (ShellError::Break { .. }
+            | ShellError::Continue { .. }
+            | ShellError::Exit { .. }) => Err(error),
+            _ => Ok(InstructionResult::RaiseErrorValue { error, reg }),
+        },
+        data => {
+            ctx.put_reg(reg, PipelineExecutionData::from(data));
+            Ok(InstructionResult::Continue)
         }
     }
 }
@@ -2289,6 +2516,7 @@ fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
 fn try_collect(
     mut pipe: PipelineExecutionData,
     fallback_span: Span,
+    engine_state: &EngineState,
     stderr: &OutDest,
 ) -> Result<PipelineData, ShellError> {
     if let PipelineData::ByteStream(stream, ..) = &mut pipe.body
@@ -2302,7 +2530,7 @@ fn try_collect(
             checked = check_exit_status_future(pipe.exit);
         }
         if let Err(err) = checked {
-            show_failed_stderr(pipe.body, stderr);
+            show_failed_stderr(pipe.body, engine_state, stderr);
             return Err(err);
         }
         return Ok(pipe.body);
@@ -2497,29 +2725,6 @@ fn eval_iterate(
         );
         eval_iterate(ctx, dst, stream, end_index, span)
     }
-}
-
-/// Redirect environment from the callee stack to the caller stack
-fn redirect_env(engine_state: &EngineState, caller_stack: &mut Stack, callee_stack: &Stack) {
-    // TODO: make this more efficient
-    // Grab all environment variables from the callee
-    let caller_env_vars = caller_stack.get_env_var_names(engine_state);
-
-    // remove env vars that are present in the caller but not in the callee
-    // (the callee hid them)
-    for var in caller_env_vars.iter() {
-        if !callee_stack.has_env_var(engine_state, var) {
-            caller_stack.hide_env_var(engine_state, var);
-        }
-    }
-
-    // add new env vars from callee to caller
-    for (var, value) in callee_stack.get_stack_env_vars() {
-        caller_stack.add_env_var(var, value);
-    }
-
-    // set config to callee config, to capture any updates to that
-    caller_stack.config.clone_from(&callee_stack.config);
 }
 
 #[cfg(test)]

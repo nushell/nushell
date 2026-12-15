@@ -3,14 +3,13 @@
 //! This module also handles conversions the [`ShellError`] <-> [`io::Error`](std::io::Error),
 //! so remember the usage of [`ShellErrorBridge`] where applicable.
 #[cfg(feature = "os")]
-use crate::process::{ChildPipe, ChildProcess};
+use crate::process::{ChildPipe, ChildProcess, ExitStatusGuard, check_exit_status_future_ok};
 use crate::{
     IntRange, PipelineData, ShellError, Signals, Span, Type, Value,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
 };
 use nu_utils::SplitRead as SplitReadInner;
 use serde::{Deserialize, Serialize};
-use std::ops::Bound;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 #[cfg(windows)]
@@ -280,41 +279,61 @@ impl ByteStream {
         }
     }
 
+    /// The bytes `range` selects, as [`IntRange::slice_window`] picks them, as a stream.
     pub fn slice(
         self,
         val_span: Span,
         call_span: Span,
         range: IntRange,
     ) -> Result<Self, ShellError> {
-        if let Some(len) = self.known_size {
-            let start = range.absolute_start(len);
-            let stream = self.skip(val_span, start);
-
-            match range.absolute_end(len) {
-                Bound::Unbounded => stream,
-                Bound::Included(end) | Bound::Excluded(end) if end < start => {
-                    stream.and_then(|s| s.take(val_span, 0))
-                }
-                Bound::Included(end) => {
-                    let distance = end - start + 1;
-                    stream.and_then(|s| s.take(val_span, distance.min(len)))
-                }
-                Bound::Excluded(end) => {
-                    let distance = end - start;
-                    stream.and_then(|s| s.take(val_span, distance.min(len)))
-                }
+        let len = match self.known_size {
+            Some(len) => usize::try_from(len).unwrap_or(usize::MAX),
+            None if range.is_relative() => {
+                return Err(ShellError::RelativeRangeOnInfiniteStream { span: call_span });
             }
-        } else if range.is_relative() {
-            Err(ShellError::RelativeRangeOnInfiniteStream { span: call_span })
+            // Without negative ends, the window doesn't depend on the length.
+            None => usize::MAX,
+        };
+        let window = range.slice_window(len);
+        let stream = self
+            .skip(val_span, window.span.start as u64)?
+            .take(val_span, window.span.len() as u64)?;
+        if window.is_contiguous() {
+            Ok(stream)
         } else {
-            let start = range.start() as u64;
-            let stream = self.skip(val_span, start);
-
-            match range.distance() {
-                Bound::Unbounded => stream,
-                Bound::Included(distance) => stream.and_then(|s| s.take(val_span, distance + 1)),
-                Bound::Excluded(distance) => stream.and_then(|s| s.take(val_span, distance)),
-            }
+            // Keep the bytes the window selects, counting positions from the input's start.
+            let known_size = stream
+                .known_size
+                .map(|size| size.div_ceil(window.step as u64));
+            let Some(mut reader) = stream.reader() else {
+                return Err(ShellError::TypeMismatch {
+                    err_message: "expected readable stream".into(),
+                    span: val_span,
+                });
+            };
+            let mut position = window.span.start;
+            let mut chunk = vec![0; 8192];
+            Ok(Self::from_fn(
+                val_span,
+                Signals::empty(),
+                ByteStreamType::Binary,
+                move |buf| {
+                    let read = reader
+                        .read(&mut chunk)
+                        .map_err(|err| IoError::new(err, val_span, None))?;
+                    let first = position;
+                    buf.extend(
+                        chunk[..read]
+                            .iter()
+                            .enumerate()
+                            .filter(|(offset, _)| window.contains(first + offset))
+                            .map(|(_, byte)| byte),
+                    );
+                    position += read;
+                    Ok(read > 0)
+                },
+            )
+            .with_known_size(known_size))
         }
     }
 
@@ -508,18 +527,35 @@ impl ByteStream {
     /// Convert the [`ByteStream`] into a [`Lines`] iterator where each element is a `Result<String, ShellError>`.
     ///
     /// There is no limit on how large each line will be. Ending new lines (`\n` or `\r\n`) are
-    /// stripped from each line. If a line fails to be decoded as utf-8, then it will become a [`ShellError`].
+    /// stripped from each line. A file read error ends iteration after yielding the error.
+    /// In strict mode, a UTF-8 decoding error affects only the line that was read.
     ///
     /// If the source of the [`ByteStream`] is [`ByteStreamSource::Child`] and the child has no stdout,
     /// then the stream is considered empty and `None` will be returned.
     pub fn lines(self) -> Option<Lines> {
-        let reader = self.stream.reader()?;
-        Some(Lines {
-            reader: BufReader::new(reader),
-            span: self.span,
-            signals: self.signals,
-            strict: false,
-        })
+        Some(Lines::new(self.stream.reader()?, self.span, self.signals))
+    }
+
+    /// Like [`Self::lines`], but report a failed child process once stdout reaches EOF,
+    /// even if it produced no output. Dropping the iterator early does not wait for the child.
+    pub fn lines_with_exit_check(self) -> Lines {
+        #[cfg(feature = "os")]
+        let exit_status = match &self.stream {
+            ByteStreamSource::Child(child) => Some(
+                ExitStatusGuard::new(child.clone_exit_status_future(), child.clone_ignore_error())
+                    .with_span(child.span()),
+            ),
+            _ => None,
+        };
+        let reader = self
+            .stream
+            .reader()
+            .unwrap_or_else(|| SourceReader::Read(Box::new(io::empty())));
+        Lines {
+            #[cfg(feature = "os")]
+            exit_status,
+            ..Lines::new(reader, self.span, self.signals)
+        }
     }
 
     /// Convert the [`ByteStream`] into a [`SplitRead`] iterator where each element is a `Result<String, ShellError>`.
@@ -675,16 +711,14 @@ impl ByteStream {
 
     /// Collect all the bytes of the [`ByteStream`] into a [`Value`].
     ///
-    /// If this is a `String` stream, the stream is decoded to UTF-8. If the stream came from an
-    /// external process or file, the trailing new line (`\n` or `\r\n`), if any, is removed from
-    /// the [`String`] prior to being returned.
+    /// If this is a `String` stream, invalid UTF-8 returns an error. For streams from an external
+    /// process, the trailing newline (`\n` or `\r\n`), if any, is removed from the decoded string.
     ///
     /// If this is a `Binary` stream, a [`Value::Binary`] is returned with any trailing new lines
     /// preserved.
     ///
-    /// If this is an `Unknown` stream, the behavior depends on whether the stream parses as valid
-    /// UTF-8 or not. If it does, this is uses the `String` behavior; if not, it uses the `Binary`
-    /// behavior.
+    /// If this is an `Unknown` stream, valid UTF-8 follows the `String` behavior. Otherwise, all
+    /// bytes are preserved as a [`Value::Binary`].
     pub fn into_value(self) -> Result<Value, ShellError> {
         let span = self.span;
         let trim = self.stream.is_external();
@@ -900,6 +934,8 @@ pub struct Lines {
     reader: BufReader<SourceReader>,
     span: Span,
     signals: Signals,
+    #[cfg(feature = "os")]
+    exit_status: Option<ExitStatusGuard>,
     /// Controls UTF-8 decoding behavior for each line.
     ///
     /// When `false` (the default), invalid UTF-8 bytes are replaced with the Unicode
@@ -912,6 +948,17 @@ pub struct Lines {
 }
 
 impl Lines {
+    fn new(reader: SourceReader, span: Span, signals: Signals) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            span,
+            signals,
+            #[cfg(feature = "os")]
+            exit_status: None,
+            strict: false,
+        }
+    }
+
     pub fn span(&self) -> Span {
         self.span
     }
@@ -936,7 +983,15 @@ impl Iterator for Lines {
         } else {
             let mut buf = Vec::new();
             match self.reader.read_until(b'\n', &mut buf) {
-                Ok(0) => None,
+                Ok(0) => {
+                    #[cfg(feature = "os")]
+                    if let Some(status) = self.exit_status.take()
+                        && let Err(err) = check_exit_status_future_ok(status)
+                    {
+                        return Some(Err(err));
+                    }
+                    None
+                }
                 Ok(_) => {
                     let mut string = if self.strict {
                         match String::from_utf8(buf) {
@@ -949,7 +1004,21 @@ impl Iterator for Lines {
                     trim_end_newline(&mut string);
                     Some(Ok(string))
                 }
-                Err(err) => Some(Err(ShellErrorBridge::unpack(err, self.span))),
+                Err(err) => {
+                    // A file can return the same error forever. read_until already retries
+                    // Interrupted. Other streams can still yield lines after an error.
+                    let source = self.reader.get_mut();
+                    if matches!(source, SourceReader::File(_)) {
+                        *source = SourceReader::Read(Box::new(io::empty()));
+                    }
+                    // As in ChildProcess::check_exit, a failed stdin feed takes precedence
+                    // over the exit status it may have caused.
+                    #[cfg(feature = "os")]
+                    {
+                        self.exit_status = None;
+                    }
+                    Some(Err(ShellErrorBridge::unpack(err, self.span)))
+                }
             }
         }
     }
@@ -1006,6 +1075,8 @@ pub struct Chunks {
     span: Span,
     signals: Signals,
     type_: ByteStreamType,
+    /// Trailing incomplete UTF-8 bytes (at most 3) carried over from the previous chunk.
+    pending: Vec<u8>,
 }
 
 impl Chunks {
@@ -1017,6 +1088,7 @@ impl Chunks {
             span,
             signals,
             type_,
+            pending: Vec::new(),
         }
     }
 
@@ -1027,68 +1099,74 @@ impl Chunks {
     fn next_string(&mut self) -> Result<Option<String>, (Vec<u8>, ShellError)> {
         let span = self.span;
         let from_io_error = |err: std::io::Error| ShellErrorBridge::unpack(err, span);
+        let non_utf8_error = |pos: u64| ShellError::NonUtf8Custom {
+            msg: format!("invalid utf-8 sequence starting at index {pos}"),
+            span,
+        };
 
-        // Get some data from the reader
-        let buf = self
-            .reader
-            .fill_buf()
-            .map_err(from_io_error)
-            .map_err(|err| (vec![], err))?;
+        let mut buf = std::mem::take(&mut self.pending);
 
-        // If empty, this is EOF
+        // If we have no carried-over bytes, pull an initial chunk from the reader.
         if buf.is_empty() {
-            return Ok(None);
+            let bytes = self
+                .reader
+                .fill_buf()
+                .map_err(from_io_error)
+                .map_err(|err| (vec![], err))?;
+
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+
+            let len = bytes.len();
+            buf.extend_from_slice(bytes);
+            self.reader.consume(len);
         }
 
-        let mut buf = buf.to_vec();
-        let mut consumed = 0;
-
-        // If the buf length is under 4 bytes, it could be invalid, so try to get more
-        if buf.len() < 4 {
-            consumed += buf.len();
-            self.reader.consume(buf.len());
-            match self.reader.fill_buf() {
-                Ok(more_bytes) => buf.extend_from_slice(more_bytes),
-                Err(err) => return Err((buf, from_io_error(err))),
-            }
-        }
-
-        // Try to parse utf-8 and decide what to do
-        match String::from_utf8(buf) {
-            Ok(string) => {
-                self.reader.consume(string.len() - consumed);
-                self.pos += string.len() as u64;
-                Ok(Some(string))
-            }
-            Err(err) if err.utf8_error().error_len().is_none() => {
-                // There is some valid data at the beginning, and this is just incomplete, so just
-                // consume that and return it
-                let valid_up_to = err.utf8_error().valid_up_to();
-                if valid_up_to > consumed {
-                    self.reader.consume(valid_up_to - consumed);
+        loop {
+            match String::from_utf8(buf) {
+                Ok(string) => {
+                    self.pos += string.len() as u64;
+                    return Ok(Some(string));
                 }
-                let mut buf = err.into_bytes();
-                buf.truncate(valid_up_to);
-                buf.shrink_to_fit();
-                let string = String::from_utf8(buf)
-                    .expect("failed to parse utf-8 even after correcting error");
-                self.pos += string.len() as u64;
-                Ok(Some(string))
-            }
-            Err(err) => {
-                // There is an error at the beginning and we have no hope of parsing further.
-                let shell_error = ShellError::NonUtf8Custom {
-                    msg: format!("invalid utf-8 sequence starting at index {}", self.pos),
-                    span: self.span,
-                };
-                let buf = err.into_bytes();
-                // We are consuming the entire buf though, because we're returning it in case it
-                // will be cast to binary
-                if buf.len() > consumed {
-                    self.reader.consume(buf.len() - consumed);
+                Err(err) if err.utf8_error().error_len().is_none() => {
+                    let valid_up_to = err.utf8_error().valid_up_to();
+                    let mut bytes = err.into_bytes();
+
+                    if valid_up_to > 0 {
+                        // Emit the valid UTF-8 prefix and carry over the trailing incomplete
+                        // sequence (1..=3 bytes) for the next call.
+                        self.pending = bytes.split_off(valid_up_to);
+                        let string = String::from_utf8(bytes)
+                            .expect("failed to parse utf-8 even after correcting error");
+                        self.pos += string.len() as u64;
+                        return Ok(Some(string));
+                    }
+
+                    // The buffer begins with an incomplete UTF-8 sequence (1..=3 bytes).
+                    // Keep pulling bytes until it completes, becomes invalid, or hits EOF.
+                    match self.reader.fill_buf() {
+                        Ok([]) => {
+                            let shell_error = non_utf8_error(self.pos);
+                            self.pos += bytes.len() as u64;
+                            return Err((bytes, shell_error));
+                        }
+                        Ok(more_bytes) => {
+                            let len = more_bytes.len();
+                            bytes.extend_from_slice(more_bytes);
+                            self.reader.consume(len);
+                            buf = bytes;
+                        }
+                        Err(err) => return Err((bytes, from_io_error(err))),
+                    }
                 }
-                self.pos += buf.len() as u64;
-                Err((buf, shell_error))
+                Err(err) => {
+                    // There is an invalid UTF-8 sequence we cannot recover from.
+                    let shell_error = non_utf8_error(self.pos);
+                    let bytes = err.into_bytes();
+                    self.pos += bytes.len() as u64;
+                    return Err((bytes, shell_error));
+                }
             }
         }
     }
@@ -1159,19 +1237,13 @@ fn trim_end_newline(string: &mut String) {
     }
 }
 
-/// Convert already-collected stream bytes into a [`Value`].
-///
-/// Shared by [`ByteStream::into_value`] (for [`ByteStreamType::Unknown`]) and interactive
-/// last-result capture of a byte-stream prefix.
+/// Convert all bytes of a collected stream into a [`Value`].
 ///
 /// - [`ByteStreamType::Binary`] → binary (no decode)
 /// - [`ByteStreamType::String`] / [`ByteStreamType::Unknown`] → UTF-8 string when valid, else binary
 ///
-/// Incomplete multi-byte sequences at the end (typical when a prefix is truncated to a budget)
-/// keep the valid UTF-8 prefix as a string rather than failing the whole buffer to binary.
-///
-/// When `trim_trailing_newline` is true, a single trailing `\n` or `\r\n` is stripped, matching
-/// collected external/file values.
+/// Invalid UTF-8, including an incomplete code point at EOF, is preserved as binary.
+/// Set `trim_trailing_newline` to remove one trailing `\n` or `\r\n` from a decoded string.
 pub fn value_from_bytes(
     bytes: Vec<u8>,
     span: Span,
@@ -1189,23 +1261,7 @@ pub fn value_from_bytes(
             }
             Value::string(s, span)
         }
-        Err(err) => {
-            let valid_up_to = err.utf8_error().valid_up_to();
-            // `error_len() == None` means unexpected EOF mid-sequence (truncation).
-            let incomplete_at_end = err.utf8_error().error_len().is_none();
-            let bytes = err.into_bytes();
-            if incomplete_at_end && valid_up_to > 0 {
-                // SAFETY: `valid_up_to` is the end of a valid UTF-8 prefix.
-                let mut s = String::from_utf8(bytes[..valid_up_to].to_vec())
-                    .expect("valid_up_to marks a valid UTF-8 prefix");
-                if trim_trailing_newline {
-                    trim_end_newline(&mut s);
-                }
-                Value::string(s, span)
-            } else {
-                Value::binary(bytes, span)
-            }
-        }
+        Err(err) => Value::binary(err.into_bytes(), span),
     }
 }
 
@@ -1333,6 +1389,33 @@ mod tests {
     use super::*;
     use nu_utils::SharedCow;
 
+    #[cfg(unix)]
+    #[test]
+    fn lines_end_after_a_file_fails_to_read() {
+        let dir = File::open(".").expect("open directory");
+        let mut lines = ByteStream::file(dir, Span::test_data(), Signals::empty())
+            .lines()
+            .expect("lines");
+        assert!(matches!(lines.next(), Some(Err(_))));
+        assert!(lines.next().is_none());
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn checked_lines_report_failure_once_even_without_a_stdout_pipe() {
+        let span = Span::test_data();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(nu_system::ExitStatus::Exited(42)))
+            .expect("send exit status");
+        let child = ChildProcess::from_raw(None, None, Some(rx), span);
+        let mut lines = ByteStream::child(child, span).lines_with_exit_check();
+        assert!(matches!(
+            lines.next(),
+            Some(Err(ShellError::NonZeroExitCode { exit_code, .. })) if exit_code.get() == 42
+        ));
+        assert!(lines.next().is_none());
+    }
+
     fn test_chunks<T>(data: Vec<T>, type_: ByteStreamType) -> Chunks
     where
         T: AsRef<[u8]> + Default + Send + 'static,
@@ -1371,6 +1454,60 @@ mod tests {
 
         assert_eq!(SharedCow::ref_count(&data), 2);
         assert_eq!(stream.into_bytes().expect("error"), data.as_slice());
+    }
+
+    #[test]
+    fn into_value_unknown_from_reader() {
+        let cases: &[(&[u8], Value)] = &[
+            (b"", Value::test_string("")),
+            (b"\xe6", Value::test_binary(b"\xe6")),
+            (b"Nushell\xe6", Value::test_binary(b"Nushell\xe6")),
+            (b"hello\xe2\x82", Value::test_binary(b"hello\xe2\x82")),
+            (b"hello\n\xe2\x82", Value::test_binary(b"hello\n\xe2\x82")),
+            (b"hello\n", Value::test_string("hello\n")),
+            (b"hello\r\n", Value::test_string("hello\r\n")),
+        ];
+
+        for (bytes, expected) in cases {
+            let stream = ByteStream::read(
+                *bytes,
+                Span::test_data(),
+                Signals::empty(),
+                ByteStreamType::Unknown,
+            );
+            assert_eq!(
+                &stream.into_value().expect("collect stream"),
+                expected,
+                "input: {bytes:?}",
+            );
+        }
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn into_value_unknown_from_child() {
+        let cases: &[(&[u8], Value)] = &[
+            (b"", Value::test_string("")),
+            (b"\xe6", Value::test_binary(b"\xe6")),
+            (b"Nushell\xe6", Value::test_binary(b"Nushell\xe6")),
+            (b"hello\n\xe2\x82", Value::test_binary(b"hello\n\xe2\x82")),
+            (b"hello\n", Value::test_string("hello")),
+            (b"hello\r\n", Value::test_string("hello")),
+        ];
+
+        for (bytes, expected) in cases {
+            let span = Span::test_data();
+            let (reader, mut writer) = os_pipe::pipe().expect("create pipe");
+            writer.write_all(bytes).expect("write stdout");
+            drop(writer);
+            let child = ChildProcess::from_raw(Some(reader), None, None, span);
+            let stream = ByteStream::child(child, span);
+            assert_eq!(
+                &stream.into_value().expect("collect stdout"),
+                expected,
+                "input: {bytes:?}",
+            );
+        }
     }
 
     #[test]
@@ -1434,5 +1571,93 @@ mod tests {
         assert_eq!(Value::test_binary(b"\x9c\x80\xe9abcd"), get());
         // Once it's in binary mode it won't go back
         assert_eq!(Value::test_binary(b"efgh"), get());
+    }
+
+    #[test]
+    fn chunks_read_string_split_single_byte_chunks() {
+        let real = "😀最高!";
+        let chunks: Vec<&[u8]> = real.as_bytes().chunks(1).collect();
+        let iter = test_chunks(chunks, ByteStreamType::String);
+
+        let mut string = String::new();
+        for value in iter {
+            let chunk_string = value.expect("error").into_string().expect("not a string");
+            assert!(!chunk_string.is_empty(), "unexpected empty string chunk");
+            string.push_str(&chunk_string);
+        }
+        assert_eq!(real, string);
+    }
+
+    #[test]
+    fn chunks_read_string_split_small_mixed_chunks() {
+        let cases: &[(&str, Vec<&[u8]>)] = &[
+            ("a中", vec![b"a\xe4", b"\xb8", b"\xad"]),
+            ("😀", vec![b"\xf0\x9f", b"\x98", b"\x80"]),
+        ];
+
+        for (expected, chunks) in cases {
+            let iter = test_chunks(chunks.clone(), ByteStreamType::String);
+            let mut string = String::new();
+            for value in iter {
+                let chunk_string = value.expect("error").into_string().expect("not a string");
+                assert!(!chunk_string.is_empty(), "unexpected empty string chunk");
+                string.push_str(&chunk_string);
+            }
+            assert_eq!(*expected, string);
+        }
+    }
+
+    #[test]
+    fn chunks_read_string_truncated_utf8_at_eof() {
+        let chunks = vec![&b"Nushell\xe6"[..]];
+        let iter = test_chunks(chunks, ByteStreamType::String);
+
+        let mut string = String::new();
+        let mut saw_error = false;
+        for value in iter {
+            match value {
+                Ok(value) => string.push_str(&value.into_string().expect("not a string")),
+                Err(err) => {
+                    assert!(matches!(err, ShellError::NonUtf8Custom { .. }));
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        assert_eq!("Nushell", string);
+        assert!(
+            saw_error,
+            "expected NonUtf8Custom error for truncated UTF-8 at EOF"
+        );
+    }
+
+    #[test]
+    fn chunks_read_unknown_truncated_utf8_at_eof() {
+        let chunks = vec![&b"Nushell\xe6"[..]];
+        let values: Vec<Value> = test_chunks(chunks, ByteStreamType::Unknown)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("error");
+
+        assert_eq!(
+            values,
+            vec![Value::test_string("Nushell"), Value::test_binary(b"\xe6")]
+        );
+    }
+
+    #[test]
+    fn chunks_read_unknown_split_single_byte_chunks() {
+        let chunks: Vec<&[u8]> = "😀ok".as_bytes().chunks(1).collect();
+        let values: Vec<Value> = test_chunks(chunks, ByteStreamType::Unknown)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("error");
+
+        assert_eq!(
+            values,
+            vec![
+                Value::test_string("😀"),
+                Value::test_string("o"),
+                Value::test_string("k"),
+            ]
+        );
     }
 }

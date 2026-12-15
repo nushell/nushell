@@ -3,8 +3,8 @@ use crate::{DEFERRED_ARGUMENTS_PARSER_INFO, HELP_DECL_ID_PARSER_INFO};
 use nu_protocol::{
     DeclId, IntoSpanned, RegId, Span, Spanned, Type,
     ast::{Argument, Call, Expr, Expression, ExternalArgument, FlagRef},
-    engine::{ENV_VARIABLE_ID, IN_VARIABLE_ID, NU_VARIABLE_ID, StateWorkingSet, UNKNOWN_SPAN_ID},
-    ir::{Instruction, Literal},
+    engine::{ENV_VARIABLE_ID, IN_VARIABLE_ID, NU_VARIABLE_ID, StateWorkingSet},
+    ir::{Instruction, Literal, ParserInfo},
 };
 
 pub(crate) fn compile_call(
@@ -319,9 +319,15 @@ pub(crate) fn compile_call(
     }
 
     // Add any parser info from the call
-    for (name, info) in &call.parser_info {
+    for (name, expr) in &call.parser_info {
+        let info = ParserInfo::from_expression(name, expr).ok_or_else(|| {
+            CompileError::UnexpectedExpression {
+                expr_name: format!("parser info `{name}`: {}", expr.expr.description()),
+                span: expr.span,
+            }
+        })?;
         let name = builder.data(name)?;
-        let info = Box::new(info.clone());
+        let info = Box::new(info);
         builder.push(Instruction::PushParserInfo { name, info }.into_spanned(call.head))?;
     }
 
@@ -376,14 +382,12 @@ pub(crate) fn compile_help(
 
     builder.push(Instruction::PushPositional { src: name_literal }.into_spanned(decl_name.span))?;
 
-    if let Some(resolved_help_decl) =
-        resolved_help_decl.and_then(|decl_id| help_decl_parser_info_expr(decl_id, decl_name.span))
-    {
+    if let Some(resolved_help_decl) = resolved_help_decl {
         let parser_info_name = builder.data(HELP_DECL_ID_PARSER_INFO)?;
         builder.push(
             Instruction::PushParserInfo {
                 name: parser_info_name,
-                info: Box::new(resolved_help_decl),
+                info: Box::new(ParserInfo::DeclId(resolved_help_decl)),
             }
             .into_spanned(decl_name.span),
         )?;
@@ -400,17 +404,6 @@ pub(crate) fn compile_help(
     Ok(())
 }
 
-// When compile_call rewrites `<cmd> --help` to `help <name>`, preserve the already-resolved
-// declaration identity so help output reflects the original command resolution.
-fn help_decl_parser_info_expr(decl_id: DeclId, span: Span) -> Option<Expression> {
-    i64::try_from(decl_id.get()).ok().map(|decl_id| Expression {
-        expr: Expr::Int(decl_id),
-        span,
-        span_id: UNKNOWN_SPAN_ID,
-        ty: Type::Int,
-    })
-}
-
 pub(crate) fn compile_external_call(
     working_set: &StateWorkingSet,
     builder: &mut BlockBuilder,
@@ -420,10 +413,16 @@ pub(crate) fn compile_external_call(
     input_reg: Option<RegId>,
     io_reg: RegId,
 ) -> Result<(), CompileError> {
-    // Pass everything to run-external
-    let run_external_id = working_set
-        .find_decl(b"run-external")
-        .ok_or(CompileError::RunExternalNotFound { span: head.span })?;
+    // A custom `run-external` still wins. An extern of that name calls itself
+    // (#11335), so fall back to the built-in, `hide` or not. A hide with no
+    // extern still fails.
+    let run_external_id = match working_set.find_decl(b"run-external") {
+        Some(decl_id) if working_set.get_decl(decl_id).is_known_external() => {
+            crate::find_builtin_decl(working_set.permanent_state, "run-external")
+        }
+        found => found,
+    }
+    .ok_or(CompileError::RunExternalNotFound { span: head.span })?;
 
     let mut call = Call::new(head.span);
     call.decl_id = run_external_id;

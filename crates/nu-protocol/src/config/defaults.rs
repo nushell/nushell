@@ -18,6 +18,10 @@ fn str(s: &str) -> Value {
     Value::string(s, span())
 }
 
+fn list(vals: Vec<Value>) -> Value {
+    Value::list(vals, span())
+}
+
 fn bool(b: bool) -> Value {
     Value::bool(b, span())
 }
@@ -324,6 +328,7 @@ pub fn default_tui() -> HashMap<String, Value> {
         ("border", rec(record! { "fg" => str("dark_gray") })),
         ("border_focused", rec(record! { "fg" => str("cyan") })),
         ("border_type", str("single")),
+        ("image_protocol", str("auto")),
         ("selected", rec(record! { "attr" => str("r") })),
         (
             "header",
@@ -346,6 +351,27 @@ pub fn default_tui() -> HashMap<String, Value> {
         ),
         ("surface", rec(record! { "bg" => str("default") })),
         ("backdrop", rec(record! { "bg" => str("default") })),
+        // Rules for path cells, the first matching one winning over
+        // `LS_COLORS`. None: `LS_COLORS` colors every path.
+        ("file_styles", list(Vec::new())),
+        // Glyphs: caps round the bars and tabs (`title_caps`, `status_caps`,
+        // `selected_caps` are unset: the bars fill their line), marks,
+        // tree arrows, and the gauge fill.
+        (
+            "tab_caps",
+            rec(record! { "open" => str(""), "close" => str("") }),
+        ),
+        (
+            "check",
+            rec(record! { "on" => str("[x]"), "off" => str("[ ]") }),
+        ),
+        (
+            "radio",
+            rec(record! { "on" => str("(•)"), "off" => str("( )") }),
+        ),
+        ("tree_open", str("▾")),
+        ("tree_closed", str("▸")),
+        ("progress_fill", str("█")),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))

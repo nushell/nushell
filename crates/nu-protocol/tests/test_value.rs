@@ -1,9 +1,27 @@
 use nu_protocol::{
-    Config, DurationMaxUnit, Span, Value,
+    Config, DurationMaxUnit, Record, Span, Value,
     engine::{EngineState, Stack},
+    record,
 };
+use nu_test_support::prelude::{Result, TestResultExt, test};
 use rstest::rstest;
 use std::cmp::Ordering;
+
+#[rstest]
+#[case("0 ** (2 ** 32)", 0)]
+#[case("1 ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32 + 1)", -1)]
+fn integer_power_with_large_exponent(#[case] input: &str, #[case] expected: i64) -> Result {
+    test().run(input).expect_value_eq(expected)
+}
+
+#[test]
+fn integer_power_with_large_exponent_overflows() -> Result {
+    test()
+        .run("2 ** (2 ** 32)")
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
 
 #[test]
 fn test_comparison_nothing() {
@@ -147,6 +165,34 @@ fn test_float_infinity_comparison(
 }
 
 #[rstest]
+#[case("1day * 200000.0")]
+#[case("-200000.5 * 1day")]
+#[case("4611686018427387904ns * 2.0")]
+#[case("6148914691236517206ns * -1.5")]
+// Rounding the duration to f64 first puts this overflowing product just below 2^63.
+#[case("89547301328687144ns * 103.0")]
+#[case("1ns * inf")]
+#[case("1day * NaN")]
+fn duration_float_mul_overflow(#[case] input: &str) -> Result {
+    test()
+        .run(input)
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
+
+#[rstest]
+#[case("9223372036854775807ns * 1.0", i64::MAX)]
+#[case("-2.0 * 4611686018427387904ns", i64::MIN)]
+// The product is less than a nanosecond below i64::MIN before truncation.
+#[case("4611686067019394560ns * -1.9999999789265765", i64::MIN)]
+#[case("6148914691236517204ns * 1.5", i64::MAX - 1)]
+#[case("3ns * 0.5", 1)]
+fn duration_float_mul_in_range(#[case] input: &str, #[case] nanos: i64) -> Result {
+    test()
+        .run(input)
+        .expect_value_eq(Value::test_duration(nanos))
+}
+
+#[rstest]
 #[case(365 * 24 * 3600 * 1_000_000_000, "52wk 1day")]
 #[case( (((((((7 + 2) * 24 + 3) * 60 + 4) * 60) + 5) * 1000 + 6) * 1000 + 7) * 1000 + 8,
 "1wk 2day 3hr 4min 5sec 6ms 7µs 8ns")]
@@ -234,4 +280,76 @@ fn test_case_insensitive_env_var() {
 
     assert_eq!(stack_path_lower, stack_path_upper);
     assert_eq!(stack_path_lower, stack_path_mixed);
+}
+
+#[test]
+fn test_record_partial_ord_transitivity() {
+    let r_empty = Value::test_record(Record::new());
+    let r_a1 = Value::test_record(record! { "a" => Value::test_int(1) });
+    let r_a2 = Value::test_record(record! { "a" => Value::test_int(2) });
+    let r_ab = Value::test_record(record! {
+        "a" => Value::test_int(3),
+        "b" => Value::test_int(1),
+    });
+    let r_ab_reordered = Value::test_record(record! {
+        "b" => Value::test_int(1),
+        "a" => Value::test_int(3),
+    });
+    let r_ac = Value::test_record(record! {
+        "a" => Value::test_int(1),
+        "c" => Value::test_int(1),
+    });
+
+    assert_eq!(r_ab.partial_cmp(&r_ab_reordered), Some(Ordering::Equal));
+
+    // Strictly ascending order: columns compared lexicographically (including length) before values.
+    let ordered = [&r_empty, &r_a1, &r_a2, &r_ab, &r_ac];
+    for (i, lhs) in ordered.iter().enumerate() {
+        assert_eq!(lhs.partial_cmp(lhs), Some(Ordering::Equal));
+        for rhs in &ordered[i + 1..] {
+            assert_eq!(lhs.partial_cmp(rhs), Some(Ordering::Less));
+            assert_eq!(rhs.partial_cmp(lhs), Some(Ordering::Greater));
+        }
+    }
+
+    // Sorting repeated records whose column lists form prefixes must not violate total-order
+    // invariants in std::slice::sort_by (28 elements in [A, B, C, B] pattern panics in std sort
+    // if PartialOrd is non-transitive).
+    let mut values: Vec<Value> = (0..7)
+        .flat_map(|_| [r_ab.clone(), r_ac.clone(), r_a2.clone(), r_ac.clone()])
+        .collect();
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+
+    assert_eq!(values.len(), 28);
+    assert!(values[..7].iter().all(|v| v == &r_a2));
+    assert!(values[7..14].iter().all(|v| v == &r_ab));
+    assert!(values[14..].iter().all(|v| v == &r_ac));
+
+    // Records with identical columns and an incomparable value (NaN) still return None.
+    let r_nan = Value::test_record(record! {
+        "a" => Value::test_int(1),
+        "b" => Value::test_float(f64::NAN),
+    });
+    let r_num = Value::test_record(record! {
+        "a" => Value::test_int(1),
+        "b" => Value::test_float(2.0),
+    });
+    assert_eq!(r_nan.partial_cmp(&r_num), None);
+}
+
+#[test]
+fn to_parsable_string_escapes_single_quote() {
+    let config = Config::default();
+    assert_eq!(
+        Value::test_string("it's").to_parsable_string(", ", &config),
+        r#""it's""#
+    );
+    let rec = Value::test_record(record! {
+        "it's" => Value::test_string("it's"),
+        "a1" => Value::test_int(1),
+    });
+    assert_eq!(
+        rec.to_parsable_string(", ", &config),
+        r#"{"it's": "it's", a1: 1}"#
+    );
 }

@@ -1,8 +1,8 @@
 use crate::completions::{
     ArgValueCompletion, AttributableCompletion, AttributeCompletion, CellPathCompletion,
     CommandCompletion, CommandScope, Completer, CompletionOptions, DotNuCompletion,
-    EnvVarCompletion, FileCompletion, FlagCompletion, NuMatcher, OperatorCompletion,
-    VariableCompletion,
+    EnvVarCompletion, FileCompletion, FlagCompletion, MatchAlgorithm, NuMatcher,
+    OperatorCompletion, OverlayCompletion, VariableCompletion,
     base::{Fetched, SemanticSuggestion},
 };
 use lru::LruCache;
@@ -14,12 +14,14 @@ use nu_protocol::{
         Argument, AttributeBlock, Block, Call, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, PipelineRedirection, RedirectionTarget, Traverse,
     },
-    engine::{ArgType, Closure, Command, EngineState, Stack, StateWorkingSet},
+    engine::{
+        ArgType, Closure, Command, EngineState, OverlayFrame, RunningJob, Stack, StateWorkingSet,
+    },
 };
 use nu_utils::time::Instant;
 use reedline::{
     Completer as ReedlineCompleter, CompletionOrigin, CompletionResult, CompletionStatus,
-    Suggestions,
+    Suggestions, TerminalTakenSignal,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
@@ -260,6 +262,8 @@ fn is_operator_lhs(expr: &Expr) -> bool {
         | Expr::UnaryMinus(_) => true,
         Expr::AttributeBlock(_)
         | Expr::VarDecl(_)
+        | Expr::Pattern(_)
+        | Expr::AssignmentPattern(_)
         | Expr::Call(_)
         | Expr::ExternalCall(_, _)
         | Expr::Operator(_)
@@ -713,7 +717,7 @@ struct Completed {
 }
 
 struct CompletionWorker {
-    request_tx: mpsc::Sender<CompletionQuery>,
+    request_tx: mpsc::Sender<(CompletionQuery, RunningJob)>,
     result_rx: mpsc::Receiver<Completed>,
     pending: Option<CompletionQuery>,
 }
@@ -767,6 +771,11 @@ fn site_completer(site: &CompletionSite, working_set: &StateWorkingSet) -> Optio
         return Some(SiteCompleter::Decl(decl_id));
     }
 
+    command_wide_completer(&signature)
+}
+
+/// The command-wide completer that `signature` declares with `@complete`.
+fn command_wide_completer(signature: &Signature) -> Option<SiteCompleter> {
     match signature.complete {
         Some(CommandWideCompleter::Command(decl_id)) => Some(SiteCompleter::Decl(decl_id)),
         Some(CommandWideCompleter::External) => Some(SiteCompleter::External),
@@ -797,11 +806,9 @@ pub(crate) fn decl_is_interactive(working_set: &StateWorkingSet, decl_id: DeclId
     command_is_interactive(working_set.get_decl(decl_id))
 }
 
-/// Whether the configured external completer closure runs an `@interactive` command. A closure
-/// cannot carry the attribute itself, so we see through it to the command producing its result
-/// — the terminal call of its block — exactly as a named completer carries the attribute.
-pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
-    let block = working_set.get_block(closure.block_id);
+/// Whether a block's terminal call invokes an `@interactive` command.
+pub(crate) fn block_is_interactive(working_set: &StateWorkingSet, block_id: BlockId) -> bool {
+    let block = working_set.get_block(block_id);
     matches!(
         block
             .pipelines
@@ -810,6 +817,13 @@ pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Cl
             .map(|element| &element.expr.expr),
         Some(Expr::Call(call)) if decl_is_interactive(working_set, call.decl_id)
     )
+}
+
+/// Whether the configured external completer closure runs an `@interactive` command. A closure
+/// cannot carry the attribute itself, so we see through it to the command producing its result
+/// — the terminal call of its block — exactly as a named completer carries the attribute.
+pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
+    block_is_interactive(working_set, closure.block_id)
 }
 
 /// What the cursor is completing; each variant carries exactly the AST it needs.
@@ -1188,7 +1202,16 @@ impl<'engine> CompletionEngine<'engine> {
 
     /// Whether the completer that would run first at `site` is interactive.
     fn site_is_interactive(&self, site: &CompletionSite, working_set: &StateWorkingSet) -> bool {
-        match site_completer(site, working_set) {
+        self.completer_is_interactive(site_completer(site, working_set), working_set)
+    }
+
+    /// Whether `completer` is an `@interactive` command or an external completer that runs one.
+    fn completer_is_interactive(
+        &self,
+        completer: Option<SiteCompleter>,
+        working_set: &StateWorkingSet,
+    ) -> bool {
+        match completer {
             Some(SiteCompleter::Decl(decl_id)) => decl_is_interactive(working_set, decl_id),
             Some(SiteCompleter::External) => self
                 .stack
@@ -1463,14 +1486,43 @@ impl<'engine> CompletionEngine<'engine> {
             });
 
         // Subcommands extending this call suppress the file fallback.
-        let subcommands =
-            self.subcommand_suggestions(working_set, buffer, external_call.span.start, site.cursor);
+        let resolved_head = match &head.expr {
+            Expr::String(name) | Expr::GlobPattern(name, _) => Some(name.as_str()),
+            _ => None,
+        };
+        let subcommands = self.subcommand_suggestions(
+            working_set,
+            buffer,
+            Span::new(external_call.span.start, site.cursor),
+            head.span,
+            resolved_head,
+        );
 
         // Add file completion when the source leaves the slot open.
         let wants_file = subcommands.is_empty()
             && (!dispatched.answered() || (!external_answered && dispatched.is_empty()));
         if wants_file {
             dispatched.merge(self.suggestions_at(&mut FileCompletion, completion_context));
+        }
+
+        // An unresolved bare head may be a typo, not an external command. Offer
+        // corrections without letting them suppress files, but keep aliases, sigils,
+        // and executable names intact. Exact subcommands already identify a parent.
+        if subcommands.is_empty()
+            && self.options.match_algorithm != MatchAlgorithm::Prefix
+            && head.span.start == external_call.span.start
+            && let Some(name) = resolved_head
+            && working_set.get_span_contents(head.span) == name.as_bytes()
+            && working_set.find_decl(name.as_bytes()).is_none()
+            && !name.contains(is_separator)
+            && !crate::repl::editor_is_resolved(self.engine_state, &self.stack, name)
+        {
+            dispatched.merge(self.command_completion_helper(
+                working_set,
+                buffer,
+                Span::new(external_call.span.start, site.cursor),
+                CommandCompletion::new(CommandScope::InternalsOnly),
+            ));
         }
 
         dispatched.merge(subcommands);
@@ -1495,13 +1547,54 @@ impl<'engine> CompletionEngine<'engine> {
 
         let signature = working_set.get_decl(call.decl_id).signature();
 
-        // Subcommands are always offered and suppress the file-path fallback.
-        let subcommands =
-            self.subcommand_suggestions(working_set, buffer, call.head.start, site.cursor);
+        // Module declarations keep their unqualified signature name, but subcommands
+        // must extend the name visible in this scope, including when reached via an alias.
+        let resolved_head = working_set
+            .find_decl_name(call.decl_id)
+            .or_else(|| {
+                // `hide` only flips a decl's visibility, so its name stays in the overlay.
+                // A module's private command was never added here and stays unresolved.
+                fn registered(overlay: &OverlayFrame, decl_id: DeclId) -> Option<&[u8]> {
+                    overlay
+                        .decls
+                        .iter()
+                        .find(|(_, id)| **id == decl_id)
+                        .map(|(name, _)| name.as_slice())
+                }
+                let mut removed = vec![];
+                for frame in working_set.delta.scope.iter().rev() {
+                    let found = frame
+                        .active_overlays(&mut removed)
+                        .rev()
+                        .find_map(|overlay| registered(overlay, call.decl_id));
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+                working_set
+                    .permanent_state
+                    .active_overlays(&removed)
+                    .rev()
+                    .find_map(|overlay| registered(overlay, call.decl_id))
+            })
+            .map(String::from_utf8_lossy);
+        let subcommands = self.subcommand_suggestions(
+            working_set,
+            buffer,
+            Span::new(call.head.start, site.cursor),
+            call.head,
+            resolved_head.as_deref(),
+        );
 
-        // Value kinds share one shape; only the `ArgType`, completer lookup, and the
-        // `declared_shape` used for the empty-slot fallback differ.
-        let argument_value = |engine: &Self, arg_type, custom, arg_slot, declared_shape| {
+        // Value kinds share one shape; only the `ArgType`, completer lookup, the
+        // `declared_shape` used for the empty-slot fallback, and a command-wide result
+        // computed ahead differ.
+        let argument_value = |engine: &Self,
+                              arg_type,
+                              custom,
+                              arg_slot,
+                              declared_shape,
+                              command_wide: &mut Option<Fetched>| {
             engine.complete_argument_value(
                 custom,
                 ArgValueCompletion {
@@ -1514,6 +1607,7 @@ impl<'engine> CompletionEngine<'engine> {
                 },
                 completion_context,
                 &signature,
+                command_wide,
             )
         };
 
@@ -1528,20 +1622,43 @@ impl<'engine> CompletionEngine<'engine> {
                     signature.allows_unknown_args && positional.completion.is_some()
                 }) {
                 // `def --wrapped` binds an unknown `--x` to a positional, so its declared
-                // completer answers next to the flags (#19097); it already falls back to
-                // the command-wide one. An undeclared one would only list files.
+                // completer answers next to the flags (#19097). An undeclared one would only
+                // list files.
+                //
+                // The command-wide completer, such as an external one, knows the flags the
+                // signature doesn't declare, so its flags join even when the positional
+                // completer answers. It runs once: computed here, it is also the positional
+                // completer's fallback. When either completer is `@interactive`, it only runs
+                // as that fallback: an `@interactive` command-wide one isn't the site's first
+                // completer, and an `@interactive` positional one's answer, a pick or a
+                // cancel, isn't mixed with the command-wide flags.
                 Some(positional) => {
+                    let runs_alongside = !self.site_is_interactive(site, working_set)
+                        && !self.completer_is_interactive(
+                            command_wide_completer(&signature),
+                            working_set,
+                        );
+                    let mut command_wide = runs_alongside.then(|| {
+                        self.command_wide_completion_helper(&signature, completion_context)
+                    });
                     let mut flags = FlagCompletion {
                         decl_id: call.decl_id,
                     }
                     .fetch(completion_context);
-                    flags.merge(argument_value(
+                    // Without the declared flags it repeats, as the command-wide fallback
+                    // may.
+                    flags.merge_new(argument_value(
                         self,
                         ArgType::Positional(*sig_positional),
                         positional.completion.clone(),
                         *arg_slot,
                         Some(positional.shape.clone()),
+                        &mut command_wide,
                     ));
+                    // Left over when the positional completer answered without it.
+                    if let Some(command_wide) = command_wide {
+                        flags.merge_new(command_wide);
+                    }
                     flags
                 }
                 None => self.complete_flag_names(call.decl_id, completion_context, &signature),
@@ -1554,6 +1671,7 @@ impl<'engine> CompletionEngine<'engine> {
                     resolved.as_ref().and_then(|flag| flag.completion.clone()),
                     *arg_slot,
                     resolved.as_ref().and_then(|flag| flag.arg.clone()),
+                    &mut None,
                 )
             }
             SiteKind::Positional {
@@ -1568,6 +1686,7 @@ impl<'engine> CompletionEngine<'engine> {
                     positional.and_then(|positional| positional.completion.clone()),
                     *arg_slot,
                     positional.map(|positional| positional.shape.clone()),
+                    &mut None,
                 )
             }
             _ => Fetched::default(),
@@ -1935,6 +2054,29 @@ impl<'engine> CompletionEngine<'engine> {
         absolute_position: usize,
         working_set: &StateWorkingSet,
     ) -> CompletionSite<'a> {
+        // The lexer can split a trailing escape out of its unclosed quoted argument.
+        if matches!(argument, Argument::Positional(expression) if matches!(expression.expr, Expr::Garbage))
+            && working_set.get_span_contents(argument.span()) == b"\\"
+            && let Some(previous_index) = argument_index.checked_sub(1)
+            && let Some(previous) = site.call.arguments.get(previous_index)
+            && matches!(previous, Argument::Positional(_))
+            && previous.span().end == argument.span().start
+            && working_set.parse_errors.iter().any(|error| {
+                matches!(error, nu_protocol::ParseError::Unclosed(delimiter, opener, _, _)
+                    if delimiter == "\"" && opener.start == previous.span().start)
+            })
+        {
+            return CompletionSite::at(
+                absolute_position,
+                SiteKind::Positional {
+                    site,
+                    sig_positional: count_positionals(site.call, previous_index),
+                    arg_slot: previous_index,
+                },
+                Span::new(previous.span().start, argument.span().end),
+            );
+        }
+
         let sig_positional = count_positionals(site.call, argument_index);
         let flag_name = SiteKind::FlagName {
             site,
@@ -2038,12 +2180,19 @@ impl<'engine> CompletionEngine<'engine> {
 
         CompletionSite::at(absolute_position, kind, Span::point(absolute_position))
     }
+
+    /// Completes an argument's value: its own completer first, then, if that declines, the
+    /// command-wide completer, then its type.
+    ///
+    /// A `command_wide` result computed ahead stands in for running the command-wide
+    /// completer, and is taken only when it is needed.
     fn complete_argument_value(
         &self,
         custom: Option<Completion>,
         mut arg_value: ArgValueCompletion,
         context: &Context,
         signature: &Signature,
+        command_wide: &mut Option<Fetched>,
     ) -> Fetched {
         // Neutral seed: answered until a source declines, unreusable until one keeps.
         let mut results = Fetched::default();
@@ -2073,7 +2222,10 @@ impl<'engine> CompletionEngine<'engine> {
             }
         }
 
-        if results.absorb(self.command_wide_completion_helper(signature, context)) {
+        let command_wide = command_wide
+            .take()
+            .unwrap_or_else(|| self.command_wide_completion_helper(signature, context));
+        if results.absorb(command_wide) {
             return results;
         }
 
@@ -2098,7 +2250,56 @@ impl<'engine> CompletionEngine<'engine> {
                 arg_value.complete_module_exports(context, context.working_set)
             }
             BuiltinCompletion::EnvVar => EnvVarCompletion.fetch(context),
+            BuiltinCompletion::Overlay => OverlayCompletion.fetch(context),
             BuiltinCompletion::Command { internal_only } => {
+                if internal_only {
+                    // For commands like `help` where multiple positional rest arguments form
+                    // a single command path (e.g. `help str join`), complete words after the
+                    // first as subcommands of earlier words. Starting the replacement span at
+                    // the first rest word ensures the suggestion replaces the full sub-path
+                    // (e.g. `str ca` -> `str camel-case`).
+                    let earlier_positionals: Vec<_> = arg_value
+                        .call
+                        .arguments
+                        .iter()
+                        .take(arg_value.arg_idx)
+                        .filter_map(|arg| match arg {
+                            Argument::Positional(expr) | Argument::Unknown(expr) => Some(expr),
+                            _ => None,
+                        })
+                        .collect();
+
+                    if !earlier_positionals.is_empty() {
+                        let first_span = earlier_positionals[0].span;
+                        if first_span.start <= context.span.end {
+                            let span = Span::new(first_span.start, context.span.end);
+                            let prefix = context.working_set.get_span_contents(span);
+                            let sub_context = Context {
+                                span,
+                                prefix,
+                                ..*context
+                            };
+                            let parent_heads = vec![
+                                earlier_positionals
+                                    .iter()
+                                    .map(|expr| match &expr.expr {
+                                        Expr::String(s) => s.as_str(),
+                                        _ => {
+                                            let bytes =
+                                                context.working_set.get_span_contents(expr.span);
+                                            std::str::from_utf8(bytes).unwrap_or_default()
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                            ];
+
+                            return CommandCompletion::subcommands(parent_heads)
+                                .fetch(&sub_context);
+                        }
+                    }
+                }
+
                 let scope = if internal_only {
                     CommandScope::InternalsOnly
                 } else {
@@ -2167,24 +2368,30 @@ impl<'engine> CompletionEngine<'engine> {
         })
     }
 
-    /// Internal commands whose name extends the line so far (`foo test⌶` also offers
-    /// `foo test bar`); externals are excluded, since a multi-word line names only
-    /// internal subcommands.
+    /// Internal subcommands extending this call's typed or resolved head. Restrict
+    /// candidates before fuzzy matching so unrelated names cannot suppress file completion.
     fn subcommand_suggestions(
         &self,
         working_set: &StateWorkingSet,
         buffer: Buffer,
-        command_start: usize,
-        cursor: usize,
+        span: Span,
+        head: Span,
+        resolved_head: Option<&str>,
     ) -> Fetched {
-        if cursor <= command_start {
+        if span.end <= span.start {
             return Fetched::default();
         }
+        let typed_head = String::from_utf8_lossy(working_set.get_span_contents(head));
+        let heads = std::iter::once(typed_head.as_ref())
+            .chain(resolved_head)
+            .filter(|head| !head.trim_ascii().is_empty())
+            .map(str::to_owned)
+            .collect();
         self.command_completion_helper(
             working_set,
             buffer,
-            Span::new(command_start, cursor),
-            CommandCompletion::new(CommandScope::InternalsOnly),
+            span,
+            CommandCompletion::subcommands(heads),
         )
     }
 
@@ -2235,6 +2442,50 @@ impl<'engine> CompletionEngine<'engine> {
     }
 }
 
+/// Reedline [`TerminalTakenSignal`] wrapper shared by host completers that can
+/// synchronously take ownership of the terminal (`@interactive` completers and
+/// user-defined sourced menus).
+#[derive(Clone, Default)]
+pub(crate) struct TerminalTaken {
+    signal: Option<TerminalTakenSignal>,
+    #[cfg(test)]
+    marks: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl TerminalTaken {
+    /// Wrap a reedline signal.
+    pub(crate) fn new(signal: TerminalTakenSignal) -> Self {
+        Self {
+            signal: Some(signal),
+            #[cfg(test)]
+            marks: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counted() -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Self {
+                signal: None,
+                marks: Some(Arc::clone(&marks)),
+            },
+            marks,
+        )
+    }
+
+    /// Notify reedline that the terminal was taken so it re-anchors the prompt on the next paint.
+    pub(crate) fn mark(&self) {
+        if let Some(signal) = &self.signal {
+            signal.took_terminal();
+        }
+        #[cfg(test)]
+        if let Some(marks) = &self.marks {
+            marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct NuCompleter {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
@@ -2244,6 +2495,7 @@ pub struct NuCompleter {
     worker: Option<CompletionWorker>,
     /// Latest answer and its query.
     latest: Option<Completed>,
+    terminal_taken: TerminalTaken,
 }
 
 impl NuCompleter {
@@ -2269,7 +2521,14 @@ impl NuCompleter {
             cache_env,
             worker: None,
             latest: None,
+            terminal_taken: TerminalTaken::default(),
         }
+    }
+
+    /// Give this completer the signal it marks when an `@interactive` completer runs.
+    pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
+        self.terminal_taken = terminal_taken;
+        self
     }
 
     fn fresh_for(&self, query: &CompletionQuery) -> Option<Suggestions> {
@@ -2295,19 +2554,25 @@ impl NuCompleter {
     }
 
     fn spawn_worker(engine_state: Arc<EngineState>, stack: Arc<Stack>) -> CompletionWorker {
-        let (request_tx, request_rx) = mpsc::channel::<CompletionQuery>();
+        let (request_tx, request_rx) = mpsc::channel::<(CompletionQuery, RunningJob)>();
         let (result_tx, result_rx) = mpsc::channel::<Completed>();
 
         thread::spawn(move || {
             // The thread owns the state; nothing is cloned per query.
-            let engine = CompletionEngine::isolated(&engine_state, stack, true);
+            let mut worker_engine = (*engine_state).clone();
+            worker_engine.set_editor_owned_output(true);
+            let engine = CompletionEngine::isolated(&worker_engine, stack, true);
 
-            while let Ok(mut query) = request_rx.recv() {
+            while let Ok((mut query, mut running_job)) = request_rx.recv() {
                 while let Ok(newer) = request_rx.try_recv() {
-                    query = newer;
+                    // Drop superseded RunningJob guards immediately during coalescing.
+                    (query, running_job) = newer;
                 }
 
                 let (suggestions, cacheable) = engine.suggestions_for(&query);
+                // Release RunningJob before sending the result so partial lines drain immediately
+                // and `needs_polling()` returns `false` once the caller observes Ready.
+                drop(running_job);
                 let done = Completed {
                     query,
                     suggestions,
@@ -2393,6 +2658,8 @@ impl ReedlineCompleter for NuCompleter {
         // Interactive completers run on UI thread to own terminal.
         let engine = CompletionEngine::isolated(&self.engine_state, Arc::clone(&self.stack), false);
         if engine.interactive_completer_at(line, pos) {
+            // Reedline asks the terminal where the prompt is at its next paint.
+            self.terminal_taken.mark();
             let (suggestions, _cacheable) = engine.suggestions_for(&query);
             // An empty answer is a cancelled picker. Kept, it would answer the next
             // Tab on this line instead of relaunching the picker; the menu abandons
@@ -2412,7 +2679,8 @@ impl ReedlineCompleter for NuCompleter {
         });
 
         if worker.pending.as_ref() != Some(&query) {
-            if worker.request_tx.send(query.clone()).is_ok() {
+            let running_job = self.engine_state.job_output.job_running();
+            if worker.request_tx.send((query.clone(), running_job)).is_ok() {
                 worker.pending = Some(query);
             } else {
                 // Worker died (a user completer closure panicked); drop it so the next
@@ -2901,6 +3169,69 @@ mod completer_tests {
                 .collect(),
         );
         assert_eq!(expected, settled);
+    }
+
+    #[test]
+    fn dangling_escape_stays_with_its_unclosed_argument() {
+        let mut engine = Arc::unwrap_or_clone(test_engine());
+        apply_source(
+            &mut engine,
+            &mut Stack::new(),
+            b"def sample [name?: string] {}",
+        );
+        for (line, index, token) in [
+            (r#"sample "say\"#, 0, r#""say\"#),
+            (r#"sample "say\\\"#, 0, r#""say\\\"#),
+            (r#"sample "say" \"#, 1, r"\"),
+            (r"sample say\", 0, r"say\"),
+        ] {
+            let mut working_set = StateWorkingSet::new(&engine);
+            let offset = working_set.next_span_start();
+            let block = parse(&mut working_set, None, line.as_bytes(), false);
+            let site = CompletionEngine::resolve_completion_site(
+                &block,
+                &working_set,
+                Buffer { text: line, offset },
+                line,
+            );
+            assert_eq!(
+                site.kind.resolved(),
+                ResolvedCursor::Positional { index },
+                "{line:?}"
+            );
+            assert_eq!(site.typed_prefix, token, "{line:?}");
+            assert_eq!(
+                site.span,
+                Span::new(offset + line.len() - token.len(), offset + line.len()),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlay_hide_completions_follow_changes_across_prompts() {
+        let mut engine = Arc::unwrap_or_clone(test_engine());
+        let mut stack = Stack::new();
+        let cache = NarrowingCache::default();
+        let line = "overlay hide ";
+
+        for (source, expected) in [
+            ("overlay new alpha", vec!["alpha"]),
+            ("overlay hide alpha", vec![]),
+            ("overlay use alpha", vec!["alpha"]),
+            ("overlay new beta", vec!["alpha", "beta"]),
+        ] {
+            apply_source(&mut engine, &mut stack, source.as_bytes());
+            let mut completer = NuCompleter::with_cache(
+                Arc::new(engine.clone()),
+                Arc::new(stack.clone()),
+                cache.clone(),
+            );
+            let suggestions = completer.complete_blocking(line, line.len());
+            let values: Vec<_> = suggestions.iter().map(|s| s.value.as_str()).collect();
+            assert_eq!(values, expected, "after {source}");
+            assert!(cache.fresh(&q(line), completer.cache_env).is_none());
+        }
     }
 
     /// A cache handed to a new per-prompt completer must still answer the previous prompt's
@@ -3430,5 +3761,80 @@ mod completer_tests {
             ["zzz-two", "zzz-one"],
             "narrowed fallback must not re-sort"
         );
+    }
+
+    #[test]
+    fn terminal_taken_marks_once_per_interactive_completion_and_zero_otherwise() {
+        let mut engine = (*test_engine()).clone();
+        let mut stack = Stack::new();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"
+                @interactive
+                def interactive-ok [token] { ['picked'] }
+                def cmd-ok [arg: string@interactive-ok] {}
+
+                @interactive
+                def interactive-err [token] { error make { msg: 'boom' } }
+                def cmd-err [arg: string@interactive-err] {}
+
+                @interactive
+                def interactive-panic [token] { panic 'boom' }
+                def cmd-panic [arg: string@interactive-panic] {}
+
+                def regular-comp [token] { ['regular'] }
+                def cmd-regular [arg: string@regular-comp] {}
+            ",
+        );
+        let engine = Arc::new(engine);
+        let stack = Arc::new(stack);
+
+        let (taken, marks) = TerminalTaken::counted();
+        let mut completer = NuCompleter::with_cache(
+            Arc::clone(&engine),
+            Arc::clone(&stack),
+            NarrowingCache::default(),
+        )
+        .with_terminal_taken(taken);
+
+        // Non-interactive custom completer and built-in command/flag completions -> 0 marks.
+        let regular = completer.complete_blocking("cmd-regular r", 13);
+        assert!(regular.iter().any(|s| s.value == "regular"));
+        assert!(!completer.complete_blocking("ls --", 5).is_empty());
+        assert!(!completer.complete_blocking("str ", 4).is_empty());
+        assert_eq!(
+            marks.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "non-interactive completions must not mark TerminalTaken"
+        );
+
+        // @interactive Ok -> +1 mark.
+        let ok = completer.complete("cmd-ok p", 8);
+        assert!(matches!(ok, CompletionResult::Fresh { .. }));
+        assert!(ok.suggestions().iter().any(|s| s.value == "picked"));
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // @interactive runtime ShellError -> +1 mark.
+        let err = completer.complete("cmd-err p", 9);
+        assert!(matches!(err, CompletionResult::Fresh { .. }));
+        assert!(err.suggestions().is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+        // @interactive panic -> +1 mark.
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            completer.complete("cmd-panic p", 11)
+        }));
+        assert!(
+            panic_res
+                .expect("completer panic must be contained")
+                .suggestions()
+                .is_empty()
+        );
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
+
+        // Subsequent non-interactive completion must not add another mark.
+        assert!(!completer.complete_blocking("ls -", 4).is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 }

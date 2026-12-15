@@ -39,12 +39,12 @@ impl Command for AttrComplete {
 
     fn run_const(
         &self,
-        working_set: &StateWorkingSet,
+        _working_set: &StateWorkingSet,
         stack: &mut Stack,
         call: &Call,
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let arg: Spanned<String> = call.req_const(working_set, stack, 0)?;
+        let arg: Spanned<String> = call.req_const(stack, 0)?;
         run_impl(arg)
     }
 

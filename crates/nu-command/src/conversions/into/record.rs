@@ -1,5 +1,4 @@
 use crate::semver::value::SemverValue;
-use chrono::{DateTime, Datelike, FixedOffset, Timelike};
 use nu_engine::command_prelude::*;
 use nu_protocol::{DurationMaxUnit, format_duration_as_timeperiod};
 
@@ -101,6 +100,24 @@ impl Command for IntoRecord {
                 })),
             },
             Example {
+                description: "convert a date with a time zone to record. The offset tells apart \
+                              the two 1:30s of the day the clocks go back.",
+                example: "2025-11-02T01:30-05:00[America/New_York] | into record",
+                result: Some(Value::test_record(record! {
+                    "year" =>     Value::test_int(2025),
+                    "month" =>    Value::test_int(11),
+                    "day" =>      Value::test_int(2),
+                    "hour" =>     Value::test_int(1),
+                    "minute" =>   Value::test_int(30),
+                    "second" =>   Value::test_int(0),
+                    "millisecond" => Value::test_int(0),
+                    "microsecond" => Value::test_int(0),
+                    "nanosecond" => Value::test_int(0),
+                    "timezone" => Value::test_string("America/New_York"),
+                    "offset" => Value::test_string("-05:00"),
+                })),
+            },
+            Example {
                 description: "convert date components to table columns.",
                 example: "2020-04-12T22:10:57+02:00 | into record | transpose | transpose -r",
                 result: None,
@@ -199,22 +216,33 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
     }
 }
 
-fn parse_date_into_record(date: DateTime<FixedOffset>, span: Span) -> Value {
-    Value::record(
-        record! {
-            "year" => Value::int(date.year() as i64, span),
-            "month" => Value::int(date.month() as i64, span),
-            "day" => Value::int(date.day() as i64, span),
-            "hour" => Value::int(date.hour() as i64, span),
-            "minute" => Value::int(date.minute() as i64, span),
-            "second" => Value::int(date.second() as i64, span),
-            "millisecond" => Value::int(date.timestamp_subsec_millis() as i64, span),
-            "microsecond" => Value::int((date.nanosecond() / 1_000 % 1_000) as i64, span),
-            "nanosecond" => Value::int((date.nanosecond() % 1_000) as i64, span),
-            "timezone" => Value::string(date.offset().to_string(), span),
-        },
-        span,
-    )
+/// The date's wall-clock fields and `timezone`: the zone's IANA name, or the offset as `+05:30`
+/// for a date without a zone. A date with a zone also gets its `offset`, which tells
+/// `into datetime` which of the two times a clock change repeats the record names.
+fn parse_date_into_record(date: nu_protocol::DateTime, span: Span) -> Value {
+    let parts = date.parts();
+    let nanosecond = i64::from(parts.nanosecond);
+    // `%Z` is the offset, seconds included, for a date without a zone.
+    let offset = date.without_time_zone().format("%Z").unwrap_or_default();
+    let mut record = record! {
+        "year" => Value::int(parts.year.into(), span),
+        "month" => Value::int(parts.month.into(), span),
+        "day" => Value::int(parts.day.into(), span),
+        "hour" => Value::int(parts.hour.into(), span),
+        "minute" => Value::int(parts.minute.into(), span),
+        "second" => Value::int(parts.second.into(), span),
+        "millisecond" => Value::int(nanosecond / 1_000_000, span),
+        "microsecond" => Value::int(nanosecond / 1_000 % 1_000, span),
+        "nanosecond" => Value::int(nanosecond % 1_000, span),
+    };
+    match date.time_zone_name() {
+        Some(name) => {
+            record.push("timezone", Value::string(name, span));
+            record.push("offset", Value::string(offset, span));
+        }
+        None => record.push("timezone", Value::string(offset, span)),
+    }
+    Value::record(record, span)
 }
 
 fn parse_duration_into_record(duration: i64, span: Span) -> Value {

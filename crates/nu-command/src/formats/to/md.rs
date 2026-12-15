@@ -2,6 +2,7 @@ use nu_cmd_base::formats::to::delimited::merge_descriptors;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, ast::PathMember};
 use std::collections::HashSet;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
 pub struct ToMd;
@@ -477,18 +478,14 @@ fn collect_headers(headers: &[String], escape_md: bool) -> (Vec<String>, Vec<usi
     let mut escaped_headers: Vec<String> = Vec::new();
     let mut column_widths: Vec<usize> = Vec::new();
 
-    if !headers.is_empty() && (headers.len() > 1 || !headers[0].is_empty()) {
-        for header in headers {
-            let escaped_header_string = escape_markdown_characters(
-                v_htmlescape::escape_fmt(header).to_string(),
-                escape_md,
-                true,
-            );
-            column_widths.push(escaped_header_string.len());
-            escaped_headers.push(escaped_header_string);
-        }
-    } else {
-        column_widths = vec![0; headers.len()];
+    for header in headers {
+        let escaped_header_string = escape_markdown_characters(
+            v_htmlescape::escape_fmt(header).to_string(),
+            escape_md,
+            true,
+        );
+        column_widths.push(escaped_header_string.width());
+        escaped_headers.push(escaped_header_string);
     }
 
     (escaped_headers, column_widths)
@@ -548,7 +545,7 @@ fn table(
                         true,
                     );
 
-                    let new_column_width = escaped_string.len();
+                    let new_column_width = escaped_string.width();
                     escaped_row.push(escaped_string);
 
                     if column_widths[i] < new_column_width {
@@ -560,8 +557,12 @@ fn table(
                 }
             }
             p => {
-                let value_string =
-                    escape_value(p.to_abbreviated_string(config), escape_md, true, true);
+                let value_string = escape_value(
+                    p.to_abbreviated_string(config),
+                    escape_md,
+                    escape_html,
+                    true,
+                );
                 escaped_row.push(value_string);
             }
         }
@@ -728,11 +729,8 @@ fn get_output_string(
 }
 
 fn get_centered_string(text: String, desired_length: usize, padding_character: char) -> String {
-    let total_padding = if text.len() > desired_length {
-        0
-    } else {
-        desired_length - text.len()
-    };
+    let width = text.width();
+    let total_padding = desired_length.saturating_sub(width);
 
     let repeat_left = total_padding / 2;
     let repeat_right = total_padding - repeat_left;
@@ -746,11 +744,8 @@ fn get_centered_string(text: String, desired_length: usize, padding_character: c
 }
 
 fn get_padded_string(text: String, desired_length: usize, padding_character: char) -> String {
-    let repeat_length = if text.len() > desired_length {
-        0
-    } else {
-        desired_length - text.len()
-    };
+    let width = text.width();
+    let repeat_length = desired_length.saturating_sub(width);
 
     format!(
         "{}{}",
@@ -781,6 +776,50 @@ mod tests {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(ToMd)
+    }
+
+    #[test]
+    fn render_table_pretty_aligns_wide_characters() {
+        // Regression: --pretty padded cells by UTF-8 byte length, so CJK text
+        // (2 display columns per char, 3 bytes per char) misaligned the borders.
+        let value = Value::test_list(vec![
+            Value::test_record(record! {
+                "a" => Value::test_string("你好"),
+                "b" => Value::test_string("z"),
+            }),
+            Value::test_record(record! {
+                // An emoji presentation sequence: display width 2 but six
+                // UTF-8 bytes. This exposes byte-length padding in
+                // get_padded_string.
+                "a" => Value::test_string("❤️"),
+                "b" => Value::test_string("y"),
+            }),
+            Value::test_record(record! {
+                "a" => Value::test_string("x"),
+                "b" => Value::test_string("long"),
+            }),
+        ]);
+
+        let out = table(
+            value.into_pipeline_data(),
+            true,
+            &None,
+            false,
+            false,
+            &Config::default(),
+        );
+
+        // The exact rendering below pins every border position.
+        assert_eq!(
+            out,
+            one("
+            | a    | b    |
+            | ---- | ---- |
+            | 你好 | z    |
+            | ❤️   | y    |
+            | x    | long |
+            ")
+        );
     }
 
     #[test]
@@ -1444,6 +1483,25 @@ mod tests {
             | 1 | 2 | 4 |
             ")
         );
+    }
+
+    #[test]
+    fn test_escape_html_respects_flag_for_non_record_rows() {
+        for (escape_html, cell) in [(false, "<b>"), (true, "&lt;b&gt;")] {
+            let value = Value::test_list(vec![
+                Value::test_record(record! { "a" => Value::test_int(1) }),
+                Value::test_string("<b>"),
+            ]);
+            let output = table(
+                value.into_pipeline_data(),
+                false,
+                &None,
+                false,
+                escape_html,
+                &Config::default(),
+            );
+            assert_eq!(output, format!("| a |\n| --- |\n| 1 |\n| {cell} |"));
+        }
     }
 
     #[test]

@@ -192,7 +192,7 @@ pub fn parse_block(
     // that share the same block can see each other
     for pipeline in &lite_block.block {
         if let [lite_command] = pipeline.commands.as_slice() {
-            parse_def_predecl(working_set, lite_command.command_parts())
+            parse_def_predecl(working_set, lite_command.command_parts());
         }
     }
 
@@ -201,7 +201,9 @@ pub fn parse_block(
     block.parsed_scoped = scoped;
 
     if let [first, rest @ ..] = lite_block.block.as_slice() {
-        // only the first pipeline receives the block's pipeline input
+        // only the first pipeline receives the block's pipeline input. In a block that uses
+        // `$in`, the compiler gives it to the first pipeline that uses `$in` instead, and `$in`
+        // carries the input's type.
         let pipeline = parse_pipeline(working_set, first, input_type);
         block.pipelines.push(pipeline);
 

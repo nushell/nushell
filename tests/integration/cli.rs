@@ -586,8 +586,11 @@ fn ide_flags_accept_values() -> TestResult {
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
 
+    // No script is given, so the first IDE command fails reading the empty path. That has to be
+    // the same reported error in debug and release builds, not a debug assertion going off.
     assert!(!output.status.success());
-    assert!(stderr.contains("ide") || stderr.contains("panicked"));
+    assert!(stderr.contains("Could not read file"));
+    assert!(!stderr.contains("panicked"));
 
     Ok(())
 }
@@ -707,6 +710,117 @@ fn mcp_flag_runs_when_enabled() -> TestResult {
         assert!(output.status.success());
     }
 
+    Ok(())
+}
+
+#[cfg(any(feature = "mcp", feature = "lsp", feature = "dap"))]
+#[test]
+fn server_startup_files_receive_converted_path() -> TestResult {
+    for flag in [
+        #[cfg(feature = "mcp")]
+        "--mcp",
+        #[cfg(feature = "lsp")]
+        "--lsp",
+        #[cfg(feature = "dap")]
+        "--dap",
+    ] {
+        for startup_file in ["env.nu", "config.nu"] {
+            let config_home = tempfile::tempdir()?;
+            let kept_path = config_home.path().join("keep");
+            let excluded_path = config_home.path().join("mcp-path-excluded");
+            let output_path = config_home.path().join("path.json");
+            std::fs::write(config_home.path().join("env.nu"), "")?;
+            std::fs::write(config_home.path().join("config.nu"), "")?;
+            std::fs::write(
+                config_home.path().join(startup_file),
+                r#"
+                $env.PATH = $env.PATH | where $it !~ "mcp-path-excluded"
+                $env.PATH | to json | save --force $env.MCP_PATH_OUTPUT
+                if $nu.is-mcp {
+                    ^$nu.current-exe --no-config-file --no-std-lib -c "'startup output'"
+                }
+            "#,
+            )?;
+
+            let output = assert_cmd::Command::new(cargo_bin!())
+                .args(["--no-std-lib", flag, "--config-home"])
+                .arg(config_home.path())
+                .env("PATH", std::env::join_paths([&kept_path, &excluded_path])?)
+                .env("MCP_PATH_OUTPUT", &output_path)
+                .timeout(std::time::Duration::from_secs(30))
+                .output()?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            if flag == "--lsp" {
+                // LSP reports a disconnected channel when stdin closes before initialization.
+                assert!(stderr.contains("disconnected channel"), "{flag}: {stderr}");
+            } else {
+                assert!(output.status.success(), "{flag} {startup_file}: {stderr}");
+            }
+            assert!(
+                output.stdout.is_empty(),
+                "{flag} {startup_file} leaked startup output: {:?}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(
+                output_path.exists(),
+                "{flag} {startup_file} did not finish: {stderr}"
+            );
+            let path: serde_json::Value = serde_json::from_slice(&std::fs::read(output_path)?)?;
+            assert_eq!(
+                path,
+                serde_json::json!([kept_path]),
+                "{flag} {startup_file}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn mcp_evaluate_receives_converted_path_without_config() -> TestResult {
+    use serde_json::json;
+
+    let session: String = [
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "evaluate", "arguments": {
+                "input": "$env.PATH | describe --detailed | get type"
+            } }
+        }),
+    ]
+    .iter()
+    .map(|message| format!("{message}\n"))
+    .collect();
+    let config_home = tempfile::tempdir()?;
+    let output = assert_cmd::Command::new(cargo_bin!())
+        .args(["--no-config-file", "--no-std-lib", "--mcp"])
+        .env("PATH", std::env::join_paths([config_home.path()])?)
+        .write_stdin(session)
+        .timeout(std::time::Duration::from_secs(30))
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let responses: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let response = responses
+        .iter()
+        .find(|response| response["id"] == 2)
+        .ok_or_else(|| format!("missing evaluate response: {stdout}\n{stderr}"))?;
+    assert_eq!(response["result"]["structuredContent"]["output"], "list");
     Ok(())
 }
 
@@ -2169,5 +2283,78 @@ fn mixed_long_and_short_flags_work() -> TestResult {
 
     assert!(output.status.success());
     assert_eq!(stdout.trim(), "ok");
+    Ok(())
+}
+
+#[test]
+fn nu_check_debug_does_not_print_duplicate_error() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("bad.nu");
+    std::fs::write(&script, "if $foo { print 2 }\n")?;
+
+    let mut cmd = Command::new(cargo_bin!());
+    let output = cmd
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug bad.nu",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("Variable not found"), "stderr: {stderr}");
+    assert!(stderr.contains("bad.nu"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in stderr: {stderr}"
+    );
+
+    let each_output = Command::new(cargo_bin!())
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "ls bad.nu | each {|f| nu-check --debug $f.name }",
+        ])
+        .output()?;
+    let each_stderr = String::from_utf8_lossy(&each_output.stderr);
+
+    assert!(!each_output.status.success());
+    assert!(
+        each_stderr.contains("Variable not found"),
+        "stderr: {each_stderr}"
+    );
+    assert!(
+        !each_stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in each stderr: {each_stderr}"
+    );
+
+    let script_path = dir.path().join("script.nu");
+    std::fs::write(&script_path, "greet \"world\"\n")?;
+    let module_output = Command::new(cargo_bin!())
+        .current_dir(dir.path())
+        .args([
+            "--no-config-file",
+            "--no-std-lib",
+            "-c",
+            "nu-check --debug --as-module script.nu",
+        ])
+        .output()?;
+    let module_stderr = String::from_utf8_lossy(&module_output.stderr);
+
+    assert!(!module_output.status.success());
+    assert!(
+        module_stderr.contains("If the content is intended to be a script"),
+        "missing --as-module hint in stderr: {module_stderr}"
+    );
+    assert!(
+        !module_stderr.contains("Failed to parse content"),
+        "unexpected duplicate error in --as-module stderr: {module_stderr}"
+    );
+
     Ok(())
 }

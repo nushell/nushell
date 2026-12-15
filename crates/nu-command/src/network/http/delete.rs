@@ -1,11 +1,12 @@
 use crate::network::http::client::{
     HttpBody, RedirectMode, RequestFlags, RequestMetadata, add_unix_socket_flag,
-    check_response_redirection, expand_unix_socket_path, http_client, http_client_pool,
-    http_parse_redirect_mode, http_parse_url, request_add_authorization_header,
+    check_response_redirection, expand_unix_socket_path, handle_transport_error, http_client,
+    http_client_pool, http_parse_redirect_mode, http_parse_url, request_add_authorization_header,
     request_add_custom_headers, request_handle_response, request_set_host_header,
-    request_set_timeout, send_request, send_request_no_body,
+    request_set_timeout, send_request, send_request_no_body, transport_error_response,
 };
 use nu_engine::command_prelude::*;
+use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
 pub struct HttpDelete;
@@ -37,11 +38,16 @@ impl Command for HttpDelete {
                 Some('p'),
             )
             .named("data", SyntaxShape::Any, "The content to post.", Some('d'))
-            .named(
-                "content-type",
-                SyntaxShape::Any,
-                "The MIME type of content to post.",
-                Some('t'),
+            .param(
+                Flag::new("content-type")
+                    .short('t')
+                    .arg(SyntaxShape::Any)
+                    .desc("The MIME type of the request body.")
+                    .completion(Completion::new_list(&[
+                        "application/json",
+                        "application/x-www-form-urlencoded",
+                        "multipart/form-data",
+                    ])),
             )
             .named(
                 "max-time",
@@ -72,7 +78,7 @@ impl Command for HttpDelete {
             )
             .switch(
                 "allow-errors",
-                "Do not fail if the server returns an error code.",
+                "Do not fail on transport errors (timeout, DNS failure, refused connection) or server error codes; returns nothing (or under --full a record with an error field; status is null when no response arrived).",
                 Some('e'),
             )
             .switch("pool", "Using a global pool as a client.", None)
@@ -178,8 +184,16 @@ fn run_delete(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
-    let (data, maybe_metadata) = call
-        .get_flag::<Value>(engine_state, stack, "data")?
+    let data_flag = call.get_flag::<Value>(engine_state, stack, "data")?;
+    if data_flag.is_none() && matches!(&input, PipelineData::ListStream(..)) {
+        return Err(ShellError::Generic(GenericError::new(
+            "HTTP DELETE cannot send a list stream as a request body",
+            "Convert the stream to text, JSON, or bytes before piping it to HTTP DELETE",
+            input.span().unwrap_or(call.head),
+        )));
+    }
+
+    let (data, maybe_metadata) = data_flag
         .map(|v| (Some(HttpBody::Value(v)), None))
         .unwrap_or_else(|| match input {
             PipelineData::Value(v, metadata) => (Some(HttpBody::Value(v)), metadata),
@@ -270,7 +284,10 @@ fn helper(
         full: args.full,
         allow_errors: args.allow_errors,
     };
-    let response = response?;
+    let response = handle_transport_error(response, args.allow_errors)?;
+    let Some(response) = response else {
+        return Ok(transport_error_response(args.full, span));
+    };
 
     check_response_redirection(redirect_mode, span, &response)?;
     request_handle_response(

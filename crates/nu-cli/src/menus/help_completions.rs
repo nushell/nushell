@@ -7,6 +7,7 @@ use std::{fmt::Write, sync::Arc};
 pub struct NuHelpCompleter {
     engine_state: Arc<EngineState>,
     config: Arc<Config>,
+    help_style: Option<HelpStyle>,
 }
 
 impl NuHelpCompleter {
@@ -14,14 +15,20 @@ impl NuHelpCompleter {
         Self {
             engine_state,
             config,
+            help_style: None,
         }
     }
 
-    fn completion_helper(&self, line: &str, pos: usize) -> Vec<Suggestion> {
+    fn completion_helper(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
         let folded_line = line.to_folded_case();
 
-        let mut help_style = HelpStyle::default();
-        help_style.update_from_config(&self.engine_state, &self.config, Span::unknown());
+        let help_style = self.help_style.get_or_insert_with(|| {
+            let mut help_engine = (*self.engine_state).clone();
+            help_engine.set_editor_owned_output(true);
+            let mut style = HelpStyle::default();
+            style.update_from_config(&help_engine, &self.config, Span::unknown());
+            style
+        });
 
         let mut commands = self
             .engine_state
@@ -53,20 +60,20 @@ impl NuHelpCompleter {
                 let description = decl.description();
                 if !description.is_empty() {
                     long_desc.push_str(description);
-                    long_desc.push_str("\r\n\r\n");
+                    long_desc.push_str("\n\n");
                 }
 
                 let extra_desc = decl.extra_description();
                 if !extra_desc.is_empty() {
                     long_desc.push_str(extra_desc);
-                    long_desc.push_str("\r\n\r\n");
+                    long_desc.push_str("\n\n");
                 }
 
                 let sig = decl.signature();
-                let _ = write!(long_desc, "Usage:\r\n  > {}\r\n", sig.call_signature());
+                let _ = write!(long_desc, "Usage:\n  > {}\n", sig.call_signature());
 
                 if !sig.named.is_empty() {
-                    long_desc.push_str(&get_flags_section(&sig, &help_style, |v| match v {
+                    long_desc.push_str(&get_flags_section(&sig, help_style, |v| match v {
                         FormatterValue::DefaultValue(value) => {
                             value.to_parsable_string(", ", &self.config)
                         }
@@ -78,9 +85,9 @@ impl NuHelpCompleter {
                     || !sig.optional_positional.is_empty()
                     || sig.rest_positional.is_some()
                 {
-                    long_desc.push_str("\r\nParameters:\r\n");
+                    long_desc.push_str("\nParameters:\n");
                     for positional in &sig.required_positional {
-                        let _ = write!(long_desc, "  {}: {}\r\n", positional.name, positional.desc);
+                        let _ = writeln!(long_desc, "  {}: {}", positional.name, positional.desc);
                     }
                     for positional in &sig.optional_positional {
                         let _ = write!(
@@ -95,13 +102,13 @@ impl NuHelpCompleter {
                                 value.to_parsable_string(", ", &self.config),
                             );
                         }
-                        let _ = write!(long_desc, ")\r\n");
+                        let _ = writeln!(long_desc, ")");
                     }
 
                     if let Some(rest_positional) = &sig.rest_positional {
-                        let _ = write!(
+                        let _ = writeln!(
                             long_desc,
-                            "  ...{}: {}\r\n",
+                            "  ...{}: {}",
                             rest_positional.name, rest_positional.desc
                         );
                     }
@@ -110,7 +117,7 @@ impl NuHelpCompleter {
                 let extra: Vec<String> = decl
                     .examples()
                     .iter()
-                    .map(|example| example.example.replace('\n', "\r\n"))
+                    .map(|example| example.example.replace("\r\n", "\n"))
                     .collect();
 
                 Suggestion {
@@ -173,6 +180,93 @@ mod test {
         for (exp, actual) in expected.iter().zip(suggestions) {
             assert_eq!(exp, &actual.value);
             assert_eq!(reedline::Span::new(start, end), actual.span);
+            if let Some(desc) = &actual.description {
+                assert!(
+                    !desc.contains('\r'),
+                    "help description must not contain carriage returns: {desc:?}"
+                );
+            }
+            if let Some(extra) = &actual.extra {
+                for ex in extra {
+                    assert!(
+                        !ex.contains('\r'),
+                        "help example must not contain carriage returns: {ex:?}"
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn help_menu_text_has_no_carriage_returns() {
+        let engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        let config = engine_state.get_config().clone();
+        let mut completer = NuHelpCompleter::new(engine_state.into(), config);
+        // An empty query matches every command.
+        let completion = completer.complete("", 0);
+        for s in completion.suggestions() {
+            let desc = s.description.as_deref().unwrap_or_default();
+            assert!(!desc.contains('\r'), "{}: {desc:?}", s.value);
+            for ex in s.extra.iter().flatten() {
+                assert!(!ex.contains('\r'), "{}: {ex:?}", s.value);
+            }
+        }
+    }
+
+    #[test]
+    fn shadowed_ansi_routes_output_and_caches_help_style() {
+        use nu_parser::parse;
+        use nu_protocol::{Value, engine::StateWorkingSet};
+
+        let mut engine_state = crate::add_cli_context(nu_command::add_shell_command_context(
+            nu_cmd_lang::create_default_context(),
+        ));
+        engine_state.add_env_var(
+            "PWD".into(),
+            Value::test_string(
+                std::env::current_dir()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        );
+        {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = parse(
+                &mut working_set,
+                None,
+                b"def ansi [color: any] { print 'shadowed'; '' }",
+                false,
+            );
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "parse errors: {:?}",
+                working_set.parse_errors
+            );
+            engine_state.merge_delta(working_set.render()).unwrap();
+        }
+
+        let mut config = Config::default();
+        config
+            .color_config
+            .insert("shape_string".into(), Value::test_string("green"));
+        let config = Arc::new(config);
+        let engine_state = Arc::new(engine_state);
+        engine_state.job_output.hold_for_test();
+
+        let mut completer = NuHelpCompleter::new(Arc::clone(&engine_state), config);
+        let _ = completer.complete("whoam", 5);
+        let first = engine_state.job_output.drain();
+        assert!(
+            first
+                .as_deref()
+                .is_some_and(|out| out.contains("shadowed\n")),
+            "expected shadowed ansi output in job_output, got {first:?}"
+        );
+
+        // Second completion reuses the cached HelpStyle without re-running `ansi`.
+        let _ = completer.complete("whoam", 5);
+        assert_eq!(engine_state.job_output.drain(), None);
     }
 }

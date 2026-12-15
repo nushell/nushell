@@ -84,7 +84,7 @@ impl LogWidget {
     }
 
     fn line(&self, value: &Value, session: &Session) -> Line<'static> {
-        super::ansi_line(&value_text(value), &session.theme)
+        super::ansi_line(&value_text(value), session.theme.surface())
     }
 }
 
@@ -209,6 +209,17 @@ impl TuiWidget for LogWidget {
                 .block(super::framed(&title, focused, session, id)),
             area,
         );
+        // Positions count log lines but the page counts screen rows, so when
+        // lines wrap the thumb is larger than the share of lines shown.
+        super::scrollbar(
+            frame,
+            area,
+            0,
+            start,
+            max_scroll + pane.height,
+            pane.height,
+            theme.border(focused),
+        );
     }
 
     fn value(&self, id: &str, state: &WidgetState, session: &Session) -> Value {
@@ -223,7 +234,7 @@ impl TuiWidget for LogWidget {
     }
 
     fn selection(&self, _id: &str, _state: &WidgetState, session: &Session) -> Value {
-        session.current_row()
+        session.current_selection()
     }
 
     fn debug(&self, id: &str, _state: &WidgetState, session: &Session, rec: &mut Record) {

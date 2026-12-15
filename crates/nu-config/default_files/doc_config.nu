@@ -216,6 +216,41 @@ $env.config.cursor_shape.helix_select = "inherit"
 # Default: "inherit"
 $env.config.cursor_shape.helix_insert = "inherit"
 
+# auto_pairs.enable (bool): Automatically insert the closing character when an opening character
+# from auto_pairs.pairs is typed. It is not inserted inside strings or comments, right after a
+# letter or digit, or in front of other text. auto_pairs.also allows pairs in those places.
+# Note: When bracketed_paste is off or unsupported (e.g. on Windows), pasted text is auto-paired too.
+# Default: false
+$env.config.auto_pairs.enable = false
+
+# auto_pairs.pairs (list): Pairs to auto-pair, each a string of its opening and closing characters.
+# Pairs in auto_pairs.also that are not listed here have no effect, and a warning is shown.
+# Default: ["()" "[]" "{}" '""' "''" "``"]
+$env.config.auto_pairs.pairs = ["()" "[]" "{}" '""' "''" "``"]
+
+# auto_pairs.also.in_string (list): Pairs from auto_pairs.pairs to also auto-pair inside strings.
+# Default: []
+$env.config.auto_pairs.also.in_string = []
+
+# auto_pairs.also.in_comment (list): Pairs from auto_pairs.pairs to also auto-pair inside comments.
+# Default: []
+$env.config.auto_pairs.also.in_comment = []
+
+# auto_pairs.also.after_word (list): Pairs from auto_pairs.pairs to also auto-pair right after
+# a letter or digit.
+# Default: []
+$env.config.auto_pairs.also.after_word = []
+
+# auto_pairs.also.before_text (list): Pairs from auto_pairs.pairs to also auto-pair in front of
+# other text. Whitespace, a quote inside a string, and the closing character of a pair from
+# auto_pairs.pairs with two different characters (like `)`) do not count as other text.
+# Default: []
+$env.config.auto_pairs.also.before_text = []
+
+# Example: Auto-pair brackets, but not quotes, inside strings and comments:
+# $env.config.auto_pairs.also.in_string = ["()" "[]" "{}"]
+# $env.config.auto_pairs.also.in_comment = ["()" "[]" "{}"]
+
 # --------------------
 # Completions Behavior
 # --------------------
@@ -239,8 +274,8 @@ $env.config.show_hints = true
 # To use the built-in hinter instead, set hinter.closure = null in config.
 # This closure runs frequently while typing, so keep it lightweight.
 # External commands run detached from the terminal, but can still receive input
-# from a pipeline. Their uncaptured output is discarded. `print` still writes to
-# the screen. `input`, `input list`, `input listen` and `term query` return an
+# from a pipeline. Their uncaptured output is discarded. `print` prints above
+# the prompt. `input`, `input list`, `input listen` and `term query` return an
 # error, which yields no hint unless caught.
 # Default: null
 $env.config.hinter.closure = null
@@ -476,7 +511,8 @@ $env.config.shell_integration.osc9_9 = ($nu.os-info.name == windows)
 
 # shell_integration.osc133 (bool): Enable OSC 133 support for shell semantic zones.
 # Reports prompt location and command exit status to terminal.
-# Enables features like collapsible output, prompt-to-prompt scrolling, and click-to-cursor.
+# Enables features like collapsible output, prompt-to-prompt scrolling, click-to-cursor
+# and selecting menu entries by clicking.
 # Default: true
 $env.config.shell_integration.osc133 = true
 
@@ -598,6 +634,38 @@ $env.config.table.trim = {methodology: "wrapping", wrapping_try_keep_words: true
 # Default: false
 $env.config.table.header_on_separator = false
 
+# table.striped (bool): Draw every other row on a background of its own.
+# true: The second row of a table, then every other one, gets a background of its
+#   own. Its color is `color_config.row_stripe_alt`, or one made from a "#rrggbb"
+#   `color_config.row_stripe_bg`: a little lighter than a dark one, a little
+#   darker than a light one (see `table.stripe_blend`). If you use a named
+#   color, like "blue", for `row_stripe_bg`, you must set `row_stripe_alt` also.
+#   There are no stripes when neither is set.
+# false: Every row has the same background.
+# Applies to `table` and `explore`, not to `table --collapse` or the markup modes.
+# Default: false
+$env.config.table.striped = false
+
+# To have stripes follow the background of the terminal, ask for it when nushell
+# starts, with `terminal-background` of the standard library. It returns nothing
+# from a terminal that does not tell (or over ssh to Windows), which leaves
+# tables without stripes. Keys typed before the terminal answers are lost, and
+# where nothing answers at all, as in a pty with no terminal behind it, startup
+# waits until Ctrl+C.
+# use std/config terminal-background
+# if $nu.is-interactive and $env.config.table.striped {
+#     let background = terminal-background
+#     if $background != null { $env.config.color_config.row_stripe_bg = $background }
+# }
+
+# table.stripe_blend (float): Strength of the stripes made from `color_config.row_stripe_bg`.
+# How much white (into a dark color) or black (into a light one) is blended into a
+# "#rrggbb" `color_config.row_stripe_bg`, from 0.0 to 1.0: 0.0 is no stripe, 1.0
+# is plain white or black.
+# Not used when `color_config.row_stripe_alt` is set.
+# Default: 0.08
+$env.config.table.stripe_blend = 0.08
+
 # table.abbreviated_row_count (int|null): Abbreviate large tables.
 # (int): Show first N and last N rows with ellipsis.
 # null: Show all rows.
@@ -667,12 +735,6 @@ $env.config.filesize.precision = 1
 # Miscellaneous Display
 # ---------------------
 
-# render_right_prompt_on_last_line (bool): Right prompt position with multi-line left prompt.
-# true: Right prompt appears on the last line of the left prompt.
-# false: Right prompt appears on the first line.
-# Default: false
-$env.config.render_right_prompt_on_last_line = false
-
 # float_precision (int): Decimal places for float values in structured output.
 # Default: 2
 $env.config.float_precision = 2
@@ -696,11 +758,139 @@ $env.config.ls.use_ls_colors = true
 # Default: true
 $env.config.ls.clickable_links = true
 
+# ------
+# Prompt
+# ------
+# Everything the interactive prompt is built from. The line reads
+# left prompt, then the indicator for the line editor's current mode, with
+# the right prompt flushed to the other edge.
+#
+# prompt.left and prompt.right accept a string, used verbatim, or a closure,
+# evaluated once per prompt. The indicators are plain strings: which one is
+# shown depends on the editor mode, so unlike the prompt itself they cannot be
+# derived inside a closure.
+#
+# The legacy $env.PROMPT_COMMAND, $env.PROMPT_COMMAND_RIGHT,
+# $env.PROMPT_INDICATOR, $env.PROMPT_INDICATOR_VI_INSERT,
+# $env.PROMPT_INDICATOR_VI_NORMAL and $env.PROMPT_MULTILINE_INDICATOR
+# variables still take precedence when set, but are deprecated. Copies
+# inherited from a parent shell are ignored, and input --reedline reads only
+# $env.config.prompt.
+#
+# Indicators are colored by the line editor. To style one yourself, include
+# the escape codes in the value, e.g. $"(ansi light_red)> ". Like the prompt,
+# an indicator can be a closure, evaluated once per prompt.
+
+# prompt.left (string|closure|null): The main prompt.
+# null falls back to nushell's built-in prompt, the working directory.
+# Default: a closure showing the current directory. Read it with
+# view source $env.config.prompt.left
+# and build on it by keeping a reference:
+# let default_left = $env.config.prompt.left
+# $env.config.prompt.left = {|| $"[(do $default_left)] " }
+# $env.config.prompt.left = {|| $"(pwd) " }
+
+# prompt.right (string|closure|null): The right-aligned prompt.
+# null falls back to nushell's built-in right prompt, a clock.
+# Default: a closure showing the time and last exit code.
+# $env.config.prompt.right = {|| date now | format date "%d-%a %r" }
+
+# prompt.indicator (string|closure): Shown in emacs mode and whenever no edit
+# mode applies.
+# Default: "> "
+$env.config.prompt.indicator = "> "
+# Turn it red after a failed command:
+# $env.config.prompt.indicator = {||
+#     if $env.LAST_EXIT_CODE == 0 { "> " } else { $"(ansi red)> (ansi reset)" }
+# }
+
+# prompt.vi_insert (string|closure): Shown in vi insert mode.
+# Default: "> "
+$env.config.prompt.vi_insert = "> "
+
+# prompt.vi_normal (string|closure): Shown in vi normal mode.
+# Default: ": "
+$env.config.prompt.vi_normal = ": "
+
+# prompt.vi_visual (string|closure): Shown in vi visual mode.
+# Note: This key has no environment variable equivalent.
+# Default: "+ "
+$env.config.prompt.vi_visual = "+ "
+
+# prompt.multiline (string|closure): Shown on continuation lines of a multiline entry.
+# Default: "::: "
+$env.config.prompt.multiline = "::: "
+
+# prompt.render_right_on_last_line (bool): Right prompt position with a
+# multi-line left prompt.
+# true: Right prompt appears on the last line of the left prompt.
+# false: Right prompt appears on the first line.
+# Renamed from $env.config.render_right_prompt_on_last_line. Assigning the old
+# name still sets this key, but it can no longer be read back.
+# Default: false
+$env.config.prompt.render_right_on_last_line = false
+
+# The transient prompt replaces the real one in scrollback once a line is
+# submitted, which is useful for condensing a multi-line prompt into something
+# compact. Every key below mirrors one above.
+#
+# Setting a key to null keeps whatever the live prompt showed, so only the
+# segments worth condensing need spelling out. The two keys defaulting to ""
+# below used to be environment variables seeded at startup, which meant
+# `hide-env TRANSIENT_PROMPT_COMMAND_RIGHT` was how you got the live value
+# back. Nothing is seeded any more, so set the key to null instead.
+#
+# The legacy $env.TRANSIENT_PROMPT_COMMAND,
+# $env.TRANSIENT_PROMPT_COMMAND_RIGHT, $env.TRANSIENT_PROMPT_INDICATOR,
+# $env.TRANSIENT_PROMPT_INDICATOR_VI_INSERT,
+# $env.TRANSIENT_PROMPT_INDICATOR_VI_NORMAL and
+# $env.TRANSIENT_PROMPT_MULTILINE_INDICATOR variables still take precedence
+# when set, but are deprecated. Copies of
+# $env.TRANSIENT_PROMPT_COMMAND_RIGHT and
+# $env.TRANSIENT_PROMPT_MULTILINE_INDICATOR inherited from a parent shell are
+# ignored, as they always were. The other four are inherited.
+
+# prompt.transient.left (string|closure|null): Replaces prompt.left.
+# Default: null
+$env.config.prompt.transient.left = null
+
+# prompt.transient.right (string|closure|null): Replaces prompt.right.
+# Unlike the others this defaults to empty rather than null: a right prompt is
+# usually a timestamp, which is noise once the line has been submitted.
+# Default: ""
+$env.config.prompt.transient.right = ""
+
+# prompt.transient.indicator (string|closure|null): Replaces prompt.indicator.
+# Default: null
+$env.config.prompt.transient.indicator = null
+
+# prompt.transient.vi_insert (string|closure|null): Replaces prompt.vi_insert.
+# Default: null
+$env.config.prompt.transient.vi_insert = null
+
+# prompt.transient.vi_normal (string|closure|null): Replaces prompt.vi_normal.
+# Default: null
+$env.config.prompt.transient.vi_normal = null
+
+# prompt.transient.vi_visual (string|closure|null): Replaces prompt.vi_visual.
+# Note: This key has no environment variable equivalent.
+# Default: null
+$env.config.prompt.transient.vi_visual = null
+
+# prompt.transient.multiline (string|closure|null): Replaces prompt.multiline.
+# Unlike the others this defaults to empty rather than null: dropping the
+# continuation marker keeps submitted multiline entries copyable out of
+# scrollback.
+# Default: ""
+$env.config.prompt.transient.multiline = ""
+
 # -----
 # Hooks
 # -----
 # Hooks run code at specific shell events.
 # Most accept a string (code), closure, or list of strings/closures.
+# An error inside a hook, caught or not, sets $env.LAST_EXIT_CODE: the prompt sees it after a
+# pre_prompt or env_change hook, and a display_output hook's error counts as the line's code.
 # See https://www.nushell.sh/book/hooks for details.
 
 # hooks.pre_prompt (list): Hook(s) to run before each prompt is displayed.
@@ -713,6 +903,8 @@ $env.config.hooks.pre_execution = []
 
 # hooks.env_change (record): Hooks to run when environment variables change.
 # Keys are environment variable names; values are lists of hooks.
+# A key must match the variable's name exactly on Linux and macOS (`PWD`, not `pwd`).
+# Windows ignores case.
 # Default: {}
 $env.config.hooks.env_change = {}
 
@@ -727,7 +919,7 @@ $env.config.hooks.env_change = {}
 # Default: "if (term size).columns >= 100 { table -e } else { table }"
 $env.config.hooks.display_output = "if (term size).columns >= 100 { table -e } else { table }"
 
-# hooks.command_not_found (closure|null): Hook when a command is not found.
+# hooks.command_not_found (closure|list|null): Hook when a command is not found.
 # Can suggest packages or provide custom error handling.
 # Default: null
 $env.config.hooks.command_not_found = null
@@ -865,6 +1057,8 @@ $env.config.abbreviations = {}
 # that needs the whole line declares `{|buffer|}` the same way a completer does.
 # It returns what a completer returns, so one source can serve as either; the `options` of a
 # {completions, options} record name engine behaviour a menu has no say in and are ignored.
+# A menu `source` whose last call is an `@interactive` command keeps its `print` output
+# inline with its picker. Other menu sources print above the prompt after the source returns.
 #
 # Default: completion_menu, ide_completion_menu, history_menu, help_menu.
 # Inspect with `$env.config.menus`. Assigning this list replaces it, defaults
@@ -1348,6 +1542,18 @@ $env.config.color_config.header = "green_bold"
 # Default: default
 $env.config.color_config.separator = "default"
 
+# color_config.row_stripe_bg: Background of the first row and every other one,
+# when `table.striped` is on. A color: a name or "#rrggbb". Give it as "#rrggbb"
+# to have the color of the rows between made from it.
+# Default: not set, which is the terminal's own background
+# $env.config.color_config.row_stripe_bg = "#282c34"
+
+# color_config.row_stripe_alt: Background of the rows between them, when
+# `table.striped` is on. A color: a name or "#rrggbb".
+# Default: not set, which is a color made with `table.stripe_blend` from
+# `row_stripe_bg` when that is "#rrggbb", else the terminal's own background
+# $env.config.color_config.row_stripe_alt = "#393d44"
+
 # color_config.row_index: Style for the index (#) column in tables and lists.
 # Default: green_bold
 $env.config.color_config.row_index = "green_bold"
@@ -1457,10 +1663,12 @@ $env.config.explore.try.reactive = false
 # TUI Command Settings
 # --------------------
 # `$env.config.tui` styles the `tui` command family (`tui table`, `tui split`, `tui run`, ...).
-# It is read by `Theme::from_config` in `crates/nu-tui/src/theme.rs`. Every key except
-# `border_type` is a color value in the same forms as `color_config`: a color name, `#RRGGBB`,
-# or `{ fg?, bg?, attr? }`. In any slot, `default` is the terminal's own color.
-# When `use_ansi_coloring` is off the TUI draws without colors.
+# It is read by `Theme::from_config` in `crates/nu-tui/src/theme.rs`. Keys marked (color) take
+# the same forms as `color_config`: a color name, `#RRGGBB`, or `{ fg?, bg?, attr? }`. In any
+# such slot, `default` is the terminal's own color. `tui theme` lays one TUI's slots over these.
+# When `use_ansi_coloring` is off the TUI draws without colors. An unknown key, or a border,
+# glyph, or `file_styles` value of the wrong shape, is an error when a TUI starts, as it is for
+# `tui theme`.
 
 # tui.title_bar (color): The one-line title bar from `tui label --titlebar`.
 # Default: { fg: white, bg: blue, attr: b }
@@ -1526,6 +1734,49 @@ $env.config.tui.button = { fg: white, bg: blue }
 $env.config.tui.surface = { bg: default }
 $env.config.tui.backdrop = { bg: default }
 
+# tui.image_protocol (string): How `tui preview` and `tui image` draw images.
+# "auto" asks the terminal, "kitty", "sixel", "iterm2", and "halfblocks" force a protocol, and
+# "none" draws no images.
+# Default: "auto"
+$env.config.tui.image_protocol = "auto"
+
+# tui.file_styles (list): Rules for how path cells look: `ls`'s `name` beside `type`, `tui table
+# --path-columns`, and tree nodes. The first rule a file matches wins, and changes only what it
+# sets: the rest, and a file no rule matches, follows `LS_COLORS` as `ls` does
+# (`ls.use_ls_colors`). `tui theme` replaces the whole list. A rule can ask for any of these, all
+# of which must hold:
+#   kind: "dir", "file", "symlink" (not followed, so a link to a directory is a symlink), or
+#         "orphan" (a symlink whose target is gone)
+#   mime_type: a glob, or a list of them. From the row's `type` (`ls --mime-type`), else guessed
+#              from the extension. A directory has none.
+#   ext: an extension, or a list of them, ignoring case
+#   mode: a glob on the mode `ls -l` shows, or a list of them: "??x*" is owner-executable. A
+#         symlink's is its target's. Never matches on Windows.
+# It then looks like `fg`, `bg`, and `attr`, as a color does. Under `--icons`, `icon` replaces the
+# file's glyph, drawn in `fg` or else the glyph's usual color.
+# Example: [{ kind: dir, fg: blue } { mime_type: ["audio/*", "video/*"], fg: magenta, icon: "♪" }]
+# Default: [], so `LS_COLORS` colors every path
+$env.config.tui.file_styles = []
+
+# tui.title_caps / tui.status_caps / tui.tab_caps / tui.selected_caps (record): `{ open, close }`
+# glyphs of one cell each, or empty, drawn in the text's fill color at the ends of the title bar's
+# text, each status segment, each tab's title, and the highlighted row. With caps, the title and
+# status bars no longer fill their line.
+# Default: only `tab_caps` is set, and it is empty.
+$env.config.tui.tab_caps = { open: "", close: "" }
+
+# tui.check / tui.radio (record): `{ on, off }` marks of one width, for `--multi` rows and
+# `tui select` rows.
+$env.config.tui.check = { on: "[x]", off: "[ ]" }
+$env.config.tui.radio = { on: "(•)", off: "( )" }
+
+# tui.tree_open / tui.tree_closed (string): The arrows before a tree node with children.
+$env.config.tui.tree_open = "▾"
+$env.config.tui.tree_closed = "▸"
+
+# tui.progress_fill (string): The one-cell glyph `tui progress`'s bar is made of.
+$env.config.tui.progress_fill = "█"
+
 # ---------------------------------------------------------------------------------------
 # Environment Variables
 # ---------------------------------------------------------------------------------------
@@ -1536,71 +1787,38 @@ $env.config.tui.backdrop = { bg: default }
 # ------
 # PROMPT_ variables accept either a string or a closure that returns a string.
 
+# Every PROMPT_ variable below, transient ones included, is deprecated since
+# 0.118.0. They still take precedence when set, but $env.config.prompt is the
+# supported way to configure the prompt. See the "Prompt" section above.
+#
+# None of them is seeded at startup any more, so they now exist only if you set
+# one yourself. Code that *reads* a PROMPT_ variable to discover the current
+# prompt has to read $env.config.prompt instead; code that *writes* one to
+# install a prompt keeps working unchanged.
+
 # PROMPT_COMMAND: Defines the primary prompt.
-# Note: PROMPT_INDICATOR is appended to this value.
-# Default: A closure that displays the current directory with colors.
-$env.PROMPT_COMMAND = {||
-    let dir = match (do -i { $env.PWD | path relative-to $nu.home-dir }) {
-        null => $env.PWD
-        '' => '~'
-        $relative_pwd => ([~ $relative_pwd] | path join)
-    }
-
-    let colors: record<path: string, separator: string> = match [(config use-colors), (is-admin)] {
-        [false, _] => {path: '', separator: ''}
-        [true, true] => {path: (ansi red_bold), separator: (ansi light_red_bold)}
-        [true, false] => {path: (ansi green_bold), separator: (ansi light_green_bold)}
-    }
-    let path_segment = $"($colors.path)($dir)(ansi reset)"
-
-    $path_segment | str replace --all (char path_sep) $"($colors.separator)(char path_sep)($colors.path)"
-}
-
-# Example: Static string prompt:
-# $env.PROMPT_COMMAND = "Nushell"
-
-# Example: Simple prompt showing just the current directory:
-# $env.PROMPT_COMMAND = {|| pwd }
+# Deprecated: use $env.config.prompt.left
+# $env.PROMPT_COMMAND = {|| $"(pwd) " }
 
 # PROMPT_COMMAND_RIGHT: Defines a right-aligned prompt.
-# Default: A closure that displays the date/time and last exit code.
-$env.PROMPT_COMMAND_RIGHT = {||
-    # create a right prompt in magenta with green separators and am/pm underlined
-    let colors: record<date: string, separator: string, ampm: string, fail: string> = if (config use-colors) {
-        {date: (ansi magenta), separator: (ansi green), ampm: (ansi magenta_underline), fail: (ansi red_bold)}
-    } else {
-        {date: '', separator: '', ampm: '', fail: ''}
-    }
-    let time_segment = ([
-        (ansi reset)
-        $colors.date
-        (date now | format date '%x %X') # try to respect user's locale
-    ] | str join | str replace --regex --all "([/:])" $"($colors.separator)${1}($colors.date)" |
-        str replace --regex --all "([AP]M)" $"($colors.ampm)${1}")
-
-    let last_exit_code = if ($env.LAST_EXIT_CODE != 0) {([
-        $colors.fail
-        $env.LAST_EXIT_CODE
-    ] | str join)
-    } else { "" }
-
-    ([$last_exit_code, (char space), $time_segment] | str join)
-}
-
-# Example: Simple right prompt with just date/time:
+# Deprecated: use $env.config.prompt.right
 # $env.PROMPT_COMMAND_RIGHT = {|| date now | format date "%d-%a %r" }
 
 # PROMPT_INDICATOR: Characters shown after PROMPT_COMMAND in emacs mode.
-$env.PROMPT_INDICATOR = "> "
+# Deprecated: use $env.config.prompt.indicator
+# $env.PROMPT_INDICATOR = "> "
 
 # PROMPT_INDICATOR_VI_NORMAL: Prompt indicator in vi normal mode.
-$env.PROMPT_INDICATOR_VI_NORMAL = "> "
+# Deprecated: use $env.config.prompt.vi_normal
+# $env.PROMPT_INDICATOR_VI_NORMAL = "> "
 
 # PROMPT_INDICATOR_VI_INSERT: Prompt indicator in vi insert mode.
-$env.PROMPT_INDICATOR_VI_INSERT = ": "
+# Deprecated: use $env.config.prompt.vi_insert
+# $env.PROMPT_INDICATOR_VI_INSERT = ": "
 
 # PROMPT_MULTILINE_INDICATOR: Prompt indicator for multi-line commands.
-$env.PROMPT_MULTILINE_INDICATOR = "::: "
+# Deprecated: use $env.config.prompt.multiline
+# $env.PROMPT_MULTILINE_INDICATOR = "::: "
 
 # ----------------
 # Transient Prompt
@@ -1609,22 +1827,28 @@ $env.PROMPT_MULTILINE_INDICATOR = "::: "
 # Useful for condensing multi-line prompts in scrollback history.
 
 # TRANSIENT_PROMPT_COMMAND: Alternative prompt shown after command execution.
-$env.TRANSIENT_PROMPT_COMMAND = "🚀 "
+# Deprecated: use $env.config.prompt.transient.left
+# $env.TRANSIENT_PROMPT_COMMAND = "🚀 "
 
 # TRANSIENT_PROMPT_INDICATOR: Transient version of PROMPT_INDICATOR.
-$env.TRANSIENT_PROMPT_INDICATOR = ""
+# Deprecated: use $env.config.prompt.transient.indicator
+# $env.TRANSIENT_PROMPT_INDICATOR = ""
 
 # TRANSIENT_PROMPT_INDICATOR_VI_INSERT: Transient version of vi insert indicator.
-$env.TRANSIENT_PROMPT_INDICATOR_VI_INSERT = ""
+# Deprecated: use $env.config.prompt.transient.vi_insert
+# $env.TRANSIENT_PROMPT_INDICATOR_VI_INSERT = ""
 
 # TRANSIENT_PROMPT_INDICATOR_VI_NORMAL: Transient version of vi normal indicator.
-$env.TRANSIENT_PROMPT_INDICATOR_VI_NORMAL = ""
+# Deprecated: use $env.config.prompt.transient.vi_normal
+# $env.TRANSIENT_PROMPT_INDICATOR_VI_NORMAL = ""
 
 # TRANSIENT_PROMPT_MULTILINE_INDICATOR: Transient version of multiline indicator.
-$env.TRANSIENT_PROMPT_MULTILINE_INDICATOR = ""
+# Deprecated: use $env.config.prompt.transient.multiline
+# $env.TRANSIENT_PROMPT_MULTILINE_INDICATOR = ""
 
 # TRANSIENT_PROMPT_COMMAND_RIGHT: Transient version of right prompt.
-$env.TRANSIENT_PROMPT_COMMAND_RIGHT = ""
+# Deprecated: use $env.config.prompt.transient.right
+# $env.TRANSIENT_PROMPT_COMMAND_RIGHT = ""
 
 # Tip: Removing transient multiline indicator and right-prompt can simplify copying from terminal.
 
@@ -1639,6 +1863,7 @@ $env.TRANSIENT_PROMPT_COMMAND_RIGHT = ""
 # ENV_CONVERSIONS: Specifies how environment variables are converted.
 # from_string: Convert from string to Nushell value on startup.
 # to_string: Convert back to string when running external commands.
+# A key must match the variable's name exactly on Linux and macOS. Windows ignores case.
 # Note: OS Path variable is automatically converted before env.nu loads.
 $env.ENV_CONVERSIONS = {}
 
@@ -1674,6 +1899,8 @@ const NU_PLUGIN_DIRS = []
 # Path Manipulation
 # -----------------
 # The PATH/Path variable is a list that can be manipulated directly.
+# Its name ignores case on every platform: `$env.PATH`, `$env.Path` and `$env.path`
+# are the same variable.
 # It's automatically converted before config.nu loads.
 
 # Example: Append to path:

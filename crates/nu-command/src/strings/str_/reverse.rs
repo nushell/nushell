@@ -60,7 +60,7 @@ impl Command for StrReverse {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let cell_paths: Vec<CellPath> = call.rest_const(working_set, stack, 0)?;
+        let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
         let args = CellPathOnlyArgs::from(cell_paths);
         operate(
             action,

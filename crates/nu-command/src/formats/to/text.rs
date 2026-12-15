@@ -1,5 +1,3 @@
-use chrono::Datelike;
-use chrono_humanize::HumanTime;
 use nu_engine::command_prelude::*;
 use nu_protocol::{ByteStream, PipelineMetadata, format_duration, shell_error::io::IoError};
 use nu_utils::{ObviousFloat, consts::LINE_SEPARATOR_STR};
@@ -40,17 +38,18 @@ impl Command for ToTextLike {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let head = call.head;
         let no_newline = call.has_flag(engine_state, stack, "no-newline")?;
         let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
+        let meta = input.take_metadata();
         let input = input.try_expand_range()?;
 
         match input {
             PipelineData::Empty => Ok(Value::string(String::new(), head)
                 .into_pipeline_data_with_metadata(update_metadata(None))),
-            PipelineData::Value(value, ..) => {
+            PipelineData::Value(value, _) => {
                 let value = value.unwrap_error()?;
                 let add_trailing = !no_newline
                     && match &value {
@@ -64,11 +63,12 @@ impl Command for ToTextLike {
                     str.push_str(LINE_SEPARATOR_STR);
                 }
                 Ok(
-                    Value::string(str, head)
-                        .into_pipeline_data_with_metadata(update_metadata(None)),
+                    Value::string(str, head).into_pipeline_data_with_metadata(update_metadata(
+                        meta.and_then(PipelineMetadata::for_collect),
+                    )),
                 )
             }
-            PipelineData::ListStream(stream, meta) => {
+            PipelineData::ListStream(stream, _) => {
                 let span = stream.span();
                 let from_io_error = IoError::factory(head, None);
                 let stream = if no_newline {
@@ -122,7 +122,7 @@ impl Command for ToTextLike {
 
                 Ok(PipelineData::byte_stream(stream, update_metadata(meta)))
             }
-            PipelineData::ByteStream(stream, meta) => {
+            PipelineData::ByteStream(stream, _) => {
                 Ok(PipelineData::byte_stream(stream, update_metadata(meta)))
             }
         }
@@ -185,17 +185,7 @@ fn local_into_string(
         Value::Filesize { val, .. } => val.to_string(),
         Value::Duration { val, .. } => format_duration(val, engine_state.config.duration_max_unit),
         Value::Date { val, .. } => {
-            format!(
-                "{} ({})",
-                {
-                    if val.year() >= 0 && val.year() <= 9999 {
-                        val.to_rfc2822()
-                    } else {
-                        val.to_rfc3339()
-                    }
-                },
-                HumanTime::from(val)
-            )
+            nu_protocol::format_date_with_age(&val, nu_protocol::HumanTime::since_now(val))
         }
         Value::Range { val, .. } => val.to_string(),
         Value::String { val, .. } => val,
@@ -248,11 +238,10 @@ fn local_into_string(
 }
 
 fn update_metadata(metadata: Option<PipelineMetadata>) -> Option<PipelineMetadata> {
-    metadata
-        .map(|md| md.with_content_type(Some(mime::TEXT_PLAIN.to_string())))
-        .or_else(|| {
-            Some(PipelineMetadata::default().with_content_type(Some(mime::TEXT_PLAIN.to_string())))
-        })
+    let mut metadata = metadata.unwrap_or_default();
+    // The text output is a new value, so a KDL format hint no longer describes it.
+    crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+    Some(metadata.with_content_type(Some(mime::TEXT_PLAIN.to_string())))
 }
 
 #[cfg(test)]

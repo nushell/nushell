@@ -1,6 +1,6 @@
 use crate::{
     BlockId, GetSpan, IN_VARIABLE_ID, Signature, Span, SpanId, Type, VarId,
-    ast::{Argument, Block, Expr, ExternalArgument, ImportPattern, MatchPattern, RecordItem},
+    ast::{Argument, Block, Expr, ExternalArgument, MatchArm, RecordItem},
     engine::StateWorkingSet,
 };
 use serde::{Deserialize, Serialize};
@@ -43,14 +43,7 @@ impl Expression {
         }
     }
 
-    pub fn as_row_condition_block(&self) -> Option<BlockId> {
-        match self.expr {
-            Expr::RowCondition(block_id) => Some(block_id),
-            _ => None,
-        }
-    }
-
-    pub fn as_match_block(&self) -> Option<&[(MatchPattern, Expression)]> {
+    pub fn as_match_block(&self) -> Option<&[MatchArm]> {
         match &self.expr {
             Expr::MatchBlock(matches) => Some(matches),
             _ => None,
@@ -104,20 +97,6 @@ impl Expression {
     pub fn as_string(&self) -> Option<String> {
         match &self.expr {
             Expr::String(string) => Some(string.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn as_filepath(&self) -> Option<(String, bool)> {
-        match &self.expr {
-            Expr::Filepath(string, quoted) => Some((string.clone(), *quoted)),
-            _ => None,
-        }
-    }
-
-    pub fn as_import_pattern(&self) -> Option<ImportPattern> {
-        match &self.expr {
-            Expr::ImportPattern(pattern) => Some(*pattern.clone()),
             _ => None,
         }
     }
@@ -184,12 +163,7 @@ impl Expression {
             Expr::Filepath(_, _) => false,
             Expr::Directory(_, _) => false,
             Expr::Float(_) => false,
-            Expr::FullCellPath(full_cell_path) => {
-                if full_cell_path.head.has_in_variable(working_set) {
-                    return true;
-                }
-                false
-            }
+            Expr::FullCellPath(full_cell_path) => full_cell_path.head.has_in_variable(working_set),
             Expr::Garbage => false,
             Expr::Nothing => false,
             Expr::GlobPattern(_, _) => false,
@@ -212,7 +186,14 @@ impl Expression {
                 false
             }
             Expr::Operator(_) => false,
-            Expr::MatchBlock(_) => false,
+            // A guard and a bare-expression body read the match's pipeline input. A block body
+            // has already wrapped its own `$in`, so checking it finds nothing.
+            Expr::MatchBlock(arms) => arms.iter().any(|arm| {
+                arm.guard
+                    .as_ref()
+                    .is_some_and(|guard| guard.has_in_variable(working_set))
+                    || arm.body.has_in_variable(working_set)
+            }),
             Expr::Range(range) => {
                 if let Some(left) = &range.from
                     && left.has_in_variable(working_set)
@@ -290,7 +271,7 @@ impl Expression {
 
             Expr::ValueWithUnit(value) => value.expr.has_in_variable(working_set),
             Expr::Var(var_id) => *var_id == IN_VARIABLE_ID,
-            Expr::VarDecl(_) => false,
+            Expr::VarDecl(_) | Expr::Pattern(_) | Expr::AssignmentPattern(_) => false,
         }
     }
 
@@ -447,7 +428,7 @@ impl Expression {
 
             Expr::ValueWithUnit(value) => value.expr.replace_span(working_set, replaced, new_span),
             Expr::Var(_) => {}
-            Expr::VarDecl(_) => {}
+            Expr::VarDecl(_) | Expr::Pattern(_) | Expr::AssignmentPattern(_) => {}
         }
     }
 
@@ -474,6 +455,7 @@ impl Expression {
                     *var_id = new_var_id;
                 }
             }
+            Expr::Pattern(_) | Expr::AssignmentPattern(_) => {}
             Expr::Call(call) => {
                 for arg in call.arguments.iter_mut() {
                     match arg {
@@ -530,9 +512,12 @@ impl Expression {
                     expr.replace_in_variable(working_set, new_var_id);
                 }
             }
-            Expr::MatchBlock(match_patterns) => {
-                for (_, expr) in match_patterns.iter_mut() {
-                    expr.replace_in_variable(working_set, new_var_id);
+            Expr::MatchBlock(arms) => {
+                for arm in arms.iter_mut() {
+                    if let Some(guard) = &mut arm.guard {
+                        guard.replace_in_variable(working_set, new_var_id);
+                    }
+                    arm.body.replace_in_variable(working_set, new_var_id);
                 }
             }
             Expr::List(items) => {
@@ -598,15 +583,6 @@ impl Expression {
 
     pub fn new(working_set: &mut StateWorkingSet, expr: Expr, span: Span, ty: Type) -> Expression {
         let span_id = working_set.add_span(span);
-        Expression {
-            expr,
-            span,
-            span_id,
-            ty,
-        }
-    }
-
-    pub fn new_existing(expr: Expr, span: Span, span_id: SpanId, ty: Type) -> Expression {
         Expression {
             expr,
             span,

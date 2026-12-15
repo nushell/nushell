@@ -1,6 +1,6 @@
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-use nu_protocol::Config;
+use nu_protocol::{Config, format_duration_for_conversion};
 use nu_utils::get_system_locale;
 use num_format::{Grouping, ToFormattedString};
 use std::sync::Arc;
@@ -147,6 +147,11 @@ impl Command for IntoString {
                 description: "convert duration to string.",
                 example: "9day | into string",
                 result: Some(Value::test_string("1wk 2day")),
+            },
+            Example {
+                description: "Keep the sign of each duration component for conversion back with `into duration`.",
+                example: "-119sec | into string",
+                result: Some(Value::test_string("-1min -59sec")),
             },
             Example {
                 description: "convert cell-path to string.",
@@ -318,7 +323,10 @@ fn action(input: &Value, args: &Arguments, span: Span) -> Value {
             Value::string(result, span)
         }
         Value::Bool { val, .. } => Value::string(val.to_string(), span),
-        Value::Date { val, .. } => Value::string(val.format("%c").to_string(), span),
+        // The C locale's `%c`, whatever `LC_TIME` says: `Sat Feb  3 04:05:06 2001`.
+        Value::Date { val, .. } => {
+            Value::string(val.format("%c").unwrap_or_else(|_| val.to_rfc3339()), span)
+        }
         Value::String { val, .. } => Value::string(val, span),
         Value::Glob { val, .. } => Value::string(val, span),
         Value::CellPath { val, .. } => Value::string(val.to_string(), span),
@@ -330,7 +338,10 @@ fn action(input: &Value, args: &Arguments, span: Span) -> Value {
                 Value::string(input.to_expanded_string(", ", config), span)
             }
         }
-        Value::Duration { .. } => Value::string(input.to_expanded_string("", config), span),
+        Value::Duration { val, .. } => Value::string(
+            format_duration_for_conversion(*val, config.duration_max_unit),
+            span,
+        ),
         Value::Nothing { .. } => Value::string("".to_string(), span),
         Value::Record { .. } => Value::error(
             // Watch out for CantConvert's argument order

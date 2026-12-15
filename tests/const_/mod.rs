@@ -194,6 +194,10 @@ fn const_unary_operator(#[case] code: &str, #[case] expect: bool) -> Result {
 #[case("const x = (3 * 200) > (2 * 100); $x", true)]
 #[case("const x = (3 * 200) < (2 * 100); $x", false)]
 #[case("const x = (3 * 200) == (2 * 300); $x", true)]
+#[case(r#"const x = "abc" =~ "b"; $x"#, true)]
+#[case(r#"const x = "abc" !~ "b"; $x"#, false)]
+#[case(r#"const x = "abc" like "^a"; $x"#, true)]
+#[case(r#"const x = "abc" not-like "^a"; $x"#, false)]
 fn const_binary_operator(#[case] code: &str, #[case] expect: impl IntoValue) -> Result {
     test().run(code).expect_value_eq(expect)
 }
@@ -203,6 +207,16 @@ fn const_binary_operator(#[case] code: &str, #[case] expect: impl IntoValue) -> 
 #[case("const x = 10 ** 10000000; $x", "pow operation overflowed")]
 #[case("const x = 2 ** 62 * 2; $x", "multiply operation overflowed")]
 #[case("const x = 1 ++ 0; $x", "operator does not work on values of type")]
+#[case(r#"const x = "abc" =~ "["; $x"#, "expected a valid regular expression")]
+#[case("const x = not 1; $x", "can't convert int to boolean")]
+#[case(
+    r#"const x = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" =~ '^(?:(a*)*\1)*b'; $x"#,
+    "Max limit for backtracking count exceeded"
+)]
+#[case(
+    r#"const x = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" !~ '^(?:(a*)*\1)*b'; $x"#,
+    "Max limit for backtracking count exceeded"
+)]
 fn const_operator_error(#[case] code: &str, #[case] expect: &str) -> Result {
     let err = test().run(code).expect_parse_error()?.to_string();
     assert_contains(expect, err);
@@ -396,8 +410,6 @@ fn complex_const_overlay_use(#[case] code: &str, #[case] expect: impl IntoValue)
 }
 
 #[test]
-#[should_panic(expected = "Expected \"Variable not found.\", got \"Cannot hide default overlay.\"")]
-// #[ignore = "TODO: `overlay hide` should be possible to use after `overlay use` in the same source unit."]
 fn overlay_use_hide_in_single_source_unit() -> Result {
     let mut tester = test();
 
@@ -550,4 +562,34 @@ fn const_const() -> Result {
     assert!(matches!(err, ParseError::VariableNotFound(..)));
 
     Ok(())
+}
+
+#[test]
+fn const_destructure() -> Result {
+    let code = "
+        const {$a, b: [$c, ..$d]} = {a: 1, b: [2 3 4]}
+        const e = $a + $c
+        [$e $d]
+    ";
+
+    test().run(code).expect_value_eq(test_value!([3, [3, 4]]))
+}
+
+#[rstest]
+#[case::missing_field("const {$a, $b} = {a: 1}", "record has no field `b`")]
+#[case::list_length("const [$a] = [1 2]", "list has 2 items, the pattern takes 1")]
+fn const_destructure_mismatch(#[case] code: &str, #[case] expected: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert!(matches!(err, ParseError::PatternMismatch { msg, .. } if msg == expected));
+    Ok(())
+}
+
+#[rstest]
+#[case::glob("use spam *; $a + $b")]
+#[case::members("use spam [a b]; $a + $b")]
+#[case::module_record("use spam; $spam.a + $spam.b")]
+fn export_const_destructure(#[case] code: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run("module spam { export const {$a, b: [$b]} = {a: 1, b: [2]} }")?;
+    tester.run(code).expect_value_eq(3)
 }

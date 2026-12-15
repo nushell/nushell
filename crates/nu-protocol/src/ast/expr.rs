@@ -1,8 +1,7 @@
-use chrono::FixedOffset;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AttributeBlock, Call, CellPath, Expression, ExternalArgument, FullCellPath, Keyword,
+    AttributeBlock, Call, CellPath, Expression, ExternalArgument, FullCellPath, Keyword, MatchArm,
     MatchPattern, Operator, Range, Table, ValueWithUnit,
 };
 use crate::{
@@ -20,6 +19,11 @@ pub enum Expr {
     Range(Box<Range>),
     Var(VarId),
     VarDecl(VarId),
+    /// A destructuring pattern that declares variables, as in `let {$name} = $record`.
+    Pattern(Box<MatchPattern>),
+    /// The left side of a destructuring assignment, as in `[$a, $b] = [$b, $a]`: a pattern whose
+    /// variables are existing `mut` variables, which it assigns rather than declares.
+    AssignmentPattern(Box<MatchPattern>),
     Call(Box<Call>),
     ExternalCall(Box<Expression>, Box<[ExternalArgument]>), // head, args
     Operator(Operator),
@@ -32,13 +36,13 @@ pub enum Expr {
     Subexpression(BlockId),
     Block(BlockId),
     Closure(BlockId),
-    MatchBlock(Vec<(MatchPattern, Expression)>),
+    MatchBlock(Vec<MatchArm>),
     List(Vec<ListItem>),
     Table(Table),
     Record(Vec<RecordItem>),
     Keyword(Box<Keyword>),
     ValueWithUnit(Box<ValueWithUnit>),
-    DateTime(chrono::DateTime<FixedOffset>),
+    DateTime(crate::DateTime),
     /// The boolean is `true` if the string is quoted.
     Filepath(String, bool),
     /// The boolean is `true` if the string is quoted.
@@ -79,6 +83,8 @@ impl Expr {
             Expr::Range(_) => "a range",
             Expr::Var(_) => "a variable",
             Expr::VarDecl(_) => "a variable declaration",
+            Expr::Pattern(_) => "a destructuring pattern",
+            Expr::AssignmentPattern(_) => "a destructuring assignment",
             Expr::Call(_) => "a command call",
             Expr::ExternalCall(_, _) => "an external command call",
             Expr::Operator(_) => "an operator",
@@ -161,6 +167,8 @@ impl Expr {
                 (None, None)
             }
             Expr::VarDecl(_)
+            | Expr::Pattern(_)
+            | Expr::AssignmentPattern(_)
             | Expr::Operator(_)
             | Expr::Filepath(_, _)
             | Expr::Directory(_, _)

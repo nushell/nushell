@@ -211,6 +211,14 @@ fn flatten_positional_arg_into(
     shape: &SyntaxShape,
     output: &mut Vec<(Span, FlatShape)>,
 ) {
+    // `if else` has no cond and no then block. The parser gives each a garbage placeholder with
+    // the same span, so skip a placeholder that repeats the entry just before it.
+    if matches!(positional.expr, Expr::Garbage)
+        && output.last() == Some(&(positional.span, FlatShape::Garbage))
+    {
+        return;
+    }
+
     if matches!(shape, SyntaxShape::ExternalArgument)
         && matches!(positional.expr, Expr::String(..) | Expr::GlobPattern(..))
     {
@@ -349,8 +357,9 @@ fn flatten_expression_into(
                         flatten_positional_arg_into(working_set, positional, shape, output)
                     }
                     Argument::Named(named) => {
-                        if named.0.span.end != 0 {
-                            // Ignore synthetic flags
+                        if !named.0.span.is_empty() {
+                            // Ignore flags with no text: synthetic ones, and a flag an alias
+                            // ends with, whose value was filled in where the alias is used
                             output.push((named.0.span, FlatShape::Flag));
                         }
                         if let Some(expr) = &named.2 {
@@ -408,14 +417,24 @@ fn flatten_expression_into(
         Expr::Binary(_) => output.push((expr.span, FlatShape::Binary)),
         Expr::Int(_) => output.push((expr.span, FlatShape::Int)),
         Expr::Float(_) => output.push((expr.span, FlatShape::Float)),
-        Expr::MatchBlock(matches) => {
-            for (pattern, expr) in matches {
-                flatten_pattern_into(pattern, output);
-                flatten_expression_into(working_set, expr, output);
+        Expr::MatchBlock(arms) => {
+            for arm in arms {
+                flatten_pattern_into(&arm.pattern, output);
+                if let Some(guard) = &arm.guard {
+                    flatten_expression_into(working_set, guard, output);
+                }
+                flatten_expression_into(working_set, &arm.body, output);
             }
         }
         Expr::ValueWithUnit(value) => {
-            flatten_expression_into(working_set, &value.expr, output);
+            // The parser stores durations and filesizes as integer nanoseconds and bytes.
+            // Use the number's spelling to highlight decimals and scientific notation.
+            let number = working_set.get_span_contents(value.expr.span);
+            if memchr::memchr3(b'.', b'e', b'E', number).is_some() {
+                output.push((value.expr.span, FlatShape::Float));
+            } else {
+                flatten_expression_into(working_set, &value.expr, output);
+            }
             output.push((value.unit.span, FlatShape::String));
         }
         Expr::CellPath(cell_path) => {
@@ -606,8 +625,22 @@ fn flatten_expression_into(
             }
         }
         Expr::Keyword(kw) => {
-            output.push((kw.span, FlatShape::Keyword));
-            flatten_expression_into(working_set, &kw.expr, output);
+            if working_set.get_span_contents(kw.span) != kw.keyword.as_ref() {
+                // A word that isn't the keyword (`try {} 1 {}`): the parser only guessed this
+                // clause, so the word and its argument are garbage.
+                output.push((kw.span, FlatShape::Garbage));
+                if kw.expr.span != kw.span {
+                    output.push((kw.expr.span, FlatShape::Garbage));
+                }
+            } else {
+                // A keyword with no argument (`if 1 {} else`) gets a placeholder garbage
+                // expression that reuses the keyword's span. Flatten that span once, as garbage,
+                // so the highlighter still marks the incomplete call.
+                if !(matches!(kw.expr.expr, Expr::Garbage) && kw.expr.span == kw.span) {
+                    output.push((kw.span, FlatShape::Keyword));
+                }
+                flatten_expression_into(working_set, &kw.expr, output);
+            }
         }
         Expr::Operator(_) => output.push((expr.span, FlatShape::Operator)),
         Expr::Signature(_) => output.push((expr.span, FlatShape::Signature)),
@@ -654,6 +687,17 @@ fn flatten_expression_into(
         }
         Expr::Var(var_id) => output.push((expr.span, FlatShape::Variable(*var_id))),
         Expr::VarDecl(var_id) => output.push((expr.span, FlatShape::VarDecl(*var_id))),
+        Expr::Pattern(pattern) => flatten_pattern_into(pattern, output),
+        // The variables already exist, so they are uses here.
+        Expr::AssignmentPattern(pattern) => {
+            let start = output.len();
+            flatten_pattern_into(pattern, output);
+            for (_, shape) in &mut output[start..] {
+                if let FlatShape::VarDecl(var_id) = *shape {
+                    *shape = FlatShape::Variable(var_id);
+                }
+            }
+        }
     }
 }
 
@@ -700,9 +744,19 @@ fn flatten_pattern_into(match_pattern: &MatchPattern, output: &mut Vec<(Span, Fl
                 output.push((match_pattern.span, FlatShape::MatchPattern));
             }
         }
-        Pattern::Value(_) => output.push((match_pattern.span, FlatShape::MatchPattern)),
+        Pattern::Value(_) | Pattern::Range(_) => {
+            output.push((match_pattern.span, FlatShape::MatchPattern))
+        }
         Pattern::Variable(var_id) => output.push((match_pattern.span, FlatShape::VarDecl(*var_id))),
         Pattern::Rest(var_id) => output.push((match_pattern.span, FlatShape::VarDecl(*var_id))),
+        Pattern::Optional { pattern, .. } => {
+            flatten_pattern_into(pattern, output);
+            // The `?`, or the `= default`
+            output.push((
+                Span::new(pattern.span.end, match_pattern.span.end),
+                FlatShape::MatchPattern,
+            ));
+        }
         Pattern::Or(patterns) => {
             for pattern in patterns {
                 flatten_pattern_into(pattern, output);

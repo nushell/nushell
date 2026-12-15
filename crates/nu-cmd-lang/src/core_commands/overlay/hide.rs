@@ -1,5 +1,8 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::engine::CommandType;
+use nu_protocol::{
+    engine::{CommandType, DEFAULT_OVERLAY_NAME},
+    shell_error::generic::GenericError,
+};
 
 #[derive(Clone)]
 pub struct OverlayHide;
@@ -16,7 +19,11 @@ impl Command for OverlayHide {
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("overlay hide")
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
-            .optional("name", SyntaxShape::String, "Overlay to hide.")
+            .param(Parameter::Optional(
+                PositionalArg::new("name", SyntaxShape::String)
+                    .desc("Overlay to hide.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Overlay)),
+            ))
             .switch(
                 "keep-custom",
                 "Keep all newly added commands and aliases in the next activated overlay.",
@@ -63,6 +70,21 @@ This command is a parser keyword. For details, check:
                 overlay_name: overlay_name.item,
                 span: overlay_name.span,
             });
+        }
+
+        // The parser refuses this, but an indirect call, like a plugin's `call_decl`, isn't
+        // parsed. The default overlay stays active so the stack always has somewhere to keep
+        // environment variables.
+        if overlay_name.item == DEFAULT_OVERLAY_NAME {
+            return Err(GenericError::new(
+                "Cannot hide default overlay.",
+                "can't hide overlay",
+                overlay_name.span,
+            )
+            .with_help(format!(
+                "'{DEFAULT_OVERLAY_NAME}' is a default overlay. Default overlays cannot be hidden."
+            ))
+            .into());
         }
 
         let keep_env: Option<Vec<Spanned<String>>> =

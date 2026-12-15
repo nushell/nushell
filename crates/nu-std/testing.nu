@@ -111,7 +111,7 @@ def show-pretty-test [indent: int = 4] {
     let test = $in
 
     [
-        (1..$indent | each {" "} | str join)
+        (0..<$indent | each {" "} | str join)
         (match $test.result {
             "pass" => { ansi green },
             "skip" => { ansi yellow },

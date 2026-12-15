@@ -1,7 +1,6 @@
-use nu_test_support::fs::Stub::FileWithContent;
-use nu_test_support::playground::Playground;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
+use rstest::rstest;
 
 #[test]
 fn length_columns_in_cal_table() -> Result {
@@ -23,16 +22,14 @@ fn length_fails_on_echo_record() -> Result {
 }
 
 #[test]
-fn length_byte_stream() -> Result {
-    Playground::setup("length_bytes", |dirs, sandbox| {
-        sandbox.mkdir("length_bytes");
-        sandbox.with_files(&[FileWithContent("data.txt", "😀")]);
+fn length_byte_stream(playground: Playground) -> Result {
+    playground.dir("length_bytes")?;
+    playground.file("data.txt", "😀")?;
 
-        test()
-            .cwd(dirs.test())
-            .run("open data.txt | length")
-            .expect_value_eq(4)
-    })
+    test()
+        .cwd(playground.path())
+        .run("open data.txt | length")
+        .expect_value_eq(4)
 }
 
 #[test]
@@ -50,4 +47,27 @@ fn length_propagates_explicit_closures_errors_in_stream() -> Result {
     assert_matches!(err, ShellError::EvalBlockWithInput(..));
     assert_eq!(err.into_inner()?.into_labeled()?.msg, "boom");
     Ok(())
+}
+
+#[rstest]
+#[case::ascending("1..10 | length", 10)]
+#[case::exclusive_empty("1..<1 | length", 0)]
+#[case::stepped("0..2..9 | length", 5)]
+#[case::float("0.0..0.1..1.0 | length", 11)]
+fn length_of_range(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn length_of_unbounded_range_errors() -> Result {
+    test()
+        .run("1.. | length")
+        .expect_error_code_eq("nu::shell::incorrect_value")
+}
+
+#[test]
+fn length_of_range_too_long_for_an_int_errors() -> Result {
+    test()
+        .run("0..9223372036854775807 | length")
+        .expect_error_code_eq("nu::shell::operator_overflow")
 }

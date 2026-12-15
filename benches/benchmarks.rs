@@ -1,20 +1,21 @@
 #![allow(clippy::unwrap_used)]
 
-use nu_cli::{eval_source, evaluate_commands};
+use nu_cli::{DEFAULT_PROMPTS, eval_source, evaluate_commands};
+use nu_cmd_base::hook::eval_hook;
 use nu_config::ConfigFileKind;
 use nu_experimental::DC_GLOB;
 use nu_parser::{lex, lite_parse, parse, parse_block};
 use nu_plugin_core::{Encoder, EncodingType};
 use nu_plugin_protocol::{PluginCallResponse, PluginOutput};
 use nu_protocol::{
-    PipelineData, Signals, Span, Spanned, Type, TypeSet, Value,
+    Hooks, PipelineData, Signals, Span, Spanned, Type, TypeSet, Value,
     ast::PathMember,
     casing::Casing,
     engine::{EngineState, Stack, StateWorkingSet},
 };
 use nu_std::load_standard_library;
 use nu_table::{NuTable, TableTheme};
-use nu_test_support::{fs::nu_files, tester::parse_file};
+use nu_test_support::tester::parse_file;
 use std::{
     env,
     fmt::Write,
@@ -719,17 +720,86 @@ fn bench_eval_default_config() -> impl IntoBenchmarks {
     )
 }
 
-fn bench_eval_default_env() -> impl IntoBenchmarks {
-    let kind = ConfigFileKind::Env;
-    let default_env = kind.default().as_bytes().to_vec();
-    let fname = kind.default_path().to_string();
+fn bench_eval_default_prompts() -> impl IntoBenchmarks {
     bench_eval_source(
-        "eval_default_env",
-        fname,
-        default_env,
+        "eval_default_prompts",
+        "default_prompt.nu".to_string(),
+        DEFAULT_PROMPTS.as_bytes().to_vec(),
         Stack::new(),
         setup_engine(),
     )
+}
+
+/// Benchmark `eval_hook` on the default `display_output` hook: warmed cache hit vs uncached
+/// re-parse/compile/merge control, cloning a pre-warmed shell engine and stack per iteration so
+/// uncached block/span growth stays bounded and shared-`Arc` CoW overhead matches the REPL.
+fn bench_display_output_default() -> impl IntoBenchmarks {
+    let inputs = [
+        ("value", Value::test_int(42)),
+        ("table_100", encoding_test_data(100, 5)),
+    ];
+    let arms = [
+        ("cached", true, Hooks::DEFAULT_DISPLAY_OUTPUT.to_string()),
+        (
+            "uncached",
+            false,
+            format!("{} ", Hooks::DEFAULT_DISPLAY_OUTPUT),
+        ),
+    ];
+
+    let mut benchmarks = Vec::with_capacity(inputs.len() * arms.len());
+    for (input_name, input_value) in inputs {
+        for (arm_name, expect_cached, hook_code) in &arms {
+            let name = format!("display_output_default/{input_name}/{arm_name}");
+            let input_value = input_value.clone();
+            let hook = Value::string(hook_code.clone(), Span::test_data());
+            let expect_cached = *expect_cached;
+            benchmarks.push(benchmark_fn(name, move |b| {
+                let mut engine = setup_shell_engine();
+                let mut stack = Stack::new();
+                // Pre-warm with this arm's exact hook text so `cached` hits `display_output_cache`
+                // and `uncached` already has its hook source in `engine.files` (deduplicating via
+                // `StateWorkingSet::add_file`, matching steady-state uncached REPL calls 2..N).
+                let _ = eval_hook(
+                    &mut engine,
+                    &mut stack,
+                    Some(PipelineData::value(Value::test_int(0), None)),
+                    &[],
+                    &hook,
+                    "display_output",
+                )
+                .expect("warmup display_output hook must succeed")
+                .into_value(Span::test_data())
+                .expect("warmup output must materialize");
+                assert_eq!(
+                    engine.display_output_cache().is_some(),
+                    expect_cached,
+                    "unexpected display_output_cache state after warmup"
+                );
+
+                let input_value = input_value.clone();
+                let hook = hook.clone();
+                b.iter(move || {
+                    let mut engine = engine.clone();
+                    let mut stack = stack.clone();
+                    let out = eval_hook(
+                        &mut engine,
+                        &mut stack,
+                        Some(PipelineData::value(input_value.clone(), None)),
+                        &[],
+                        &hook,
+                        "display_output",
+                    )
+                    .expect("display_output hook must succeed");
+                    black_box(
+                        out.into_value(Span::test_data())
+                            .expect("display_output output must materialize"),
+                    );
+                })
+            }));
+        }
+    }
+    benchmarks
 }
 
 /// End-to-end mut field assign via IR `UpdateVarCellPath`.
@@ -1217,7 +1287,17 @@ const PARSER_DOC_CONFIG: &str = include_str!("../crates/nu-config/default_files/
 /// Returns None if no file could be read (will panic at benchmark time to fail loudly).
 fn collect_all_std_nu_sources() -> Option<String> {
     let std_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/nu-std/std");
-    let files = nu_files(std_root);
+    let mut files = nu_glob::glob_with_parent(
+        "**/*.nu",
+        nu_glob::MatchOptions::default(),
+        &std_root,
+        nu_glob::Uninterruptible,
+    )
+    .expect("valid glob pattern")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("standard-library directory is readable");
+    files.retain(|path| !path.is_dir());
+    files.sort();
 
     let mut combined = String::new();
     for path in files {
@@ -1403,7 +1483,18 @@ fn bench_parser_full_parse_ctx(dataset: &str, source: String) -> impl IntoBenchm
 fn parser_shell_corpus() -> Vec<(String, PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let std_root = root.join("crates/nu-std/std");
-    let mut corpus: Vec<(String, PathBuf)> = nu_files(&std_root)
+    let mut files = nu_glob::glob_with_parent(
+        "**/*.nu",
+        nu_glob::MatchOptions::default(),
+        &std_root,
+        nu_glob::Uninterruptible,
+    )
+    .expect("valid glob pattern")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("standard-library directory is readable");
+    files.retain(|path| !path.is_dir());
+    files.sort();
+    let mut corpus: Vec<(String, PathBuf)> = files
         .into_iter()
         .map(|path| {
             // `std/mod.nu` is "std", `std/help/mod.nu` is "std_help".
@@ -1702,8 +1793,10 @@ tango_benchmarks!(
     bench_par_each_many_calls_threads(100),
     // Config
     bench_eval_default_config(),
-    // Env
-    bench_eval_default_env(),
+    // Prompt
+    bench_eval_default_prompts(),
+    // Display output hook
+    bench_display_output_default(),
     // Mut field assign (IR UpdateVarCellPath) — compare vs mut_record_update_* baseline
     bench_mut_record_assign(1_000),
     bench_mut_record_assign(10_000),

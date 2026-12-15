@@ -1,13 +1,15 @@
 use crate::{
-    BlockId, Config, DeclId, FileId, GetSpan, Handlers, HistoryConfig, JobId, Module, ModuleId,
-    OverlayId, ShellError, SignalAction, Signals, Signature, Span, SpanId, Type, TypeAlias,
-    TypeAliasId, Value, VarId, VirtualPathId,
-    ast::{Block, Expr},
+    BlockId, Config, DeclId, DefaultPrompts, FileId, GetSpan, Handlers, HistoryConfig, JobId,
+    Module, ModuleId, OverlayId, ShellError, SignalAction, Signals, Signature, Span, SpanId, Type,
+    TypeAlias, TypeAliasId, Value, VarId, VirtualPathId,
+    ast::{Block, Expr, Traverse},
     debugger::{Debugger, NoopDebugger},
     engine::{
-        CachedFile, Command, DEFAULT_OVERLAY_NAME, EnvName, EnvVars, OverlayFrame, PromptState,
-        ScopeFrame, Stack, StateDelta, Variable, VisibilityStack,
+        CachedFile, Command, DEFAULT_OVERLAY_NAME, EnvName, EnvVars, JobOutput, JobOutputWriter,
+        OverlayFrame, PromptState, RunningJob, ScopeFrame, Stack, StateDelta, StateWorkingSet,
+        Variable, VisibilityStack,
         description::{Doccomments, build_desc},
+        merge_env_vars,
         signature_cache::SignatureCache,
     },
     eval_const::create_nu_constant,
@@ -19,15 +21,17 @@ use itertools::Either;
 use lru::LruCache;
 use nu_config::NushellConfigDirs;
 use nu_path::AbsolutePathBuf;
+use nu_system::ForegroundState;
 use nu_utils::time::Instant;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    io::{IsTerminal, Write},
     num::NonZeroUsize,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::Sender,
         mpsc::channel,
     },
@@ -60,6 +64,7 @@ pub struct ReplState {
     pub cursor_pos: usize,
     /// Immediately accept the buffer on the next loop.
     pub accept: bool,
+    pub selection: Option<(usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -173,14 +178,31 @@ pub struct EngineState {
     pub config: Arc<Config>,
     /// Incremented when [`Self::config`] is replaced (`set_config`, `merge_env`).
     config_epoch: u64,
-    pub pipeline_externals_state: Arc<(AtomicU32, AtomicU32)>,
+    /// Incremented in [`Self::merge_delta`] whenever command resolution may change
+    /// (declarations, modules, declaration visibility, or active overlay stack).
+    /// Variables and type-alias-only changes are intentionally excluded because
+    /// [`crate::Hooks::DEFAULT_DISPLAY_OUTPUT`] has no variable or type-alias tokens of its own,
+    /// and any captures or type annotations inside custom `def`/`alias` definitions are fixed at
+    /// definition time (and retained on the stack by [`Self::cleanup_stack_variables`]); a future
+    /// generic string-hook cache would need a separate variable-scope epoch.
+    decl_scope_epoch: u64,
+    /// Cached compiled block for a clean parse of the default `display_output` string hook,
+    /// tagged with the [`Self::decl_scope_epoch`] at which it was parsed.
+    #[debug(skip)]
+    display_output_cache: Option<(u64, Arc<Block>)>,
+    pub pipeline_externals_state: Arc<ForegroundState>,
     pub repl_state: Arc<Mutex<ReplState>>,
     /// Shared source of truth for the interactive prompt's rendered content. The
-    /// REPL fills it each cycle from `$env.PROMPT_COMMAND` and friends; a
+    /// REPL fills it each cycle from `$env.config.prompt` and friends; a
     /// background job's `commandline set-prompt` overwrites individual segments
     /// and triggers an in-place repaint. Shared with every job that clones this
     /// engine state.
     pub prompt_state: Arc<PromptState>,
+    /// Text background jobs write to the terminal while the REPL waits for input. Shared with every
+    /// job that clones this engine state.
+    pub job_output: Arc<JobOutput>,
+    /// The default prompt closures, once `nu-cli` has evaluated them at startup.
+    pub default_prompts: DefaultPrompts,
     pub table_decl_id: Option<DeclId>,
     /// Signatures of [`Self::decls`], built on first use by the parser. Clones share it, so that
     /// cloning stays cheap; a clone that appends declarations while sharing it starts over with an
@@ -227,6 +249,10 @@ pub struct EngineState {
     /// `is_lsp`/`is_mcp`, this means stdout is a protocol stream, so anything
     /// that would print to it must go to stderr instead.
     pub is_dap: bool,
+    /// Running while the line editor owns the terminal (completion worker, non-interactive menu
+    /// source, help menu styling, syntax highlighter, or hinter), so terminal output routes
+    /// through [`Self::job_output`] while held.
+    editor_owned_output: bool,
     /// When startup began: the top of `main` for the `nu` binary, otherwise when this engine
     /// was created. See [`EngineState::startup_time`].
     startup_start: Instant,
@@ -320,13 +346,18 @@ impl EngineState {
             previous_env_vars: Arc::new(HashMap::new()),
             config: Arc::new(Config::default()),
             config_epoch: 0,
-            pipeline_externals_state: Arc::new((AtomicU32::new(0), AtomicU32::new(0))),
+            decl_scope_epoch: 0,
+            display_output_cache: None,
+            pipeline_externals_state: Arc::new(ForegroundState::new()),
             repl_state: Arc::new(Mutex::new(ReplState {
                 buffer: "".to_string(),
                 cursor_pos: 0,
                 accept: false,
+                selection: None,
             })),
             prompt_state: Arc::new(PromptState::new()),
+            job_output: Arc::new(JobOutput::new()),
+            default_prompts: DefaultPrompts::default(),
             table_decl_id: None,
             signature_cache: Arc::default(),
             #[cfg(feature = "plugin")]
@@ -348,6 +379,7 @@ impl EngineState {
             is_lsp: false,
             is_mcp: false,
             is_dap: false,
+            editor_owned_output: false,
             startup_start: Instant::now(),
             startup_time: None,
             is_debugging: IsDebugging::new(false),
@@ -423,6 +455,8 @@ impl EngineState {
         }
         self.doccomments.merge_with(delta.doccomments);
 
+        let mut command_scope_changed = !delta.decls.is_empty() || !delta.modules.is_empty();
+
         if !delta.decls.is_empty() {
             // Clones that share the signature cache must agree on every declaration it holds, so
             // an engine that adds declarations the other clones don't have stops sharing it. It
@@ -446,9 +480,14 @@ impl EngineState {
         }
 
         let first = delta.scope.remove(0);
+        command_scope_changed |= !first.hidden_modules.is_empty();
         let scope = Arc::make_mut(&mut self.scope);
 
         for (delta_name, delta_overlay) in first.clone().overlays {
+            command_scope_changed |= !delta_overlay.decls.is_empty()
+                || !delta_overlay.modules.is_empty()
+                || !delta_overlay.visibility.is_decl_empty();
+
             if let Some((_, existing_overlay)) = scope
                 .overlays
                 .iter_mut()
@@ -461,6 +500,12 @@ impl EngineState {
                 for item in delta_overlay.vars.into_iter() {
                     existing_overlay.insert_variable(item.0, item.1);
                 }
+                // The loop above only sees each name's last binding. A binding the same source
+                // shadowed (the first `$x` in `let x = 1; let x = 2`) was recorded in the delta,
+                // so carry it over, or `cleanup_stack_variables` never frees its value.
+                existing_overlay
+                    .shadowed_vars
+                    .extend(delta_overlay.shadowed_vars);
                 for item in delta_overlay.modules.into_iter() {
                     existing_overlay.modules.insert(item.0, item.1);
                 }
@@ -504,6 +549,13 @@ impl EngineState {
             }
         }
 
+        // `scope.active_overlays` holds distinct OverlayIds. When nothing is removed and
+        // `active_overlays` already ends with `activated_ids` (the common case for
+        // `StateDelta::new`, which carries only the current top overlay), `retain` + `append`
+        // leaves the active overlay order identical.
+        command_scope_changed |=
+            !removed_ids.is_empty() || !scope.active_overlays.ends_with(&activated_ids);
+
         // Remove overlays removed in delta
         scope.active_overlays.retain(|id| !removed_ids.contains(id));
 
@@ -512,6 +564,11 @@ impl EngineState {
             .active_overlays
             .retain(|id| !activated_ids.contains(id));
         scope.active_overlays.append(&mut activated_ids);
+
+        if command_scope_changed {
+            self.decl_scope_epoch = self.decl_scope_epoch.wrapping_add(1);
+            self.display_output_cache = None;
+        }
 
         #[cfg(feature = "plugin")]
         if !delta.plugins.is_empty() {
@@ -605,7 +662,10 @@ impl EngineState {
     }
 
     /// Clean up unused variables from a Stack to prevent memory leaks.
-    /// This removes variables that are no longer referenced by any overlay or alias.
+    ///
+    /// This removes the values of variables recorded as shadowed since the last cleanup, unless
+    /// some overlay still binds the variable by name, or an alias or custom command still
+    /// references it.
     pub fn cleanup_stack_variables(&mut self, stack: &mut Stack) {
         // Only take the scope for writing when there is something to drain.
         if self
@@ -622,20 +682,54 @@ impl EngineState {
             shadowed_vars.extend(frame.shadowed_vars.drain(..));
         }
 
-        // Collect VarIds still referenced by alias definitions so we don't
-        // remove them — doing so would cause a VariableNotFoundAtRuntime error
-        // when the alias is invoked after the variable has been re-bound.
-        let mut alias_var_ids = HashSet::new();
-        for decl in self.decls.iter() {
-            if let Some(alias) = decl.as_alias() {
-                collect_alias_var_ids(&alias.wrapped_call, &mut alias_var_ids);
+        // A shadowed variable can be bound by name again, as when `source` of a file it already
+        // read binds that file's names to the same variables. Check every overlay, since a hidden
+        // one can be brought back.
+        for (_, frame) in &self.scope.overlays {
+            for var_id in frame.vars.values() {
+                shadowed_vars.remove(var_id);
             }
         }
 
-        // Remove variables from stack that are shadowed and not referenced by any alias
-        stack.vars.retain(|(var_id, _)| {
-            !shadowed_vars.contains(var_id) || alias_var_ids.contains(var_id)
-        });
+        // When none of the shadowed variables has a value on the stack, there is nothing to
+        // remove, so skip the scan of every declaration below.
+        if !stack
+            .vars
+            .iter()
+            .any(|(var_id, _)| shadowed_vars.contains(var_id))
+        {
+            return;
+        }
+
+        // Collect VarIds still referenced by alias definitions and custom command bodies so we
+        // don't remove them. Both read these variables from the caller's stack when invoked (a
+        // `def` body through its captures), so removing one would cause a
+        // VariableNotFoundAtRuntime error after the variable has been re-bound.
+        let working_set = StateWorkingSet::new(self);
+        let mut referenced_var_ids = Vec::new();
+        for decl in self.decls.iter() {
+            if let Some(alias) = decl.as_alias() {
+                // Walks into subexpressions and blocks too, as in `alias foo = echo ($x + 1)`.
+                alias.wrapped_call.flat_map(
+                    &working_set,
+                    &|expr| match expr.expr {
+                        Expr::Var(var_id) => vec![var_id],
+                        _ => vec![],
+                    },
+                    &mut referenced_var_ids,
+                );
+            } else if let Some(block_id) = decl.block_id() {
+                let captures = &self.get_block(block_id).captures;
+                referenced_var_ids.extend(captures.iter().map(|(var_id, _)| *var_id));
+            }
+        }
+        for var_id in &referenced_var_ids {
+            shadowed_vars.remove(var_id);
+        }
+
+        stack
+            .vars
+            .retain(|(var_id, _)| !shadowed_vars.contains(var_id));
     }
 
     pub fn active_overlay_ids<'a, 'b>(
@@ -725,20 +819,17 @@ impl EngineState {
             .1
     }
 
+    /// Flatten the env vars of the active overlays, with each variable in it once (see
+    /// [`merge_env_vars`])
     pub fn render_env_vars(&self) -> HashMap<&str, &Value> {
-        let mut result: HashMap<&str, &Value> = HashMap::new();
-
-        for overlay_name in self.env_overlay_names() {
-            if let Some(env_vars) = self.env_vars.get(overlay_name.as_ref()) {
-                result.extend(env_vars.iter().map(|(k, v)| (k.as_str(), v)));
-            }
-        }
-
-        result
+        let overlays = self
+            .env_overlay_names()
+            .filter_map(|overlay_name| self.env_vars.get(overlay_name.as_ref()));
+        merge_env_vars(overlays.flatten()).collect()
     }
 
     /// The overlays to read environment variables through, lowest priority first.
-    fn env_overlay_names(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
+    pub(crate) fn env_overlay_names(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
         match &self.runtime_overlays {
             Some(overlays) => Either::Left(overlays.iter().map(|name| Cow::from(name.as_str()))),
             None => Either::Right(self.active_overlay_names(&[]).map(String::from_utf8_lossy)),
@@ -1067,6 +1158,26 @@ impl EngineState {
     /// Identity of the current config object. Changes when `$env.config` is rewritten.
     pub fn config_epoch(&self) -> u64 {
         self.config_epoch
+    }
+
+    /// Monotonic epoch incremented in [`Self::merge_delta`] whenever command resolution
+    /// (declarations, modules, declaration visibility, or active overlay stack) may change.
+    pub fn decl_scope_epoch(&self) -> u64 {
+        self.decl_scope_epoch
+    }
+
+    /// Cached compiled block for the default `display_output` hook, if a clean parse was cached
+    /// at the current [`Self::decl_scope_epoch`].
+    pub fn display_output_cache(&self) -> Option<&Arc<Block>> {
+        self.display_output_cache
+            .as_ref()
+            .and_then(|(epoch, block)| (*epoch == self.decl_scope_epoch).then_some(block))
+    }
+
+    /// Stores a compiled default `display_output` hook block tagged with the
+    /// current [`Self::decl_scope_epoch`].
+    pub fn set_display_output_cache(&mut self, block: Arc<Block>) {
+        self.display_output_cache = Some((self.decl_scope_epoch, block));
     }
 
     fn replace_config(&mut self, conf: Arc<Config>) {
@@ -1478,6 +1589,7 @@ impl EngineState {
                 buffer: "".to_string(),
                 cursor_pos: 0,
                 accept: false,
+                selection: None,
             }));
         }
         if Mutex::is_poisoned(&self.jobs) {
@@ -1494,10 +1606,12 @@ impl EngineState {
     pub fn make_session_state_unique(&mut self) {
         let (send, recv) = channel();
 
-        self.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        self.pipeline_externals_state = Arc::new(ForegroundState::new());
         self.repl_state = Default::default();
         self.report_log = Default::default();
         self.prompt_state = Arc::new(PromptState::new());
+        self.job_output = Arc::new(JobOutput::new());
+        self.editor_owned_output = false;
         self.jobs = Default::default();
         self.current_job = CurrentJob {
             id: JobId::new(0),
@@ -1512,6 +1626,7 @@ impl EngineState {
         )));
         self.is_debugging = IsDebugging::new(false);
         self.debugger = Arc::new(Mutex::new(Box::new(NoopDebugger)));
+        self.display_output_cache = None;
     }
 
     /// Add new span and return its ID
@@ -1520,12 +1635,9 @@ impl EngineState {
         SpanId::new(self.num_spans() - 1)
     }
 
-    /// Find ID of a span (should be avoided if possible)
-    pub fn find_span_id(&self, span: Span) -> Option<SpanId> {
-        self.spans
-            .iter()
-            .position(|sp| sp == &span)
-            .map(SpanId::new)
+    /// Block until the current foreground process group exits or freezes and hands the terminal back.
+    pub fn wait_for_foreground(&self) {
+        self.pipeline_externals_state.wait();
     }
 
     // Determines whether the current state is being held by a background job
@@ -1533,39 +1645,60 @@ impl EngineState {
         self.current_job.background_thread_job.is_some()
     }
 
+    /// Mark this engine state clone as running while the line editor owns the terminal
+    /// (completion worker, menu source, or hinter), so terminal output routes through
+    /// [`Self::job_output`] while held.
+    pub fn set_editor_owned_output(&mut self, value: bool) {
+        self.editor_owned_output = value;
+    }
+
+    /// Whether this engine state clone is marked as running while the line editor owns the
+    /// terminal (completion worker, menu source, or hinter).
+    pub fn is_editor_owned_output(&self) -> bool {
+        self.editor_owned_output
+    }
+
+    /// Whether terminal writes from this engine state should route through [`Self::job_output`]
+    /// while the line editor holds the terminal.
+    pub fn routes_output_to_job_output(&self) -> bool {
+        self.is_background_job() || self.editor_owned_output
+    }
+
+    /// Acquire a [`RunningJob`] guard when this engine state routes terminal output through
+    /// [`Self::job_output`], keeping the line editor polling and partial lines buffered until
+    /// the spawned thread or task exits.
+    #[must_use]
+    pub fn routed_running_job(&self) -> Option<RunningJob> {
+        self.routes_output_to_job_output()
+            .then(|| self.job_output.job_running())
+    }
+
+    /// A writer for this thread's output to `stream`, the process's stdout or stderr.
+    ///
+    /// While the REPL holds the terminal, a background job's or editor-owned callback's output
+    /// to it waits in [`JobOutput`], and the line editor prints it above the prompt. The line
+    /// editor paints on stderr, so this only happens when both `stream` and stderr are terminals.
+    pub fn job_output_writer<W: Write + IsTerminal>(&self, stream: W) -> JobOutputWriter<'_, W> {
+        self.job_output_writer_with(stream, |stream| {
+            stream.is_terminal() && std::io::stderr().is_terminal()
+        })
+    }
+
+    /// [`Self::job_output_writer`] with the terminal check passed in.
+    fn job_output_writer_with<W: Write>(
+        &self,
+        stream: W,
+        is_terminal: fn(&W) -> bool,
+    ) -> JobOutputWriter<'_, W> {
+        let job_output = self
+            .routes_output_to_job_output()
+            .then_some(&*self.job_output);
+        JobOutputWriter::new(job_output, stream, is_terminal)
+    }
+
     // Gets the thread job entry
     pub fn current_thread_job(&self) -> Option<&ThreadJob> {
         self.current_job.background_thread_job.as_ref()
-    }
-}
-
-/// Collect all `VarId`s referenced by `Expr::Var` nodes in `expr`.
-/// This is used by [`EngineState::cleanup_stack_variables`] to avoid removing
-/// variables that are still referenced by alias definitions.
-fn collect_alias_var_ids(expr: &crate::ast::Expression, var_ids: &mut HashSet<VarId>) {
-    let mut queue = vec![expr];
-
-    while let Some(e) = queue.pop() {
-        match &e.expr {
-            Expr::Var(id) => {
-                var_ids.insert(*id);
-            }
-            Expr::Call(call) => {
-                for arg in &call.arguments {
-                    if let Some(sub_expr) = arg.expr() {
-                        queue.push(sub_expr);
-                    }
-                }
-            }
-            Expr::ExternalCall(head, args) => {
-                queue.push(head);
-                for arg in args.iter() {
-                    queue.push(arg.expr());
-                }
-            }
-            Expr::FullCellPath(fcp) => queue.push(&fcp.head),
-            _ => {}
-        }
     }
 }
 
@@ -1604,6 +1737,26 @@ mod engine_state_tests {
 
     use super::*;
 
+    /// `Foo` and `FOO` are one variable on Windows and two elsewhere.
+    #[test]
+    fn render_env_vars_merges_spellings_as_the_platform_does() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("Foo".into(), Value::test_int(1));
+        Arc::make_mut(&mut engine_state.env_vars).insert(
+            "other".into(),
+            [(EnvName::from("FOO"), Value::test_int(2))].into(),
+        );
+        engine_state.runtime_overlays = Some(vec![DEFAULT_OVERLAY_NAME.into(), "other".into()]);
+
+        let (one, two) = (Value::test_int(1), Value::test_int(2));
+        let expected = if cfg!(windows) {
+            [("Foo", &two)].into()
+        } else {
+            [("Foo", &one), ("FOO", &two)].into()
+        };
+        assert_eq!(engine_state.render_env_vars(), expected);
+    }
+
     #[test]
     fn add_file_gives_id() {
         let engine_state = EngineState::new();
@@ -1611,6 +1764,142 @@ mod engine_state_tests {
         let id = engine_state.add_file("test.nu", &[]);
 
         assert_eq!(id, FileId::new(0));
+    }
+
+    fn background_job_state() -> EngineState {
+        let mut engine_state = EngineState::new();
+        let (sender, _receiver) = channel();
+        engine_state.current_job.background_thread_job =
+            Some(ThreadJob::new(Signals::empty(), None, false, sender));
+        engine_state
+    }
+
+    /// Write `text` as `engine_state` would to a terminal, or to a file when `to_terminal` is
+    /// false, and return what reached the stream instead of the queue.
+    fn write_output(engine_state: &EngineState, to_terminal: bool, text: &str) -> String {
+        let mut written = Vec::new();
+        let is_terminal = if to_terminal {
+            |_: &_| true
+        } else {
+            |_: &_| false
+        };
+        engine_state
+            .job_output_writer_with(&mut written, is_terminal)
+            .write_all(text.as_bytes())
+            .expect("writing to a Vec");
+        String::from_utf8(written).expect("UTF-8 output")
+    }
+
+    #[test]
+    fn job_output_to_the_terminal_is_queued_while_held() {
+        let engine_state = background_job_state();
+        engine_state.job_output.hold();
+
+        assert_eq!(write_output(&engine_state, true, "from a job\n"), "");
+
+        assert_eq!(
+            engine_state.job_output.drain().as_deref(),
+            Some("from a job\n")
+        );
+    }
+
+    #[test]
+    fn main_thread_output_is_written_directly_while_held() {
+        let engine_state = EngineState::new();
+        engine_state.job_output.hold();
+
+        assert_eq!(write_output(&engine_state, true, "main\n"), "main\n");
+        assert_eq!(engine_state.job_output.drain(), None);
+    }
+
+    #[test]
+    fn job_output_to_a_file_is_written_directly_while_held() {
+        let engine_state = background_job_state();
+        engine_state.job_output.hold();
+
+        assert_eq!(
+            write_output(&engine_state, false, "to a file\n"),
+            "to a file\n"
+        );
+        assert_eq!(engine_state.job_output.drain(), None);
+    }
+
+    #[test]
+    fn job_output_is_shared_with_clones() {
+        let engine_state = EngineState::new();
+        let mut job_side = engine_state.clone();
+        let (sender, _receiver) = channel();
+        job_side.current_job.background_thread_job =
+            Some(ThreadJob::new(Signals::empty(), None, false, sender));
+        engine_state.job_output.hold();
+
+        write_output(&job_side, true, "from a clone\n");
+
+        assert_eq!(
+            engine_state.job_output.drain().as_deref(),
+            Some("from a clone\n")
+        );
+    }
+
+    #[test]
+    fn editor_owned_output_queues_while_held_and_writes_directly_after_release() {
+        let engine_state = EngineState::new();
+        assert!(!engine_state.is_editor_owned_output());
+        assert!(!engine_state.routes_output_to_job_output());
+        assert!(engine_state.routed_running_job().is_none());
+
+        let mut routed = engine_state.clone();
+        routed.set_editor_owned_output(true);
+        assert!(routed.is_editor_owned_output());
+        assert!(routed.routes_output_to_job_output());
+
+        let child_clone = routed.clone();
+        assert!(child_clone.is_editor_owned_output());
+        assert!(child_clone.routes_output_to_job_output());
+        assert!(Arc::ptr_eq(
+            &engine_state.job_output,
+            &child_clone.job_output
+        ));
+
+        {
+            let guard = child_clone.routed_running_job();
+            assert!(guard.is_some());
+            assert!(engine_state.job_output.needs_polling());
+        }
+        assert!(!engine_state.job_output.needs_polling());
+
+        engine_state.job_output.hold();
+        assert_eq!(write_output(&child_clone, true, "queued\n"), "");
+        assert_eq!(engine_state.job_output.drain().as_deref(), Some("queued\n"));
+
+        let mut leftover = Vec::new();
+        engine_state
+            .job_output
+            .release(|bytes| leftover.extend_from_slice(bytes));
+        assert!(leftover.is_empty());
+
+        assert_eq!(write_output(&child_clone, true, "direct\n"), "direct\n");
+        assert_eq!(engine_state.job_output.drain(), None);
+
+        let mut unique = routed.clone();
+        unique.make_session_state_unique();
+        assert!(!unique.is_editor_owned_output());
+        assert!(!unique.routes_output_to_job_output());
+        assert!(unique.routed_running_job().is_none());
+    }
+
+    #[test]
+    fn background_job_is_not_editor_owned_but_acquires_routed_running_job() {
+        let bg = background_job_state();
+        assert!(!bg.is_editor_owned_output());
+        assert!(bg.routes_output_to_job_output());
+
+        {
+            let guard = bg.routed_running_job();
+            assert!(guard.is_some());
+            assert!(bg.job_output.needs_polling());
+        }
+        assert!(!bg.job_output.needs_polling());
     }
 
     /// An engine that appends declarations to a signature cache it shares with a clone starts
@@ -1834,6 +2123,173 @@ mod engine_state_tests {
             engine_state.get_plugin_config("example").is_some(),
             "Plugin configuration not found"
         );
+    }
+
+    #[test]
+    fn decl_scope_epoch_ignores_non_command_deltas() -> Result<(), ShellError> {
+        use crate::SyntaxShape;
+
+        let mut engine_state = EngineState::new();
+        let cached = Arc::new(Block::new());
+        engine_state.set_display_output_cache(Arc::clone(&cached));
+        let epoch0 = engine_state.decl_scope_epoch();
+        let assert_preserved = |engine: &EngineState, step: &str| {
+            assert_eq!(engine.decl_scope_epoch(), epoch0, "{step}: epoch changed");
+            let entry = engine
+                .display_output_cache()
+                .unwrap_or_else(|| panic!("{step}: cache unexpectedly cleared"));
+            assert!(Arc::ptr_eq(entry, &cached), "{step}: cached block replaced");
+        };
+
+        // Empty delta
+        let delta = StateWorkingSet::new(&engine_state).render();
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "empty delta");
+
+        // File, block, and span-only delta
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = working_set.add_file("scratch.nu", b"1 + 1");
+            working_set.add_block(Arc::new(Block::new()));
+            working_set.add_span(Span::new(0, 5));
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "file/block/span delta");
+
+        // Variable addition
+        let var_id = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let var_id = working_set.add_variable(b"x".to_vec(), Span::unknown(), Type::Int, false);
+            let delta = working_set.render();
+            engine_state.merge_delta(delta)?;
+            var_id
+        };
+        assert_preserved(&engine_state, "add_variable");
+
+        // Variable deletion via merge_deletions
+        let mut stack = Stack::new();
+        stack.deletions.push(var_id);
+        engine_state.merge_deletions(&mut stack);
+        assert_preserved(&engine_state, "merge_deletions");
+
+        // Type-alias addition
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            working_set.add_type_alias(TypeAlias {
+                name: "MyInt".to_string(),
+                shape: SyntaxShape::Int,
+                span: Span::unknown(),
+            });
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "add_type_alias");
+
+        // Type-alias hide (updates `Visibility::type_alias_ids` only)
+        let delta = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            assert!(working_set.hide_type_alias(b"MyInt").is_some());
+            working_set.render()
+        };
+        engine_state.merge_delta(delta)?;
+        assert_preserved(&engine_state, "hide_type_alias");
+
+        Ok(())
+    }
+
+    #[test]
+    fn decl_scope_epoch_bumps_and_clears_cache_on_command_changes() -> Result<(), ShellError> {
+        use crate::ResolvedImportPattern;
+
+        let mut engine_state = EngineState::new();
+        let assert_invalidates = |engine: &mut EngineState,
+                                  step: &str,
+                                  mutate: &dyn Fn(&mut StateWorkingSet)|
+         -> Result<(), ShellError> {
+            engine.set_display_output_cache(Arc::new(Block::new()));
+            assert!(engine.display_output_cache().is_some(), "{step}: warm");
+            let before = engine.decl_scope_epoch();
+            let delta = {
+                let mut working_set = StateWorkingSet::new(engine);
+                mutate(&mut working_set);
+                working_set.render()
+            };
+            engine.merge_delta(delta)?;
+            assert_eq!(
+                engine.decl_scope_epoch(),
+                before.wrapping_add(1),
+                "{step}: epoch must increment"
+            );
+            assert!(
+                engine.display_output_cache().is_none(),
+                "{step}: cache must be cleared"
+            );
+            Ok(())
+        };
+
+        // 1. add_decl
+        assert_invalidates(&mut engine_state, "add_decl", &|ws| {
+            ws.add_decl(Signature::new("foo").predeclare());
+        })?;
+
+        // 2. add_module
+        let module_id = {
+            engine_state.set_display_output_cache(Arc::new(Block::new()));
+            let before = engine_state.decl_scope_epoch();
+            let (module_id, delta) = {
+                let mut ws = StateWorkingSet::new(&engine_state);
+                let module_id = ws.add_module("mod_a", Module::new(b"mod_a".to_vec()), vec![]);
+                (module_id, ws.render())
+            };
+            engine_state.merge_delta(delta)?;
+            assert_eq!(engine_state.decl_scope_epoch(), before.wrapping_add(1));
+            assert!(engine_state.display_output_cache().is_none());
+            module_id
+        };
+
+        // 3. hide_decl_id (declaration visibility)
+        assert_invalidates(&mut engine_state, "hide_decl_id", &|ws| {
+            assert!(ws.hide_decl(b"foo").is_some());
+        })?;
+
+        // 4. hidden_modules
+        assert_invalidates(&mut engine_state, "hidden_modules", &|ws| {
+            ws.hide_module(module_id);
+        })?;
+
+        // 5. overlay activate
+        assert_invalidates(&mut engine_state, "overlay activate", &|ws| {
+            ws.add_overlay(
+                b"extra".to_vec(),
+                ModuleId::new(0),
+                ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]),
+                false,
+            );
+        })?;
+
+        // 6. overlay reorder (bring `zero` back above `extra`)
+        assert_invalidates(&mut engine_state, "overlay reorder", &|ws| {
+            ws.add_overlay(
+                DEFAULT_OVERLAY_NAME.as_bytes().to_vec(),
+                ModuleId::new(0),
+                ResolvedImportPattern::new(vec![], vec![], vec![], vec![], vec![]),
+                false,
+            );
+        })?;
+
+        // 7. overlay remove
+        assert_invalidates(&mut engine_state, "overlay remove", &|ws| {
+            ws.remove_overlay(b"extra", false);
+        })?;
+
+        // 8. make_session_state_unique clears warmed cache
+        engine_state.set_display_output_cache(Arc::new(Block::new()));
+        assert!(engine_state.display_output_cache().is_some());
+        engine_state.make_session_state_unique();
+        assert!(engine_state.display_output_cache().is_none());
+
+        Ok(())
     }
 }
 
