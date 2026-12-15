@@ -5,7 +5,7 @@ use nu_protocol::{
 };
 
 const HELP_MSG: &str = "Nushell's config files can be found with the commands: $nu.config-path and $nu.env-path. \
-For more help: (https://www.nushell.sh/book/configuration.html#the-config-commands)";
+For more help: (https://www.nushell.sh/book/configuration.html#quickstart)";
 
 fn get_editor_commandline(
     value: &Value,
