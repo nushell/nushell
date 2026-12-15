@@ -1772,7 +1772,10 @@ impl Drop for LentVars<'_> {
 
 #[cfg(test)]
 mod test {
-    use std::sync::Arc;
+    use std::{
+        collections::{HashMap, HashSet},
+        sync::Arc,
+    };
 
     use crate::{
         Span, Value, VarId,
@@ -2117,11 +2120,11 @@ mod test {
 
         assert_eq!(
             inner.get_env_vars(&engine_state),
-            [("PATH".to_string(), Value::test_string("/new"))].into()
+            HashMap::from([("PATH".to_string(), Value::test_string("/new"))])
         );
         assert_eq!(
             inner.get_env_var_names(&engine_state),
-            ["PATH".to_string()].into()
+            HashSet::from(["PATH".to_string()])
         );
     }
 
@@ -2134,7 +2137,7 @@ mod test {
 
         assert_eq!(
             Stack::new().get_env_vars(&engine_state),
-            [("PATH".to_string(), Value::test_string("/bin"))].into()
+            HashMap::from([("PATH".to_string(), Value::test_string("/bin"))])
         );
     }
 
@@ -2147,13 +2150,12 @@ mod test {
         inner.add_env_var("FOO".to_string(), Value::test_int(2));
 
         let expected = if cfg!(windows) {
-            [("Foo".to_string(), Value::test_int(2))].into()
+            HashMap::from([("Foo".to_string(), Value::test_int(2))])
         } else {
-            [
+            HashMap::from([
                 ("Foo".to_string(), Value::test_int(1)),
                 ("FOO".to_string(), Value::test_int(2)),
-            ]
-            .into()
+            ])
         };
         assert_eq!(inner.get_stack_env_vars(), expected);
         assert_eq!(
