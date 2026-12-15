@@ -551,12 +551,15 @@ fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
     r#"use first [foo]; alias f = first foo; alias "first foo" = f; help first foo"#
 )]
 #[case::same_name_alias(r#"alias "first foo" = first foo; help first foo"#)]
+#[case::module_alias(r#"alias "first foo" = first f; help first foo"#)]
+#[case::module_alias_flag(r#"alias "first foo" = first f; first foo --help"#)]
 fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result {
     let outcome: String = test().run(format!(
         r#"
         module first {{
             export def foo [] {{}}
             export def "foo own" [] {{}}
+            export alias f = foo
         }}
         module second {{
             export def foo [] {{}}
@@ -720,6 +723,44 @@ fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
     assert_contains("foo bar (custom)", &outcome);
     assert_contains("fb (alias)", &outcome);
     tester.run("fb").expect_value_eq("old")
+}
+
+#[rstest]
+#[case::custom(
+    r#"module m { export def "foo bar" [] {} }; use m *; def foo [] {}; alias fb = foo bar"#,
+    "foo bar",
+    "help foo",
+    "fb (alias)"
+)]
+#[case::builtin(
+    r#"module m { export def "str x" [] {} }; use m *; alias sx = str x"#,
+    "str x",
+    "help str",
+    "sx (alias)"
+)]
+#[case::outer(
+    r#"def foo [] {}; def "foo bar" [] {}; module m { export alias fb = foo bar }; use m"#,
+    "foo bar",
+    "help foo",
+    "m fb (alias)"
+)]
+fn help_keeps_alias_after_target_is_hidden_or_replaced(
+    #[case] setup: &str,
+    #[case] target: &str,
+    #[case] help: &str,
+    #[case] expected: &str,
+    #[values(false, true)] hide: bool,
+) -> Result {
+    let mut tester = test();
+    let () = tester.run(setup)?;
+    let change = if hide {
+        format!(r#"hide "{target}""#)
+    } else {
+        format!(r#"def "{target}" [] {{}}"#)
+    };
+    let outcome: String = tester.run(format!("{change}; {help} | ansi strip"))?;
+    assert_contains(expected, &outcome);
+    Ok(())
 }
 
 #[rstest]

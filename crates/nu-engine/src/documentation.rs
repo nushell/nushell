@@ -3,7 +3,7 @@ use fancy_regex::{Captures, Regex};
 use nu_protocol::{
     Alias, Category, Config, IntoPipelineData, Module, ModuleId, PipelineData, PositionalArg,
     Record, Signature, Span, SyntaxShape, Value,
-    ast::Expr,
+    ast::{Call, Expr},
     engine::CommandType,
     engine::{Command, EngineState, Stack},
     ir, record,
@@ -374,17 +374,23 @@ fn get_command_documentation(
     // which overlay introduced them. A saved parent also keeps its own children.
     let owns_child = |parent: &str, name: &[u8], child_id| {
         let direct = if parent == cmd_name {
-            // A glob import can leave a child in scope after its parent is replaced.
             bare_parent
-                || modules().any(|module| {
-                    module.decls.get(name) == Some(&child_id) && exports_parent(module)
-                })
         } else {
             engine_state
                 .find_decl(parent.as_bytes(), &[])
                 .is_some_and(|id| names_parent(id, parent))
         };
+        // An alias inside a module stores the bare head (`foo`), even when
+        // invoked as `m foo`. Match both exports by identity in that case.
+        let export_name = if parent == cmd_name {
+            name
+        } else {
+            engine_state.get_decl(child_id).name().as_bytes()
+        };
         direct
+            || modules().any(|module| {
+                module.decls.get(export_name) == Some(&child_id) && exports_parent(module)
+            })
             || engine_state.active_overlays(&[]).rev().any(|layer| {
                 layer.get_decl(name) == Some(child_id)
                     && layer
@@ -395,24 +401,38 @@ fn get_command_documentation(
 
     // A visible alias can outlive its target's registration. For a private
     // target, it is the alias itself that identifies the exporting module.
-    let owns_target = |name: &[u8], id, alias: &Alias, alias_id| {
-        if (command.is_builtin() && engine_state.get_decl(id).is_builtin())
-            || (bare_parent && engine_state.find_decl(name, &[]) == Some(id))
+    let owns_target = |name: &str, call: &Call, alias: &Alias, alias_id| {
+        let id = call.decl_id;
+        let target = engine_state.get_decl(id);
+        if (command.is_builtin() && target.is_builtin())
+            || (bare_parent && engine_state.find_decl(name.as_bytes(), &[]) == Some(id))
         {
             return true;
         }
-        let mut exported = false;
+        let bare_call = String::from_utf8_lossy(engine_state.get_span_contents(call.head))
+            .split_ascii_whitespace()
+            .eq(name.split_ascii_whitespace());
+        let target_span = target
+            .decl_span()
+            .or_else(|| engine_state.get_block(target.block_id()?).span);
+        let mut module_scoped = false;
         for module in modules() {
-            if module.decls.get(name) == Some(&id)
-                || module.decls.get(alias.name.as_bytes()) == Some(&alias_id)
-            {
-                exported = true;
+            let exports_alias = module.decls.get(alias.name.as_bytes()) == Some(&alias_id);
+            if exports_alias || module.decls.get(name.as_bytes()) == Some(&id) {
                 if exports_parent(module) {
                     return true;
                 }
+                // A bare call may refer to a glob import or an outer command.
+                // Keep private targets scoped to the module exporting the alias.
+                module_scoped |= !bare_call
+                    || (exports_alias
+                        && module
+                            .span
+                            .zip(target_span)
+                            .is_none_or(|(scope, definition)| scope.contains_span(definition)));
             }
         }
-        bare_parent && !exported
+        bare_parent && !module_scoped
     };
     // Every name in scope that lists a declaration as a subcommand, with the name to print and,
     // for an alias of a subcommand, the name of the subcommand it runs. A declaration can be
@@ -453,7 +473,7 @@ fn get_command_documentation(
                     .get_signature(engine_state.get_decl(call.decl_id))
                     .name;
                 if !wrapped.starts_with(&subcommand_prefix)
-                    || !owns_target(wrapped.as_bytes(), call.decl_id, alias, decl_id)
+                    || !owns_target(&wrapped, call, alias, decl_id)
                 {
                     return None;
                 }
