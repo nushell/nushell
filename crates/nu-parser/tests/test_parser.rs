@@ -2860,53 +2860,19 @@ mod range {
 
     #[test]
     fn list_argument_to_required_parameter_keeps_plain_type_mismatch() {
-        #[derive(Clone)]
-        struct TakeString;
-
-        impl Command for TakeString {
-            fn name(&self) -> &str {
-                "take-string"
-            }
-
-            fn description(&self) -> &str {
-                "Takes a single string."
-            }
-
-            fn signature(&self) -> Signature {
-                Signature::build(self.name()).required("value", SyntaxShape::String, "a value")
-            }
-
-            fn run(
-                &self,
-                _engine_state: &EngineState,
-                _stack: &mut Stack,
-                _call: &nu_protocol::engine::Call,
-                _input: nu_protocol::PipelineData,
-            ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
-                todo!()
-            }
-        }
-
         let engine_state = EngineState::new();
         let mut working_set = StateWorkingSet::new(&engine_state);
-        working_set.add_decl(Box::new(TakeString));
+        // The mock `group-by` takes one required string.
+        working_set.add_decl(Box::new(mock::GroupBy));
 
-        let _ = parse(&mut working_set, None, b"take-string ([a b])", false);
+        let _ = parse(&mut working_set, None, b"group-by ([a b])", false);
 
         // A spread can only fill the rest parameter, so a required parameter gets no hint.
         assert!(
-            working_set
-                .parse_errors
-                .iter()
-                .all(|err| !matches!(err, ParseError::TypeMismatchHelp(..))),
-            "Errors: {:?}",
-            working_set.parse_errors
-        );
-        assert!(
-            working_set
-                .parse_errors
-                .iter()
-                .any(|err| matches!(err, ParseError::TypeMismatch(..))),
+            matches!(
+                working_set.parse_errors.as_slice(),
+                [ParseError::TypeMismatch(..)]
+            ),
             "Errors: {:?}",
             working_set.parse_errors
         );

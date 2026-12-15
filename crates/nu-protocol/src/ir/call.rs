@@ -291,7 +291,16 @@ impl Call {
             .into_iter()
             .map(|val| {
                 let is_list = matches!(val, Value::List { .. });
-                T::from_value(val).map_err(|err| hint_list_spread(err, is_list))
+                T::from_value(val).map_err(|mut err| {
+                    // A list given where single values are expected: point at the spread operator.
+                    if let ShellError::CantConvert { help, .. } = &mut err
+                        && is_list
+                        && help.as_deref().is_none_or(str::is_empty)
+                    {
+                        *help = Some(super::LIST_SPREAD_HINT.into());
+                    }
+                    err
+                })
             })
             .collect()
     }
@@ -391,32 +400,6 @@ impl CallBuilder {
     }
 }
 
-/// Explain how to pass the items of a list when a command expects a single value.
-///
-/// A list given to a command argument is not spread over the rest parameter on its own, so
-/// `rm $files` fails with `can't convert list<string> to string`. Tell the user about the
-/// spread operator instead of leaving them to guess what went wrong.
-fn hint_list_spread(err: ShellError, value_is_list: bool) -> ShellError {
-    if !value_is_list {
-        return err;
-    }
-
-    match err {
-        ShellError::CantConvert {
-            to_type,
-            from_type,
-            span,
-            help,
-        } if help.as_ref().map(|help| help.is_empty()).unwrap_or(true) => ShellError::CantConvert {
-            to_type,
-            from_type,
-            span,
-            help: Some(super::LIST_SPREAD_HINT.into()),
-        },
-        err => err,
-    }
-}
-
 fn data_from_name_and_short(name: &str, short: &str) -> (Arc<[u8]>, DataSlice, DataSlice) {
     let data: Vec<u8> = name.bytes().chain(short.bytes()).collect();
     let data: Arc<[u8]> = data.into();
@@ -460,41 +443,17 @@ mod tests {
         );
         let call = call.finish();
 
-        let err = call
-            .rest_const::<String>(&stack, 0)
-            .expect_err("a list is not a string");
-
-        match err {
-            ShellError::CantConvert {
-                help: Some(help), ..
-            } => assert!(
-                help.contains("spread operator"),
-                "help should mention the spread operator, got: {help}"
-            ),
-            other => panic!("expected a conversion error with a help message, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn required_argument_does_not_hint_at_the_spread_operator() {
-        let mut stack = Stack::new();
-        let mut call = Call::build(DeclId::new(0), Span::test_data());
-        call.add_positional(
-            &mut stack,
-            Span::test_data(),
-            Value::test_list(vec![Value::test_string("a.txt")]),
+        // Only the rest parameter can take a spread, so `req_const` adds no hint.
+        let rest = call.rest_const::<String>(&stack, 0);
+        assert!(
+            matches!(&rest, Err(ShellError::CantConvert { help: Some(help), .. })
+                if help.contains("spread operator")),
+            "{rest:?}"
         );
-        let call = call.finish();
-
-        let err = call
-            .req_const::<String>(&stack, 0)
-            .expect_err("a list is not a string");
-
-        match err {
-            ShellError::CantConvert { help, .. } => {
-                assert!(help.is_none(), "no spread hint for a required parameter")
-            }
-            other => panic!("expected a conversion error, got: {other:?}"),
-        }
+        let req = call.req_const::<String>(&stack, 0);
+        assert!(
+            matches!(&req, Err(ShellError::CantConvert { help: None, .. })),
+            "{req:?}"
+        );
     }
 }
