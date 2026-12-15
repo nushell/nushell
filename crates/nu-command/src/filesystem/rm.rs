@@ -171,6 +171,9 @@ fn rm(
     let verbose = call.has_flag(engine_state, stack, "verbose")?;
     let interactive = call.has_flag(engine_state, stack, "interactive")?;
     let interactive_once = call.has_flag(engine_state, stack, "interactive-once")? && !interactive;
+    if interactive || interactive_once {
+        stack.require_stdin(call.head)?;
+    }
     let all = call.has_flag(engine_state, stack, "all")?;
     let mut paths = call.rest::<Spanned<NuGlob>>(engine_state, stack, 0)?;
 

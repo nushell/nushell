@@ -9,18 +9,30 @@ const IMPORT_SINGLE_HISTORY_RECORD: &str = "[[command start_timestamp duration e
 const IMPORT_THREE_HISTORY_RECORDS: &str = "[[command start_timestamp duration exit_status cwd]; ['echo one' (date now) 10ms 0 /tmp] ['echo two' (date now) 20ms 0 /tmp] ['echo three' (date now) 30ms 0 /tmp]] | history import";
 
 trait NuTesterHistoryExt {
-    fn with_sqlite_history(self, config_home: impl AsRef<Path>) -> Self;
+    /// Keeps history in `config_home`, in `file_format`.
+    fn with_history(self, config_home: impl AsRef<Path>, file_format: HistoryFileFormat) -> Self;
+
+    fn with_sqlite_history(self, config_home: impl AsRef<Path>) -> Self
+    where
+        Self: Sized,
+    {
+        self.with_history(config_home, HistoryFileFormat::Sqlite)
+    }
 }
 
 impl NuTesterHistoryExt for NuTester {
-    fn with_sqlite_history(mut self, config_home: impl AsRef<Path>) -> Self {
+    fn with_history(
+        mut self,
+        config_home: impl AsRef<Path>,
+        file_format: HistoryFileFormat,
+    ) -> Self {
         let config_home = config_home.as_ref().to_path_buf();
         std::fs::create_dir_all(&config_home).unwrap();
 
         self.engine_state.config_dirs.config_home = config_home;
         self.engine_state.set_config(Config {
             history: HistoryConfig {
-                file_format: HistoryFileFormat::Sqlite,
+                file_format,
                 ..Default::default()
             },
             ..Default::default()
@@ -28,6 +40,21 @@ impl NuTesterHistoryExt for NuTester {
         self.engine_state.generate_nu_constant();
         self
     }
+}
+
+/// `history` numbers a plaintext history the way `!n` recalls it: by line,
+/// from 1.
+#[test]
+fn plaintext_history_index_is_the_number_bang_n_recalls(playground: Playground) -> Result {
+    let config_home = playground.path().join("nushell");
+    let mut tester = test().with_history(&config_home, HistoryFileFormat::Plaintext);
+    std::fs::write(
+        config_home.join("history.txt"),
+        "echo one\necho two\necho three\n",
+    )
+    .unwrap();
+
+    tester.run("history | get index").expect_value_eq([1, 2, 3])
 }
 
 #[test]
@@ -61,6 +88,17 @@ fn sqlite_history_select_command_works(playground: Playground) -> Result {
     tester
         .run("history | select command | columns | first")
         .expect_value_eq("command")
+}
+
+#[test]
+fn sqlite_history_select_preserves_pipeline_metadata(playground: Playground) -> Result {
+    let config_home = playground.path().join("nushell");
+    let mut tester = test().with_sqlite_history(config_home);
+    let () = tester.run(IMPORT_SINGLE_HISTORY_RECORD)?;
+
+    tester
+        .run("history | select command cwd | metadata | get path_columns.0")
+        .expect_value_eq("cwd")
 }
 
 #[test]

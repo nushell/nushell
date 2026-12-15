@@ -1633,3 +1633,59 @@ fn interface_writes_date_zones_only_to_a_plugin_that_reads_them() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn set_foreground_rejects_suppressed_stdin_stack() {
+    use super::set_foreground;
+    use crate::context::{PluginExecutionCommandContext, PluginGetDynamicCompletionContext};
+    use nu_protocol::{
+        DeclId, DynamicCompletionCallRef, PluginIdentity,
+        ast::Call as AstCall,
+        engine::{EngineState, Stack},
+        ir,
+    };
+
+    let identity = Arc::new(PluginIdentity::new_fake("test"));
+    let engine_state = EngineState::new();
+
+    {
+        let mut stack = Stack::new().suppress_stdin();
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
+        let mut ctx = PluginExecutionCommandContext::new(
+            Arc::clone(&identity),
+            &engine_state,
+            &mut stack,
+            &call,
+        );
+        let err = set_foreground(None, &mut ctx, true)
+            .expect_err("EnterForeground must fail on a detached command stack");
+        assert!(
+            err.to_string()
+                .contains("Interactive input is unavailable in this context"),
+            "expected require_stdin error, got: {err}"
+        );
+    }
+
+    {
+        let mut stack = Stack::new().suppress_stdin();
+        let ast_call = AstCall::new(Span::test_data());
+        let dynamic_call = DynamicCompletionCallRef {
+            call: &ast_call,
+            strip: false,
+            pos: 0,
+        };
+        let mut ctx = PluginGetDynamicCompletionContext::new(
+            identity,
+            &engine_state,
+            &mut stack,
+            &dynamic_call,
+        );
+        let err = set_foreground(None, &mut ctx, true)
+            .expect_err("EnterForeground must fail on a detached dynamic completion stack");
+        assert!(
+            err.to_string()
+                .contains("Interactive input is unavailable in this context"),
+            "expected require_stdin error, got: {err}"
+        );
+    }
+}

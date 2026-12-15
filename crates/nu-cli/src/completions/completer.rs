@@ -14,12 +14,14 @@ use nu_protocol::{
         Argument, AttributeBlock, Block, Call, Expr, Expression, ExternalArgument, FlagRef,
         FullCellPath, PipelineRedirection, RedirectionTarget, Traverse,
     },
-    engine::{ArgType, Closure, Command, EngineState, OverlayFrame, Stack, StateWorkingSet},
+    engine::{
+        ArgType, Closure, Command, EngineState, OverlayFrame, RunningJob, Stack, StateWorkingSet,
+    },
 };
 use nu_utils::time::Instant;
 use reedline::{
     Completer as ReedlineCompleter, CompletionOrigin, CompletionResult, CompletionStatus,
-    Suggestions,
+    Suggestions, TerminalTakenSignal,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
@@ -715,7 +717,7 @@ struct Completed {
 }
 
 struct CompletionWorker {
-    request_tx: mpsc::Sender<CompletionQuery>,
+    request_tx: mpsc::Sender<(CompletionQuery, RunningJob)>,
     result_rx: mpsc::Receiver<Completed>,
     pending: Option<CompletionQuery>,
 }
@@ -804,11 +806,9 @@ pub(crate) fn decl_is_interactive(working_set: &StateWorkingSet, decl_id: DeclId
     command_is_interactive(working_set.get_decl(decl_id))
 }
 
-/// Whether the configured external completer closure runs an `@interactive` command. A closure
-/// cannot carry the attribute itself, so we see through it to the command producing its result
-/// — the terminal call of its block — exactly as a named completer carries the attribute.
-pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
-    let block = working_set.get_block(closure.block_id);
+/// Whether a block's terminal call invokes an `@interactive` command.
+pub(crate) fn block_is_interactive(working_set: &StateWorkingSet, block_id: BlockId) -> bool {
+    let block = working_set.get_block(block_id);
     matches!(
         block
             .pipelines
@@ -817,6 +817,13 @@ pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Cl
             .map(|element| &element.expr.expr),
         Some(Expr::Call(call)) if decl_is_interactive(working_set, call.decl_id)
     )
+}
+
+/// Whether the configured external completer closure runs an `@interactive` command. A closure
+/// cannot carry the attribute itself, so we see through it to the command producing its result
+/// — the terminal call of its block — exactly as a named completer carries the attribute.
+pub(crate) fn closure_is_interactive(working_set: &StateWorkingSet, closure: &Closure) -> bool {
+    block_is_interactive(working_set, closure.block_id)
 }
 
 /// What the cursor is completing; each variant carries exactly the AST it needs.
@@ -2435,6 +2442,50 @@ impl<'engine> CompletionEngine<'engine> {
     }
 }
 
+/// Reedline [`TerminalTakenSignal`] wrapper shared by host completers that can
+/// synchronously take ownership of the terminal (`@interactive` completers and
+/// user-defined sourced menus).
+#[derive(Clone, Default)]
+pub(crate) struct TerminalTaken {
+    signal: Option<TerminalTakenSignal>,
+    #[cfg(test)]
+    marks: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl TerminalTaken {
+    /// Wrap a reedline signal.
+    pub(crate) fn new(signal: TerminalTakenSignal) -> Self {
+        Self {
+            signal: Some(signal),
+            #[cfg(test)]
+            marks: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counted() -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Self {
+                signal: None,
+                marks: Some(Arc::clone(&marks)),
+            },
+            marks,
+        )
+    }
+
+    /// Notify reedline that the terminal was taken so it re-anchors the prompt on the next paint.
+    pub(crate) fn mark(&self) {
+        if let Some(signal) = &self.signal {
+            signal.took_terminal();
+        }
+        #[cfg(test)]
+        if let Some(marks) = &self.marks {
+            marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct NuCompleter {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
@@ -2444,6 +2495,7 @@ pub struct NuCompleter {
     worker: Option<CompletionWorker>,
     /// Latest answer and its query.
     latest: Option<Completed>,
+    terminal_taken: TerminalTaken,
 }
 
 impl NuCompleter {
@@ -2469,7 +2521,14 @@ impl NuCompleter {
             cache_env,
             worker: None,
             latest: None,
+            terminal_taken: TerminalTaken::default(),
         }
+    }
+
+    /// Give this completer the signal it marks when an `@interactive` completer runs.
+    pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
+        self.terminal_taken = terminal_taken;
+        self
     }
 
     fn fresh_for(&self, query: &CompletionQuery) -> Option<Suggestions> {
@@ -2495,19 +2554,25 @@ impl NuCompleter {
     }
 
     fn spawn_worker(engine_state: Arc<EngineState>, stack: Arc<Stack>) -> CompletionWorker {
-        let (request_tx, request_rx) = mpsc::channel::<CompletionQuery>();
+        let (request_tx, request_rx) = mpsc::channel::<(CompletionQuery, RunningJob)>();
         let (result_tx, result_rx) = mpsc::channel::<Completed>();
 
         thread::spawn(move || {
             // The thread owns the state; nothing is cloned per query.
-            let engine = CompletionEngine::isolated(&engine_state, stack, true);
+            let mut worker_engine = (*engine_state).clone();
+            worker_engine.set_editor_owned_output(true);
+            let engine = CompletionEngine::isolated(&worker_engine, stack, true);
 
-            while let Ok(mut query) = request_rx.recv() {
+            while let Ok((mut query, mut running_job)) = request_rx.recv() {
                 while let Ok(newer) = request_rx.try_recv() {
-                    query = newer;
+                    // Drop superseded RunningJob guards immediately during coalescing.
+                    (query, running_job) = newer;
                 }
 
                 let (suggestions, cacheable) = engine.suggestions_for(&query);
+                // Release RunningJob before sending the result so partial lines drain immediately
+                // and `needs_polling()` returns `false` once the caller observes Ready.
+                drop(running_job);
                 let done = Completed {
                     query,
                     suggestions,
@@ -2593,6 +2658,8 @@ impl ReedlineCompleter for NuCompleter {
         // Interactive completers run on UI thread to own terminal.
         let engine = CompletionEngine::isolated(&self.engine_state, Arc::clone(&self.stack), false);
         if engine.interactive_completer_at(line, pos) {
+            // Reedline asks the terminal where the prompt is at its next paint.
+            self.terminal_taken.mark();
             let (suggestions, _cacheable) = engine.suggestions_for(&query);
             // An empty answer is a cancelled picker. Kept, it would answer the next
             // Tab on this line instead of relaunching the picker; the menu abandons
@@ -2612,7 +2679,8 @@ impl ReedlineCompleter for NuCompleter {
         });
 
         if worker.pending.as_ref() != Some(&query) {
-            if worker.request_tx.send(query.clone()).is_ok() {
+            let running_job = self.engine_state.job_output.job_running();
+            if worker.request_tx.send((query.clone(), running_job)).is_ok() {
                 worker.pending = Some(query);
             } else {
                 // Worker died (a user completer closure panicked); drop it so the next
@@ -3693,5 +3761,80 @@ mod completer_tests {
             ["zzz-two", "zzz-one"],
             "narrowed fallback must not re-sort"
         );
+    }
+
+    #[test]
+    fn terminal_taken_marks_once_per_interactive_completion_and_zero_otherwise() {
+        let mut engine = (*test_engine()).clone();
+        let mut stack = Stack::new();
+        apply_source(
+            &mut engine,
+            &mut stack,
+            b"
+                @interactive
+                def interactive-ok [token] { ['picked'] }
+                def cmd-ok [arg: string@interactive-ok] {}
+
+                @interactive
+                def interactive-err [token] { error make { msg: 'boom' } }
+                def cmd-err [arg: string@interactive-err] {}
+
+                @interactive
+                def interactive-panic [token] { panic 'boom' }
+                def cmd-panic [arg: string@interactive-panic] {}
+
+                def regular-comp [token] { ['regular'] }
+                def cmd-regular [arg: string@regular-comp] {}
+            ",
+        );
+        let engine = Arc::new(engine);
+        let stack = Arc::new(stack);
+
+        let (taken, marks) = TerminalTaken::counted();
+        let mut completer = NuCompleter::with_cache(
+            Arc::clone(&engine),
+            Arc::clone(&stack),
+            NarrowingCache::default(),
+        )
+        .with_terminal_taken(taken);
+
+        // Non-interactive custom completer and built-in command/flag completions -> 0 marks.
+        let regular = completer.complete_blocking("cmd-regular r", 13);
+        assert!(regular.iter().any(|s| s.value == "regular"));
+        assert!(!completer.complete_blocking("ls --", 5).is_empty());
+        assert!(!completer.complete_blocking("str ", 4).is_empty());
+        assert_eq!(
+            marks.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "non-interactive completions must not mark TerminalTaken"
+        );
+
+        // @interactive Ok -> +1 mark.
+        let ok = completer.complete("cmd-ok p", 8);
+        assert!(matches!(ok, CompletionResult::Fresh { .. }));
+        assert!(ok.suggestions().iter().any(|s| s.value == "picked"));
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // @interactive runtime ShellError -> +1 mark.
+        let err = completer.complete("cmd-err p", 9);
+        assert!(matches!(err, CompletionResult::Fresh { .. }));
+        assert!(err.suggestions().is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+        // @interactive panic -> +1 mark.
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            completer.complete("cmd-panic p", 11)
+        }));
+        assert!(
+            panic_res
+                .expect("completer panic must be contained")
+                .suggestions()
+                .is_empty()
+        );
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
+
+        // Subsequent non-interactive completion must not add another mark.
+        assert!(!completer.complete_blocking("ls -", 4).is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 }

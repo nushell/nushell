@@ -1,8 +1,13 @@
-use crate::GStat;
+use crate::{GStat, RepoCache, TagMode};
 use nu_plugin::{EngineInterface, EvaluatedCall, Plugin, PluginCommand, SimplePluginCommand};
-use nu_protocol::{Category, LabeledError, Signature, Spanned, SyntaxShape, Value};
+use nu_protocol::{Category, Example, LabeledError, Signature, Spanned, SyntaxShape, Value};
 
-pub struct GStatPlugin;
+/// The plugin, with the state that lives as long as its process does.
+#[derive(Default)]
+pub struct GStatPlugin {
+    /// The repository the last call looked at, see [`RepoCache`].
+    repo: RepoCache,
+}
 
 impl Plugin for GStatPlugin {
     fn version(&self) -> String {
@@ -36,13 +41,26 @@ that was also edited counts in wt_modified too. An ignored directory counts once
     fn signature(&self) -> Signature {
         Signature::build(PluginCommand::name(self))
             .switch("no-tag", "Disable git tag resolving.", None)
+            .switch(
+                "exact-tag",
+                "Only report a tag that is on HEAD, without searching for the nearest one. --no-tag overrides it.",
+                None,
+            )
             .optional("path", SyntaxShape::Filepath, "Path to repo.")
             .category(Category::Custom("prompt".to_string()))
     }
 
+    fn examples(&self) -> Vec<Example<'_>> {
+        vec![Example {
+            example: "gstat --exact-tag | get tag",
+            description: "Get the tag on HEAD, or no_tag, without searching for the nearest tag",
+            result: None,
+        }]
+    }
+
     fn run(
         &self,
-        _plugin: &GStatPlugin,
+        plugin: &GStatPlugin,
         engine: &EngineInterface,
         call: &EvaluatedCall,
         input: &Value,
@@ -50,8 +68,21 @@ that was also edited counts in wt_modified too. An ignored directory counts once
         let repo_path: Option<Spanned<String>> = call.opt(0)?;
         // eprintln!("input value: {:#?}", &input);
         let current_dir = engine.get_current_dir()?;
-        let disable_tag = call.has_flag("no-tag")?;
+        let tags = if call.has_flag("no-tag")? {
+            TagMode::Skip
+        } else if call.has_flag("exact-tag")? {
+            TagMode::Exact
+        } else {
+            TagMode::Nearest
+        };
 
-        self.gstat(input, &current_dir, repo_path, !disable_tag, call.head)
+        self.gstat(
+            &plugin.repo,
+            input,
+            &current_dir,
+            repo_path,
+            tags,
+            call.head,
+        )
     }
 }

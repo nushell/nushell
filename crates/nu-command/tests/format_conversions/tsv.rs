@@ -265,7 +265,7 @@ fn from_tsv_text_with_multiple_char_comment(playground: Playground) -> Result {
         .cwd(playground.path())
         .run(code)
         .expect_shell_error()?;
-    assert_contains("single character separator", err.to_string());
+    assert_contains("single character comment", err.to_string());
     Ok(())
 }
 

@@ -24,6 +24,7 @@ use crate::env::{is_automatic_env_var, var};
 use crate::{
     convert_env_vars, eval_block_with_early_return,
     named_flags::{check_switch_value, normalize_engine_arguments},
+    redirect_env,
 };
 
 /// For `def --wrapped` and `known extern` rest params (`SyntaxShape::ExternalArgument`), convert
@@ -537,7 +538,7 @@ fn unwind_through_handlers(ctx: &mut EvalContext<'_>, mut unwind: Unwind, span: 
                 // produced: collect it first, like `try-collect` does on the fall-through path.
                 if let Unwind::Return(data) = unwind {
                     #[cfg(feature = "os")]
-                    let collected = try_collect(data, span, ctx.stack.stderr());
+                    let collected = try_collect(data, span, ctx.engine_state, ctx.stack.stderr());
                     #[cfg(not(feature = "os"))]
                     let collected = collect(data, span);
                     unwind = match collected {
@@ -726,7 +727,7 @@ fn eval_instruction<D: DebugContext>(
         Instruction::TryCollect { src_dst } => {
             let data = ctx.take_reg(*src_dst);
             #[cfg(feature = "os")]
-            let value = try_collect(data, *span, ctx.stack.stderr())?;
+            let value = try_collect(data, *span, ctx.engine_state, ctx.stack.stderr())?;
             #[cfg(not(feature = "os"))]
             let value = collect(data, *span)?;
             raise_error_value(ctx, *src_dst, value)
@@ -1110,7 +1111,9 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::ListSpread { src_dst, items } => {
             let list_value = ctx.collect_reg(*src_dst, *span)?;
-            let items = ctx.collect_reg(*items, *span)?;
+            let items = ctx
+                .collect_reg(*items, *span)?
+                .expand_bounded_range(*span)?;
             let list_span = list_value.span();
             let items_span = items.span();
             let items = match items {
@@ -1564,8 +1567,11 @@ fn literal_value(
             let start = ctx.collect_reg(*start, span)?;
             let step = ctx.collect_reg(*step, span)?;
             let end = ctx.collect_reg(*end, span)?;
-            let range = Range::new(start, step, end, *inclusion, span)?;
-            Value::range(range, span)
+            let mut range = Value::range(Range::new(start, step, end, *inclusion, span)?, span);
+            // Counting through the range later, as a spread, a comparison or a command that takes
+            // a list as input does, then stops on Ctrl-C.
+            range.inject_signals(ctx.engine_state);
+            range
         }
         Literal::List { capacity } => Value::list(Vec::with_capacity(*capacity), span),
         Literal::Record { capacity } => Value::record(Record::with_capacity(*capacity), span),
@@ -1856,6 +1862,7 @@ fn eval_call_frame<D: DebugContext>(
         let block = engine_state.get_block(block_id);
 
         // check types after acquiring block to avoid unnecessarily cloning Signature
+        input = input.prepare_range_input(&block.signature, engine_state);
         check_input_types(&input, &block.signature, head)?;
 
         // Expand record spreads into named flags; drop null named values.
@@ -1912,6 +1919,7 @@ fn eval_call_frame<D: DebugContext>(
                 .find_decl(b"ignore", &[])
                 .is_some_and(|ignore_decl_id| ignore_decl_id == decl_id);
         if !allow_error_input {
+            input = input.prepare_range_input(&signature, engine_state);
             check_input_types(&input, &signature, head)?;
         }
 
@@ -2369,7 +2377,7 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
     }
 }
 
-/// Get an environment variable (case-insensitive lookup is handled by EnvName)
+/// Get an environment variable ([`EnvName`] compares names as the platform does)
 fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value> {
     // Read scopes in order
     for overlays in ctx
@@ -2389,7 +2397,7 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
             let is_hidden = |key: &EnvName| hidden.is_some_and(|hidden| hidden.contains(key));
 
             if let Some(val) = map
-                // Check for exact match (now case-insensitive due to EnvName)
+                // `EnvName` decides whether case matters
                 .get(&EnvName::from(key))
                 // Skip when encountering an overlay where the key is hidden
                 .filter(|_| !is_hidden(&EnvName::from(key)))
@@ -2444,7 +2452,7 @@ fn collect(
 /// captured for the next command, so write that to `stderr`, where it would have gone
 /// uncaptured.
 #[cfg(feature = "os")]
-fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
+fn show_failed_stderr(data: PipelineData, engine_state: &EngineState, stderr: &OutDest) {
     let PipelineData::ByteStream(mut stream, ..) = data else {
         return;
     };
@@ -2455,7 +2463,14 @@ fn show_failed_stderr(data: PipelineData, stderr: &OutDest) {
         let mut bytes = Vec::new();
         // The error is what reaches `catch`, so a failure to show stderr isn't reported.
         if std::io::Read::read_to_end(&mut pipe, &mut bytes).is_ok() {
-            let _ = nu_protocol::write_to_out_dest(&bytes, stderr, child.span(), false, &signals);
+            let _ = nu_protocol::write_to_out_dest(
+                &bytes,
+                stderr,
+                child.span(),
+                false,
+                engine_state,
+                &signals,
+            );
         }
     }
 }
@@ -2501,6 +2516,7 @@ fn raise_error_value(
 fn try_collect(
     mut pipe: PipelineExecutionData,
     fallback_span: Span,
+    engine_state: &EngineState,
     stderr: &OutDest,
 ) -> Result<PipelineData, ShellError> {
     if let PipelineData::ByteStream(stream, ..) = &mut pipe.body
@@ -2514,7 +2530,7 @@ fn try_collect(
             checked = check_exit_status_future(pipe.exit);
         }
         if let Err(err) = checked {
-            show_failed_stderr(pipe.body, stderr);
+            show_failed_stderr(pipe.body, engine_state, stderr);
             return Err(err);
         }
         return Ok(pipe.body);
@@ -2709,30 +2725,6 @@ fn eval_iterate(
         );
         eval_iterate(ctx, dst, stream, end_index, span)
     }
-}
-
-/// Redirect environment from the callee stack to the caller stack
-fn redirect_env(engine_state: &EngineState, caller_stack: &mut Stack, callee_stack: &Stack) {
-    // TODO: make this more efficient
-    // Grab all environment variables from the callee
-    let caller_env_vars = caller_stack.get_env_var_names(engine_state);
-
-    // remove env vars that are present in the caller but not in the callee
-    // (the callee hid them)
-    for var in caller_env_vars.iter() {
-        if !callee_stack.has_env_var(engine_state, var) {
-            caller_stack.hide_env_var(engine_state, var);
-        }
-    }
-
-    // add new env vars from callee to caller
-    for (var, value) in callee_stack.get_stack_env_vars() {
-        caller_stack.add_env_var(var, value);
-    }
-    caller_stack.last_exit_code_written |= callee_stack.last_exit_code_written;
-
-    // set config to callee config, to capture any updates to that
-    caller_stack.config.clone_from(&callee_stack.config);
 }
 
 #[cfg(test)]

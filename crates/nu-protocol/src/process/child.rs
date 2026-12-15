@@ -1,7 +1,7 @@
 use crate::{
     ShellError, Span,
     byte_stream::convert_file,
-    engine::{EngineState, FrozenJob, Job},
+    engine::{EngineState, FrozenJob, Job, JobOutputWriter},
     shell_error::{bridge::ShellErrorBridge, generic::GenericError, io::IoError},
 };
 use nu_system::{ExitStatus, ForegroundChild, ForegroundWaitStatus};
@@ -9,7 +9,7 @@ use nu_system::{ExitStatus, ForegroundChild, ForegroundWaitStatus};
 use os_pipe::PipeReader;
 use std::{
     fmt::Debug,
-    io::{self, Read},
+    io::{self, IsTerminal, Read, Write},
     sync::mpsc::{self, Receiver, RecvError, TryRecvError},
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -28,7 +28,9 @@ pub fn check_exit_status_future(
     Ok(())
 }
 
-fn check_exit_status_future_ok(exit_status_guard: ExitStatusGuard) -> Result<(), ShellError> {
+pub(crate) fn check_exit_status_future_ok(
+    exit_status_guard: ExitStatusGuard,
+) -> Result<(), ShellError> {
     let ignore_error = {
         let guard = exit_status_guard
             .ignore_error
@@ -239,14 +241,18 @@ impl StdinFeed {
 /// Reads a child's stdout, then fails at the end of it if feeding the child's stdin failed.
 struct StdoutThenStdinFeed {
     stdout: ChildPipe,
-    stdin: StdinFeed,
+    /// Check the feed at the first EOF so a reader that retries sees the error only once.
+    stdin: Option<StdinFeed>,
 }
 
 impl Read for StdoutThenStdinFeed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.stdout.read(buf)?;
-        if read == 0 && !buf.is_empty() {
-            self.stdin.check().map_err(ShellErrorBridge)?;
+        if read == 0
+            && !buf.is_empty()
+            && let Some(stdin) = self.stdin.take()
+        {
+            stdin.check().map_err(ShellErrorBridge)?;
         }
         Ok(read)
     }
@@ -294,6 +300,9 @@ impl PostWaitCallback {
         let this_job = engine_state.current_thread_job().cloned();
         let jobs = engine_state.jobs.clone();
         let is_interactive = engine_state.is_interactive;
+        let job_output = engine_state
+            .routes_output_to_job_output()
+            .then(|| Arc::clone(&engine_state.job_output));
 
         PostWaitCallback::new(move |status| {
             if let (Some(this_job), Some(child_pid)) = (this_job, child_pid) {
@@ -309,7 +318,13 @@ impl PostWaitCallback {
                 }));
 
                 if is_interactive {
-                    println!("\nJob {} is frozen", job_id.get());
+                    let mut writer =
+                        JobOutputWriter::new(job_output.as_deref(), std::io::stdout(), |s| {
+                            s.is_terminal() && std::io::stderr().is_terminal()
+                        });
+                    let _ =
+                        writer.write_all(format!("\nJob {} is frozen\n", job_id.get()).as_bytes());
+                    let _ = writer.flush();
                 }
             }
         })
@@ -368,6 +383,9 @@ impl ChildProcess {
                     Err(err) => Err(err),
                 };
 
+                // Drop `ForegroundChild` before signaling exit so the terminal is already
+                // back with Nu when a waiter unblocks.
+                drop(child);
                 exit_status_sender.send(matched)
             })
             .map_err(|err| {
@@ -441,7 +459,10 @@ impl ChildProcess {
     pub(crate) fn take_stdout_to_read(&mut self) -> Option<ChildPipe> {
         let stdout = self.stdout.take()?;
         Some(match self.stdin.clone() {
-            Some(stdin) => ChildPipe::Tee(Box::new(StdoutThenStdinFeed { stdout, stdin })),
+            Some(stdin) => ChildPipe::Tee(Box::new(StdoutThenStdinFeed {
+                stdout,
+                stdin: Some(stdin),
+            })),
             None => stdout,
         })
     }
@@ -694,6 +715,26 @@ mod tests {
         let (reader, mut writer) = os_pipe::pipe().expect("create pipe");
         writer.write_all(bytes).expect("write pipe");
         reader
+    }
+
+    #[test]
+    fn stdout_reports_a_failed_stdin_feed_once_at_eof() {
+        let span = Span::test_data();
+        let failure = Arc::new(OnceLock::from(ShellError::NonUtf8 { span }));
+        let mut child = ChildProcess::from_raw(Some(pipe_with(b"x")), None, None, span)
+            .with_stdin_failure(Some(failure));
+        let mut stdout = child.take_stdout_to_read().expect("stdout");
+        let mut buf = [0];
+        stdout.read_exact(&mut buf).expect("read stdout");
+        assert_eq!(buf, *b"x");
+        // Reading into an empty buffer doesn't tell us whether stdout has ended.
+        assert_eq!(stdout.read(&mut []).expect("empty read"), 0);
+        let err = stdout.read(&mut buf).expect_err("stdin failure");
+        assert!(matches!(
+            ShellErrorBridge::unpack(err, span),
+            ShellError::NonUtf8 { .. }
+        ));
+        assert_eq!(stdout.read(&mut buf).expect("EOF"), 0);
     }
 
     #[test]

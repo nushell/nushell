@@ -569,12 +569,16 @@ impl InterfaceManager for PluginInterfaceManager {
                             EngineCall::EvalClosure {
                                 ref mut positional, ..
                             } => {
+                                let signals = self.get_signals(context)?;
                                 for arg in positional.iter_mut() {
                                     // Add source to any plugin custom values in the arguments
                                     PluginCustomValueWithSource::add_source_in(
                                         arg,
                                         &self.state.source,
                                     )?;
+                                    // As reading pipeline data does, so the closure stops on
+                                    // Ctrl-C while it counts through or compares their ranges.
+                                    arg.inject_signals_recursive(&signals);
                                 }
                                 Ok(engine_call)
                             }
@@ -1466,6 +1470,9 @@ fn set_foreground(
     context: &mut dyn PluginExecutionContext,
     enter: bool,
 ) -> Result<EngineCallResponse<PipelineData>, ShellError> {
+    if enter {
+        context.require_stdin()?;
+    }
     if let Some(process) = process {
         if let Some(pipeline_externals_state) = context.pipeline_externals_state() {
             if enter {

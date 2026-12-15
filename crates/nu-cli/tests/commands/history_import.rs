@@ -98,7 +98,7 @@ fn history_import_pipe_string(playground: Playground) -> Result {
     let got =
         query_all(&*open_backend(&config_home, HistoryFileFormat::Plaintext).unwrap()).unwrap();
     let want_history = vec![HistoryItem {
-        id: Some(HistoryItemId::new(0)),
+        id: Some(HistoryItemId::new(1)),
         command_line: "bar".to_string(),
         ..EMPTY_ITEM
     }];
@@ -155,12 +155,12 @@ fn to_empty_plaintext(playground: Playground) -> Result {
         query_all(&*open_backend(&config_home, HistoryFileFormat::Plaintext).unwrap()).unwrap();
     let want_history = vec![
         HistoryItem {
-            id: Some(HistoryItemId::new(0)),
+            id: Some(HistoryItemId::new(1)),
             command_line: "foo".to_string(),
             ..EMPTY_ITEM
         },
         HistoryItem {
-            id: Some(HistoryItemId::new(1)),
+            id: Some(HistoryItemId::new(2)),
             command_line: "bar".to_string(),
             ..EMPTY_ITEM
         },
@@ -222,12 +222,12 @@ fn to_existing(#[ignore] playground: Playground, #[case] dst_format: HistoryFile
         &mut *open_backend(&config_home, dst_format).unwrap(),
         vec![
             HistoryItem {
-                id: Some(HistoryItemId::new(0)),
+                id: Some(HistoryItemId::new(1)),
                 command_line: "original-1".to_string(),
                 ..EMPTY_ITEM
             },
             HistoryItem {
-                id: Some(HistoryItemId::new(1)),
+                id: Some(HistoryItemId::new(2)),
                 command_line: "original-2".to_string(),
                 ..EMPTY_ITEM
             },
@@ -254,19 +254,21 @@ fn to_existing(#[ignore] playground: Playground, #[case] dst_format: HistoryFile
         .run("history import")?;
 
     let got = query_all(&*open_backend(&config_home, dst_format).unwrap()).unwrap();
+    // Both formats number from 1: plaintext by line, SQLite as the ids
+    // above were saved.
     let want_history = vec![
         HistoryItem {
-            id: Some(HistoryItemId::new(0)),
+            id: Some(HistoryItemId::new(1)),
             command_line: "original-1".to_string(),
             ..EMPTY_ITEM
         },
         HistoryItem {
-            id: Some(HistoryItemId::new(1)),
+            id: Some(HistoryItemId::new(2)),
             command_line: "original-2".to_string(),
             ..EMPTY_ITEM
         },
         HistoryItem {
-            id: Some(HistoryItemId::new(2)),
+            id: Some(HistoryItemId::new(3)),
             command_line: "new".to_string(),
             ..EMPTY_ITEM
         },

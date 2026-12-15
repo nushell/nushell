@@ -1,5 +1,6 @@
 use crate::{
     NuHelpCompleter,
+    completions::TerminalTaken,
     menus::{MenuLine, NuMenuCompleter, SourceMode, SourcedMenu},
 };
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -33,6 +34,7 @@ pub(crate) fn add_menus(
     engine_state_ref: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     line_editor = line_editor.clear_menus();
 
@@ -43,6 +45,7 @@ pub(crate) fn add_menus(
             engine_state_ref.clone(),
             stack,
             config.clone(),
+            terminal_taken,
         )?
     }
 
@@ -55,15 +58,42 @@ fn add_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     // `nu-protocol` reads the layout, and checks it when the list is assigned.
     match menu.layout(&config)? {
-        MenuLayout::Columnar => add_columnar_menu(line_editor, menu, engine_state, stack, &config),
-        MenuLayout::List => add_list_menu(line_editor, menu, engine_state, stack, config),
-        MenuLayout::Ide => add_ide_menu(line_editor, menu, engine_state, stack, config),
-        MenuLayout::Description => {
-            add_description_menu(line_editor, menu, engine_state, stack, config)
-        }
+        MenuLayout::Columnar => add_columnar_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            &config,
+            terminal_taken,
+        ),
+        MenuLayout::List => add_list_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            terminal_taken,
+        ),
+        MenuLayout::Ide => add_ide_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            terminal_taken,
+        ),
+        MenuLayout::Description => add_description_menu(
+            line_editor,
+            menu,
+            engine_state,
+            stack,
+            config,
+            terminal_taken,
+        ),
     }
 }
 
@@ -127,6 +157,7 @@ fn menu_with_source<M: Menu + 'static>(
     stack: &Stack,
     engine_state: Arc<EngineState>,
     mode: SourceMode,
+    terminal_taken: &TerminalTaken,
 ) -> ReedlineMenu {
     let line = MenuLine::default();
     let completer = NuMenuCompleter::new(
@@ -136,7 +167,8 @@ fn menu_with_source<M: Menu + 'static>(
         engine_state,
         mode,
         line.clone(),
-    );
+    )
+    .with_terminal_taken(terminal_taken.clone());
 
     ReedlineMenu::WithCompleter {
         menu: Box::new(SourcedMenu::new(menu, line, mode)),
@@ -175,6 +207,7 @@ pub(crate) fn add_columnar_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: &Config,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let span = menu.r#type.span();
     let name = menu.name.to_expanded_string("", config);
@@ -240,6 +273,7 @@ pub(crate) fn add_columnar_menu(
             stack,
             engine_state,
             SourceMode::of(&input_mode),
+            terminal_taken,
         )
     } else {
         ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(columnar_menu)))
@@ -255,6 +289,7 @@ pub(crate) fn add_list_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let name = menu.name.to_expanded_string("", &config);
     let mut list_menu = ListMenu::default().with_name(&name);
@@ -292,7 +327,15 @@ pub(crate) fn add_list_menu(
             input_mode,
             suggested_span: matches!(output_mode, None | Some(MenuOutputMode::SuggestedSpan)),
         };
-        menu_with_source(list_menu, closure, span, stack, engine_state, mode)
+        menu_with_source(
+            list_menu,
+            closure,
+            span,
+            stack,
+            engine_state,
+            mode,
+            terminal_taken,
+        )
     } else {
         ReedlineMenu::HistoryMenu(Box::new(list_menu))
     };
@@ -307,6 +350,7 @@ pub(crate) fn add_ide_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let span = menu.r#type.span();
     let name = menu.name.to_expanded_string("", &config);
@@ -464,6 +508,7 @@ pub(crate) fn add_ide_menu(
             stack,
             engine_state,
             SourceMode::of(&input_mode),
+            terminal_taken,
         )
     } else {
         ReedlineMenu::EngineCompleter(Box::new(SourcedMenu::abandoning(ide_menu)))
@@ -479,6 +524,7 @@ pub(crate) fn add_description_menu(
     engine_state: Arc<EngineState>,
     stack: &Stack,
     config: Arc<Config>,
+    terminal_taken: &TerminalTaken,
 ) -> Result<Reedline, ShellError> {
     let name = menu.name.to_expanded_string("", &config);
     let mut description_menu = DescriptionMenu::default().with_name(&name);
@@ -543,6 +589,7 @@ pub(crate) fn add_description_menu(
             stack,
             engine_state,
             SourceMode::of(&input_mode),
+            terminal_taken,
         )
     } else {
         let menu_completer = NuHelpCompleter::new(engine_state, config);
@@ -555,13 +602,19 @@ pub(crate) fn add_description_menu(
     Ok(line_editor.with_menu(completer))
 }
 
+/// The keybinding tables for one `edit_mode`, as [`create_keybindings`] builds them: one table
+/// for emacs, and one per mode for vi and helix.
+#[derive(Debug, Clone)]
 pub enum KeybindingsMode {
+    /// `edit_mode: emacs`.
     Emacs(Keybindings),
+    /// `edit_mode: vi`.
     Vi {
         insert_keybindings: Keybindings,
         normal_keybindings: Keybindings,
         visual_keybindings: Keybindings,
     },
+    /// `edit_mode: helix`.
     Helix {
         insert_keybindings: Keybindings,
         normal_keybindings: Keybindings,
@@ -670,7 +723,15 @@ fn add_keybinding(
     Ok(())
 }
 
-pub(crate) fn create_keybindings(config: &Config) -> Result<KeybindingsMode, ShellError> {
+/// Builds the keybinding tables for `config.edit_mode`: reedline's defaults for that mode, with
+/// each `config.keybindings` entry added on top, or removing its key when its event is `null`.
+/// These are the tables `nu`'s line editor uses, so a host that edits the command line itself can
+/// honor the same keybindings.
+///
+/// # Errors
+///
+/// Returns an error when a keybinding's mode, modifier, key or event can't be read.
+pub fn create_keybindings(config: &Config) -> Result<KeybindingsMode, ShellError> {
     let parsed_keybindings = &config.keybindings;
 
     // Reedline base maps stay library-owned; Nushell menu bindings live on
@@ -847,6 +908,7 @@ fn event_from_record(
             ReedlineEvent::Menu(menu.to_expanded_string("", config))
         }
         Ok(RED::MenuAccept) => ReedlineEvent::MenuAccept,
+        Ok(RED::MenuCancel) => ReedlineEvent::MenuCancel,
         Ok(RED::MenuNext) => ReedlineEvent::MenuNext,
         Ok(RED::MenuPrevious) => ReedlineEvent::MenuPrevious,
         Ok(RED::MenuUp) => ReedlineEvent::MenuUp,
@@ -984,6 +1046,7 @@ pub(crate) fn display_reedline_event(event: ReedlineEventDiscriminants) -> Optio
         RED::UntilFound => "event: { until: list<event> }",
         RED::Menu => "Menu name: <string>",
         RED::MenuAccept => "MenuAccept",
+        RED::MenuCancel => "MenuCancel",
         RED::MenuNext => "MenuNext",
         RED::MenuPrevious => "MenuPrevious",
         RED::MenuUp => "MenuUp",
@@ -1311,11 +1374,13 @@ fn edit_from_record(
         }
         Ok(ECD::PasteAtSelectionEdge) => EditCommand::PasteAtSelectionEdge {
             direction: parse_direction(record, config, span)?,
-            count: extract_value("count", record, span)
-                .and_then(|value| value.as_int())
-                .ok()
-                .and_then(|count| usize::try_from(count).ok())
-                .unwrap_or(1),
+            count: parse_count(record, span),
+            select_pasted: extract_value("select_pasted", record, span)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+        },
+        Ok(ECD::ReplaceSelection) => EditCommand::ReplaceSelection {
+            count: parse_count(record, span),
         },
         Ok(ECD::SelectTextObject) => {
             EditCommand::SelectTextObject(parse_text_object(record, config, span)?)
@@ -1331,8 +1396,20 @@ fn edit_from_record(
             new: parse_pair_type("new", record, config, span)?,
         },
         // `EditCommand::ReplaceChars` - Internal hack not sanely implementable as a
-        // standalone binding
-        Ok(ECD::ReplaceChars) | Err(_) => {
+        // standalone binding.
+        // `EditCommand::Repeat` and `EditCommand::OnSystemClipboard` wrap another
+        // edit command; reedline's vi and helix modes emit them for counts and
+        // registers, so they are not offered as standalone bindings either.
+        // `OnSystemClipboard` gets its own arm because it is feature gated.
+        Ok(ECD::ReplaceChars | ECD::Repeat) | Err(_) => {
+            return Err(ShellError::InvalidValue {
+                valid: "a reedline EditCommand".into(),
+                actual: format!("'{name}'"),
+                span,
+            });
+        }
+        #[cfg(feature = "system-clipboard")]
+        Ok(ECD::OnSystemClipboard) => {
             return Err(ShellError::InvalidValue {
                 valid: "a reedline EditCommand".into(),
                 actual: format!("'{name}'"),
@@ -1480,7 +1557,10 @@ pub(crate) fn display_edit_command(edit: EditCommandDiscriminants) -> Option<&'s
             "Change motion: <string>, direction: <string>, word_kind?: <string>, edge?: <string>, char?: <char>, stop?: <string>, granularity?: <string>"
         }
         ECD::CollapseSelection => "CollapseSelection direction: <string>",
-        ECD::PasteAtSelectionEdge => "PasteAtSelectionEdge direction: <string>, count?: <int>",
+        ECD::PasteAtSelectionEdge => {
+            "PasteAtSelectionEdge direction: <string>, count?: <int>, select_pasted?: <bool>"
+        }
+        ECD::ReplaceSelection => "ReplaceSelection count?: <int>",
         ECD::SelectTextObject => {
             "SelectTextObject scope: <string>, object_type: <string | record>, check_next?: <bool>"
         }
@@ -1489,8 +1569,19 @@ pub(crate) fn display_edit_command(edit: EditCommandDiscriminants) -> Option<&'s
         ECD::ReplaceTextObject => {
             "ReplaceTextObject old: <string | record>, new: <string | record>"
         }
-        ECD::ReplaceChars => return None,
+        ECD::ReplaceChars | ECD::Repeat => return None,
+        #[cfg(feature = "system-clipboard")]
+        ECD::OnSystemClipboard => return None,
     })
+}
+
+/// Reads the optional `count` of an edit command record, defaulting to one.
+fn parse_count(record: &Record, span: Span) -> usize {
+    extract_value("count", record, span)
+        .and_then(|value| value.as_int())
+        .ok()
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(1)
 }
 
 fn extract_char(value: &Value) -> Result<char, ShellError> {

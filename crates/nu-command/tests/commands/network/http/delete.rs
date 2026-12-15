@@ -123,3 +123,14 @@ fn http_delete_timeout() -> Result {
 
     Ok(())
 }
+
+#[test]
+fn http_delete_rejects_list_stream_instead_of_dropping_it() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("DELETE", "/").create();
+    let code = format!("1..3 | each {{|x| $x}} | http delete {}", server.url());
+    let err = test().run(code).expect_shell_error()?.generic_error()?;
+    assert_contains("list stream", err);
+    assert!(!mock.matched(), "no DELETE request should be sent");
+    Ok(())
+}

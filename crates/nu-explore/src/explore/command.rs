@@ -60,6 +60,7 @@ impl Command for Explore {
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        stack.require_stdin(call.head)?;
         let show_head: bool = call.get_flag(engine_state, stack, "head")?.unwrap_or(true);
         let show_index: bool = call.has_flag(engine_state, stack, "index")?;
         let tail: bool = call.has_flag(engine_state, stack, "tail")?;

@@ -26,7 +26,19 @@ export def with-extension [ext: string] {
   } else {
     $ext
   }
-  $path | with-field extension $ext_trim
+  $path
+  | path parse
+  # An empty extension leaves its separator in the stem. Replace just that
+  # separator, keeping any other dots in names like "report..txt".
+  | update stem {|p|
+    if $p.extension == "" and ($p.stem ends-with ".") {
+      $p.stem | str substring ..<-1
+    } else {
+      $p.stem
+    }
+  }
+  | update extension $ext_trim
+  | path join
 }
 
 alias "path with-stem" = with-stem
@@ -36,10 +48,10 @@ alias "path with-stem" = with-stem
 # Note that it doesn't change the file name locally.
 @example "replace stem with 'share'" {
     "/usr/bin" | path with-stem "share"
-} --result /usr/share
+} --result ("/usr" | path join share)
 @example "replace stem with 'nushell'" {
     ["/home/alice/", "/home/bob/secret.txt"] | path with-stem "nushell"
-} --result [/home/nushell, /home/bob/nushell.txt]
+} --result [("/home" | path join nushell), ("/home/bob" | path join nushell.txt)]
 export def with-stem [stem: string] { with-field stem $stem }
 
 alias "path with-parent" = with-parent

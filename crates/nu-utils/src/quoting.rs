@@ -97,8 +97,8 @@ pub fn as_raw_string(s: &str) -> Option<String> {
     // Nushell requires at least one #, so start at 1.
     // Need to avoid both:
     // - `'#...#` patterns in content that would close early
-    // - leading `###...` content, because the opening quote plus the first
-    //   `###` would also be parsed as a closing delimiter
+    // - leading `###...` content: nu before #19751 took the opening quote plus
+    //   the first `###` for the closing delimiter, so keep the output readable there
     let mut hash_count = 1;
     loop {
         let hashes = "#".repeat(hash_count);

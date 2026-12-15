@@ -897,6 +897,63 @@ fn test_cp_verbose_default(playground: Playground) -> Result {
 }
 
 #[test]
+#[deps(NU)]
+fn test_cp_verbose_and_debug_in_background_job(playground: Playground) -> Result {
+    let src = FIXTURES.join("cp").join(TEST_HELLO_WORLD_SOURCE);
+    let verbose_dst = "verbose_dst.txt";
+    let debug_dst = "debug_dst.txt";
+
+    let code = format!(
+        r#"
+            let j1 = job spawn {{ cp -v `{src}` {verbose_dst} }}
+            for _ in 0..250 {{
+                if (job list | where id == $j1 | is-empty) {{
+                    break
+                }}
+                sleep 20ms
+            }}
+            if (job list | where id == $j1 | is-not-empty) {{
+                error make {{ msg: "timed out waiting for verbose cp job" }}
+            }}
+
+            let j2 = job spawn {{ cp --debug `{src}` {debug_dst} }}
+            for _ in 0..250 {{
+                if (job list | where id == $j2 | is-empty) {{
+                    break
+                }}
+                sleep 20ms
+            }}
+            if (job list | where id == $j2 | is-not-empty) {{
+                error make {{ msg: "timed out waiting for debug cp job" }}
+            }}
+        "#,
+        src = src.display(),
+    );
+
+    let actual: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_eq!(actual.exit_code, 0, "stderr: {}", actual.stderr);
+
+    assert_contains(
+        format!(
+            "'{}' -> '{}'",
+            src.display(),
+            playground.path().join(verbose_dst).display()
+        ),
+        &actual.stdout,
+    );
+    assert_contains(
+        format!(
+            "'{}' -> '{}'",
+            src.display(),
+            playground.path().join(debug_dst).display()
+        ),
+        &actual.stdout,
+    );
+    assert_contains("copy offload:", &actual.stdout);
+    Ok(())
+}
+
+#[test]
 fn test_cp_only_source_no_dest(playground: Playground) -> Result {
     let src = FIXTURES.join("cp").join(TEST_HELLO_WORLD_SOURCE);
     let err = test()

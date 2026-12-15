@@ -1,9 +1,5 @@
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32},
-        mpsc,
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
     thread,
 };
 
@@ -13,6 +9,7 @@ use nu_protocol::{
     engine::{Closure, CurrentJob, Job, Mailbox, Redirection, ThreadJob},
     report_shell_error,
 };
+use nu_system::ForegroundState;
 
 #[derive(Clone)]
 pub struct JobSpawn;
@@ -82,7 +79,7 @@ impl Command for JobSpawn {
         job_state.set_signals(job_signals.clone());
 
         // the new job has a separate process group state for its processes
-        job_state.pipeline_externals_state = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        job_state.pipeline_externals_state = Arc::new(ForegroundState::new());
 
         job_state.exit_warning_given = Arc::new(AtomicBool::new(false));
 

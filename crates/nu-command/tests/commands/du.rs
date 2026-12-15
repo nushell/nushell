@@ -122,6 +122,47 @@ fn du_exclude_matches_at_any_depth_dc_glob(playground: Playground) -> Result {
     du_exclude_matches_at_any_depth(&playground)
 }
 
+fn check_du_excludes_directories(playground: &Playground) -> Result {
+    playground.file("data/big/nested/payload", "excluded")?;
+    playground.file("data/bigger/keep", "kept")?;
+    playground.empty_file("skip_file")?;
+    let mut tester = test().cwd(playground.path());
+
+    for command in ["du", "du *", "du skip_file data"] {
+        tester
+            .run(format!(
+                "{command} -x '**/skip*' | get path | path basename"
+            ))
+            .expect_value_eq(["data"])?;
+    }
+    tester
+        .run("du data -l -x '**/big' | get 0.directories.path | path basename")
+        .expect_value_eq(["bigger"])?;
+    tester
+        .run("du data/* -x '**/big' | get path | path basename")
+        .expect_value_eq(["bigger"])?;
+    // Directory entry sizes vary by filesystem, so measure the excluded tree.
+    tester
+        .run(
+            "let total = (du data | get 0.apparent); \
+             let skipped = (du data/big | get 0.apparent); \
+             (du data -x '**/big' | get 0.apparent) == ($total - $skipped)",
+        )
+        .expect_value_eq(true)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB = false)]
+fn du_excludes_directories_legacy_glob(playground: Playground) -> Result {
+    check_du_excludes_directories(&playground)
+}
+
+#[test]
+#[exp(nu_experimental::DC_GLOB)]
+fn du_excludes_directories_dc_glob(playground: Playground) -> Result {
+    check_du_excludes_directories(&playground)
+}
+
 /// With dc-glob, `--exclude` takes `{a,b}` alternatives.
 #[test]
 #[exp(nu_experimental::DC_GLOB)]

@@ -534,7 +534,10 @@ fn get_command_documentation(
             ));
         }
 
-        let caller_stack = &mut Stack::new().collect_value();
+        let caller_stack = &mut Stack::new()
+            .suppress_output()
+            .suppress_stdin()
+            .collect_value();
         let mut table_call = ir::Call::build(decl_id, head);
         // padding, see below
         let width = Value::int(get_term_width() as i64 - 2, head);
@@ -660,7 +663,10 @@ fn ansi_for_color(
     let decl_id = engine_state.find_decl(b"ansi", &[])?;
 
     // Call ansi command using the color
-    let caller_stack = &mut Stack::new().collect_value();
+    let caller_stack = &mut Stack::new()
+        .suppress_output()
+        .suppress_stdin()
+        .collect_value();
     let mut ansi_call = ir::Call::build(decl_id, head);
     ansi_call.add_positional(caller_stack, head, color);
     let result = eval_ir_call(engine_state, caller_stack, ansi_call, PipelineData::empty()).ok()?;

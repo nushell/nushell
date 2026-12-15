@@ -3,8 +3,25 @@ use nu_protocol::{
     engine::{EngineState, Stack},
     record,
 };
+use nu_test_support::prelude::{Result, TestResultExt, test};
 use rstest::rstest;
 use std::cmp::Ordering;
+
+#[rstest]
+#[case("0 ** (2 ** 32)", 0)]
+#[case("1 ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32 + 1)", -1)]
+fn integer_power_with_large_exponent(#[case] input: &str, #[case] expected: i64) -> Result {
+    test().run(input).expect_value_eq(expected)
+}
+
+#[test]
+fn integer_power_with_large_exponent_overflows() -> Result {
+    test()
+        .run("2 ** (2 ** 32)")
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
 
 #[test]
 fn test_comparison_nothing() {
@@ -145,6 +162,34 @@ fn test_float_infinity_comparison(
 ) {
     assert_eq!(lhs.partial_cmp(&rhs), Some(expected));
     assert_eq!(rhs.partial_cmp(&lhs), Some(expected.reverse()));
+}
+
+#[rstest]
+#[case("1day * 200000.0")]
+#[case("-200000.5 * 1day")]
+#[case("4611686018427387904ns * 2.0")]
+#[case("6148914691236517206ns * -1.5")]
+// Rounding the duration to f64 first puts this overflowing product just below 2^63.
+#[case("89547301328687144ns * 103.0")]
+#[case("1ns * inf")]
+#[case("1day * NaN")]
+fn duration_float_mul_overflow(#[case] input: &str) -> Result {
+    test()
+        .run(input)
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
+
+#[rstest]
+#[case("9223372036854775807ns * 1.0", i64::MAX)]
+#[case("-2.0 * 4611686018427387904ns", i64::MIN)]
+// The product is less than a nanosecond below i64::MIN before truncation.
+#[case("4611686067019394560ns * -1.9999999789265765", i64::MIN)]
+#[case("6148914691236517204ns * 1.5", i64::MAX - 1)]
+#[case("3ns * 0.5", 1)]
+fn duration_float_mul_in_range(#[case] input: &str, #[case] nanos: i64) -> Result {
+    test()
+        .run(input)
+        .expect_value_eq(Value::test_duration(nanos))
 }
 
 #[rstest]
@@ -290,4 +335,21 @@ fn test_record_partial_ord_transitivity() {
         "b" => Value::test_float(2.0),
     });
     assert_eq!(r_nan.partial_cmp(&r_num), None);
+}
+
+#[test]
+fn to_parsable_string_escapes_single_quote() {
+    let config = Config::default();
+    assert_eq!(
+        Value::test_string("it's").to_parsable_string(", ", &config),
+        r#""it's""#
+    );
+    let rec = Value::test_record(record! {
+        "it's" => Value::test_string("it's"),
+        "a1" => Value::test_int(1),
+    });
+    assert_eq!(
+        rec.to_parsable_string(", ", &config),
+        r#"{"it's": "it's", a1: 1}"#
+    );
 }

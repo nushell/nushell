@@ -1,14 +1,15 @@
 use miette::Result;
 use nu_engine::{eval_block, eval_block_with_early_return, redirect_env};
-use nu_parser::parse;
+use nu_parser::{parse, parse_fresh};
 use nu_protocol::{
-    PipelineData, PositionalArg, ShellError, Span, Type, Value,
+    Hooks, PipelineData, PositionalArg, ShellError, Span, Type, Value,
+    ast::{Block, Expr, Traverse},
     debugger::WithoutDebug,
     engine::{Closure, EngineState, EnvName, Stack, StateWorkingSet},
     report_error::report_parse_error,
     shell_error::generic::GenericError,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
 
 pub fn eval_env_change_hook(
     env_change_hook: &HashMap<EnvName, Vec<Value>>,
@@ -240,7 +241,22 @@ fn eval_string_hook(
     span: Span,
     hook_name: &str,
 ) -> Result<PipelineData, ShellError> {
-    let (block, delta, vars) = {
+    let cache_eligible = hook_name == "display_output"
+        && arguments.is_empty()
+        && code == Hooks::DEFAULT_DISPLAY_OUTPUT;
+
+    if cache_eligible && let Some(cached) = engine_state.display_output_cache() {
+        return eval_block::<WithoutDebug>(
+            engine_state,
+            // Clear pipe redirections, so the hook's output goes where a statement's would.
+            &mut stack.push_redirection(None, None),
+            cached,
+            input.unwrap_or_else(PipelineData::empty),
+        )
+        .map(|p| p.body);
+    }
+
+    let (block, delta, vars, cacheable) = {
         let mut working_set = StateWorkingSet::new(engine_state);
 
         let vars = arguments
@@ -256,12 +272,21 @@ fn eval_string_hook(
             })
             .collect::<Vec<_>>();
 
-        let block = parse(
-            &mut working_set,
-            Some(&format!("{hook_name} hook")),
-            code.as_bytes(),
-            false,
-        );
+        let block = if cache_eligible {
+            parse_fresh(
+                &mut working_set,
+                Some("display_output hook"),
+                code.as_bytes(),
+                false,
+            )
+        } else {
+            parse(
+                &mut working_set,
+                Some(&format!("{hook_name} hook")),
+                code.as_bytes(),
+                false,
+            )
+        };
 
         if let Some(err) = working_set.parse_errors.first() {
             report_parse_error(Some(stack), &working_set, err);
@@ -272,10 +297,15 @@ fn eval_string_hook(
             )));
         }
 
-        (block, working_set.render(), vars)
+        let cacheable = cache_eligible && is_cacheable_display_output(&block, &working_set);
+        (block, working_set.render(), vars, cacheable)
     };
 
+    let epoch_before = engine_state.decl_scope_epoch();
     engine_state.merge_delta(delta)?;
+    if cacheable && engine_state.decl_scope_epoch() == epoch_before {
+        engine_state.set_display_output_cache(Arc::clone(&block));
+    }
 
     let var_ids = vars
         .into_iter()
@@ -299,6 +329,31 @@ fn eval_string_hook(
     }
 
     result
+}
+
+/// Returns `true` when `block` is a clean compiled parse of [`Hooks::DEFAULT_DISPLAY_OUTPUT`]
+/// whose semantics depend only on command/overlay scope (tracked by
+/// [`EngineState::decl_scope_epoch`]), with no parse-time keyword side effects or `parser_info`.
+fn is_cacheable_display_output(block: &Block, working_set: &StateWorkingSet) -> bool {
+    working_set.parse_errors.is_empty()
+        && working_set.compile_errors.is_empty()
+        && block.ir_block.is_some()
+        && working_set.find_decl(b"if").is_some()
+        && block
+            .find_map(working_set, &|expr| match &expr.expr {
+                Expr::Call(call) => {
+                    let decl = working_set.get_decl(call.decl_id);
+                    if !call.parser_info.is_empty()
+                        || (decl.is_keyword() && !matches!(decl.name(), "if" | "match" | "try"))
+                    {
+                        ControlFlow::Break(Some(()))
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                }
+                _ => ControlFlow::Continue(()),
+            })
+            .is_none()
 }
 
 fn run_hook(

@@ -13,15 +13,16 @@ pub struct Hooks {
 }
 
 impl Hooks {
+    /// Default value for `$env.config.hooks.display_output`.
+    pub const DEFAULT_DISPLAY_OUTPUT: &str =
+        "if (term size).columns >= 100 { table -e } else { table }";
+
     pub fn new() -> Self {
         Self {
             pre_prompt: Vec::new(),
             pre_execution: Vec::new(),
             env_change: HashMap::new(),
-            display_output: Some(Value::string(
-                "if (term size).columns >= 100 { table -e } else { table }",
-                Span::unknown(),
-            )),
+            display_output: Some(Value::string(Self::DEFAULT_DISPLAY_OUTPUT, Span::unknown())),
             command_not_found: None,
         }
     }
@@ -124,5 +125,25 @@ impl UpdateFromValue for Hooks {
                 _ => errors.unknown_option(path, val),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_config_default_display_output_matches_constant() {
+        let expected = format!(
+            "$env.config.hooks.display_output = \"{}\"",
+            Hooks::DEFAULT_DISPLAY_OUTPUT
+        );
+        assert!(
+            nu_config::ConfigFileKind::Config
+                .doc()
+                .lines()
+                .any(|line| line.trim() == expected),
+            "doc_config.nu must define `{expected}`"
+        );
     }
 }

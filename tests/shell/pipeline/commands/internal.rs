@@ -316,12 +316,12 @@ fn unlet_variable_in_parent_scope() -> Result {
         let inner = (do {
             $env.DEBUG = "2"
             hide-env DEBUG
-            $env.DEBUG
+            $env.DEBUG? | default "hidden"
         })
         [$env.DEBUG, "2", $inner, $env.DEBUG] | str join
     "#;
 
-    test().run(code).expect_value_eq("1211")
+    test().run(code).expect_value_eq("12hidden1")
 }
 
 #[test]

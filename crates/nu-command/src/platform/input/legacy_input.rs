@@ -85,7 +85,7 @@ pub trait LegacyInput {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        _input: PipelineData,
+        input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let prompt: Option<String> = call.opt(engine_state, stack, 0)?;
         let bytes_until: Option<String> = call.get_flag(engine_state, stack, "bytes-until-any")?;
@@ -111,8 +111,14 @@ pub trait LegacyInput {
 
         // Acquire the guard (and its `require_stdin` check) before writing anything, so a
         // detached stack (completion worker or MCP) errors out before the prompt is printed.
-        let raw_mode = RawModeGuard::acquire(stack, call.head)?;
+        let raw_mode = RawModeGuard::acquire(engine_state, stack, input, call.head)?;
         let job_output = HeldJobOutput::hold(engine_state);
+
+        // clear terminal events before printing the prompt
+        while crossterm::event::poll(Duration::from_secs(0)).map_err(&from_io_error)? {
+            // If there's an event, read it to remove it from the queue
+            let _ = crossterm::event::read().map_err(&from_io_error)?;
+        }
 
         if let Some(prompt) = &prompt {
             match &default_val {
@@ -123,12 +129,6 @@ pub trait LegacyInput {
         }
 
         let mut buf = String::new();
-
-        // clear terminal events
-        while crossterm::event::poll(Duration::from_secs(0)).map_err(&from_io_error)? {
-            // If there's an event, read it to remove it from the queue
-            let _ = crossterm::event::read().map_err(&from_io_error)?;
-        }
 
         loop {
             if i64::try_from(buf.len()).unwrap_or(0) >= numchar.item {

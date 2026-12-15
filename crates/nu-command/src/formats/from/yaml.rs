@@ -104,7 +104,8 @@ impl Command for FromYamlLike {
             .with_spec(spec.unwrap_or_default())
             .with_multiple(multiple.unwrap_or_default())
             .with_ignore_tags(ignore_tags)
-            .with_key_resolution(plain_scalar_key_mode.unwrap_or_default());
+            .with_key_resolution(plain_scalar_key_mode.unwrap_or_default())
+            .with_signals(engine_state.signals().clone());
         nu_heavy_utils::yaml::parse(yaml, call.head, options)
             .map(|val| PipelineData::value(val, metadata))
     }

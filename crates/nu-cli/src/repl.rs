@@ -7,7 +7,7 @@ use crate::prompt_update::{
 };
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
-    completions::{NarrowingCache, NuCompleter, flush_completion_warnings},
+    completions::{NarrowingCache, NuCompleter, TerminalTaken, flush_completion_warnings},
     hints::ExternalHinter,
     prompt_update,
     reedline_config::{KeybindingsMode, add_menus, create_keybindings},
@@ -859,7 +859,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let LoopContext {
         engine_state,
         mut stack,
-        line_editor,
+        mut line_editor,
         temp_file,
         use_color,
         entry_num,
@@ -885,7 +885,8 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     // From here until `read_line` returns the line editor owns the terminal: the kitty protocol
     // probe in the builder below does a round trip in raw mode, then `read_line` draws the prompt.
-    // Hold what background jobs write until the line editor can print it.
+    // Let any hook-spawned foreground command finish first, then hold background job output.
+    engine_state.wait_for_foreground();
     engine_state.job_output.hold();
     let engine_reference = Arc::new(engine_state.clone());
     let config = stack.get_config(engine_state);
@@ -918,7 +919,8 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         stack_arc.clone(),
     );
     let parse_cache = highlighter.parse_cache();
-    let mut line_editor = line_editor
+    let terminal_taken = TerminalTaken::new(line_editor.terminal_taken_signal());
+    line_editor = line_editor
         .use_kitty_keyboard_enhancement(config.use_kitty_protocol)
         // try to enable bracketed paste
         // It doesn't work on windows system: https://github.com/crossterm-rs/crossterm/issues/737
@@ -927,12 +929,15 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         .with_validator(Box::new(NuValidator {
             engine_state: engine_reference.clone(),
         }))
-        .with_completer(Box::new(NuCompleter::with_cache(
-            engine_reference.clone(),
-            // STACK-REFERENCE 2
-            stack_arc.clone(),
-            completion_cache,
-        )))
+        .with_completer(Box::new(
+            NuCompleter::with_cache(
+                engine_reference.clone(),
+                // STACK-REFERENCE 2
+                stack_arc.clone(),
+                completion_cache,
+            )
+            .with_terminal_taken(terminal_taken.clone()),
+        ))
         .with_quick_completions(config.completions.quick)
         .with_partial_completions(config.completions.partial)
         .with_persistent_menus(config.completions.persistent_menus)
@@ -1015,11 +1020,17 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
 
     start_time = Instant::now();
     trace!("adding menus");
-    line_editor =
-        add_menus(line_editor, engine_reference, &stack_arc, config).unwrap_or_else(|e| {
-            report_shell_error(None, engine_state, &e);
-            Reedline::create()
-        });
+    line_editor = add_menus(
+        line_editor,
+        engine_reference,
+        &stack_arc,
+        config,
+        &terminal_taken,
+    )
+    .unwrap_or_else(|e| {
+        report_shell_error(None, engine_state, &e);
+        Reedline::create()
+    });
 
     // The frame painter is off in reedline unless a host asks for it, and this is the only
     // place nushell does. Here and not where the editor is created, since the fallback above
@@ -1101,6 +1112,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     line_editor =
         line_editor.with_external_printer(JobOutputPrinter(Arc::clone(&engine_state.job_output)));
     let interactive_prompt = build_interactive_prompt(engine_state, &mut line_editor);
+    engine_state.wait_for_foreground();
     let input = line_editor.read_line(&interactive_prompt);
     write_released_job_output(engine_state);
 
@@ -1453,6 +1465,10 @@ fn do_run_cmd(
         }
         Ok(failed) => set_last_exit_code_after_source(stack, failed),
     }
+
+    // Make sure no external command still owns the foreground process group (for example,
+    // an upstream stage left running after a downstream error) before reedline enters raw mode.
+    engine_state.wait_for_foreground();
 
     // if there was a warning before, and we got to this point, it means
     // the possible call to cleanup_exit did not occur.

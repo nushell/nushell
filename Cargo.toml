@@ -148,7 +148,7 @@ bstr = "1.13.1"
 byteorder = "1.5"
 bytes = "1.12.1"
 bytesize = "2.3.1"
-calamine = "0.39.0"
+calamine = "0.40.0"
 chardetng = "1.0.0"
 # Only for nu-protocol's optional `chrono` feature and its comparison tests, and for
 # nu_plugin_polars, whose polars API uses chrono.
@@ -164,7 +164,7 @@ digest = { default-features = false, version = "0.11.3" }
 dirs = "7.0"
 dns-lookup = "4.0.1"
 encoding_rs = "0.8"
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 filesize = "0.2"
 filetime = "0.2.27"
 fff-search = { version = "=0.11.0", default-features = false, features = ["ripgrep"] }
@@ -173,6 +173,15 @@ gatekeeper = "3.0.0"
 heck = "0.5.0"
 http = "1.5.0"
 humantime = "2.3.0"
+image = { version = "0.25.10", default-features = false, features = [
+  "bmp",
+  "gif",
+  "ico",
+  "jpeg",
+  "png",
+  "tiff",
+  "webp",
+] }
 indexmap = "2.14.1"
 indicatif = "0.18.6"
 indoc = "2"
@@ -193,12 +202,12 @@ lsp-server = "0.10.0"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 lsp-textdocument = "0.5.0"
 linkme = "0.3.37"
-mach2 = "0.7.0"
+mach2 = "0.8.1"
 md5 = { version = "0.11.0", package = "md-5" }
 miette = "7.6"
 mime = "0.3.17"
 mime_guess = "2.0"
-mq-markdown = "0.10.0"
+mq-markdown = "0.11.1"
 mockito = { version = "1.7.2", default-features = false }
 multipart-rs = "0.2.3"
 native-tls = "0.2.18"
@@ -245,6 +254,7 @@ ratatui = { version = "0.30.2", default-features = false, features = [
   "macros",
   #"underline-color" # leave out so we don't bring in termwiz
 ] }
+ratatui-image = { version = "12.0.0-rc.3", default-features = false, features = ["crossterm"] }
 rayon = "1.12.0"
 reedline = "0.53.0"
 regex = "1.13.1"
@@ -261,12 +271,12 @@ rustc-hash = "2.1.2"
 # Patch updates are allowed though.
 rustls = { version = "~0.23.46", default-features = false, features = ["std", "tls12"] }
 rustls-native-certs = "0.8.4"
-serde-saphyr = "2.0.0"
+serde-saphyr = "3.0.0"
 scopeguard = { version = "1.2.0" }
 ndarray = { version = "0.17", features = ["serde", "approx", "rayon", "matrixmultiply-threading"] }
 semver = "1.0.28"
 serde = { version = "1.0" }
-serde_json = "1.0.149"
+serde_json = "1.0.157"
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.0"
 strip-ansi-escapes = "0.2.1"
@@ -286,7 +296,7 @@ typetag = "0.2.21"
 umask = "2.1"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
-ureq = { version = "~3.5.2", default-features = false, features = ["socks-proxy"] }
+ureq = { version = "~3.6.0", default-features = false, features = ["socks-proxy"] }
 url = "2.5"
 uu_cp = "0.13.0"
 uu_mkdir = "0.13.0"

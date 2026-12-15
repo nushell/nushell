@@ -305,10 +305,12 @@ impl Command for FromKdl {
 
         let document = parse_kdl_document(&kdl_string.0, spec, span)?;
 
-        let value = match format {
+        let mut value = match format {
             KdlFormat::Nodes => nodes_document_to_value(&document, span, ignore_types)?,
             KdlFormat::Jik => jik_document_to_value(&document, span, ignore_types)?,
         };
+        // Ranges in the text stop on Ctrl-C, as ranges written in code do.
+        value.inject_signals_recursive(engine_state.signals());
 
         KdlMetadata { format, spec }.write_to(&mut metadata, span);
 

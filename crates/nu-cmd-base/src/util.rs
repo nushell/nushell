@@ -1,30 +1,8 @@
 use nu_protocol::{
-    Range, ShellError, Span, Value,
+    ShellError, Span, Value,
     engine::{EngineState, Stack},
     shell_error::generic::GenericError,
 };
-use std::ops::Bound;
-
-type MakeRangeError = fn(&str, Span) -> ShellError;
-
-/// Returns a inclusive pair of boundary in given `range`.
-pub fn process_range(range: &Range) -> Result<(isize, isize), MakeRangeError> {
-    match range {
-        Range::IntRange(range) => {
-            let start = range.start().try_into().unwrap_or(0);
-            let end = match range.end() {
-                Bound::Included(v) => v as isize,
-                Bound::Excluded(v) => (v - 1) as isize,
-                Bound::Unbounded => isize::MAX,
-            };
-            Ok((start, end))
-        }
-        Range::FloatRange(_) => Err(|msg, span| ShellError::TypeMismatch {
-            err_message: msg.to_string(),
-            span,
-        }),
-    }
-}
 
 const HELP_MSG: &str = "Nushell's config file can be found with the command: $nu.config-path. \
 For more help: (https://nushell.sh/book/configuration.html#configurations-with-built-in-commands)";

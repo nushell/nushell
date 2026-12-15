@@ -1,7 +1,8 @@
 use crate::{
     completions::{
-        CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, bind_declared_inputs,
-        catch_completion_panic, map_value_completions, panic_to_shell_error, report,
+        CompletionEngine, DeclaredInputs, LegacyInputs, Returned, SpanClamp, TerminalTaken,
+        bind_declared_inputs, block_is_interactive, catch_completion_panic, map_value_completions,
+        panic_to_shell_error, report,
     },
     menus::{MenuLine, sourced_menu::SourceMode},
 };
@@ -9,7 +10,7 @@ use nu_engine::eval_block;
 use nu_protocol::{
     BlockId, IntoPipelineData, Span, Value,
     debugger::WithoutDebug,
-    engine::{EngineState, Stack},
+    engine::{EngineState, Stack, StateWorkingSet},
 };
 use reedline::{Completer, CompletionResult, Suggestion, menu_functions::parse_selection_char};
 use std::sync::Arc;
@@ -23,6 +24,8 @@ pub struct NuMenuCompleter {
     engine_state: Arc<EngineState>,
     mode: SourceMode,
     line: MenuLine,
+    interactive: bool,
+    terminal_taken: TerminalTaken,
 }
 
 impl NuMenuCompleter {
@@ -34,19 +37,33 @@ impl NuMenuCompleter {
         mode: SourceMode,
         line: MenuLine,
     ) -> Self {
+        let interactive = block_is_interactive(&StateWorkingSet::new(&engine_state), block_id);
+        let stack = stack.reset_out_dest().collect_value();
         Self {
             block_id,
             span,
-            stack: stack.reset_out_dest().collect_value(),
+            stack,
             engine_state,
             mode,
             line,
+            interactive,
+            terminal_taken: TerminalTaken::default(),
         }
+    }
+
+    /// Give this menu completer the signal it marks when a menu source runs.
+    pub(crate) fn with_terminal_taken(mut self, terminal_taken: TerminalTaken) -> Self {
+        self.terminal_taken = terminal_taken;
+        self
     }
 }
 
 impl Completer for NuMenuCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        if !self.interactive && !self.engine_state.is_editor_owned_output() {
+            Arc::make_mut(&mut self.engine_state).set_editor_owned_output(true);
+        }
+
         let parsed = parse_selection_char(line, SELECTION_CHAR);
         let handed = parsed.remainder;
 
@@ -104,6 +121,8 @@ impl Completer for NuMenuCompleter {
 
         let input = Value::nothing(self.span).into_pipeline_data();
 
+        // Mark unconditionally: bare menu sources also keep terminal access for pickers (`input list`, `^fzf`).
+        self.terminal_taken.mark();
         let res = catch_completion_panic(|| {
             eval_block::<WithoutDebug>(&self.engine_state, &mut self.stack, &block, input)
                 .map(|p| p.body)
@@ -688,5 +707,153 @@ mod tests {
     fn cursor_prefix_menu_token_is_the_site_not_the_line() {
         let mut completer = menu_on_in(SourceMode::Live, "{|token| [$token.text]}", "ls -al");
         assert_eq!(values(completer.complete("ls -al", 6)), ["-al"]);
+    }
+
+    fn cli_menu(setup: &str, source: &str) -> (NuMenuCompleter, Arc<EngineState>) {
+        let mut engine_state = crate::add_cli_context(nu_command::add_shell_command_context(
+            nu_cmd_lang::create_default_context(),
+        ));
+        let cwd = std::env::current_dir().unwrap();
+        #[cfg(unix)]
+        crate::gather_parent_env_vars(&mut engine_state, &cwd);
+        engine_state.add_env_var(
+            "PWD".into(),
+            Value::test_string(cwd.to_string_lossy().into_owned()),
+        );
+
+        if !setup.is_empty() {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let _ = parse(&mut working_set, None, setup.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "setup parse errors: {:?}",
+                working_set.parse_errors
+            );
+            engine_state.merge_delta(working_set.render()).unwrap();
+        }
+
+        let block_id = {
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let block = parse(&mut working_set, None, source.as_bytes(), false);
+            assert!(
+                working_set.parse_errors.is_empty(),
+                "source parse errors: {:?}",
+                working_set.parse_errors
+            );
+            let closure = block
+                .pipelines
+                .first()
+                .and_then(|pipeline| pipeline.elements.first())
+                .expect("the source parses to one closure");
+            let nu_protocol::ast::Expr::Closure(block_id) = closure.expr.expr else {
+                panic!("the source is a closure");
+            };
+            engine_state.merge_delta(working_set.render()).unwrap();
+            block_id
+        };
+
+        let engine_state = Arc::new(engine_state);
+        let completer = NuMenuCompleter::new(
+            block_id,
+            Span::unknown(),
+            Stack::new(),
+            Arc::clone(&engine_state),
+            SourceMode::Live,
+            MenuLine::default(),
+        );
+        (completer, engine_state)
+    }
+
+    #[test]
+    fn non_interactive_menu_source_routes_output_and_keeps_terminal_io() {
+        let (mut completer, engine_state) = cli_menu(
+            "",
+            r#"{|token| print "menu"; 1..2 | each {|x| print $x; $"item($x)" }}"#,
+        );
+        assert!(!completer.interactive);
+        assert!(!completer.stack.suppress_stdin);
+        assert!(matches!(
+            completer.stack.stderr(),
+            nu_protocol::OutDest::Inherit
+        ));
+        assert!(!completer.stack.is_stderr_suppressed());
+
+        engine_state.job_output.hold_for_test();
+
+        let suggestions = values(completer.complete("a", 1));
+        assert_eq!(suggestions, ["item1", "item2"]);
+        assert_eq!(
+            engine_state.job_output.drain().as_deref(),
+            Some("menu\n1\n2\n")
+        );
+    }
+
+    #[test]
+    fn interactive_menu_source_keeps_terminal_ownership() {
+        let setup = r#"
+            @interactive
+            def my-interactive [token] {
+                print "direct-menu"
+                ["picked"]
+            }
+        "#;
+        let (mut completer, engine_state) = cli_menu(setup, "{|token| my-interactive $token}");
+        assert!(completer.interactive);
+        assert!(!completer.stack.suppress_stdin);
+
+        engine_state.job_output.hold_for_test();
+        assert_eq!(values(completer.complete("a", 1)), ["picked"]);
+        assert_eq!(engine_state.job_output.drain(), None);
+    }
+
+    #[test]
+    fn terminal_taken_marks_once_per_menu_source_call() {
+        let setup = "
+            @interactive
+            def pick-ok [token] { ['picked'] }
+
+            @interactive
+            def pick-err [token] { error make { msg: 'boom' } }
+
+            @interactive
+            def pick-panic [token] { panic 'boom' }
+        ";
+
+        let (taken, marks) = TerminalTaken::counted();
+
+        // Bare (non-@interactive) menu source -> +1 mark (keeps terminal access for pickers).
+        let (completer, _) = cli_menu(setup, "{|token| ['plain']}");
+        let mut plain = completer.with_terminal_taken(taken.clone());
+        assert!(!plain.interactive);
+        assert_eq!(values(plain.complete("a", 1)), ["plain"]);
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // @interactive Ok -> +1 mark.
+        let (completer, _) = cli_menu(setup, "{|token| pick-ok $token}");
+        let mut ok = completer.with_terminal_taken(taken.clone());
+        assert!(ok.interactive);
+        assert_eq!(values(ok.complete("a", 1)), ["picked"]);
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+        // @interactive runtime Err -> +1 mark.
+        let (completer, _) = cli_menu(setup, "{|token| pick-err $token}");
+        let mut err = completer.with_terminal_taken(taken.clone());
+        assert!(err.interactive);
+        assert!(values(err.complete("a", 1)).is_empty());
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 3);
+
+        // @interactive panic -> +1 mark.
+        let (completer, _) = cli_menu(setup, "{|token| pick-panic $token}");
+        let mut panicking = completer.with_terminal_taken(taken);
+        assert!(panicking.interactive);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            values(panicking.complete("a", 1))
+        }));
+        assert!(
+            result
+                .expect("menu source panic must be contained")
+                .is_empty()
+        );
+        assert_eq!(marks.load(std::sync::atomic::Ordering::Relaxed), 4);
     }
 }

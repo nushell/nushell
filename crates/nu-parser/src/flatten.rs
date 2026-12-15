@@ -427,7 +427,14 @@ fn flatten_expression_into(
             }
         }
         Expr::ValueWithUnit(value) => {
-            flatten_expression_into(working_set, &value.expr, output);
+            // The parser stores durations and filesizes as integer nanoseconds and bytes.
+            // Use the number's spelling to highlight decimals and scientific notation.
+            let number = working_set.get_span_contents(value.expr.span);
+            if memchr::memchr3(b'.', b'e', b'E', number).is_some() {
+                output.push((value.expr.span, FlatShape::Float));
+            } else {
+                flatten_expression_into(working_set, &value.expr, output);
+            }
             output.push((value.unit.span, FlatShape::String));
         }
         Expr::CellPath(cell_path) => {
@@ -737,7 +744,7 @@ fn flatten_pattern_into(match_pattern: &MatchPattern, output: &mut Vec<(Span, Fl
                 output.push((match_pattern.span, FlatShape::MatchPattern));
             }
         }
-        Pattern::Value(_) | Pattern::Interval { .. } => {
+        Pattern::Value(_) | Pattern::Range(_) => {
             output.push((match_pattern.span, FlatShape::MatchPattern))
         }
         Pattern::Variable(var_id) => output.push((match_pattern.span, FlatShape::VarDecl(*var_id))),

@@ -120,6 +120,9 @@ impl CustomValue for MatrixValue {
                 span: path_span,
             });
         }
+        if self.array.shape()[0] == 0 {
+            return Err(ShellError::AccessEmptyContent { span: path_span });
+        }
         if index >= self.array.shape()[0] {
             return Err(ShellError::AccessBeyondEnd {
                 max_idx: self.array.shape()[0] - 1,
@@ -687,5 +690,22 @@ fn compare_all_to_scalar(
             unsupported_span: lhs_span,
             help: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::IxDyn;
+
+    #[test]
+    fn empty_matrix_row_access_reports_empty_content() {
+        let m = MatrixValue {
+            array: ArrayD::<f64>::zeros(IxDyn(&[0, 0])),
+        };
+        let err = m
+            .follow_path_int(Span::test_data(), 0, Span::test_data(), false)
+            .expect_err("an empty matrix has no rows");
+        assert!(matches!(err, ShellError::AccessEmptyContent { .. }));
     }
 }

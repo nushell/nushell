@@ -29,7 +29,6 @@ use nu_protocol::{
     },
 };
 use serde_json::Value as JsonValue;
-use std::convert::TryInto;
 use std::{
     collections::HashMap,
     io::{self, Cursor, Read},
@@ -141,38 +140,14 @@ pub fn http_client_pool(
             return Ok(Arc::clone(client));
         }
     }
-    let mut config_builder = ureq::config::Config::builder()
-        .user_agent("nushell")
-        .save_redirect_history(true)
-        .http_status_as_error(false)
-        .max_redirects_will_error(false);
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Ok(proxy) = ureq::Proxy::new(&http_proxy)
-    {
-        config_builder = config_builder.proxy(Some(proxy));
-    };
-
-    // Apply TLS configuration with certificate verification enabled by default.
-    // This matches the behavior of http_client() to ensure pooled connections
-    // are secure. Users must explicitly use `http pool --insecure` to disable.
-    config_builder = config_builder.tls_config(tls_config(false)?);
-
-    // Like the DefaultConnector, we chain a SocksConnector, then a ConnextProxyConnector, then
-    // some tcp connector and finally some tls connector.
-    let connector = ().chain(SocksConnector::default()).chain(ConnectProxyConnector::default());
-
-    let on_connect = engine_state.signal_handlers.as_ref().map(make_on_connect);
-    let connector = connector.chain(InterruptibleTcpConnector::new(on_connect));
-
-    #[cfg(feature = "rustls-tls")]
-    let connector = connector.chain(RustlsConnector::default());
-    #[cfg(feature = "native-tls")]
-    let connector = connector.chain(NativeTlsConnector::default());
-
-    let resolver = DnsLookupResolver;
-    let agent = ureq::Agent::with_parts(config_builder.build(), connector, resolver);
-
-    let arc_agent = Arc::new(agent);
+    // Certificate checks stay on; `http pool --insecure` turns them off.
+    let arc_agent = Arc::new(http_client(
+        false,
+        RedirectMode::Follow,
+        None,
+        engine_state,
+        stack,
+    )?);
     let mut guard = GLOBAL_CLIENT.write().expect("the lock should be valid");
     *guard = Some(Arc::clone(&arc_agent));
     Ok(arc_agent)
@@ -214,8 +189,10 @@ pub fn http_client(
         config_builder = config_builder.max_redirects(0);
     }
 
-    if let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
-        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)
+    // A Unix socket connection never goes through a proxy.
+    if unix_socket_path.is_none()
+        && let Some(http_proxy) = retrieve_http_proxy_from_env(engine_state, stack)
+        && let Some(proxy) = proxy_builder_from_env(http_proxy, engine_state, stack)?
             .and_then(|builder| builder.build().ok())
     {
         config_builder = config_builder.proxy(Some(proxy));
@@ -262,7 +239,10 @@ pub fn http_parse_url(
     let mut requested_url = raw_url.coerce_into_string()?;
     if requested_url.starts_with(':') {
         requested_url = format!("http://localhost{requested_url}");
-    } else if !requested_url.contains("://") {
+    } else if !requested_url
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#']))
+    {
         requested_url = format!("http://{requested_url}");
     }
 
@@ -917,10 +897,16 @@ pub fn request_add_custom_headers<B>(
                     }
                 } else {
                     // primitive values ([key1 val1 key2 val2])
-                    for row in table.chunks(2) {
-                        if row.len() == 2 {
-                            custom_headers.insert(row[0].coerce_string()?, row[1].clone());
-                        }
+                    let (pairs, rest) = table.as_chunks();
+                    for [key, val] in pairs {
+                        custom_headers.insert(key.coerce_string()?, val.clone());
+                    }
+                    if !rest.is_empty() {
+                        return Err(ShellError::Generic(GenericError::new(
+                            "Header list requires paired values",
+                            "odd number of values; e.g. [foo, 10]",
+                            headers.span(),
+                        )));
                     }
                 }
             }
@@ -1586,6 +1572,7 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
         "HTTP_PROXY",
         "https_proxy",
         "HTTPS_PROXY",
+        "all_proxy",
         "ALL_PROXY",
     ]
     .iter()
@@ -1595,33 +1582,53 @@ fn retrieve_http_proxy_from_env(engine_state: &EngineState, stack: &mut Stack) -
     .ok()
 }
 
+fn validate_proxy_userinfo(http_proxy: &str) -> Result<(), ShellError> {
+    let Ok(uri) = http_proxy.parse::<http::Uri>() else {
+        return Ok(());
+    };
+    let Some(authority) = uri.authority() else {
+        return Ok(());
+    };
+    if ProxyProtocol::try_from(uri.scheme_str().unwrap_or("http")).is_err() {
+        return Ok(());
+    }
+    if let Some((userinfo, _)) = authority.as_str().rsplit_once('@')
+        && percent_encoding::percent_decode_str(userinfo)
+            .decode_utf8()
+            .is_err()
+    {
+        return Err(ShellError::Generic(GenericError::new_internal(
+            "Invalid proxy credentials",
+            "Proxy credentials are not valid UTF-8 after percent-decoding",
+        )));
+    }
+    Ok(())
+}
+
 fn proxy_builder_from_env(
     http_proxy: String,
     engine_state: &EngineState,
     stack: &mut Stack,
-) -> Option<ProxyBuilder> {
-    let uri = http_proxy.parse::<http::Uri>().ok()?;
-    let authority = uri.authority()?;
-    let scheme = uri.scheme_str().unwrap_or("http");
-    let proto: ProxyProtocol = scheme.try_into().ok()?;
+) -> Result<Option<ProxyBuilder>, ShellError> {
+    validate_proxy_userinfo(&http_proxy)?;
+    // `Proxy::new` decodes the userinfo and splits it at the first `:`.
+    let Some(proxy) = Proxy::new(&http_proxy).ok() else {
+        return Ok(None);
+    };
+    let mut builder = Proxy::builder(proxy.protocol())
+        .host(proxy.host())
+        .port(proxy.port());
 
-    let mut builder = Proxy::builder(proto).host(authority.host());
-
-    if let Some(port) = uri.port() {
-        builder = builder.port(port.as_u16());
-    }
-
-    let (username, password) = retrieve_credential_from_authority(authority);
-    if let Some(username) = username {
+    if let Some(username) = proxy.username() {
         builder = builder.username(username);
-        if let Some(password) = password {
+        if let Some(password) = proxy.password() {
             builder = builder.password(password);
         }
     }
 
     if let Some(val) = stack
         .get_env_var(engine_state, "no_proxy")
-        .or(stack.get_env_var(engine_state, "NO_PROXY"))
+        .or_else(|| stack.get_env_var(engine_state, "NO_PROXY"))
         && let Ok(no_proxy) = val.as_str()
     {
         for proxy in no_proxy.split(',') {
@@ -1629,17 +1636,7 @@ fn proxy_builder_from_env(
         }
     }
 
-    Some(builder)
-}
-
-fn retrieve_credential_from_authority(
-    authority: &http::uri::Authority,
-) -> (Option<&str>, Option<&str>) {
-    let s = authority.as_str();
-    let user_info = s.rfind('@').map(|i| &s[..i]);
-    let username = user_info.map(|a| a.rfind(':').map(|i| &a[..i]).unwrap_or(a));
-    let password = user_info.and_then(|a| a.rfind(':').map(|i| &a[i + 1..]));
-    (username, password)
+    Ok(Some(builder))
 }
 
 #[cfg(test)]
@@ -1648,30 +1645,103 @@ mod test {
     use nu_protocol::DeclId;
 
     #[test]
-    fn test_retrieving_credentials_from_authority() {
-        // user and password
-        let uri = "http://user:pass@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("pass")));
+    fn pool_client_respects_no_proxy() {
+        #[cfg(feature = "rustls-tls")]
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let localhost: http::Uri = "http://localhost/".parse().unwrap();
+        let internal: http::Uri = "http://internal.example/".parse().unwrap();
 
-        // user and empty password
-        let uri = "http://user:@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), Some("")));
+        for var_name in ["no_proxy", "NO_PROXY"] {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "http_proxy".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var(var_name.into(), Value::test_string("localhost"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            assert!(
+                agent
+                    .config()
+                    .proxy()
+                    .is_some_and(|p| p.is_no_proxy(&localhost))
+            );
+        }
 
-        // user only, no password
-        let uri = "http://user@host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (Some("user"), None));
+        // On case-sensitive platforms (#19817), `no_proxy` and `NO_PROXY` can coexist and
+        // `no_proxy` takes precedence, matching `retrieve_http_proxy_from_env`.
+        #[cfg(not(windows))]
+        {
+            *GLOBAL_CLIENT.write().unwrap() = None;
+            let mut stack = Stack::new();
+            stack.add_env_var(
+                "HTTP_PROXY".into(),
+                Value::test_string("http://proxy.example:8080"),
+            );
+            stack.add_env_var("no_proxy".into(), Value::test_string("localhost"));
+            stack.add_env_var("NO_PROXY".into(), Value::test_string("internal.example"));
+            let agent = http_client_pool(&engine_state, &mut stack).unwrap();
+            let proxy = agent.config().proxy().expect("proxy should be configured");
+            assert!(proxy.is_no_proxy(&localhost));
+            assert!(!proxy.is_no_proxy(&internal));
+        }
+        #[cfg(windows)]
+        let _ = internal;
+    }
 
-        // no user, no password
-        let uri = "http://host/path".parse::<http::Uri>().unwrap();
-        let authority = uri.authority().unwrap();
-        let (user, pass) = retrieve_credential_from_authority(authority);
-        assert_eq!((user, pass), (None, None));
+    #[test]
+    fn proxy_credentials_are_decoded() {
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        let proxy = proxy_builder_from_env(
+            "http://dom%5Cuser:p%40:ss@proxy.example:8080".into(),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("credentials should decode")
+        .and_then(|builder| builder.build().ok())
+        .expect("proxy should build");
+        assert_eq!(
+            (proxy.username(), proxy.password()),
+            (Some("dom\\user"), Some("p@:ss"))
+        );
+    }
+
+    #[test]
+    fn proxy_invalid_utf8_credentials_are_rejected() {
+        #[cfg(feature = "rustls-tls")]
+        crate::network::tls::CRYPTO_PROVIDER.default();
+        let engine_state = EngineState::new();
+        let mut stack = Stack::new();
+        stack.add_env_var(
+            "http_proxy".into(),
+            Value::test_string("http://user:p%FF@proxy.example:8080"),
+        );
+
+        let err = http_client(false, RedirectMode::Follow, None, &engine_state, &mut stack)
+            .expect_err("non-UTF-8 proxy credentials should fail instead of bypassing proxy");
+        let rendered = format!("{err:?}");
+        assert!(rendered.contains("Invalid proxy credentials"), "{rendered}");
+        assert!(!rendered.contains("p%FF"), "error must not echo password");
+
+        // Unix socket requests never use a proxy, so malformed proxy credentials must not block them.
+        http_client(
+            false,
+            RedirectMode::Follow,
+            Some(PathBuf::from("/tmp/nu-test.sock")),
+            &engine_state,
+            &mut stack,
+        )
+        .expect("unix socket client should ignore proxy env");
+
+        // Unsupported schemes and blank values continue to be ignored so blanking `$env.http_proxy` works.
+        for ignored in ["", "ftp://user:p%FF@proxy.example:8080"] {
+            assert!(matches!(
+                proxy_builder_from_env(ignored.into(), &engine_state, &mut stack),
+                Ok(None)
+            ));
+        }
     }
 
     #[test]
@@ -1730,6 +1800,23 @@ mod test {
         let expanded = expand_unix_socket_path(with_tilde, &cwd).unwrap();
         assert!(expanded.is_absolute());
         assert!(!expanded.to_string_lossy().contains('~'));
+    }
+
+    #[test]
+    fn test_http_parse_url_scheme_not_in_query() {
+        let call = ir::Call::build(DeclId::new(0), Span::test_data()).finish();
+        let span = Span::test_data();
+        for (raw, expected) in [
+            ("example.com", "http://example.com"),
+            ("localhost:8080", "http://localhost:8080"),
+            (
+                "example.com/?next=https://other.com",
+                "http://example.com/?next=https://other.com",
+            ),
+        ] {
+            let parsed = http_parse_url(&call, span, Value::test_string(raw)).unwrap();
+            assert_eq!(parsed.item, expected);
+        }
     }
 
     #[test]
@@ -1836,5 +1923,20 @@ mod test {
                 .and_then(|headers| headers.get("host"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_request_add_custom_headers_rejects_odd_list() {
+        let request = ureq::Agent::config_builder()
+            .build()
+            .new_agent()
+            .get("http://example.com");
+        let headers = Value::test_list(vec![
+            Value::test_string("x-one"),
+            Value::test_string("1"),
+            Value::test_string("x-two"),
+        ]);
+
+        assert!(request_add_custom_headers(Some(headers), request).is_err());
     }
 }

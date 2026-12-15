@@ -358,6 +358,7 @@ If you create a custom command with this name, that will be used instead."
         let mut stdin_failure = None;
         if let Some(data) = data_to_copy_into_stdin {
             let mut stdin = child.as_mut().stdin.take().expect("stdin is piped");
+            let running = engine_state.routed_running_job();
             let engine_state = engine_state.clone();
             let stack = stack.clone();
             let failure = Arc::new(OnceLock::new());
@@ -365,6 +366,7 @@ If you create a custom command with this name, that will be used instead."
             thread::Builder::new()
                 .name("external stdin worker".into())
                 .spawn(move || {
+                    let _running = running;
                     // Write through a reference, so that stdin stays open until the failure is set.
                     if let Err(err) = write_pipeline_data(engine_state, stack, data, &mut stdin)
                         && !is_expected_stdin_error(&err)
@@ -478,7 +480,7 @@ fn coerce_into_string(engine_state: &EngineState, val: Value) -> Result<String, 
 }
 
 /// Performs glob expansion on `arg`. If the expansion found no matches or the pattern
-/// is not a valid glob, then this returns the original string as the expansion result.
+/// is invalid, keep the pattern literal and still expand a leading `~/`.
 ///
 /// Note: This matches the default behavior of Bash, but is known to be
 /// error-prone. We might want to change this behavior in the future.
@@ -495,6 +497,16 @@ fn expand_glob(
         return Ok(vec![path.into()]);
     }
 
+    // An unmatched glob keeps its spelling, but the current user's home
+    // should still expand. A pattern such as `~?` is not a username.
+    let fallback = || {
+        if Path::new(arg).starts_with("~") {
+            expand_tilde(arg).into_os_string()
+        } else {
+            OsString::from(arg)
+        }
+    };
+
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
@@ -507,19 +519,17 @@ fn expand_glob(
                 let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
                 result.push(arg.into());
             } else {
-                result.push(arg.into());
+                result.push(fallback());
             }
         }
 
-        // FIXME: do we want to special-case this further? We might accidentally expand when they don't
-        // intend to
         if result.is_empty() {
-            result.push(arg.into());
+            result.push(fallback());
         }
 
         Ok(result)
     } else {
-        Ok(vec![arg.into()])
+        Ok(vec![fallback()])
     }
 }
 
@@ -932,6 +942,12 @@ mod test {
         let home = dirs::home_dir().expect("failed to get home dir");
         let expected: Vec<OsString> = vec![home.join("foo.txt").into()];
         assert_eq!(actual, expected);
+
+        for name in ["[", "nu-test-missing-?.txt"] {
+            let pattern = format!("~/{name}");
+            let actual = expand_glob(&pattern, cwd, Span::test_data(), Signals::empty()).unwrap();
+            assert_eq!(actual, [home.join(name).into_os_string()]);
+        }
 
         Ok(())
     }

@@ -7,10 +7,10 @@
 //! piped into a builder inside a child list (`[(ls | tui table)]`) rides in
 //! that child's widgets, so it survives the list collecting the `tui` value.
 use crate::app::TuiApp;
-use nu_protocol::engine::EngineState;
+use nu_protocol::engine::{EngineState, RunningJob};
 use nu_protocol::{ByteStreamSource, ListStream, PipelineData, Signals, Span, Value};
+use nu_system::ForegroundState;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -156,7 +156,7 @@ pub struct Readers {
     /// `None` once stopped.
     rx: Option<Receiver<(usize, StreamMsg)>>,
     /// The process group of the pipeline's external commands.
-    pipeline_group: Arc<(AtomicU32, AtomicU32)>,
+    pipeline_group: Arc<ForegroundState>,
 }
 
 impl Readers {
@@ -188,7 +188,8 @@ impl Readers {
                 Source::Stream { producer, .. } => *producer,
                 Source::Replay(_) => Producer::Nothing,
             };
-            let started = spawn_reader(readers.len(), source, feed, cap, tx.clone());
+            let running = engine_state.routed_running_job();
+            let started = spawn_reader(readers.len(), source, feed, cap, tx.clone(), running);
             readers.push(Reader {
                 shared,
                 owners,
@@ -282,7 +283,7 @@ impl Readers {
         // that group. It is 0 elsewhere (scripts, `nu -c`, Windows): there
         // the command stops the next time it writes, as it would when any
         // command stops reading a pipe.
-        let group = self.pipeline_group.0.load(Ordering::SeqCst);
+        let group = self.pipeline_group.pgrp();
         if hidden && group != 0 && cfg!(unix) {
             kill(-i64::from(group));
         }
@@ -304,12 +305,14 @@ fn spawn_reader(
     feed: Feed,
     cap: usize,
     tx: SyncSender<(usize, StreamMsg)>,
+    running: Option<RunningJob>,
 ) -> bool {
     // A producer blocked inside `next()` (an external command that never
     // writes) cannot be interrupted; `Readers::stop` kills it instead.
     thread::Builder::new()
         .name("nu-tui-stream".into())
         .spawn(move || {
+            let _running = running;
             let (values, mut kept): (Box<dyn Iterator<Item = Value> + Send>, _) = match source {
                 Source::Stream { stream, .. } => (Box::new(stream.into_iter()), Some(Vec::new())),
                 Source::Replay(rows) => (Box::new(rows.into_iter()), None),

@@ -154,8 +154,8 @@ fn get_entry_in_commands(engine_state: &EngineState, name: &str, span: Span) -> 
 }
 
 /// Reads `$env.PATHEXT` from the shell environment as an `OsString`, mirroring
-/// how `PATH` is read for lookups. The lookup is case-insensitive, matching the
-/// usual `PATHEXT` casing on Windows.
+/// how `PATH` is read for lookups. The lookup ignores case on Windows, as
+/// every environment variable name does there.
 ///
 /// When the shell environment has no visible `PATHEXT`, a value that was
 /// explicitly hidden (e.g. `hide-env PATHEXT`) stays hidden: `None` is
@@ -164,7 +164,7 @@ fn get_entry_in_commands(engine_state: &EngineState, name: &str, span: Span) -> 
 /// to the process `PATHEXT`, so default behavior is unchanged. Returns `None`
 /// when unset everywhere, which is the normal case on non-Windows systems.
 fn env_path_ext(engine_state: &EngineState, stack: &Stack) -> Option<OsString> {
-    if let Some(value) = stack.get_env_var(engine_state, "pathext") {
+    if let Some(value) = stack.get_env_var(engine_state, "PATHEXT") {
         return env::env_to_string("PATHEXT", value, engine_state, stack)
             .ok()
             .map(OsString::from);

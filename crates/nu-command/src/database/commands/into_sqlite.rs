@@ -132,6 +132,7 @@ impl Table {
 
     fn try_init(
         &mut self,
+        engine_state: &EngineState,
         record: &Record,
     ) -> Result<rusqlite::Transaction<'_>, nu_protocol::ShellError> {
         let first_row_null = record.values().any(Value::is_nothing);
@@ -155,10 +156,14 @@ impl Table {
 
         if table_count == 0 {
             if first_row_null {
-                eprintln!(
+                let _ = nu_protocol::write_all_and_flush(
                     "Warning: The first row contains a null value, which has an \
 unknown SQL type. Null values will be assumed to be TEXT columns. \
-If this is undesirable, you can create the table first with your desired schema."
+If this is undesirable, you can create the table first with your desired schema.\n",
+                    &mut engine_state.job_output_writer(std::io::stderr()),
+                    "stderr",
+                    Some(self.span),
+                    engine_state.signals(),
                 );
             }
 
@@ -258,7 +263,7 @@ fn insert_in_transaction(
     }
 
     let table_name = table.name().clone();
-    let tx = table.try_init(&first_val)?;
+    let tx = table.try_init(engine_state, &first_val)?;
 
     for stream_value in stream {
         if let Err(err) = signals.check(&span) {

@@ -116,7 +116,7 @@ fn drop_cols(
                         metadata,
                     ))
             } else {
-                Ok(PipelineData::empty())
+                Ok(Value::list(Vec::new(), head).into_pipeline_data_with_metadata(metadata))
             }
         }
         PipelineData::Value(mut v, metadata) => {

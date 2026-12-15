@@ -5,11 +5,13 @@ use crate::explore_config::conversion::{
     parse_config_documentation,
 };
 use crate::explore_config::example_data::get_example_json;
-use crate::explore_config::tree::print_json_tree;
+use crate::explore_config::tree::format_json_tree;
 use crate::explore_config::tui::run_config_tui;
 use crate::explore_config::types::NuValueType;
 use nu_engine::command_prelude::*;
-use nu_protocol::{PipelineData, report_shell_warning, shell_error::generic::GenericError};
+use nu_protocol::{
+    PipelineData, report_shell_warning, shell_error::generic::GenericError, write_all_and_flush,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -88,10 +90,13 @@ TUI Keybindings:
         call: &Call,
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
+        let cli_mode = call.has_flag(engine_state, stack, "tree")?;
+        if !cli_mode {
+            stack.require_stdin(call.head)?;
+        }
         let input_span = input.span().unwrap_or(call.head);
         let (string_input, _span, _metadata) = input.collect_string_strict(input_span)?;
         let use_example = call.has_flag(engine_state, stack, "use-example-data")?;
-        let cli_mode = call.has_flag(engine_state, stack, "tree")?;
         let output_file: Option<String> = call.get_flag(engine_state, stack, "output")?;
 
         let config_mode = !use_example && string_input.trim().is_empty();
@@ -157,7 +162,15 @@ TUI Keybindings:
 
         if cli_mode {
             // Original CLI behavior
-            print_json_tree(&json_data, "", true, None);
+            let mut output = String::new();
+            format_json_tree(&json_data, "", true, None, &mut output);
+            write_all_and_flush(
+                output,
+                &mut engine_state.job_output_writer(std::io::stdout()),
+                "stdout",
+                Some(call.head),
+                engine_state.signals(),
+            )?;
         } else {
             // TUI mode - clone the type map and original values so we can use them after the TUI returns
             let type_map_for_conversion = nu_type_map.clone();
