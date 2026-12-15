@@ -47,6 +47,8 @@ pub struct Module {
     pub main: Option<DeclId>,       // `export def main`
     pub span: Option<Span>,
     pub imported_modules: Vec<ModuleId>, // use other_module.nu
+    /// Declarations imported under their bare names, including private imports.
+    pub bare_imports: Vec<DeclId>,
     pub file: Option<(ParserPath, FileId)>,
 }
 
@@ -62,6 +64,7 @@ impl Module {
             main: None,
             span: None,
             imported_modules: vec![],
+            bare_imports: vec![],
             file: None,
         }
     }
@@ -77,6 +80,7 @@ impl Module {
             main: None,
             span: Some(span),
             imported_modules: vec![],
+            bare_imports: vec![],
             file: None,
         }
     }

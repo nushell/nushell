@@ -1605,7 +1605,11 @@ pub fn parse_use(
     import_pattern.constants = constants.iter().map(|(_, id)| *id).collect();
 
     if let Some(m) = parent_module {
-        m.track_imported_modules(&imported_modules)
+        m.track_imported_modules(&imported_modules);
+        m.bare_imports
+            .extend(definitions.decls.iter().filter_map(|(name, id)| {
+                (name == working_set.get_decl(*id).name().as_bytes()).then_some(*id)
+            }));
     }
     working_set.use_decls(definitions.decls);
     working_set.use_modules(definitions.modules);
