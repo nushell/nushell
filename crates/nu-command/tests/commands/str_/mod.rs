@@ -23,12 +23,10 @@ fn trims(playground: Playground) -> Result {
         .expect_value_eq("nu")
 }
 
-#[test]
-fn error_trim_multiple_chars() -> Result {
-    let code = r#"
-    echo "does it work now?!" | str trim --char "?!"
-    "#;
-
+#[rstest]
+#[case::multiple_chars(r#""does it work now?!" | str trim --char "?!""#)]
+#[case::empty_char(r#""  hi  " | str trim --char """#)]
+fn error_trim_needs_single_char(#[case] code: &str) -> Result {
     let err = test().run(code).expect_shell_error()?;
     assert_contains("char", err.to_string());
     Ok(())
