@@ -2153,6 +2153,22 @@ fn commands_flag_exits_after_execution() -> TestResult {
     Ok(())
 }
 
+// A pipe has no canonical pathname. An explicit script path must still be
+// readable, with the remaining arguments passed to the script's main.
+#[cfg(target_os = "linux")]
+#[test]
+fn script_fd_reads_a_pipe_without_starting_the_repl() -> TestResult {
+    let output = assert_cmd::Command::new(cargo_bin!())
+        .args(["--no-config-file", "--no-std-lib", "/proc/self/fd/0", "41"])
+        .write_stdin("def main [n: int] { $n + 1 }\n")
+        .timeout(std::time::Duration::from_secs(30))
+        .output()?;
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout)?.trim(), "42");
+    Ok(())
+}
+
 // Test stdin flag with piped input
 #[test]
 fn stdin_flag_with_commands_receives_input() -> TestResult {
