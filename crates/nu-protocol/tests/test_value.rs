@@ -243,6 +243,12 @@ fn config_with_duration_max_unit(format: DurationMaxUnit) -> Config {
 #[case::mixed_ms_max(MIXED_DURATION_NS, DurationMaxUnit::Millisecond, "788645006ms 7µs 8ns")]
 #[case::mixed_us_max(MIXED_DURATION_NS, DurationMaxUnit::Microsecond, "788645006007µs 8ns")]
 #[case::mixed_ns_max(MIXED_DURATION_NS, DurationMaxUnit::Nanosecond, "788645006007008ns")]
+#[case::minimum_duration(
+    i64::MIN,
+    DurationMaxUnit::Week,
+    "-15250wk 1day 23hr 47min 16sec 854ms 775µs 808ns"
+)]
+#[case::minimum_nanosecond(i64::MIN, DurationMaxUnit::Nanosecond, "-9223372036854775808ns")]
 #[case::wk_max_unchanged(ONE_YEAR_NS, DurationMaxUnit::Week, "52wk 1day")]
 fn test_duration_max_unit_config(
     #[case] in_ns: i64,

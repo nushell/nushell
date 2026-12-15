@@ -92,6 +92,13 @@ fn into_duration_from_record_round_trip() -> Result {
 }
 
 #[test]
+fn minimum_duration_round_trips_through_record() -> Result {
+    test()
+        .run("-9223372036854775808ns | into record | into duration | into int")
+        .expect_value_eq(i64::MIN)
+}
+
+#[test]
 fn into_duration_table_column() -> Result {
     let code = "
         [[value]; ['1sec'] ['2min'] ['3hr'] ['4day'] ['5wk']]
