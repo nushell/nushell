@@ -332,33 +332,18 @@ fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value 
         Value::Int { val, .. } => val.to_string(),
         Value::String { val, .. } => {
             let val = val.trim();
-            if val.starts_with("0x") // hex
-                || val.starts_with("0b") // binary
-                || val.starts_with("0o")
-            // octal
-            {
-                match int_from_string(val, input.span()) {
-                    Ok(x) => return Value::int(x, head),
-                    Err(e) => return Value::error(e, head),
-                }
-            } else if val.starts_with("00") {
-                // It's a padded string
-                match i64::from_str_radix(val, radix) {
-                    Ok(n) => return Value::int(n, head),
-                    Err(e) => {
-                        return Value::error(
-                            ShellError::CantConvert {
-                                to_type: "int".to_string(),
-                                from_type: from_type.to_string(),
-                                span: input.span(),
-                                help: Some(e.to_string()),
-                            },
-                            head,
-                        );
-                    }
-                }
-            }
-            val.to_string()
+            // Strip only a prefix that matches the requested radix.
+            let digits = match radix {
+                2 => val.strip_prefix("0b"),
+                8 => val.strip_prefix("0o"),
+                16 => val.strip_prefix("0x"),
+                _ => None,
+            };
+            digits
+                .map(|digits| digits.replace(get_system_locale().separator(), ""))
+                // A sign is valid only at the start of the input.
+                .filter(|digits| !digits.starts_with(['+', '-']))
+                .unwrap_or_else(|| val.to_owned())
         }
         // Propagate errors by explicitly matching them before the final case.
         Value::Error { .. } => return input.clone(),
@@ -374,7 +359,7 @@ fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value 
             );
         }
     };
-    match i64::from_str_radix(i.trim(), radix) {
+    match i64::from_str_radix(i.trim_end(), radix) {
         Ok(n) => Value::int(n, head),
         Err(reason) => Value::error(
             ShellError::CantConvert {
