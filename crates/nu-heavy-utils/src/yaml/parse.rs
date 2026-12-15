@@ -46,7 +46,9 @@ use nu_protocol::{
 };
 use nu_utils::location::Location;
 use regex::{Captures, Regex};
-use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle, StrInput, StructureStyle, Tag};
+use serde_saphyr::granit_parser::{
+    Event, Parser, ScalarStyle, StrInput, StructureStyle, Tag, YamlVersion,
+};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -204,6 +206,7 @@ pub fn parse(yaml: Spanned<&str>, span: Span, options: ParseOptions) -> Result<V
         parser_span: span,
         yaml_span: yaml.span,
         anchors: HashMap::new(),
+        spec: options.spec,
         options: &options,
     };
 
@@ -216,7 +219,7 @@ pub fn parse(yaml: Spanned<&str>, span: Span, options: ParseOptions) -> Result<V
     let mut documents = Vec::new();
     loop {
         match ctx.next_event()? {
-            Event::DocumentStart { .. } => documents.push(parse_document(ctx)?),
+            Event::DocumentStart { version, .. } => documents.push(parse_document(ctx, version)?),
             Event::StreamEnd { .. } => break,
             Event::Comment { .. } => continue,
             event => return Err(ctx.unexpected_event(event).into()),
@@ -243,6 +246,7 @@ struct ParseCtx<'i> {
     parser_span: Span,
     yaml_span: Span,
     anchors: HashMap<NonZeroUsize, Value>,
+    spec: Spec,
     options: &'i ParseOptions,
 }
 
@@ -326,8 +330,23 @@ impl<'i> ParseCtx<'i> {
     }
 }
 
-fn parse_document<'i>(ctx: &mut ParseCtx<'i>) -> Result<Value, ShellError> {
-    // TODO: if document version directive gets exposed, read it and override the spec version locally
+fn parse_document<'i>(
+    ctx: &mut ParseCtx<'i>,
+    version: Option<YamlVersion>,
+) -> Result<Value, ShellError> {
+    // Explicit `%YAML` directives override the configured spec locally for this document.
+    ctx.spec = match version {
+        None => ctx.options.spec,
+        Some(YamlVersion { major: 1, minor: 1 }) => Spec::V1_1,
+        Some(YamlVersion { major: 1, minor: 2 }) => Spec::V1_2,
+        Some(YamlVersion { major, minor }) => {
+            return Err(ShellError::from(ParseError::UnsupportedVersion {
+                major,
+                minor,
+                span: ctx.yaml_span,
+            }));
+        }
+    };
 
     // Anchors are scoped to a single document, not the whole YAML stream.
     ctx.anchors.clear();
@@ -409,7 +428,7 @@ fn parse_scalar_untagged<'i>(
 
     use Spec::{V1_1, V1_2};
     #[deny(non_snake_case, reason = "ensure we don't suddenly wildcard match")]
-    Ok(match (ctx.options.spec, value) {
+    Ok(match (ctx.spec, value) {
         (_, s) if let Some(()) = v1_x::maybe_parse_null(ctx, s) => Value::nothing(span),
         (V1_1, s) if let Some(b) = v1_1::maybe_parse_bool(ctx, s) => Value::bool(b, span),
         (V1_2, s) if let Some(b) = v1_2::maybe_parse_bool(ctx, s) => Value::bool(b, span),
@@ -429,7 +448,7 @@ fn parse_scalar_tagged<'i>(
 ) -> Result<Value, ShellError> {
     use Spec::{V1_1, V1_2};
     #[deny(non_snake_case, reason = "ensure we don't suddenly wildcard match")]
-    Ok(match (tag, ctx.options.spec) {
+    Ok(match (tag, ctx.spec) {
         (KnownTag::Str, _) => Value::string(value, ctx.parser_span),
         (KnownTag::Null, _) => v1_x::maybe_parse_null(ctx, value)
             .map(|()| Value::nothing(ctx.parser_span))
@@ -1731,6 +1750,58 @@ mod tests {
         let parsed = parse(yaml, SPAN, options)?;
         assert_eq!(parsed, expected.into_value(SPAN));
         Ok(())
+    }
+
+    #[test]
+    fn parse_document_version_directive_overrides_spec_locally() -> Result {
+        let yaml = indoc! {"
+            %YAML 1.1
+            ---
+            yes
+            ...
+            ---
+            yes
+            ...
+            %YAML 1.2
+            ---
+            yes
+        "}
+        .into_spanned(SPAN);
+        let parsed = parse(yaml, SPAN, ParseOptions::default())?;
+        assert_eq!(parsed, test_list![true, "yes", "yes"].into_value(SPAN));
+
+        let yaml_under_1_1 = indoc! {"
+            %YAML 1.2
+            ---
+            yes
+            ...
+            ---
+            yes
+        "}
+        .into_spanned(SPAN);
+        let parsed_under_1_1 = parse(
+            yaml_under_1_1,
+            SPAN,
+            ParseOptions::default().with_spec(Spec::V1_1),
+        )?;
+        assert_eq!(parsed_under_1_1, test_list!["yes", true].into_value(SPAN));
+
+        let tagged_1_1 = "%YAML 1.1\n---\n!duration 1_000\n".into_spanned(SPAN);
+        let parsed_tagged = parse(tagged_1_1, SPAN, ParseOptions::default())?;
+        assert_eq!(parsed_tagged, Value::test_duration(1000));
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::yaml_1_0("%YAML 1.0\n---\nvalue\n", "1.0")]
+    #[case::yaml_1_3("%YAML 1.3\n---\nvalue\n", "1.3")]
+    #[case::yaml_1_9("%YAML 1.9\n---\nvalue\n", "1.9")]
+    fn parse_unsupported_document_version_errors(#[case] input: &str, #[case] version: &str) {
+        let err = parse(input.into_spanned(SPAN), SPAN, ParseOptions::default()).unwrap_err();
+        let code = err.code().unwrap().to_string();
+        assert_eq!(code, "shell::yaml::parse::unsupported_version");
+        assert_contains(version, format!("{err:?}"));
     }
 
     #[rstest]
