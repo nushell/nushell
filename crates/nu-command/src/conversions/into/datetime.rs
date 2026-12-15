@@ -444,8 +444,8 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     convert(input, args, head).unwrap_or_else(|error| error)
 }
 
-/// Reads `input` and places the reading in the flag's zone. Without `--unit`, a datetime
-/// passes through. An error always passes through, and a record rejects the flags.
+/// Reads `input` and places the reading in the flag's zone. A datetime or an error passes
+/// through, and a record rejects the flags.
 fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> {
     let span = input.span();
     let zone = args.zone.as_ref().map(|zone| &zone.item);
@@ -454,7 +454,7 @@ fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> 
             .map_err(|reason| format_error(&format.item, reason, head))
     };
     let reading = match (input, args.nanos_per_unit, &args.format) {
-        (Value::Error { .. }, ..) => return Ok(input.clone()),
+        (Value::Error { .. } | Value::Date { .. }, ..) => return Ok(input.clone()),
         (Value::Int { val, .. }, Some(unit), _) => {
             // Even i64::MIN seconds fits in i128 nanoseconds. The date itself can be out of range.
             let nanos = i128::from(*val) * unit.item;
@@ -478,7 +478,6 @@ fn convert(input: &Value, args: &Arguments, head: Span) -> Result<Value, Value> 
                 span,
             ));
         }
-        (Value::Date { .. }, ..) => return Ok(input.clone()),
         (Value::Record { val, .. }, ..) => return read_record(val, args, head, span),
         (Value::String { val, .. }, _, None) => read_text(val, zone, span)?,
         (Value::Int { val, .. } | Value::Duration { val, .. }, _, None) => Reading::Nanos(*val),

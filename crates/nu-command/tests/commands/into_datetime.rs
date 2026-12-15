@@ -177,6 +177,7 @@ fn into_datetime_cell_path(
     "{a: 0 b: 1 id: 2} | into datetime a b --unit ms",
     "{a: 1970-01-01T00:00:00+00:00, b: 1970-01-01T00:00:00.001+00:00, id: 2}"
 )]
+#[case::date("1970-01-01 | into datetime -u ms", "1970-01-01T00:00:00+00:00")]
 fn timestamp_unit(#[case] code: &str, #[case] expected: &str) -> Result {
     test()
         .run(format!("{code} | to nuon"))
@@ -194,7 +195,6 @@ fn timestamp_unit(#[case] code: &str, #[case] expected: &str) -> Result {
 #[case::string("'123' | into datetime -u ms", "incompatible_parameters")]
 #[case::duration("1ms | into datetime -u ms", "incompatible_parameters")]
 #[case::record("{year: 1970} | into datetime -u ms", "incompatible_parameters")]
-#[case::date("1970-01-01 | into datetime -u ms", "incompatible_parameters")]
 #[case::overflow("9223372036854775807 | into datetime -u sec", "incorrect_value")]
 #[case::underflow("-9223372036854775808 | into datetime -u us", "incorrect_value")]
 fn timestamp_unit_error(#[case] code: &str, #[case] error: &str) -> Result {
