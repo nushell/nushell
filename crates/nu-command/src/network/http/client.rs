@@ -867,12 +867,12 @@ pub fn request_add_custom_headers<B>(
     mut request: RequestBuilder<B>,
 ) -> Result<RequestBuilder<B>, ShellError> {
     if let Some(headers) = headers {
-        let mut custom_headers: HashMap<String, Value> = HashMap::new();
+        let mut custom_headers: Vec<(String, Value)> = Vec::new();
 
         match &headers {
             Value::Record { val, .. } => {
                 for (k, v) in &**val {
-                    custom_headers.insert(k.to_string(), v.clone());
+                    custom_headers.push((k.to_string(), v.clone()));
                 }
             }
 
@@ -882,7 +882,7 @@ pub fn request_add_custom_headers<B>(
                     match &table[0] {
                         Value::Record { val, .. } => {
                             for (k, v) in &**val {
-                                custom_headers.insert(k.to_string(), v.clone());
+                                custom_headers.push((k.to_string(), v.clone()));
                             }
                         }
 
@@ -899,7 +899,7 @@ pub fn request_add_custom_headers<B>(
                     // primitive values ([key1 val1 key2 val2])
                     let (pairs, rest) = table.as_chunks();
                     for [key, val] in pairs {
-                        custom_headers.insert(key.coerce_string()?, val.clone());
+                        custom_headers.push((key.coerce_string()?, val.clone()));
                     }
                     if !rest.is_empty() {
                         return Err(ShellError::Generic(GenericError::new(
@@ -1923,6 +1923,30 @@ mod test {
                 .and_then(|headers| headers.get("host"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_request_add_custom_headers_keeps_duplicate_keys() {
+        let request = ureq::Agent::config_builder()
+            .build()
+            .new_agent()
+            .get("http://example.com");
+        let headers = Value::test_list(vec![
+            Value::test_string("x-a"),
+            Value::test_string("1"),
+            Value::test_string("x-a"),
+            Value::test_string("2"),
+        ]);
+        let request = request_add_custom_headers(Some(headers), request).unwrap();
+        let values: Vec<_> = request
+            .headers_ref()
+            .unwrap()
+            .get_all("x-a")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+
+        assert_eq!(values, vec!["1", "2"]);
     }
 
     #[test]
