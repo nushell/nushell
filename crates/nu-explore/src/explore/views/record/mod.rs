@@ -400,7 +400,7 @@ fn get_element_info(
 ) -> Option<&ElementInfo> {
     let with_head = with_head as usize;
     let index = match orientation {
-        Orientation::Top => column * (count_rows + with_head) + row + 1,
+        Orientation::Top => column * (count_rows + with_head) + row + with_head,
         Orientation::Left => (column + with_head) * count_rows + row,
     };
 
@@ -771,6 +771,24 @@ mod tests {
             Value::string("item2", Span::test_data()),
         ];
         Value::list(items, Span::test_data())
+    }
+
+    #[test]
+    fn get_element_info_without_head_starts_at_first_cell() {
+        let mut layout = Layout::default();
+        for text in ["a1", "a2", "a3", "b1", "b2", "b3"] {
+            layout.data.push(ElementInfo::new(text, 0, 0, 2, 1));
+        }
+        assert_eq!(
+            get_element_info(&mut layout, 0, 0, 3, Orientation::Top, false)
+                .map(|e| e.text.as_str()),
+            Some("a1")
+        );
+        assert_eq!(
+            get_element_info(&mut layout, 2, 1, 3, Orientation::Top, false)
+                .map(|e| e.text.as_str()),
+            Some("b3")
+        );
     }
 
     #[test]
