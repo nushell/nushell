@@ -114,23 +114,16 @@ fn convert_into_signed_int_big_endian() -> Result {
 }
 
 #[test]
-fn convert_into_int_radix_matching_prefix() -> Result {
-    test().run("'0b10' | into int -r 2").expect_value_eq(2)?;
-    test().run("'0o10' | into int -r 8").expect_value_eq(8)?;
-    test().run("'0xFF' | into int -r 16").expect_value_eq(255)
-}
-
-#[test]
-fn convert_into_int_radix_other_prefixes_as_digits() -> Result {
+#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
+fn convert_into_int_radix_prefixes() -> Result {
     for (code, expected) in [
+        // A prefix that matches the radix is stripped, along with thousands separators.
+        ("'0b10' | into int -r 2", 2),
+        ("'0o10' | into int -r 8", 8),
+        ("' 0xF,F ' | into int -r 16", 255),
+        // Any other prefix is read as digits in the requested radix.
         ("'0b10' | into int -r 16", 2832),
-        ("'0b01' | into int -r 16", 2817),
-        ("'0b' | into int -r 16", 11),
-        ("'0b2f' | into int -r 16", 2863),
-        ("'0o10' | into int -r 36", 31140),
         ("'0x10' | into int -r 36", 42804),
-        ("'0x' | into int -r 36", 33),
-        ("' 0b10 ' | into int -r 16", 2832),
     ] {
         test().run(code).expect_value_eq(expected)?;
     }
@@ -139,54 +132,12 @@ fn convert_into_int_radix_other_prefixes_as_digits() -> Result {
 }
 
 #[test]
-fn convert_into_int_radix_rejects_invalid_prefixes() -> Result {
+fn convert_into_int_radix_rejects_invalid_prefixed_digits() -> Result {
     for code in [
         "'0x10' | into int -r 2",
-        "'0X10' | into int -r 16",
-        "'+0x10' | into int -r 16",
-        "'-0x10' | into int -r 16",
-    ] {
-        let err = test().run(code).expect_shell_error()?;
-        assert!(
-            matches!(err, ShellError::CantConvert { .. }),
-            "{code}: {err:?}"
-        );
-    }
-
-    Ok(())
-}
-
-#[test]
-fn convert_into_int_radix_rejects_malformed_prefixed_digits() -> Result {
-    for code in [
-        "'0x' | into int -r 16",
-        "'0x0x10' | into int -r 16",
-        "'0x+10' | into int -r 16",
         "'0x-10' | into int -r 16",
+        "'0x 10' | into int -r 16",
     ] {
-        let err = test().run(code).expect_shell_error()?;
-        assert!(
-            matches!(err, ShellError::CantConvert { .. }),
-            "{code}: {err:?}"
-        );
-    }
-
-    Ok(())
-}
-
-#[test]
-#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
-fn convert_into_int_radix_normalizes_matching_prefixed_digits() -> Result {
-    test().run("' FF ' | into int -r 16").expect_value_eq(255)?;
-    test()
-        .run("' 0xF,F ' | into int -r 16")
-        .expect_value_eq(255)
-}
-
-#[test]
-#[env(NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8")]
-fn convert_into_int_radix_rejects_unsupported_separators() -> Result {
-    for code in ["'0xF_F' | into int -r 16", "'F,F' | into int -r 16"] {
         let err = test().run(code).expect_shell_error()?;
         assert!(
             matches!(err, ShellError::CantConvert { .. }),

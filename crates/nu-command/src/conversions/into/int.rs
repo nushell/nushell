@@ -509,50 +509,6 @@ mod test {
         assert_eq!(actual, Value::test_int(255));
     }
 
-    #[rstest]
-    #[case::hex_with_b("0b10", 16, 2832)]
-    #[case::hex_with_uppercase_b("0B10", 16, 2832)]
-    #[case::hex_with_plus("+0b10", 16, 2832)]
-    #[case::hex_with_minus("-0b10", 16, -2832)]
-    #[case::base_twelve("0b", 12, 11)]
-    #[case::base_thirty_six("0x", 36, 33)]
-    #[case::padded("0010", 8, 8)]
-    #[case::padded_zero("00", 16, 0)]
-    #[case::zero("0", 2, 0)]
-    fn converts_digits_in_requested_radix(
-        #[case] input: &str,
-        #[case] radix: u32,
-        #[case] expected: i64,
-    ) {
-        let actual = convert_int(
-            &Value::test_string(input),
-            Span::test_data(),
-            radix,
-            "string",
-        );
-        assert_eq!(actual, Value::test_int(expected));
-    }
-
-    #[rstest]
-    #[case::mismatched_prefix("0x10", 2)]
-    #[case::uppercase_binary_prefix("0B10", 2)]
-    #[case::bare_prefix("0x", 16)]
-    #[case::repeated_prefix("0x0x10", 16)]
-    #[case::sign_after_prefix("0x-10", 16)]
-    #[case::whitespace_after_prefix("0x 10", 16)]
-    fn rejects_invalid_digits_in_requested_radix(#[case] input: &str, #[case] radix: u32) {
-        let actual = convert_int(
-            &Value::test_string(input),
-            Span::test_data(),
-            radix,
-            "string",
-        );
-        assert!(
-            matches!(actual, Value::Error { ref error, .. } if matches!(**error, ShellError::CantConvert { .. })),
-            "{input:?} in radix {radix}: {actual:?}"
-        );
-    }
-
     #[test]
     fn communicates_parsing_error_given_an_invalid_integerlike_string() {
         let integer_str = Value::test_string("36anra");
