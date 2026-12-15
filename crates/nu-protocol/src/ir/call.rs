@@ -263,8 +263,7 @@ impl Call {
                 },
             }
         })?;
-        let is_list = matches!(val, Value::List { .. });
-        T::from_value(val).map_err(|err| hint_list_spread(err, is_list))
+        T::from_value(val)
     }
 
     /// Get an optional positional argument; a `null` counts as missing. `CallExt::opt` uses this
@@ -277,10 +276,7 @@ impl Call {
         self.positional_nth(stack, pos)
             .filter(|v| !v.is_nothing())
             .cloned()
-            .map(|val| {
-                let is_list = matches!(val, Value::List { .. });
-                T::from_value(val).map_err(|err| hint_list_spread(err, is_list))
-            })
+            .map(T::from_value)
             .transpose()
     }
 
@@ -465,7 +461,7 @@ mod tests {
         let call = call.finish();
 
         let err = call
-            .req_const::<String>(&stack, 0)
+            .rest_const::<String>(&stack, 0)
             .expect_err("a list is not a string");
 
         match err {
@@ -476,6 +472,29 @@ mod tests {
                 "help should mention the spread operator, got: {help}"
             ),
             other => panic!("expected a conversion error with a help message, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn required_argument_does_not_hint_at_the_spread_operator() {
+        let mut stack = Stack::new();
+        let mut call = Call::build(DeclId::new(0), Span::test_data());
+        call.add_positional(
+            &mut stack,
+            Span::test_data(),
+            Value::test_list(vec![Value::test_string("a.txt")]),
+        );
+        let call = call.finish();
+
+        let err = call
+            .req_const::<String>(&stack, 0)
+            .expect_err("a list is not a string");
+
+        match err {
+            ShellError::CantConvert { help, .. } => {
+                assert!(help.is_none(), "no spread hint for a required parameter")
+            }
+            other => panic!("expected a conversion error, got: {other:?}"),
         }
     }
 }

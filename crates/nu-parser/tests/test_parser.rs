@@ -2859,7 +2859,7 @@ mod range {
     }
 
     #[test]
-    fn list_argument_suggests_spread_operator() {
+    fn list_argument_to_required_parameter_keeps_plain_type_mismatch() {
         #[derive(Clone)]
         struct TakeString;
 
@@ -2893,17 +2893,22 @@ mod range {
 
         let _ = parse(&mut working_set, None, b"take-string ([a b])", false);
 
-        let help = working_set
-            .parse_errors
-            .iter()
-            .find_map(|err| match err {
-                ParseError::TypeMismatchHelp(_, _, _, help) => Some(help),
-                _ => None,
-            })
-            .expect("a list given to a string parameter should explain the spread operator");
+        // A spread can only fill the rest parameter, so a required parameter gets no hint.
         assert!(
-            help.contains("spread operator"),
-            "help should mention the spread operator, got: {help}"
+            working_set
+                .parse_errors
+                .iter()
+                .all(|err| !matches!(err, ParseError::TypeMismatchHelp(..))),
+            "Errors: {:?}",
+            working_set.parse_errors
+        );
+        assert!(
+            working_set
+                .parse_errors
+                .iter()
+                .any(|err| matches!(err, ParseError::TypeMismatch(..))),
+            "Errors: {:?}",
+            working_set.parse_errors
         );
     }
 

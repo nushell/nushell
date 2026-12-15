@@ -28,18 +28,9 @@ pub(crate) enum CallKind {
     Invalid,
 }
 
-/// Whether a parameter of this type takes a list as it is, instead of one value.
-fn type_takes_list(ty: &Type) -> bool {
-    match ty {
-        Type::List(_) | Type::Table(_) | Type::Any => true,
-        Type::OneOf(types) => types.iter().any(type_takes_list),
-        _ => false,
-    }
-}
-
-/// A list handed to a parameter that takes a single value, which the spread operator fixes.
+/// A list whose items fit the parameter, which the spread operator passes one by one.
 fn is_list_for_scalar(expected: &Type, found: &Type) -> bool {
-    matches!(found, Type::List(_)) && !type_takes_list(expected)
+    matches!(found, Type::List(item) if type_compatible(expected, item))
 }
 
 pub(crate) fn check_call(
@@ -2015,7 +2006,10 @@ pub fn parse_internal_call(
 
             let arg = if !type_compatible(&positional.shape.to_type(), &arg.ty) {
                 let expected = positional.shape.to_type();
-                let error = if is_list_for_scalar(&expected, &arg.ty) {
+                // Only the rest parameter can take a spread, so only it gets the hint.
+                let is_rest = positional_idx
+                    >= signature.required_positional.len() + signature.optional_positional.len();
+                let error = if is_rest && is_list_for_scalar(&expected, &arg.ty) {
                     ParseError::TypeMismatchHelp(
                         expected,
                         arg.ty,
