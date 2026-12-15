@@ -336,24 +336,30 @@ fn split_generic_params<'a>(
 }
 
 /// Returns where in `params` the `>` that closes the generic's `<` is. Nested `<`/`>` pairs are
-/// counted, and quoted text is skipped the way `lex_signature` skips it, with backslash escapes
-/// only in double quotes.
+/// counted, and quoted text and `#` comments are skipped the way `lex_signature` skips them, with
+/// backslash escapes only in double quotes.
 fn closing_generic_delim(params: &[u8]) -> Option<usize> {
     let mut depth = 1usize;
     let mut quote = None;
     let mut escaped = false;
+    let mut comment = false;
+    // `params` starts right after the `<`, so a `#` at its start doesn't open a comment.
+    let mut prev = b'<';
 
     params.iter().position(|&c| {
         match (quote, c) {
+            _ if comment => comment = !matches!(c, b'\n' | b'\r'),
             (Some(_), _) if escaped => escaped = false,
             (Some(b'"'), b'\\') => escaped = true,
             (Some(q), _) if c == q => quote = None,
             (Some(_), _) => {}
+            (None, b'#') if prev.is_ascii() && char::from(prev).is_whitespace() => comment = true,
             (None, b'\'' | b'"' | b'`') => quote = Some(c),
             (None, b'<') => depth += 1,
             (None, b'>') => depth -= 1,
             (None, _) => {}
         }
+        prev = c;
         quote.is_none() && c == b'>' && depth == 0
     })
 }
@@ -487,6 +493,7 @@ mod tests {
             (b"list<list<int>>extra".as_slice(), Span::new(115, 120)),
             (b"record<\"<\": int>extra".as_slice(), Span::new(116, 121)),
             (b"record<\">\": int>extra".as_slice(), Span::new(116, 121)),
+            (b"record<a: int # <\n>extra".as_slice(), Span::new(119, 124)),
         ] {
             let engine_state = EngineState::new();
             let mut working_set = StateWorkingSet::new(&engine_state);
