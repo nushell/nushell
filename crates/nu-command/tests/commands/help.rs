@@ -741,6 +741,10 @@ fn help_keeps_alias_of_hidden_builtin_under_custom_parent() -> Result {
 }
 
 #[rstest]
+#[case::alias_prefix(
+    r#"module lib { export def "foo bar" [] {} }; use lib *; def foo [] {}; alias f = foo; alias fb = f bar"#,
+    "fb (alias)"
+)]
 #[case::custom(
     r#"module m { export def "foo bar" [] {} }; use m *; def foo [] {}; alias fb = foo bar"#,
     "fb (alias)"
@@ -820,6 +824,22 @@ fn help_keeps_glob_imported_children_after_redefinition(#[case] help: &str) -> R
         "#
     ))?;
     assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_local_child_of_imported_parent_aliased_through_prefix() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module m { export def a [] {}; export def "a foo" [] {} }
+        use m *
+        def "a foo own" [] {}
+        alias f = a
+        alias "a foo" = f foo
+        help a foo | ansi strip
+        "#,
+    )?;
+    assert_contains("a foo own (custom)", &outcome);
     Ok(())
 }
 

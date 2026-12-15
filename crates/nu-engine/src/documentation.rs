@@ -356,10 +356,7 @@ fn get_command_documentation(
         let Expr::Call(call) = &alias.wrapped_call.expr else {
             return false;
         };
-        is_parent(call.decl_id)
-            && String::from_utf8_lossy(engine_state.get_span_contents(call.head))
-                .split_ascii_whitespace()
-                .eq(parent.split_ascii_whitespace())
+        is_parent(call.decl_id) && alias.resolved_name == parent.as_bytes()
     };
 
     // A local command keeps its bare namespace even when a saved alias is
@@ -405,9 +402,7 @@ fn get_command_documentation(
         {
             return true;
         }
-        let bare_call = String::from_utf8_lossy(engine_state.get_span_contents(call.head))
-            .split_ascii_whitespace()
-            .eq(name.split_ascii_whitespace());
+        let bare_call = alias.resolved_name == name.as_bytes();
         let target_span = target
             .decl_span()
             .or_else(|| engine_state.get_block(target.block_id()?).span);
