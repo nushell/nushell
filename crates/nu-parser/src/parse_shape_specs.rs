@@ -335,37 +335,27 @@ fn split_generic_params<'a>(
     }
 }
 
+/// Returns where in `params` the `>` that closes the generic's `<` is. Nested `<`/`>` pairs are
+/// counted, and quoted text is skipped the way `lex_signature` skips it, with backslash escapes
+/// only in double quotes.
 fn closing_generic_delim(params: &[u8]) -> Option<usize> {
     let mut depth = 1usize;
     let mut quote = None;
     let mut escaped = false;
 
-    for (idx, &c) in params.iter().enumerate() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if q == b'"' && c == b'\\' {
-                escaped = true;
-            } else if c == q {
-                quote = None;
-            }
-            continue;
+    params.iter().position(|&c| {
+        match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(b'"'), b'\\') => escaped = true,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"' | b'`') => quote = Some(c),
+            (None, b'<') => depth += 1,
+            (None, b'>') => depth -= 1,
+            (None, _) => {}
         }
-
-        match c {
-            b'\'' | b'"' | b'`' => quote = Some(c),
-            b'<' => depth += 1,
-            b'>' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    None
+        quote.is_none() && c == b'>' && depth == 0
+    })
 }
 
 fn parse_named_type_params(
