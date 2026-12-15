@@ -16,6 +16,7 @@ use nu_protocol::{
     ast::*,
     did_you_mean,
     engine::{CommandType, ExampleRecheck, StateWorkingSet, longest_decl_name},
+    ir::LIST_SPREAD_HINT,
 };
 use std::str;
 
@@ -25,6 +26,20 @@ pub(crate) enum CallKind {
     Help,
     Valid,
     Invalid,
+}
+
+/// Whether a parameter of this type takes a list as it is, instead of one value.
+fn type_takes_list(ty: &Type) -> bool {
+    match ty {
+        Type::List(_) | Type::Table(_) | Type::Any => true,
+        Type::OneOf(types) => types.iter().any(type_takes_list),
+        _ => false,
+    }
+}
+
+/// A list handed to a parameter that takes a single value, which the spread operator fixes.
+fn is_list_for_scalar(expected: &Type, found: &Type) -> bool {
+    matches!(found, Type::List(_)) && !type_takes_list(expected)
 }
 
 pub(crate) fn check_call(
@@ -1999,11 +2014,18 @@ pub fn parse_internal_call(
             }
 
             let arg = if !type_compatible(&positional.shape.to_type(), &arg.ty) {
-                working_set.error(ParseError::TypeMismatch(
-                    positional.shape.to_type(),
-                    arg.ty,
-                    arg.span,
-                ));
+                let expected = positional.shape.to_type();
+                let error = if is_list_for_scalar(&expected, &arg.ty) {
+                    ParseError::TypeMismatchHelp(
+                        expected,
+                        arg.ty,
+                        arg.span,
+                        LIST_SPREAD_HINT.into(),
+                    )
+                } else {
+                    ParseError::TypeMismatch(expected, arg.ty, arg.span)
+                };
+                working_set.error(error);
                 Expression::garbage(working_set, arg.span)
             } else {
                 arg

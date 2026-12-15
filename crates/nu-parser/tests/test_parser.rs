@@ -2858,6 +2858,55 @@ mod range {
         ),);
     }
 
+    #[test]
+    fn list_argument_suggests_spread_operator() {
+        #[derive(Clone)]
+        struct TakeString;
+
+        impl Command for TakeString {
+            fn name(&self) -> &str {
+                "take-string"
+            }
+
+            fn description(&self) -> &str {
+                "Takes a single string."
+            }
+
+            fn signature(&self) -> Signature {
+                Signature::build(self.name()).required("value", SyntaxShape::String, "a value")
+            }
+
+            fn run(
+                &self,
+                _engine_state: &EngineState,
+                _stack: &mut Stack,
+                _call: &nu_protocol::engine::Call,
+                _input: nu_protocol::PipelineData,
+            ) -> Result<nu_protocol::PipelineData, nu_protocol::ShellError> {
+                todo!()
+            }
+        }
+
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        working_set.add_decl(Box::new(TakeString));
+
+        let _ = parse(&mut working_set, None, b"take-string ([a b])", false);
+
+        let help = working_set
+            .parse_errors
+            .iter()
+            .find_map(|err| match err {
+                ParseError::TypeMismatchHelp(_, _, _, help) => Some(help),
+                _ => None,
+            })
+            .expect("a list given to a string parameter should explain the spread operator");
+        assert!(
+            help.contains("spread operator"),
+            "help should mention the spread operator, got: {help}"
+        );
+    }
+
     #[rstest]
     #[case("true or ((to-custom) < (to-custom))")]
     #[case("true and ((to-custom) == (to-custom))")]
