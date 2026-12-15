@@ -1067,10 +1067,13 @@ pub fn parse_module_file_or_dir(
             return None;
         };
 
-        let mod_nu_path = module_path
-            .clone()
-            .join("mod.nu")
-            .normalize_slashes_forward();
+        // Keep a real path as written: the directory branch is the only place that
+        // synthesises a spelling, and rewriting a user's path here would make the
+        // same file reachable under two names again.
+        let mod_nu_path = match module_path.clone().join("mod.nu") {
+            real @ ParserPath::RealPath(_) => real,
+            virtual_path => virtual_path.normalize_slashes_forward(),
+        };
 
         if !(mod_nu_path.exists() && mod_nu_path.is_file()) {
             working_set.error(ParseError::ModuleMissingModNuFile(
