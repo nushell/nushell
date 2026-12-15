@@ -418,9 +418,7 @@ fn get_command_documentation(
                 .span
                 .zip(target_span)
                 .is_none_or(|(scope, definition)| scope.contains_span(definition))
-                || module.imported_modules.iter().any(|import| {
-                    engine_state.get_module(*import).decls.get(name.as_bytes()) == Some(&id)
-                })
+                || module.bare_imports.contains(&id)
         };
         let mut module_scoped = false;
         for module in modules() {

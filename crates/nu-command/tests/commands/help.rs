@@ -744,6 +744,16 @@ fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
     "help foo",
     "m fb (alias)"
 )]
+#[case::unrelated_import(
+    r#"module lib { export def "foo bar" [] {}; export def x [] {} }
+       use lib *
+       def foo [] {}
+       module m { use lib [x]; export alias fb = foo bar }
+       use m"#,
+    "foo bar",
+    "help foo",
+    "m fb (alias)"
+)]
 fn help_keeps_alias_after_target_is_hidden_or_replaced(
     #[case] setup: &str,
     #[case] target: &str,
