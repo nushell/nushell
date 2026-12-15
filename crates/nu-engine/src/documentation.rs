@@ -417,7 +417,7 @@ fn get_command_documentation(
             module
                 .span
                 .zip(target_span)
-                .is_none_or(|(scope, definition)| scope.contains_span(definition))
+                .is_some_and(|(scope, definition)| scope.contains_span(definition))
                 || module.bare_imports.contains(&id)
         };
         let mut module_scoped = false;

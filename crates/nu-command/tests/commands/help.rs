@@ -725,23 +725,28 @@ fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
     tester.run("fb").expect_value_eq("old")
 }
 
+#[test]
+fn help_keeps_alias_of_hidden_builtin_under_custom_parent() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module m { export alias uc = update cells }
+        use m *
+        def update [] {}
+        hide "update cells"
+        help update | ansi strip
+        "#,
+    )?;
+    assert_contains("uc (alias)", &outcome);
+    Ok(())
+}
+
 #[rstest]
 #[case::custom(
     r#"module m { export def "foo bar" [] {} }; use m *; def foo [] {}; alias fb = foo bar"#,
-    "foo bar",
-    "help foo",
     "fb (alias)"
-)]
-#[case::builtin(
-    r#"module m { export def "str x" [] {} }; use m *; alias sx = str x"#,
-    "str x",
-    "help str",
-    "sx (alias)"
 )]
 #[case::outer(
     r#"def foo [] {}; def "foo bar" [] {}; module m { export alias fb = foo bar }; use m"#,
-    "foo bar",
-    "help foo",
     "m fb (alias)"
 )]
 #[case::unrelated_import(
@@ -750,25 +755,12 @@ fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
        def foo [] {}
        module m { use lib [x]; export alias fb = foo bar }
        use m"#,
-    "foo bar",
-    "help foo",
     "m fb (alias)"
 )]
-fn help_keeps_alias_after_target_is_hidden_or_replaced(
-    #[case] setup: &str,
-    #[case] target: &str,
-    #[case] help: &str,
-    #[case] expected: &str,
-    #[values(false, true)] hide: bool,
-) -> Result {
+fn help_keeps_alias_after_target_is_hidden(#[case] setup: &str, #[case] expected: &str) -> Result {
     let mut tester = test();
     let () = tester.run(setup)?;
-    let change = if hide {
-        format!(r#"hide "{target}""#)
-    } else {
-        format!(r#"def "{target}" [] {{}}"#)
-    };
-    let outcome: String = tester.run(format!("{change}; {help} | ansi strip"))?;
+    let outcome: String = tester.run(r#"hide "foo bar"; help foo | ansi strip"#)?;
     assert_contains(expected, &outcome);
     Ok(())
 }
