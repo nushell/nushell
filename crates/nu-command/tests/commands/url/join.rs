@@ -542,3 +542,20 @@ fn url_join_with_params_invalid_table() -> Result {
         err => Err(err.into()),
     }
 }
+
+#[rstest::rstest]
+#[case::password_only_special_chars(
+    r#"{scheme: https, host: example.org, password: "p@ss/x"} | url join"#,
+    "https://:p%40ss%2Fx@example.org"
+)]
+#[case::user_and_password_special_chars(
+    r#"{scheme: https, username: "u@1", password: "p:2/x", host: example.org} | url join"#,
+    "https://u%401:p%3A2%2Fx@example.org"
+)]
+#[case::already_encoded_password_round_trips(
+    r#""https://:p%40ss@example.org/" | url parse | url join"#,
+    "https://:p%40ss@example.org/"
+)]
+fn url_join_percent_encodes_userinfo(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
