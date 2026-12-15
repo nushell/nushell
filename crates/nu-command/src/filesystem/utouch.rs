@@ -1,3 +1,4 @@
+use super::util::get_mode_flag;
 use filetime::FileTime;
 use nu_engine::command_prelude::*;
 use nu_path::expand_path_with;
@@ -6,6 +7,8 @@ use nu_protocol::{
     NuGlob, shell_error::generic::GenericError, shell_error::io::ErrorKind,
     shell_error::io::IoError,
 };
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use uu_touch::{ChangeTimes, InputFile, Options, Source, error::TouchError};
 use uucore::{localized_help_template, translate};
@@ -68,6 +71,12 @@ impl Command for UTouch {
                 "Affect each symbolic link instead of any referenced file (only for systems that can change the timestamps of a symlink). Ignored if touching stdout.",
                 Some('s'),
             )
+            .named(
+                "mode",
+                SyntaxShape::String,
+                "The file permissions to use when creating a new file (Unix only).",
+                None,
+            )
             .category(Category::FileSystem)
     }
 
@@ -89,6 +98,8 @@ impl Command for UTouch {
         let change_atime: bool = call.has_flag(engine_state, stack, "access")?;
         let no_create: bool = call.has_flag(engine_state, stack, "no-create")?;
         let no_deref: bool = call.has_flag(engine_state, stack, "no-deref")?;
+        #[cfg_attr(not(unix), allow(unused_variables))]
+        let mode = get_mode_flag(engine_state, stack, call)?;
         let file_globs = call
             .rest::<Spanned<NuGlob>>(engine_state, stack, 0)
             .map_err(|err| match err {
@@ -271,47 +282,50 @@ impl Command for UTouch {
             }
         }
 
-        if let Err(err) = uu_touch::touch(
-            &input_files,
-            &Options {
-                no_create,
-                no_deref,
-                source,
-                date: date_str,
-                change_times,
-                strict: true,
-            },
-        ) {
-            let nu_err = match err {
-                TouchError::TouchFileError { path, index, error } => {
-                    ShellError::Generic(GenericError::new(
-                        format!("Could not touch {}", path.display()),
-                        translate!(&error.to_string()),
-                        input_spans.get(index).copied().unwrap_or(call.head),
-                    ))
+        let opts = Options {
+            no_create,
+            no_deref,
+            source,
+            date: date_str,
+            change_times,
+            strict: true,
+        };
+
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            // Validate `--reference` and `--date` before creating any files.
+            uu_touch::touch(&[], &opts).map_err(|err| {
+                map_touch_error(err, call.head, &input_spans, 0, reference_span, date_span)
+            })?;
+
+            for (index, file) in input_files.iter().enumerate() {
+                if !no_create
+                    && !no_deref
+                    && let InputFile::Path(path) = file
+                {
+                    precreate_with_mode(path, mode);
                 }
-                TouchError::InvalidDateFormat(date) => ShellError::IncorrectValue {
-                    msg: format!("Invalid date: {date}"),
-                    val_span: date_span.expect("touch should've been given a date"),
-                    call_span: call.head,
-                },
-                TouchError::ReferenceFileInaccessible(reference_path, io_err) => {
-                    let span = reference_span.expect("touch should've been given a reference file");
-                    ShellError::Io(IoError::new_with_additional_context(
-                        io_err,
-                        span,
-                        reference_path,
-                        "failed to read metadata",
-                    ))
-                }
-                _ => ShellError::Generic(GenericError::new(
-                    format!("{err}"),
-                    translate!(&err.to_string()),
-                    call.head,
-                )),
-            };
-            return Err(nu_err);
+                uu_touch::touch(std::slice::from_ref(file), &opts).map_err(|err| {
+                    map_touch_error(
+                        err,
+                        call.head,
+                        &input_spans,
+                        index,
+                        reference_span,
+                        date_span,
+                    )
+                })?;
+            }
+        } else {
+            uu_touch::touch(&input_files, &opts).map_err(|err| {
+                map_touch_error(err, call.head, &input_spans, 0, reference_span, date_span)
+            })?;
         }
+
+        #[cfg(not(unix))]
+        uu_touch::touch(&input_files, &opts).map_err(|err| {
+            map_touch_error(err, call.head, &input_spans, 0, reference_span, date_span)
+        })?;
 
         Ok(PipelineData::empty())
     }
@@ -364,5 +378,80 @@ impl Command for UTouch {
                 result: None,
             },
         ]
+    }
+}
+
+#[cfg(unix)]
+fn precreate_with_mode(path: &std::path::Path, mode: u32) {
+    // Leave trailing-separator paths (`dir/`) for `uu_touch` to reject consistently.
+    if path.as_os_str().as_encoded_bytes().last() == Some(&(std::path::MAIN_SEPARATOR as u8)) {
+        return;
+    }
+
+    // Create atomically with `O_CREAT | O_EXCL` so existing files (including read-only ones)
+    // keep their current permissions without truncation, while newly created files receive
+    // `mode & !umask` from the kernel.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(mode);
+    if let Err(err) = options.open(path)
+        && err.kind() == std::io::ErrorKind::AlreadyExists
+    {
+        // A dangling symlink makes `O_CREAT | O_EXCL` fail with `AlreadyExists`;
+        // create its target without truncating to match `touch`'s symlink behavior.
+        let is_dangling_symlink = path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+            && path
+                .metadata()
+                .is_err_and(|meta_err| meta_err.kind() == std::io::ErrorKind::NotFound);
+        if is_dangling_symlink {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(mode)
+                .open(path);
+        }
+    }
+}
+
+fn map_touch_error(
+    err: TouchError,
+    call_head: Span,
+    input_spans: &[Span],
+    index_offset: usize,
+    reference_span: Option<Span>,
+    date_span: Option<Span>,
+) -> ShellError {
+    match err {
+        TouchError::TouchFileError { path, index, error } => {
+            ShellError::Generic(GenericError::new(
+                format!("Could not touch {}", path.display()),
+                translate!(&error.to_string()),
+                input_spans
+                    .get(index_offset + index)
+                    .copied()
+                    .unwrap_or(call_head),
+            ))
+        }
+        TouchError::InvalidDateFormat(date) => ShellError::IncorrectValue {
+            msg: format!("Invalid date: {date}"),
+            val_span: date_span.expect("touch should've been given a date"),
+            call_span: call_head,
+        },
+        TouchError::ReferenceFileInaccessible(reference_path, io_err) => {
+            let span = reference_span.expect("touch should've been given a reference file");
+            ShellError::Io(IoError::new_with_additional_context(
+                io_err,
+                span,
+                reference_path,
+                "failed to read metadata",
+            ))
+        }
+        _ => ShellError::Generic(GenericError::new(
+            format!("{err}"),
+            translate!(&err.to_string()),
+            call_head,
+        )),
     }
 }

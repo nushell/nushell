@@ -323,3 +323,130 @@ fn fail_if_exists_verbose_reports_existing_as_error(playground: Playground) -> R
     );
     Ok(())
 }
+
+#[test]
+fn mkdir_invalid_mode_fails(playground: Playground) -> Result {
+    let err = test()
+        .cwd(playground.path())
+        .run("mkdir --mode abc bad_dir")
+        .expect_shell_error()?;
+
+    assert!(matches!(err, ShellError::IncorrectValue { .. }));
+    assert!(!playground.path().join("bad_dir").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn mkdir_mode_respects_umask_and_keeps_parent_defaults(playground: Playground) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    struct UmaskReset(String);
+    impl Drop for UmaskReset {
+        fn drop(&mut self) {
+            let _: std::result::Result<String, _> = test().run(format!("umask {}", self.0));
+        }
+    }
+
+    let prev_umask: String = test().run("umask rwxr-x---")?;
+    let _reset = UmaskReset(prev_umask);
+
+    let () = test()
+        .cwd(playground.path())
+        .run("mkdir --mode 777 top_dir")?;
+    let () = test()
+        .cwd(playground.path())
+        .run("mkdir -m 700 parent/child/leaf")?;
+    let () = test()
+        .cwd(playground.path())
+        .run("mkdir --mode rwxr-x--- symbolic_dir")?;
+    let () = test().cwd(playground.path()).run("mkdir default_dir")?;
+
+    let mode_of = |name: &str| {
+        fs::metadata(playground.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+
+    assert_eq!(mode_of("top_dir"), 0o750);
+    assert_eq!(mode_of("parent"), 0o750);
+    assert_eq!(mode_of("parent/child"), 0o750);
+    assert_eq!(mode_of("parent/child/leaf"), 0o700);
+    assert_eq!(mode_of("symbolic_dir"), 0o750);
+    assert_eq!(mode_of("default_dir"), 0o750);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn mkdir_mode_preserves_existing_directory_and_interacts_with_flags(
+    playground: Playground,
+) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    struct UmaskReset(String);
+    impl Drop for UmaskReset {
+        fn drop(&mut self) {
+            let _: std::result::Result<String, _> = test().run(format!("umask {}", self.0));
+        }
+    }
+
+    let prev_umask: String = test().run("umask rwxr-xr-x")?;
+    let _reset = UmaskReset(prev_umask);
+
+    let existing = playground.path().join("existing");
+    fs::create_dir(&existing)?;
+    fs::set_permissions(&existing, fs::Permissions::from_mode(0o700))?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("mkdir --mode 755 existing")?;
+    assert_eq!(fs::metadata(&existing)?.permissions().mode() & 0o777, 0o700);
+
+    let created: String = test()
+        .cwd(playground.path())
+        .run("mkdir -v --mode 755 existing | get 0.created | to text")?;
+    assert_eq!(created.trim(), "false");
+    assert_eq!(fs::metadata(&existing)?.permissions().mode() & 0o777, 0o700);
+
+    let _ = test()
+        .cwd(playground.path())
+        .run("mkdir --mode 755 --fail-if-exists existing")
+        .expect_error()?;
+    assert_eq!(fs::metadata(&existing)?.permissions().mode() & 0o777, 0o700);
+
+    let () = test()
+        .cwd(playground.path())
+        .run("mkdir --mode 700 --fail-if-exists fresh_p/fresh_leaf")?;
+    assert_eq!(
+        fs::metadata(playground.path().join("fresh_p"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert_eq!(
+        fs::metadata(playground.path().join("fresh_p/fresh_leaf"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    let () = test()
+        .cwd(playground.path())
+        .run("mkdir --mode 700 dot_dir/.")?;
+    assert_eq!(
+        fs::metadata(playground.path().join("dot_dir"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    Ok(())
+}

@@ -1,3 +1,4 @@
+use super::util::get_mode_flag;
 use crate::formats::{is_dotenv_file, preserve_toml_document, read_toml_source_from_metadata};
 use crate::progress_bar;
 use nu_engine::{command_prelude::*, eval_ir_call};
@@ -68,6 +69,12 @@ impl Command for Save {
                 Some('f'),
             )
             .switch("progress", "Enable progress bar.", Some('p'))
+            .named(
+                "mode",
+                SyntaxShape::String,
+                "The file permissions to use when creating a new file (Unix only).",
+                Some('m'),
+            )
             .category(Category::FileSystem)
     }
 
@@ -84,6 +91,7 @@ impl Command for Save {
         let progress = call.has_flag(engine_state, stack, "progress")?
             && !engine_state.is_editor_owned_output()
             && !stack.is_stderr_suppressed();
+        let mode = get_mode_flag(engine_state, stack, call)?;
 
         let span = call.head;
         let cwd = engine_state.cwd(Some(stack))?.into_std_path_buf();
@@ -113,6 +121,7 @@ impl Command for Save {
                     job_output: job_output.clone(),
                     append,
                     force,
+                    mode,
                     span,
                     progress,
                 },
@@ -132,8 +141,14 @@ impl Command for Save {
                     stderr_path.as_ref(),
                 )?;
 
-                let (mut file, _) =
-                    get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
+                let (mut file, _) = get_files(
+                    engine_state,
+                    &path,
+                    stderr_path.as_ref(),
+                    append,
+                    force,
+                    mode,
+                )?;
                 for val in ls {
                     file.write_all(&value_to_bytes(val, span)?)
                         .map_err(&from_io_error)?;
@@ -153,8 +168,14 @@ impl Command for Save {
                 if let Some(bytes) =
                     preserve_toml_output(engine_state, &input, &path.item, raw, append, span)?
                 {
-                    let (mut file, _) =
-                        get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
+                    let (mut file, _) = get_files(
+                        engine_state,
+                        &path,
+                        stderr_path.as_ref(),
+                        append,
+                        force,
+                        mode,
+                    )?;
 
                     file.write_all(&bytes).map_err(&from_io_error)?;
                     file.flush().map_err(&from_io_error)?;
@@ -189,8 +210,14 @@ impl Command for Save {
                 let bytes = value_to_bytes(converted.into_value(span)?, span)?;
 
                 // Only open file after successful conversion
-                let (mut file, _) =
-                    get_files(engine_state, &path, stderr_path.as_ref(), append, force)?;
+                let (mut file, _) = get_files(
+                    engine_state,
+                    &path,
+                    stderr_path.as_ref(),
+                    append,
+                    force,
+                    mode,
+                )?;
 
                 file.write_all(&bytes).map_err(&from_io_error)?;
                 file.flush().map_err(&from_io_error)?;
@@ -460,6 +487,7 @@ fn open_file(
     path: &Path,
     span: Span,
     append: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: Option<u32>,
 ) -> Result<File, ShellError> {
     let file: std::io::Result<File> = match (append, path.exists() || is_windows_device_path(path))
     {
@@ -478,7 +506,16 @@ fn open_file(
                 std::fs::File::create(path)
             }
             #[cfg(not(target_os = "windows"))]
-            std::fs::File::create(path)
+            {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                if let Some(mode) = mode {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(mode);
+                }
+                options.open(path)
+            }
         }
     };
 
@@ -521,6 +558,7 @@ fn get_files(
     stderr_path: Option<&Spanned<PathBuf>>,
     append: bool,
     force: bool,
+    mode: Option<u32>,
 ) -> Result<(File, Option<File>), ShellError> {
     // First check both paths
     let (path, path_span) = prepare_path(path, append, force)?;
@@ -544,7 +582,7 @@ fn get_files(
     }
 
     // Only if both files can be used open and possibly truncate them
-    let file = open_file(engine_state, path, path_span, append)?;
+    let file = open_file(engine_state, path, path_span, append, mode)?;
 
     let stderr_file = stderr_path_and_span
         .map(|(stderr_path, stderr_path_span)| {
@@ -558,7 +596,7 @@ fn get_files(
                     .with_help("you should use `o+e> file` instead"),
                 ))
             } else {
-                open_file(engine_state, stderr_path, stderr_path_span, append)
+                open_file(engine_state, stderr_path, stderr_path_span, append, mode)
             }
         })
         .transpose()?;
@@ -614,6 +652,7 @@ struct ByteStreamSaveContext<'a> {
     job_output: Option<Arc<JobOutput>>,
     append: bool,
     force: bool,
+    mode: Option<u32>,
     span: Span,
     progress: bool,
 }
@@ -634,6 +673,7 @@ fn stream_byte_stream_to_file(
         context.stderr_path,
         context.append,
         context.force,
+        context.mode,
     )?;
 
     let size = stream.known_size();

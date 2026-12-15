@@ -1,7 +1,9 @@
+use super::util::get_mode_flag;
 use nu_engine::command_prelude::*;
 use nu_protocol::{NuGlob, shell_error::generic::GenericError};
+use std::path::Path;
 use uu_mkdir::mkdir;
-use uucore::{localized_help_template, translate};
+use uucore::{fs::dir_strip_dot_for_creation, localized_help_template, translate};
 
 #[derive(Clone)]
 pub struct UMkdir;
@@ -62,6 +64,12 @@ impl Command for UMkdir {
                 "Error if a target path already exists instead of treating it as success.",
                 None,
             )
+            .named(
+                "mode",
+                SyntaxShape::String,
+                "The directory permissions to use when creating a new directory (Unix only).",
+                Some('m'),
+            )
             .category(Category::FileSystem)
     }
 
@@ -89,6 +97,8 @@ impl Command for UMkdir {
 
         let is_verbose = call.has_flag(engine_state, stack, "verbose")?;
         let fail_if_exists = call.has_flag(engine_state, stack, "fail-if-exists")?;
+        #[cfg_attr(not(unix), allow(unused_variables))]
+        let mode = get_mode_flag(engine_state, stack, call)?;
 
         if directories.peek().is_none() {
             return Err(ShellError::MissingParameter {
@@ -108,65 +118,69 @@ impl Command for UMkdir {
         let mut verbose_out = Vec::new();
         let mut err = None;
         for (dir, dir_span) in directories {
-            // `mkdir` is called with `recursive` set, so it succeeds silently
-            // when the path is already there. Record that before the call, so
-            // --verbose does not report an existing directory as created. This
-            // is only used for the `created` display field, not for enforcing
-            // `--fail-if-exists` (see below).
-            let already_existed = dir.exists();
+            #[cfg(unix)]
+            let leaf_mode = mode;
+            #[cfg(not(unix))]
+            let leaf_mode: Option<u32> = None;
 
-            // With `--fail-if-exists`, mimic non-`-p` mkdir: an already-present
-            // target is an error. Recursive `mkdir` swallows that case, so
-            // determine it atomically from the OS instead of a racy preflight:
-            // create any missing parents recursively, then create the leaf
-            // non-recursively so the kernel reports `AlreadyExists` for us.
-            if fail_if_exists {
-                let parent_err = dir
+            // With `--fail-if-exists` or Unix `--mode`, create any missing parents
+            // recursively using default permissions, then create only the leaf
+            // non-recursively so the kernel reports `AlreadyExists` for existing
+            // targets without touching their permissions and applies `mode & !umask`
+            // on newly created directories.
+            if (fail_if_exists || leaf_mode.is_some()) && !dir.as_os_str().is_empty() {
+                let target = dir_strip_dot_for_creation(&dir);
+                let parent_err = target
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
                     .and_then(|parent| mkdir(parent, &config).err());
 
-                // On an existing target `create_dir` reports `File exists`; keep
-                // the same wording coreutils uses for a parent-creation failure.
-                let error_message = match parent_err {
-                    Some(error) => Some(format!("{}: {error}", dir.display())),
-                    None => match std::fs::create_dir(&dir) {
-                        Ok(()) => None,
-                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                            Some(format!("{}: File exists", dir.display()))
+                let (created, error_message) = match parent_err {
+                    Some(error) => (false, Some(format!("{}: {error}", dir.display()))),
+                    None => match create_leaf_dir(&target, leaf_mode) {
+                        Ok(()) => (true, None),
+                        Err(error)
+                            if !fail_if_exists
+                                && error.kind() == std::io::ErrorKind::AlreadyExists
+                                && target.is_dir() =>
+                        {
+                            (false, None)
                         }
-                        Err(error) => Some(format!("{}: {error}", dir.display())),
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            (false, Some(format!("{}: File exists", dir.display())))
+                        }
+                        Err(error) => (false, Some(format!("{}: {error}", dir.display()))),
                     },
                 };
 
-                match (error_message, is_verbose) {
-                    (Some(message), true) => verbose_out.push(
+                if is_verbose {
+                    verbose_out.push(
                         record! {
                             "path" => Value::string(dir.display().to_string(), call.head),
-                            "created" => Value::bool(false, call.head),
-                            "error" => Value::string(message, call.head),
+                            "created" => Value::bool(created, call.head),
+                            "error" => error_message.map_or_else(
+                                || Value::nothing(call.head),
+                                |msg| Value::string(msg, call.head),
+                            ),
                         }
                         .into_value(call.head),
-                    ),
-                    (Some(message), false) => {
-                        err = Some(ShellError::Generic(GenericError::new(
-                            message.clone(),
-                            message,
-                            dir_span,
-                        )));
-                    }
-                    (None, true) => verbose_out.push(
-                        record! {
-                            "path" => Value::string(dir.display().to_string(), call.head),
-                            "created" => Value::bool(true, call.head),
-                            "error" => Value::nothing(call.head),
-                        }
-                        .into_value(call.head),
-                    ),
-                    (None, false) => {}
+                    );
+                } else if let Some(message) = error_message {
+                    err = Some(ShellError::Generic(GenericError::new(
+                        message.clone(),
+                        message,
+                        dir_span,
+                    )));
                 }
                 continue;
             }
+
+            // `mkdir` is called with `recursive` set, so it succeeds silently
+            // when the path is already there. Record that before the call, so
+            // --verbose does not report an existing directory as created. This
+            // is only used for the `created` display field, not for enforcing
+            // `--fail-if-exists` (see above).
+            let already_existed = dir.exists();
 
             if let Err(error) = mkdir(&dir, &config) {
                 let shell_error = ShellError::Generic(GenericError::new(
@@ -232,4 +246,18 @@ impl Command for UMkdir {
             },
         ]
     }
+}
+
+fn create_leaf_dir(
+    path: &Path,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: Option<u32>,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::DirBuilderExt;
+
+        return std::fs::DirBuilder::new().mode(mode).create(path);
+    }
+
+    std::fs::create_dir(path)
 }

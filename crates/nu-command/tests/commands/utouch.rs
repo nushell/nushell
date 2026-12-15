@@ -764,3 +764,121 @@ fn touch_error_labels_the_failing_argument(
     );
     Ok(())
 }
+
+#[test]
+fn touch_invalid_mode_fails(playground: Playground) -> Result {
+    let err = test()
+        .cwd(playground.path())
+        .run("touch --mode 999 bad.txt")
+        .expect_shell_error()?;
+
+    assert!(matches!(err, ShellError::IncorrectValue { .. }));
+    assert!(!playground.path().join("bad.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn touch_mode_respects_umask_and_sets_new_file_permissions(playground: Playground) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    struct UmaskReset(String);
+    impl Drop for UmaskReset {
+        fn drop(&mut self) {
+            let _: std::result::Result<String, _> = test().run(format!("umask {}", self.0));
+        }
+    }
+
+    let prev_umask: String = test().run("umask rwxr-x---")?;
+    let _reset = UmaskReset(prev_umask);
+
+    let () = test()
+        .cwd(playground.path())
+        .run("touch --mode 777 exec.sh")?;
+    let () = test()
+        .cwd(playground.path())
+        .run("touch --mode 600 secret.txt")?;
+    let () = test()
+        .cwd(playground.path())
+        .run("touch --mode rw-rw-r-- sym.txt")?;
+    let () = test().cwd(playground.path()).run("touch default.txt")?;
+
+    let mode_of = |name: &str| {
+        fs::metadata(playground.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+
+    assert_eq!(mode_of("exec.sh"), 0o750);
+    assert_eq!(mode_of("secret.txt"), 0o600);
+    assert_eq!(mode_of("sym.txt"), 0o640);
+    assert_eq!(mode_of("default.txt"), 0o640);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn touch_mode_preserves_existing_and_validates_before_creating(playground: Playground) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    struct UmaskReset(String);
+    impl Drop for UmaskReset {
+        fn drop(&mut self) {
+            let _: std::result::Result<String, _> = test().run(format!("umask {}", self.0));
+        }
+    }
+
+    let prev_umask: String = test().run("umask rwxr-xr-x")?;
+    let _reset = UmaskReset(prev_umask);
+
+    playground.empty_file("writable.txt")?;
+    playground.empty_file("readonly.txt")?;
+    let writable = playground.path().join("writable.txt");
+    let readonly = playground.path().join("readonly.txt");
+    filetime::set_file_times(&writable, TIME_ONE, TIME_ONE)?;
+    filetime::set_file_times(&readonly, TIME_ONE, TIME_ONE)?;
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o644))?;
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o444))?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("touch --mode 600 writable.txt readonly.txt")?;
+
+    assert_eq!(fs::metadata(&writable)?.permissions().mode() & 0o777, 0o644);
+    assert_ne!(file_times(&writable), (TIME_ONE, TIME_ONE));
+    assert_eq!(fs::metadata(&readonly)?.permissions().mode() & 0o777, 0o444);
+    assert_ne!(file_times(&readonly), (TIME_ONE, TIME_ONE));
+
+    let () = test()
+        .cwd(playground.path())
+        .run("touch --no-create --mode 600 missing.txt")?;
+    assert!(!playground.path().join("missing.txt").exists());
+
+    let _ = test()
+        .cwd(playground.path())
+        .run("touch --mode 600 -r nonexistent.txt should_not_exist.txt")
+        .expect_error()?;
+    assert!(!playground.path().join("should_not_exist.txt").exists());
+
+    let _ = test()
+        .cwd(playground.path())
+        .run("touch --mode 600 -d not-a-date bad_date.txt")
+        .expect_error()?;
+    assert!(!playground.path().join("bad_date.txt").exists());
+
+    let symlink_target = playground.path().join("dangling_target.txt");
+    std::os::unix::fs::symlink(&symlink_target, playground.path().join("dangling_link.txt"))?;
+    let () = test()
+        .cwd(playground.path())
+        .run("touch --mode 600 dangling_link.txt")?;
+    assert_eq!(
+        fs::metadata(&symlink_target)?.permissions().mode() & 0o777,
+        0o600
+    );
+
+    Ok(())
+}

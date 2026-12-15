@@ -937,3 +937,149 @@ fn save_streaming_list_stream_to_csv(playground: Playground) -> Result {
     assert_contains("5,50", &actual);
     Ok(())
 }
+
+#[test]
+fn save_invalid_mode_fails(playground: Playground) -> Result {
+    let err = test()
+        .cwd(playground.path())
+        .run(r#""hello" | save --mode 888 bad.txt"#)
+        .expect_shell_error()?;
+
+    assert!(matches!(err, ShellError::IncorrectValue { .. }));
+    assert!(!playground.path().join("bad.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn save_mode_respects_umask_and_sets_new_file_permissions(playground: Playground) -> Result {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct UmaskReset(String);
+    impl Drop for UmaskReset {
+        fn drop(&mut self) {
+            let _: std::result::Result<String, _> = test().run(format!("umask {}", self.0));
+        }
+    }
+
+    let prev_umask: String = test().run("umask rwxr-x---")?;
+    let _reset = UmaskReset(prev_umask);
+
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""exec" | save --mode 777 full.sh"#)?;
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""secret" | save -m 600 secret.txt"#)?;
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""sym" | save --mode rwxr--r-- sym.txt"#)?;
+    let () = test()
+        .cwd(playground.path())
+        .run("1..3 | save --mode 600 list.txt")?;
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""default" | save default.txt"#)?;
+
+    let mode_of = |name: &str| {
+        fs::metadata(playground.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+
+    assert_eq!(mode_of("full.sh"), 0o750);
+    assert_eq!(mode_of("secret.txt"), 0o600);
+    assert_eq!(mode_of("sym.txt"), 0o740);
+    assert_eq!(mode_of("list.txt"), 0o600);
+    assert_eq!(mode_of("default.txt"), 0o640);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn save_force_and_append_preserve_existing_mode_and_create_parents_with_umask(
+    playground: Playground,
+) -> Result {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct UmaskReset(String);
+    impl Drop for UmaskReset {
+        fn drop(&mut self) {
+            let _: std::result::Result<String, _> = test().run(format!("umask {}", self.0));
+        }
+    }
+
+    let prev_umask: String = test().run("umask rwxr-x---")?;
+    let _reset = UmaskReset(prev_umask);
+
+    let force_path = playground.path().join("existing_force.txt");
+    let append_path = playground.path().join("existing_append.txt");
+    fs::write(&force_path, "before")?;
+    fs::write(&append_path, "start")?;
+    fs::set_permissions(&force_path, fs::Permissions::from_mode(0o644))?;
+    fs::set_permissions(&append_path, fs::Permissions::from_mode(0o644))?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""after" | save --force --mode 600 existing_force.txt"#)?;
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""-end" | save --append --mode 600 existing_append.txt"#)?;
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""fresh" | save --append --mode 600 new_append.txt"#)?;
+    let () = test()
+        .cwd(playground.path())
+        .run(r#""out" | save --force --mode 600 --stderr err_dir/err.log out_dir/out.log"#)?;
+
+    assert_eq!(fs::read_to_string(&force_path)?, "after");
+    assert_eq!(
+        fs::metadata(&force_path)?.permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(fs::read_to_string(&append_path)?, "start-end");
+    assert_eq!(
+        fs::metadata(&append_path)?.permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(
+        fs::metadata(playground.path().join("new_append.txt"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(playground.path().join("out_dir"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750
+    );
+    assert_eq!(
+        fs::metadata(playground.path().join("out_dir/out.log"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(playground.path().join("err_dir"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750
+    );
+    assert_eq!(
+        fs::metadata(playground.path().join("err_dir/err.log"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    Ok(())
+}
