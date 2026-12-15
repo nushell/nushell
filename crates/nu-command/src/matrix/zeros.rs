@@ -1,6 +1,5 @@
 use crate::matrix::MatrixValue;
-use crate::matrix::value::positive_dim;
-use ndarray::ArrayD;
+use crate::matrix::value::{positive_dim, zeros_with_shape};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -58,7 +57,7 @@ impl Command for MatrixZeros {
             shape.push(positive_dim(d, head)?);
         }
 
-        let array = ArrayD::zeros(shape);
+        let array = zeros_with_shape(shape, head)?;
         Ok(MatrixValue::new(array)
             .into_value(head)
             .into_pipeline_data())
@@ -85,9 +84,24 @@ impl Command for MatrixZeros {
 #[cfg(test)]
 mod test {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(MatrixZeros)
+    }
+
+    #[test]
+    fn zeros_rejects_overflowing_and_unallocatable_shapes() -> nu_test_support::Result {
+        let err = nu_test_support::test()
+            .run("matrix zeros 10000000000 10000000000")
+            .expect_shell_error()?;
+        assert!(err.to_string().contains("Invalid dimensions"));
+
+        let err = nu_test_support::test()
+            .run("matrix zeros 2000000000 1000000000")
+            .expect_shell_error()?;
+        assert!(err.to_string().contains("Invalid dimensions"));
+        Ok(())
     }
 }
