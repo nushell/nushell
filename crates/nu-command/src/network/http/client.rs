@@ -923,6 +923,13 @@ pub fn request_add_custom_headers<B>(
 
         for (k, v) in custom_headers {
             if let Ok(s) = v.coerce_into_string() {
+                // ureq refuses a request with two Host or Content-Length headers,
+                // so for those the last value given replaces the earlier one.
+                if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
+                    && let Some(headers) = request.headers_mut()
+                {
+                    headers.remove(k.as_str());
+                }
                 request = request.header(&k, &s);
             }
         }
@@ -1936,17 +1943,26 @@ mod test {
             Value::test_string("1"),
             Value::test_string("x-a"),
             Value::test_string("2"),
+            Value::test_string("Host"),
+            Value::test_string("a.example"),
+            Value::test_string("host"),
+            Value::test_string("b.example"),
         ]);
         let request = request_add_custom_headers(Some(headers), request).unwrap();
-        let values: Vec<_> = request
-            .headers_ref()
-            .unwrap()
+        let headers_map = request.headers_ref().unwrap();
+        let values: Vec<_> = headers_map
             .get_all("x-a")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        let hosts: Vec<_> = headers_map
+            .get_all("host")
             .iter()
             .map(|v| v.to_str().unwrap())
             .collect();
 
         assert_eq!(values, vec!["1", "2"]);
+        assert_eq!(hosts, vec!["b.example"]);
     }
 
     #[test]
