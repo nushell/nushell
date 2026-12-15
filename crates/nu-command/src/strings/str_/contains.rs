@@ -290,10 +290,9 @@ mod test {
         reader: impl io::Read + Send + 'static,
         pattern: &str,
         case_insensitive: bool,
-        stream_type: ByteStreamType,
     ) -> bool {
         let span = Span::test_data();
-        let stream = ByteStream::read(reader, span, Signals::empty(), stream_type);
+        let stream = ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
         let out = stream_contains(stream, None, pattern, case_insensitive, span)
             .expect("stream_contains should succeed");
         match out.into_value(span).expect("value should not error") {
@@ -360,7 +359,6 @@ mod test {
                         },
                         pattern,
                         case_insensitive,
-                        ByteStreamType::String,
                     );
                     assert_eq!(
                         actual, expected,
@@ -378,7 +376,6 @@ mod test {
                         },
                         pattern,
                         case_insensitive,
-                        ByteStreamType::String,
                     );
                     assert_eq!(
                         actual, expected,
@@ -426,7 +423,6 @@ mod test {
                     },
                     pattern,
                     ci,
-                    ByteStreamType::String,
                 );
                 assert_eq!(
                     actual, expected,
@@ -482,7 +478,6 @@ mod test {
                         },
                         pat,
                         ci,
-                        ByteStreamType::String,
                     );
                     assert_eq!(
                         actual, expected,

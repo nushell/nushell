@@ -146,13 +146,6 @@ pub(super) fn stream_ends_with(
     let folded = maybe_fold_case(substring, case_insensitive);
     let pattern = folded.as_bytes();
 
-    if pattern.is_empty() {
-        let outcome = stream_utf8_chunks(stream, false, |_| ())?;
-        return finish_utf8_stream(outcome, head, stream_span, metadata, || {
-            Value::bool(true, head)
-        });
-    }
-
     // For `-i`, defer case folding until EOF: keeping the last `4 * pattern.len() + 3` raw UTF-8
     // bytes guarantees at least `pattern.len()` complete Unicode scalar values after skipping up to
     // 3 leading continuation bytes, and each scalar folds to at least 1 UTF-8 byte.
@@ -240,10 +233,9 @@ mod test {
         reader: impl io::Read + Send + 'static,
         pattern: &str,
         case_insensitive: bool,
-        stream_type: ByteStreamType,
     ) -> bool {
         let span = Span::test_data();
-        let stream = ByteStream::read(reader, span, Signals::empty(), stream_type);
+        let stream = ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
         let out = stream_ends_with(stream, None, pattern, case_insensitive, span)
             .expect("stream_ends_with should succeed");
         match out.into_value(span).expect("value should not error") {
@@ -310,7 +302,6 @@ mod test {
                         },
                         pattern,
                         case_insensitive,
-                        ByteStreamType::String,
                     );
                     assert_eq!(
                         actual, expected,
@@ -328,7 +319,6 @@ mod test {
                         },
                         pattern,
                         case_insensitive,
-                        ByteStreamType::String,
                     );
                     assert_eq!(
                         actual, expected,
@@ -368,7 +358,6 @@ mod test {
                     },
                     pattern,
                     ci,
-                    ByteStreamType::String,
                 );
                 assert_eq!(
                     actual, expected,
@@ -418,7 +407,6 @@ mod test {
                         },
                         pat,
                         ci,
-                        ByteStreamType::String,
                     );
                     assert_eq!(
                         actual, expected,

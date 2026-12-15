@@ -768,19 +768,8 @@ mod test {
         ];
 
         for (name, predicate, _) in STREAM_PREDICATES {
-            // Binary stream returns Value::Error(OnlySupportsThisInputType) with preserved metadata and spans.
-            for (payload, pat) in [
-                (b"hello".as_slice(), "he"),
-                (b"hello".as_slice(), ""),
-                (b"\xFFrest".as_slice(), "re"),
-            ] {
-                let bin = ByteStream::read(
-                    io::Cursor::new(payload.to_vec()),
-                    src_span,
-                    Signals::empty(),
-                    ByteStreamType::Binary,
-                );
-                let out = predicate(bin, md.clone(), pat, false, call_span).unwrap();
+            // Value::Error(OnlySupportsThisInputType) with preserved metadata and spans.
+            let assert_binary_error = |out: PipelineData| {
                 assert_eq!(out.metadata_ref(), md.as_ref(), "{name}");
                 match out {
                     PipelineData::Value(Value::Error { error, .. }, _) => {
@@ -802,6 +791,20 @@ mod test {
                     }
                     other => panic!("{name}: expected Value::Error, got {other:?}"),
                 }
+            };
+
+            for (payload, pat) in [
+                (b"hello".as_slice(), "he"),
+                (b"hello".as_slice(), ""),
+                (b"\xFFrest".as_slice(), "re"),
+            ] {
+                let bin = ByteStream::read(
+                    io::Cursor::new(payload.to_vec()),
+                    src_span,
+                    Signals::empty(),
+                    ByteStreamType::Binary,
+                );
+                assert_binary_error(predicate(bin, md.clone(), pat, false, call_span).unwrap());
             }
 
             // Valid String and Unknown streams preserve metadata and use call_span.
@@ -842,28 +845,7 @@ mod test {
                         Signals::empty(),
                         ByteStreamType::Unknown,
                     );
-                    let out = predicate(unk, md.clone(), pat, false, call_span).unwrap();
-                    assert_eq!(out.metadata_ref(), md.as_ref(), "{name}");
-                    match out {
-                        PipelineData::Value(Value::Error { error, .. }, _) => {
-                            assert!(
-                                matches!(
-                                    *error,
-                                    ShellError::OnlySupportsThisInputType {
-                                        ref exp_input_type,
-                                        ref wrong_type,
-                                        dst_span,
-                                        src_span: s,
-                                    } if exp_input_type == "string"
-                                        && wrong_type == "binary"
-                                        && dst_span == call_span
-                                        && s == src_span
-                                ),
-                                "{name}: unexpected error {error:?}"
-                            );
-                        }
-                        other => panic!("{name}: expected Value::Error, got {other:?}"),
-                    }
+                    assert_binary_error(predicate(unk, md.clone(), pat, false, call_span).unwrap());
 
                     let tagged = ByteStream::read(
                         ChunkedReader {
