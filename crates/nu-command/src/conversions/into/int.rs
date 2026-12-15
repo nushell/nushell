@@ -255,23 +255,19 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
                 Value::int(0, head)
             }
         }
-        Value::Date { val, .. } => {
-            // Whole seconds inside the range of i64 nanoseconds.
-            const LIMIT: i128 = 9_223_372_036_000_000_000;
-            let nanos = val.unix_nanos();
-            if !(-LIMIT..=LIMIT).contains(&nanos) {
-                Value::error (
-                    ShellError::IncorrectValue {
-                        msg: "DateTime out of range for timestamp: 1677-09-21T00:12:43Z to 2262-04-11T23:47:16".to_string(),
-                        val_span,
-                        call_span: head,
-                    },
-                    head,
-                )
-            } else {
-                Value::int(nanos as i64, head)
-            }
-        }
+        Value::Date { val, .. } => match i64::try_from(val.unix_nanos()) {
+            Ok(nanos) => Value::int(nanos, head),
+            Err(_) => Value::error(
+                ShellError::IncorrectValue {
+                    msg: "DateTime out of range for timestamp: \
+                          1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z"
+                        .into(),
+                    val_span,
+                    call_span: head,
+                },
+                head,
+            ),
+        },
         Value::Duration { val, .. } => Value::int(*val, head),
         Value::Binary { val, .. } => {
             use byteorder::{BigEndian, ByteOrder, LittleEndian};
@@ -543,9 +539,11 @@ mod test {
     }
 
     #[rstest]
-    #[case("2262-04-11T23:47:16+00:00", 0x7fff_ffff_ffff_ffff)]
+    #[case("2262-04-11T23:47:16.854775807+00:00", i64::MAX)]
+    #[case("2262-04-11T23:47:16+00:00", 9_223_372_036_000_000_000)]
     #[case("1970-01-01T00:00:00+00:00", 0)]
-    #[case("1677-09-21T00:12:44+00:00", -0x7fff_ffff_ffff_ffff)]
+    #[case("1677-09-21T00:12:44+00:00", -9_223_372_036_000_000_000)]
+    #[case("1677-09-21T00:12:43.145224192+00:00", i64::MIN)]
     fn datetime_to_int_values_that_work(#[case] dt_in: DateTime, #[case] int_expected: i64) {
         let s = Value::test_date(dt_in);
         let actual = action(
@@ -558,15 +556,15 @@ mod test {
             },
             Span::test_data(),
         );
-        // ignore fractional seconds -- I don't want to hard code test values that might vary due to leap nanoseconds.
-        let exp_truncated = (int_expected / 1_000_000_000) * 1_000_000_000;
-        assert_eq!(actual, Value::test_int(exp_truncated));
+        assert_eq!(actual, Value::test_int(int_expected));
     }
 
     #[rstest]
-    #[case("2262-04-11T23:47:17+00:00", "DateTime out of range for timestamp")]
-    #[case("1677-09-21T00:12:43+00:00", "DateTime out of range for timestamp")]
-    fn datetime_to_int_values_that_fail(#[case] dt_in: DateTime, #[case] err_expected: &str) {
+    #[case("2262-04-11T23:47:17+00:00")]
+    #[case("2262-04-11T23:47:16.854775808+00:00")]
+    #[case("1677-09-21T00:12:43.145224191+00:00")]
+    #[case("1677-09-21T00:12:43+00:00")]
+    fn datetime_to_int_values_that_fail(#[case] dt_in: DateTime) {
         let s = Value::test_date(dt_in);
         let actual = action(
             &s,
@@ -580,6 +578,7 @@ mod test {
         );
         if let Value::Error { error, .. } = actual {
             if let ShellError::IncorrectValue { msg: e, .. } = *error {
+                let err_expected = "DateTime out of range for timestamp";
                 assert!(
                     e.contains(err_expected),
                     "{e:?} doesn't contain {err_expected}"
