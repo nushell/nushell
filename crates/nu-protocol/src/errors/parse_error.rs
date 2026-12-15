@@ -791,7 +791,9 @@ pub enum ParseError {
     #[error("Assignment operations require a variable.")]
     #[diagnostic(
         code(nu::parser::assignment_requires_variable),
-        help("try assigning to a variable or a cell path of a variable")
+        help(
+            "create a variable with `let`, `const` or `mut`, or put `$` before the name of an existing `mut` variable, as in `$x = 5`"
+        )
     )]
     AssignmentRequiresVar(#[label("needs to be a variable")] Span),
 
