@@ -1,4 +1,5 @@
 use nu_engine::command_prelude::*;
+use nu_protocol::shell_error::generic::GenericError;
 use oem_cp::decode_string_complete_table;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -165,12 +166,24 @@ fn detect_and_decode(
     head: Span,
     bytes: Vec<u8>,
 ) -> Result<Value, ShellError> {
-    let dec_table_id = encoding_name.item.parse::<usize>().unwrap_or(0usize);
-    if dec_table_id == 0 {
+    let Ok(page) = encoding_name.item.parse::<usize>() else {
         return super::encoding::decode(head, encoding_name, &bytes);
-    }
-    let Some(table) = OEM_DECODE.get(&dec_table_id) else {
-        return super::encoding::decode(head, encoding_name, &bytes);
+    };
+    let Some(table) = OEM_DECODE.get(&page) else {
+        let mut pages: Vec<_> = OEM_DECODE.keys().collect();
+        pages.sort_unstable();
+        let pages: Vec<_> = pages.iter().map(|p| p.to_string()).collect();
+        return Err(ShellError::Generic(
+            GenericError::new(
+                format!("{page} is not a supported OEM code page"),
+                "unsupported code page",
+                encoding_name.span,
+            )
+            .with_help(format!(
+                "supported OEM code pages: {}; other encodings go by name, like cp1252",
+                pages.join(", ")
+            )),
+        ));
     };
     Ok(Value::string(
         decode_string_complete_table(&bytes, table),

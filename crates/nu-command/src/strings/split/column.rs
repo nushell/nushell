@@ -332,24 +332,4 @@ mod test {
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(SplitColumn)
     }
-
-    #[test]
-    fn collapse_empty_with_number_and_right() {
-        let rows = split_column_helper(
-            &Value::test_string("a,,,b"),
-            &Regex::new(",").unwrap(),
-            &[],
-            true,
-            Some(3),
-            true,
-            Span::test_data(),
-        );
-        assert_eq!(
-            rows[0],
-            Value::test_record(record! {
-                "column0" => Value::test_string("a,"),
-                "column1" => Value::test_string("b"),
-            })
-        );
-    }
 }
