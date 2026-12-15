@@ -10,7 +10,7 @@ use nu_protocol::{
 use rustc_hash::FxBuildHasher;
 use std::{
     collections::{HashMap, HashSet},
-    ops::{ControlFlow, Deref},
+    ops::ControlFlow,
     sync::Arc,
 };
 
@@ -101,18 +101,6 @@ impl CaptureList {
             self.captures.push(capture);
         }
     }
-
-    fn into_vec(self) -> Vec<(VarId, Span)> {
-        self.captures
-    }
-}
-
-impl Deref for CaptureList {
-    type Target = [(VarId, Span)];
-
-    fn deref(&self) -> &Self::Target {
-        &self.captures
-    }
 }
 
 pub fn discover_captures_in_closure(
@@ -166,7 +154,7 @@ pub(crate) fn discover_closure_captures(
     let mut results = CaptureList::default();
     discover_captures_in_closure(working_set, block, &mut seen, seen_blocks, &mut results)?;
 
-    for (var_id, span) in results.iter() {
+    for (var_id, span) in &results.captures {
         if !seen.contains(var_id)
             && let Some(variable) = working_set.get_variable_if_possible(*var_id)
             && variable.mutable
@@ -175,7 +163,7 @@ pub(crate) fn discover_closure_captures(
         }
     }
 
-    Ok(results.into_vec())
+    Ok(results.captures)
 }
 
 fn parser_info_block_id(call: &Call) -> Option<BlockId> {
@@ -262,7 +250,7 @@ fn bubble_captures_from_block_id(
                         &mut result,
                     )?;
 
-                    result.into_vec()
+                    result.captures
                 };
                 for capture in &result {
                     if !seen.contains(&capture.0) {
@@ -422,7 +410,7 @@ pub fn discover_captures_in_expr(
                     seen_blocks,
                     &mut results,
                 )?;
-                results.into_vec()
+                results.captures
             };
 
             for &(var_id, span) in &results {
@@ -600,7 +588,7 @@ pub fn discover_captures_in_expr(
                     seen_blocks,
                     &mut results,
                 )?;
-                results.into_vec()
+                results.captures
             };
 
             // A row condition (`where {|v| ...}` included) runs as a closure over copies of what
@@ -942,7 +930,7 @@ fn parse_with_block_cache(
         &mut captures,
     ) {
         Ok(_) => {
-            Arc::make_mut(&mut output).captures = captures.into_vec();
+            Arc::make_mut(&mut output).captures = captures.captures;
         }
         Err(err) => working_set.error(err),
     }
@@ -965,7 +953,7 @@ fn parse_with_block_cache(
                 &mut captures,
             ) {
                 Ok(_) => {
-                    seen_blocks.insert(block_id, captures.into_vec());
+                    seen_blocks.insert(block_id, captures.captures);
                 }
                 Err(err) => {
                     errors.push(err);
