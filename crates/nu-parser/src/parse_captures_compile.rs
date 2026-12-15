@@ -88,27 +88,16 @@ impl SeenVars {
 }
 
 /// Ordered list of unique captured variables for a block, keeping the first span for each.
-///
-/// Up to [`SeenVars::LIST_LEN`] captures are deduplicated by scanning `captures` directly;
-/// larger lists switch to an Fx-hashed set.
 #[derive(Default)]
 pub(crate) struct CaptureList {
     captures: Vec<(VarId, Span)>,
-    set: HashSet<VarId, FxBuildHasher>,
+    seen: SeenVars,
 }
 
 impl CaptureList {
     fn push(&mut self, capture: (VarId, Span)) {
-        if self.set.is_empty() {
-            if self.captures.iter().any(|(var_id, _)| *var_id == capture.0) {
-                return;
-            }
-            self.captures.push(capture);
-            if self.captures.len() > SeenVars::LIST_LEN {
-                self.set
-                    .extend(self.captures.iter().map(|(var_id, _)| *var_id));
-            }
-        } else if self.set.insert(capture.0) {
+        if !self.seen.contains(&capture.0) {
+            self.seen.push(capture.0);
             self.captures.push(capture);
         }
     }
