@@ -820,7 +820,7 @@ impl EngineState {
     }
 
     /// Flatten the env vars of the active overlays, with each variable in it once (see
-    /// [`merge_env_vars`])
+    /// `merge_env_vars`)
     pub fn render_env_vars(&self) -> HashMap<&str, &Value> {
         let overlays = self
             .env_overlay_names()

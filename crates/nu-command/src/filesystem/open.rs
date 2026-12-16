@@ -424,30 +424,7 @@ impl Read for ChainedReaders {
 /// namespace (`\\.\pipe\...`, `\\?\pipe\...`, `\\server\pipe\...`, or
 /// `\\?\UNC\server\pipe\...`).
 fn is_windows_device_or_pipe_path(path: &Path) -> bool {
-    if is_windows_device_path(path) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-
-        matches!(
-            path.components().next(),
-            Some(Component::Prefix(prefix))
-                if matches!(
-                    prefix.kind(),
-                    Prefix::DeviceNS(ns)
-                        | Prefix::Verbatim(ns)
-                        | Prefix::UNC(_, ns)
-                        | Prefix::VerbatimUNC(_, ns)
-                        if ns.eq_ignore_ascii_case("pipe")
-                )
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    is_windows_device_path(path)
 }
 
 fn permission_denied(dir: impl AsRef<Path>) -> bool {

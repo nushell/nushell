@@ -1018,7 +1018,7 @@ impl Stack {
     }
 
     /// Flatten the env var scope frames into one frame, with each variable in it once (see
-    /// [`merge_env_vars`])
+    /// `merge_env_vars`)
     pub fn get_env_vars(&self, engine_state: &EngineState) -> HashMap<String, Value> {
         merge_env_vars(self.env_var_layers(engine_state))
             .map(|(name, value)| (name.to_string(), value.clone()))
