@@ -237,10 +237,11 @@ pub fn normalize_engine_arguments(
                 }
                 // else: null → omit
             }
+            // A range spreads as the list it counts through.
             Argument::Spread {
                 vals,
                 span: spread_span,
-            } => match vals {
+            } => match vals.expand_bounded_range(spread_span)? {
                 Value::Record { val, .. } => {
                     expanded.extend(expand_flag_record(
                         signature,
@@ -248,7 +249,7 @@ pub fn normalize_engine_arguments(
                         spread_span,
                     )?);
                 }
-                Value::List { .. } => {
+                vals @ Value::List { .. } => {
                     if !can_rest_spread(signature) {
                         return Err(list_spread_without_rest_error(spread_span));
                     }
@@ -257,7 +258,7 @@ pub fn normalize_engine_arguments(
                         span: spread_span,
                     });
                 }
-                Value::Nothing { .. } | Value::Error { .. } => {
+                vals @ (Value::Nothing { .. } | Value::Error { .. }) => {
                     expanded.push(Argument::Spread {
                         vals,
                         span: spread_span,

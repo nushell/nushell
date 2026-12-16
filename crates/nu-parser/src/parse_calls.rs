@@ -626,13 +626,19 @@ fn parse_long_flag(
     }
 }
 
-/// Check if a syntax shape can accept a negative number (for distinguishing short flags from
-/// negative numeric arguments like `-1`).
-fn shape_allows_negative_number(shape: &SyntaxShape) -> bool {
-    matches!(
-        shape,
-        SyntaxShape::Int | SyntaxShape::Number | SyntaxShape::Float
-    ) || matches!(shape, SyntaxShape::OneOf(shapes) if shapes.iter().any(shape_allows_negative_number))
+/// Whether `word`, which starts with `-`, is a negative number that `shape` takes, like `-1`, or
+/// a range starting with one, like `-2..`, rather than a word of short flags.
+fn is_negative_number_argument(shape: &SyntaxShape, word: &str) -> bool {
+    match shape {
+        SyntaxShape::Int | SyntaxShape::Number | SyntaxShape::Float => word.parse::<f64>().is_ok(),
+        // `-5..-4..-9` steps down, so it is no range, but it is still no flag either: as a range
+        // argument it gets the range's own error.
+        SyntaxShape::Range => nu_protocol::Range::is_literal(word),
+        SyntaxShape::OneOf(shapes) => shapes
+            .iter()
+            .any(|shape| is_negative_number_argument(shape, word)),
+        _ => false,
+    }
 }
 
 /// The flags named by a word of short flags, such as `-abc`.
@@ -699,10 +705,10 @@ fn parse_short_flags(
                 && !starts_with_value_flag
                 && sig
                     .get_positional(positional_idx)
-                    .is_some_and(|p| shape_allows_negative_number(&p.shape))
-                && String::from_utf8_lossy(working_set.get_span_contents(arg_span))
-                    .parse::<f64>()
-                    .is_ok()
+                    .is_some_and(|p| {
+                        let word = String::from_utf8_lossy(working_set.get_span_contents(arg_span));
+                        is_negative_number_argument(&p.shape, &word)
+                    })
             {
                 return None;
             } else if let Some(first) = unmatched_short_flags.first() {

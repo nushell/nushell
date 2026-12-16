@@ -522,6 +522,388 @@ fn help_subcommands_list_alias_after_wrapped_subcommand(
     Ok(())
 }
 
+#[rstest]
+#[case::help_command("help str")]
+#[case::help_flag("str --help")]
+#[case::shadowed_builtin("alias str = print; help %str")]
+#[case::unrelated_alias(r#"alias "std assert str" = str; help str"#)]
+fn help_str_omits_std_assert_subcommand(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        "use std; alias sc = std assert str contains; {help} | ansi strip"
+    ))?;
+    assert_contains("str contains - ", &outcome);
+    assert_contains_not("str contains (custom)", &outcome);
+    assert_contains_not("sc (alias)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::module_command("help first foo")]
+#[case::alias("help ff")]
+#[case::hidden_parent("hide \"first foo\"; help ff")]
+#[case::glob_import("use second *; help first foo")]
+#[case::short_alias("use second *; alias foo = first foo; help first foo")]
+#[case::hidden_alias_target(r#"use second *; alias foo = first foo; hide "first foo"; help foo"#)]
+#[case::rebound_target(
+    r#"use second *; alias foo = first foo; alias "first foo" = foo; help first foo"#
+)]
+#[case::indirect_alias(
+    r#"use first [foo]; alias f = first foo; alias "first foo" = f; help first foo"#
+)]
+#[case::same_name_alias(r#"alias "first foo" = first foo; help first foo"#)]
+#[case::module_alias(r#"alias "first foo" = first f; help first foo"#)]
+#[case::module_alias_flag(r#"alias "first foo" = first f; first foo --help"#)]
+fn help_lists_subcommands_from_the_selected_module(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module first {{
+            export def foo [] {{}}
+            export def "foo own" [] {{}}
+            export alias f = foo
+        }}
+        module second {{
+            export def foo [] {{}}
+            export def "foo other" [] {{}}
+        }}
+        use first
+        use second
+        alias ff = first foo
+        alias fo = first foo own
+        alias so = second foo other
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains("foo own (custom)", &outcome);
+    assert_contains("fo (alias)", &outcome);
+    assert_contains_not("foo other (custom)", &outcome);
+    assert_contains_not("so (alias)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_alias_of_module_extern_lists_its_subcommands() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module gc {
+            export extern git []
+            export extern "git push" []
+            export def "git mine" [] {}
+        }
+        use gc
+        alias g = gc git
+        help g | ansi strip
+        "#,
+    )?;
+    assert_contains("git push", &outcome);
+    assert_contains("git mine (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::hidden(
+    r#"
+        def foo [] {}
+        def "foo bar" [] {}
+        alias fb = foo bar
+        hide "foo bar"
+        help foo | ansi strip
+    "#
+)]
+#[case::selective_import(
+    r#"
+        module m { export def foo [] {}; export def "foo bar" [] {}; export alias fb = foo bar }
+        use m [foo fb]
+        help foo | ansi strip
+    "#
+)]
+fn help_lists_visible_alias_without_its_subcommand(#[case] code: &str) -> Result {
+    let outcome: String = test().run(code)?;
+    assert_contains("fb (alias) - Alias for `foo bar`", &outcome);
+    assert_contains_not("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::same_name_alias("alias foo = foo; foo --help")]
+#[case::indirect_alias("alias f = foo; alias foo = f; help foo")]
+#[case::rebound_alias("alias f = foo; alias foo = f; alias f = ls; help foo")]
+#[case::rebound_chain("alias f = foo; alias g = f; alias foo = g; alias f = ls; foo --help")]
+#[case::new_overlay("overlay new dev; def foo [] {}; help foo")]
+#[case::hide_first("hide foo; overlay new dev; def foo [] {}; help foo")]
+#[case::hide_in_overlay("overlay new dev; hide foo; def foo [] {}; foo --help")]
+#[case::same_overlay("alias saved = foo; def foo [] {}; help saved")]
+#[case::same_overlay_flag("alias saved = foo; def foo [] {}; saved --help")]
+#[case::saved_alias("alias saved = foo; overlay new dev; def foo [] {}; help saved")]
+#[case::replacement("module m { export def foo [] {} }; overlay use m; foo --help")]
+#[case::hidden_parent("alias f = foo; hide foo; help f")]
+fn help_lists_subcommands_when_parent_is_shadowed_or_hidden(#[case] help: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run(r#"def foo [] {}; def "foo bar" [] {}"#)?;
+    let outcome: String = tester.run(format!("{help} | ansi strip"))?;
+    assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::module("module m { export def update [] {} }; overlay use m")]
+#[case::hidden("overlay new dev; hide update; def update [] {}")]
+fn help_lists_builtin_subcommand_after_overlay_redefines_parent(#[case] setup: &str) -> Result {
+    let outcome: String = test().run(format!("{setup}; help update | ansi strip"))?;
+    assert_contains("update cells - ", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::builtin("help update", true)]
+#[case::saved_alias("help f", false)]
+fn help_lists_callable_children_of_revealed_builtin(
+    #[case] help: &str,
+    #[case] builtin: bool,
+) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module top {{
+            export def update [] {{}}
+            export def "update upper" [] {{}}
+        }}
+        overlay use top
+        alias f = update
+        hide update
+        {help} | ansi strip
+        "#,
+    ))?;
+    assert_contains("update upper (custom)", &outcome);
+    assert_eq!(outcome.contains("update cells - "), builtin);
+    Ok(())
+}
+
+#[rstest]
+#[case("str", "join")]
+#[case("into", "record")]
+#[case("str", "reverse")]
+fn help_distinguishes_builtin_parents(#[case] module: &str, #[case] parent: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"module {module} {{ export def "{parent} foo" [] {{}} }}; use {module}; help {parent} | ansi strip"#
+    ))?;
+    assert_contains_not(format!("{parent} foo (custom)"), &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::revealed_parent("help foo", true)]
+#[case::hidden_parent("help f", false)]
+fn help_lists_callable_children_of_revealed_parent(
+    #[case] help: &str,
+    #[case] revealed: bool,
+) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        def foo [] {{}}
+        def "foo lower" [] {{}}
+        module top {{
+            export def foo [] {{}}
+            export def "foo upper" [] {{}}
+        }}
+        overlay use top
+        alias f = foo
+        hide foo
+        {help} | ansi strip
+        "#,
+    ))?;
+    assert_contains("foo upper (custom)", &outcome);
+    assert_eq!(outcome.contains("foo lower (custom)"), revealed);
+    Ok(())
+}
+
+#[test]
+fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
+    let mut tester = test();
+    let () = tester.run(r#"def foo [] {}; def "foo bar" [] { "old" }; alias fb = foo bar"#)?;
+    let outcome: String = tester.run(r#"def "foo bar" [] { "new" }; help foo | ansi strip"#)?;
+    assert_contains("foo bar (custom)", &outcome);
+    assert_contains("fb (alias)", &outcome);
+    tester.run("fb").expect_value_eq("old")
+}
+
+#[test]
+fn help_keeps_alias_of_hidden_builtin_under_custom_parent() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module m { export alias uc = update cells }
+        use m *
+        def update [] {}
+        hide "update cells"
+        help update | ansi strip
+        "#,
+    )?;
+    assert_contains("uc (alias)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::custom(
+    r#"module m { export def "foo bar" [] {} }; use m *; def foo [] {}; alias fb = foo bar"#,
+    "fb (alias)"
+)]
+#[case::outer(
+    r#"def foo [] {}; def "foo bar" [] {}; module m { export alias fb = foo bar }; use m"#,
+    "m fb (alias)"
+)]
+#[case::unrelated_import(
+    r#"module lib { export def "foo bar" [] {}; export def x [] {} }
+       use lib *
+       def foo [] {}
+       module m { use lib [x]; export alias fb = foo bar }
+       use m"#,
+    "m fb (alias)"
+)]
+fn help_keeps_alias_after_target_is_hidden(#[case] setup: &str, #[case] expected: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run(setup)?;
+    let outcome: String = tester.run(r#"hide "foo bar"; help foo | ansi strip"#)?;
+    assert_contains(expected, &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::glob("use lib *")]
+#[case::selective(r#"use lib ["foo bar"]"#)]
+fn help_scopes_alias_of_private_import(#[case] import: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run(format!(
+        r#"
+        module lib {{ export def "foo bar" [] {{}} }}
+        module other {{ {import}; export def foo [] {{}}; export alias ob = foo bar }}
+        use other
+        def foo [] {{}}
+        "#
+    ))?;
+    let local: String = tester.run("help foo | ansi strip")?;
+    let qualified: String = tester.run("help other foo | ansi strip")?;
+    assert_contains_not("ob (alias)", &local);
+    assert_contains("other ob (alias)", &qualified);
+    Ok(())
+}
+
+#[rstest]
+#[case::glob("use m *; help foo", "fb (alias)")]
+#[case::qualified("use m; help m foo", "m fb (alias)")]
+fn help_lists_exported_alias_of_private_subcommand(
+    #[case] help: &str,
+    #[case] expected: &str,
+) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module m {{ def "foo bar" [] {{}}; export def foo [] {{}}; export alias fb = foo bar }}
+        module other {{ def "foo bar" [] {{}}; export def foo [] {{}}; export alias ob = foo bar }}
+        use other
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains(expected, &outcome);
+    assert_contains_not("ob (alias)", &outcome);
+    assert_contains_not("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::help("help saved")]
+#[case::flag("saved --help")]
+fn help_keeps_glob_imported_children_after_redefinition(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        module base {{ export def foo [] {{}}; export def "foo bar" [] {{}} }}
+        use base *
+        alias saved = foo
+        def foo [] {{}}
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains("foo bar (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::local(r#"def a [] {}; def "a foo" [] {}; def "a foo own" [] {}"#)]
+#[case::imported(
+    r#"module m { export def a [] {}; export def "a foo" [] {}; export def "a foo own" [] {} }; use m *"#
+)]
+fn help_follows_alias_prefix(#[case] setup: &str, #[values(false, true)] flag: bool) -> Result {
+    let help = if flag { "a foo --help" } else { "help a foo" };
+    let outcome: String = test().run(format!(
+        r#"
+        {setup}
+        alias f = a
+        alias "a foo" = f foo
+        {help} | ansi strip
+        "#
+    ))?;
+    assert_contains("a foo own (custom)", &outcome);
+    Ok(())
+}
+
+#[rstest]
+#[case::hidden("alias f = foo; hide foo; help f")]
+#[case::revealed("module higher { export def foo [] {} }; overlay use higher; hide foo; help foo")]
+fn help_lists_overlay_extension_of_hidden_parent(#[case] help: &str) -> Result {
+    let outcome: String = test().run(format!(
+        r#"
+        def foo [] {{}}
+        module top {{ export def "foo upper" [] {{}} }}
+        overlay use top
+        {help} | ansi strip
+        "#,
+    ))?;
+    assert_contains("foo upper (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_extern_subcommands_through_same_name_alias() -> Result {
+    let outcome: String = test().run(
+        r#"
+        extern jj []
+        extern "jj log" []
+        def "jj mine" [] {}
+        alias jj = jj --no-pager
+        help jj | ansi strip
+        "#,
+    )?;
+    assert_contains("jj log", &outcome);
+    assert_contains("jj mine (custom)", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_alias_of_shadowed_builtin_subcommand() -> Result {
+    let outcome: String = test().run(
+        r#"
+        alias st = str trim
+        def "str trim" [] {}
+        help str | ansi strip
+        "#,
+    )?;
+    assert_contains("str trim (custom)", &outcome);
+    assert_contains("st (alias) - Alias for `str trim`", &outcome);
+    Ok(())
+}
+
+#[test]
+fn help_lists_alias_when_overlay_subcommand_is_hidden() -> Result {
+    let outcome: String = test().run(
+        r#"
+        module temp { export def "str trim" [] {} }
+        alias st = str trim
+        overlay use temp
+        hide "str trim"
+        help str | ansi strip
+        "#,
+    )?;
+    assert_contains("str trim - ", &outcome);
+    assert_contains("st (alias)", &outcome);
+    Ok(())
+}
+
 // A hidden subcommand can't be called, so it isn't listed.
 #[rstest]
 #[case::alias(

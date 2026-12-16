@@ -264,16 +264,10 @@ fn run_with_method(
     // `http delete` accepts --data rather than a second positional argument.
     // Adapt the generic command's positional body into the piped-body path,
     // with the same precedence over pipeline input as POST/PUT/PATCH.
-    if method_name == "delete" {
-        if let Some(data) = positional_body {
-            input = data.into_pipeline_data();
-        } else if matches!(input, PipelineData::ListStream(..)) {
-            return Err(ShellError::Generic(GenericError::new(
-                "HTTP DELETE cannot send a list stream as a request body",
-                "Convert the stream to text, JSON, or bytes before piping it to HTTP DELETE",
-                input.span().unwrap_or(call.head),
-            )));
-        }
+    if method_name == "delete"
+        && let Some(data) = positional_body
+    {
+        input = data.into_pipeline_data();
     }
 
     if input.is_nothing() {

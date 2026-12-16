@@ -448,6 +448,16 @@ fn save_list_stream(playground: Playground) -> Result {
 }
 
 #[test]
+fn save_empty_list_as_raw(playground: Playground) -> Result {
+    let () = test()
+        .cwd(playground.path())
+        .run("[] | save --raw empty.txt")?;
+
+    assert_eq!(fs::read_to_string(playground.path().join("empty.txt"))?, "");
+    Ok(())
+}
+
+#[test]
 fn writes_out_range(playground: Playground) -> Result {
     let expected_file = playground.path().join("list_sample.json");
 
@@ -499,6 +509,35 @@ fn save_same_file_with_extension(playground: Playground) -> Result {
         "pipeline input and output are the same file",
         err.to_string(),
     );
+    Ok(())
+}
+
+// `lines` keeps the source of the byte stream, so `save` can refuse to truncate the file that the
+// lines are still read from. `drop` streams, so without this the file would end up empty.
+#[test]
+fn save_same_file_through_lines(playground: Playground) -> Result {
+    for filter in ["drop 1", "skip 1"] {
+        let code = format!(
+            "
+                'x\ny\nz\n' | save --raw --force a.txt;
+                open a.txt | lines | {filter} | save --raw --force a.txt
+            "
+        );
+
+        let err = test().cwd(playground.path()).run(code).expect_error()?;
+        assert_contains(
+            "pipeline input and output are the same file",
+            err.to_string(),
+        );
+
+        // `collect` reads all of the lines first, so it is the way to edit a file in place.
+        test()
+            .cwd(playground.path())
+            .run(format!(
+                "open a.txt | lines | {filter} | collect | save --raw --force a.txt; open --raw a.txt | lines | length"
+            ))
+            .expect_value_eq(2)?;
+    }
     Ok(())
 }
 

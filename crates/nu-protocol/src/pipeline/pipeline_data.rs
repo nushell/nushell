@@ -2,7 +2,7 @@
 use crate::process::ExitStatusGuard;
 use crate::{
     ByteStream, ByteStreamSource, ByteStreamType, CompareTypes, Config, ListStream, OutDest,
-    PipelineMetadata, Range, ShellError, Signals, Span, Type, TypeRelation, Value,
+    PipelineMetadata, ShellError, Signals, Signature, Span, Type, TypeRelation, Value,
     ast::PathMember,
     engine::{EngineState, Stack},
     ir,
@@ -175,6 +175,21 @@ impl PipelineData {
             }
             PipelineData::ListStream(stream, ..) => stream.into_value(),
             PipelineData::ByteStream(stream, ..) => stream.into_value(),
+        }
+    }
+
+    /// Prepares a range sent to a command with `signature`. When the command takes a list of
+    /// numbers but no range, the range arrives as the stream of numbers it counts through (see
+    /// [`Signature::takes_range_as_list`]), so the command runs on it without collecting it. Any
+    /// other input comes back as it is.
+    pub fn prepare_range_input(self, signature: &Signature, engine_state: &EngineState) -> Self {
+        if matches!(self, PipelineData::Value(Value::Range { .. }, _))
+            && signature.takes_range_as_list()
+        {
+            self.try_into_stream(engine_state)
+                .unwrap_or_else(|input| input)
+        } else {
+            self
         }
     }
 
@@ -671,49 +686,26 @@ impl PipelineData {
     /// This is useful to expand Value::Range into array notation, specifically when
     /// converting `to json` or `to nuon`.
     /// `1..3 | to XX -> [1,2,3]`
+    ///
+    /// Expanding a range stops on Ctrl-C, with an error.
     pub fn try_expand_range(self) -> Result<PipelineData, ShellError> {
         match self {
-            PipelineData::Value(v, metadata) => {
-                let span = v.span();
-                match v {
-                    Value::Range { val, signals, .. } => {
-                        match *val {
-                            Range::IntRange(range) => {
-                                if range.is_unbounded() {
-                                    return Err(ShellError::Generic(
-                                        GenericError::new(
-                                            "Cannot create range",
-                                            "Unbounded ranges are not allowed when converting to this format",
-                                            span,
-                                        )
-                                        .with_help(
-                                            "Consider using ranges with valid start and end point.",
-                                        ),
-                                    ));
-                                }
-                            }
-                            Range::FloatRange(range) => {
-                                if range.is_unbounded() {
-                                    return Err(ShellError::Generic(
-                                        GenericError::new(
-                                            "Cannot create range",
-                                            "Unbounded ranges are not allowed when converting to this format",
-                                            span,
-                                        )
-                                        .with_help(
-                                            "Consider using ranges with valid start and end point.",
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                        let range_values: Vec<Value> = val
-                            .into_range_iter(span, signals.unwrap_or_else(Signals::empty))
-                            .collect();
-                        Ok(PipelineData::value(Value::list(range_values, span), None))
-                    }
-                    x => Ok(PipelineData::value(x, metadata)),
-                }
+            PipelineData::Value(
+                Value::Range {
+                    val, internal_span, ..
+                },
+                _,
+            ) if !val.is_bounded() => Err(ShellError::Generic(
+                GenericError::new(
+                    "Cannot create range",
+                    "Unbounded ranges are not allowed when converting to this format",
+                    internal_span,
+                )
+                .with_help("Consider using ranges with valid start and end point."),
+            )),
+            PipelineData::Value(value @ Value::Range { .. }, _) => {
+                let span = value.span();
+                Ok(PipelineData::value(value.expand_bounded_range(span)?, None))
             }
             _ => Ok(self),
         }

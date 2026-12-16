@@ -13,8 +13,9 @@ use crate::{
 use itertools::Itertools;
 use log::trace;
 use nu_protocol::{
-    DateParseError, DidYouMean, FilesizeUnit, IntoSpanned, ParseError, Span, Spanned, SyntaxShape,
-    Type, TypeSet, Unit, VarId, ast::*, casing::Casing, engine::StateWorkingSet,
+    DateParseError, DidYouMean, FilesizeUnit, IntoSpanned, ParseError, ParseWarning, ShellError,
+    Span, Spanned, SyntaxShape, Type, TypeSet, Unit, Value, VarId, ast::*, casing::Casing,
+    engine::StateWorkingSet,
 };
 use std::{borrow::Cow, num::IntErrorKind, sync::Arc};
 
@@ -518,6 +519,7 @@ pub fn parse_range(working_set: &mut StateWorkingSet, span: Span) -> Option<Expr
     };
 
     check_range_types(working_set, &mut range);
+    warn_if_range_counts_down(working_set, &range, span);
 
     Some(Expression::new(
         working_set,
@@ -525,6 +527,51 @@ pub fn parse_range(working_set: &mut StateWorkingSet, span: Span) -> Option<Expr
         span,
         Type::Range,
     ))
+}
+
+/// Warn about a range written with number literals that counts down: one whose step counts down,
+/// like `5..4..1`, which is an error when it runs, or one whose end is below its start, like
+/// `10..1`, which counts nothing. Clippy's `reversed_empty_ranges` lint does the same in Rust.
+/// An int range with a negative end and a start that isn't negative, like `1..-1`, gets no
+/// warning: it counts nothing, but a slice counts that end back from the end of its input.
+fn warn_if_range_counts_down(working_set: &mut StateWorkingSet, range: &Range, span: Span) {
+    fn literal(expr: &Option<Expression>) -> Option<Value> {
+        match expr.as_ref().map(|expr| &expr.expr) {
+            None => Some(Value::nothing(Span::unknown())),
+            Some(Expr::Int(val)) => Some(Value::int(*val, Span::unknown())),
+            Some(Expr::Float(val)) => Some(Value::float(*val, Span::unknown())),
+            Some(_) => None,
+        }
+    }
+    let (Some(from), Some(next), Some(to)) = (
+        literal(&range.from),
+        literal(&range.next),
+        literal(&range.to),
+    ) else {
+        return;
+    };
+    // A missing start is 0. A range without an end never counts nothing.
+    let start = from.coerce_float().unwrap_or(0.0);
+    let end = to.coerce_float().ok();
+    // Only an int range is read as a slice.
+    let is_int = [&from, &next, &to]
+        .iter()
+        .all(|value| !matches!(value, Value::Float { .. }));
+    match nu_protocol::Range::new(from, next, to, range.operator.inclusion, span) {
+        Err(ShellError::RangeCountsUp { label, help, .. }) => {
+            working_set.warning(ParseWarning::RangeCountsDown { span, label, help });
+        }
+        Ok(_)
+            if end.is_some_and(|end| end < start && (!is_int || (start < 0.0) == (end < 0.0))) =>
+        {
+            working_set.warning(ParseWarning::RangeCountsDown {
+                span,
+                label: "this range is empty, since its end is below its start".into(),
+                help: nu_protocol::Range::COUNT_DOWN_HELP.into(),
+            });
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn parse_dollar_expr(

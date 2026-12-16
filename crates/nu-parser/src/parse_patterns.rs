@@ -9,10 +9,12 @@ use crate::{
     type_check::type_compatible,
 };
 use nu_protocol::{
-    DidYouMean, ENV_VARIABLE_ID, ParseError, Span, SyntaxShape, Type, Value, VarId,
-    ast::{Expr, MatchPattern, Pattern},
+    DidYouMean, ENV_VARIABLE_ID, ParseError, ParseWarning, ShellError, Span, SyntaxShape, Type,
+    Value, VarId,
+    ast::{Expr, Expression, MatchPattern, Pattern},
     engine::{RECORD_FOR_LIST_PATTERN_HELP, StateWorkingSet, TABLE_FOR_RECORD_PATTERN_HELP},
     eval_const::eval_constant,
+    shell_error::generic::GenericError,
 };
 pub fn garbage(span: Span) -> MatchPattern {
     MatchPattern {
@@ -110,7 +112,7 @@ fn check_binding_pattern(
             }
             return;
         }
-        Pattern::Interval { .. } => {
+        Pattern::Range(_) => {
             working_set.error(ParseError::LabeledErrorWithHelp {
                 error: "A destructuring pattern can't hold a literal".into(),
                 label: "a range".into(),
@@ -341,15 +343,32 @@ fn parse_value_pattern(working_set: &mut StateWorkingSet, span: Span) -> MatchPa
     }
 
     match eval_constant(working_set, &expr) {
-        // Every range is the interval between its ends. `..0` has no start, which the range
-        // value fills in as 0.
-        Ok(Value::Range { val, .. }) => MatchPattern {
-            pattern: Pattern::interval(
-                &val,
-                matches!(&expr.expr, Expr::Range(range) if range.from.is_none()),
-                span,
-            ),
-            span,
+        // A range matches the numbers between its ends, as `in` finds them, so like `in` it
+        // can't have a step.
+        Ok(Value::Range { val, .. }) => match val.check_interval(span) {
+            Ok(()) => {
+                warn_if_range_pattern_has_no_start(working_set, &expr, span);
+                MatchPattern {
+                    pattern: Pattern::Range(*val),
+                    span,
+                }
+            }
+            // A parse error of its own, not one met while evaluating the pattern.
+            Err(ShellError::Generic(GenericError {
+                error, msg, help, ..
+            })) => {
+                working_set.error(ParseError::LabeledErrorWithHelp {
+                    error: error.into(),
+                    label: msg.into(),
+                    help: help.unwrap_or_default().into(),
+                    span,
+                });
+                garbage(span)
+            }
+            Err(e) => {
+                working_set.error(e.wrap(working_set, span));
+                garbage(span)
+            }
         },
         Ok(val) => MatchPattern {
             pattern: Pattern::Value(val),
@@ -359,6 +378,27 @@ fn parse_value_pattern(working_set: &mut StateWorkingSet, span: Span) -> MatchPa
             working_set.error(e.wrap(working_set, span));
             garbage(span)
         }
+    }
+}
+
+/// Warn about a range pattern written without a start, like `..0`: it starts at 0, so it
+/// matches no number below 0, though it once matched every number up to its end. A range the
+/// parser already warned about, like `..-1.5`, which is empty, gets no second warning.
+fn warn_if_range_pattern_has_no_start(
+    working_set: &mut StateWorkingSet,
+    expr: &Expression,
+    span: Span,
+) {
+    let Expr::Range(range) = &expr.expr else {
+        return;
+    };
+    if range.from.is_none()
+        && !working_set
+            .parse_warnings
+            .iter()
+            .any(|warning| warning.span() == expr.span)
+    {
+        working_set.warning(ParseWarning::RangePatternWithoutStart { span });
     }
 }
 

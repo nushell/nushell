@@ -38,3 +38,9 @@ fn construct_a_path() -> Result {
 
     test().run(code).expect_value_eq("sample.txt")
 }
+
+#[test]
+fn uses_runtime_config() -> Result {
+    let code = "$env.config.filesize.precision = 3; [10.1234MB] | str join";
+    test().run(code).expect_value_eq("10.123 MB")
+}

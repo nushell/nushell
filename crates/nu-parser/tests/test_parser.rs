@@ -1,6 +1,7 @@
 use nu_parser::*;
 use nu_protocol::{
-    DeclId, FilesizeUnit, ParseError, Signature, Span, SyntaxShape, Type, Unit, Value,
+    DeclId, FilesizeUnit, ParseError, ParseWarning, Signature, Span, SyntaxShape, Type, Unit,
+    Value,
     ast::{
         Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
     },
@@ -274,6 +275,37 @@ pub fn parse_int_with_underscores() {
     let element = &pipeline.elements[0];
     assert!(element.redirection.is_none());
     assert_eq!(element.expr.expr, Expr::Int(420692023));
+}
+
+#[rstest]
+#[case("1", "sec", FlatShape::Int)]
+#[case("1_000", "kB", FlatShape::Int)]
+#[case("1", "EB", FlatShape::Int)]
+#[case("1.", "sec", FlatShape::Float)]
+#[case(".1", "sec", FlatShape::Float)]
+#[case("1.", "MB", FlatShape::Float)]
+#[case(".1", "KiB", FlatShape::Float)]
+#[case("-1.25", "MiB", FlatShape::Float)]
+#[case("1e2", "ms", FlatShape::Float)]
+#[case("1E-1", "MB", FlatShape::Float)]
+fn flatten_number_with_unit(#[case] number: &str, #[case] unit: &str, #[case] expected: FlatShape) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let source = format!("{number}{unit}");
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(working_set.parse_errors.is_empty());
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| (working_set.get_span_contents(span), shape))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (number.as_bytes(), expected),
+            (unit.as_bytes(), FlatShape::String)
+        ]
+    );
 }
 
 #[test]
@@ -2476,7 +2508,10 @@ fn test_semi_open_brace(#[case] phrase: &[u8]) {
 
 mod range {
     use super::*;
-    use nu_protocol::ast::{RangeInclusion, RangeOperator};
+    use nu_protocol::{
+        ParseWarning,
+        ast::{RangeInclusion, RangeOperator},
+    };
 
     #[rstest]
     #[case(b"0..10", RangeInclusion::Inclusive, "inclusive")]
@@ -2542,6 +2577,43 @@ mod range {
         } else {
             panic!("{tag}: expression mismatch.")
         };
+    }
+
+    // A literal range written to count down gets a warning, and parses. One whose end is below
+    // its start is always empty, and one whose step counts down errors when it runs. A negative
+    // end after a start that isn't negative gets none: a slice counts it from the end.
+    #[rstest]
+    #[case::descending(b"5..1", true)]
+    #[case::descending_exclusive(b"2..<1", true)]
+    #[case::descending_negative(b"-1..-3", true)]
+    #[case::descending_stepped(b"5..6..1", true)]
+    #[case::step_down(b"5..4..1", true)]
+    #[case::unbounded_step_down(b"5..4..", true)]
+    #[case::float_descending(b"2.0..1.0", true)]
+    #[case::float_to_a_negative_end(b"1.0..-1.0", true)]
+    #[case::ascending(b"1..5", false)]
+    #[case::single(b"1..1", false)]
+    #[case::exclusive_at_start(b"3..<3", false)]
+    #[case::float_single(b"2.0..2.0", false)]
+    #[case::negative_end(b"1..-1", false)]
+    #[case::stepped_negative_end(b"0..2..-1", false)]
+    #[case::no_start_negative_end(b"..-3", false)]
+    #[case::negative_ends(b"-3..-1", false)]
+    #[case::negative_start(b"-1..0", false)]
+    #[case::unbounded(b"5..", false)]
+    #[case::variable(b"$in..1", false)]
+    fn literal_range_counting_down_warns(#[case] phrase: &[u8], #[case] warns: bool) {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+
+        parse(&mut working_set, None, phrase, true);
+
+        assert!(working_set.parse_errors.is_empty());
+        let warned = working_set
+            .parse_warnings
+            .iter()
+            .any(|warning| matches!(warning, ParseWarning::RangeCountsDown { .. }));
+        assert_eq!(warned, warns, "{:?}", working_set.parse_warnings);
     }
 
     #[rstest]
@@ -4800,6 +4872,40 @@ fn match_block_type_with_a_guard(#[case] arm: &str, #[case] ty: &str) {
     assert_eq!(match_block.ty.to_string(), ty);
 }
 
+/// A range pattern without a start starts at 0, so it warns: such a pattern once matched every
+/// number up to its end. A pattern the range warning already covers, like the empty `..-1.5`,
+/// gets only that warning.
+#[rstest]
+#[case::no_start("..0", &["RangePatternWithoutStart"])]
+#[case::no_start_exclusive("..<5", &["RangePatternWithoutStart"])]
+#[case::no_start_negative_int_end("..-3", &["RangePatternWithoutStart"])]
+#[case::no_start_empty_float("..-1.5", &["RangeCountsDown"])]
+#[case::negative_start("-5..0", &[])]
+#[case::zero_start("0..5", &[])]
+fn range_pattern_without_start_warns(#[case] pattern: &str, #[case] warnings: &[&str]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(MatchMocked));
+    let source = format!("match 1 {{ {pattern} => 1, _ => 2 }}");
+    parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let names: Vec<&str> = working_set
+        .parse_warnings
+        .iter()
+        .map(|warning| match warning {
+            ParseWarning::RangePatternWithoutStart { .. } => "RangePatternWithoutStart",
+            ParseWarning::RangeCountsDown { .. } => "RangeCountsDown",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(names, warnings);
+}
+
 /// `Traverse` reaches the expression in a match guard.
 #[test]
 fn traverse_reaches_a_match_guard() {
@@ -5785,4 +5891,133 @@ fn oneof_else_and_match_bodies_type_check_pipeline_input() {
             kw.expr.expr
         );
     }
+}
+
+#[test]
+fn block_captures_have_no_duplicate_vars() {
+    use std::collections::HashSet;
+    use std::fmt::Write;
+
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Let));
+        ws.add_decl(Box::new(Def));
+        ws.add_decl(Box::new(IfMocked));
+        ws.add_decl(Box::new(Where));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    let assert_no_duplicate_captures = |label: &str, source: &str, expected_max: usize| {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        let top_block = parse(&mut ws, None, source.as_bytes(), false);
+        assert!(
+            ws.parse_errors.is_empty(),
+            "{label}: unexpected parse errors: {:?}",
+            ws.parse_errors
+        );
+
+        let mut max_captures = 0;
+        for (idx, block) in std::iter::once(&top_block)
+            .chain(ws.delta.blocks.iter())
+            .enumerate()
+        {
+            max_captures = max_captures.max(block.captures.len());
+            let mut seen = HashSet::new();
+            for (var_id, _) in &block.captures {
+                assert!(
+                    seen.insert(*var_id),
+                    "{label}: block {idx} has duplicate capture {var_id:?} in {:?}",
+                    block.captures
+                );
+            }
+        }
+        assert_eq!(
+            max_captures, expected_max,
+            "{label}: unexpected max capture count"
+        );
+    };
+
+    assert_no_duplicate_captures("closure literal", "let x = 1\n{|| $x + $x }", 1);
+
+    assert_no_duplicate_captures(
+        "nested blocks",
+        "let x = 1\n{|| if true { $x + $x } else { $x + $x } }",
+        1,
+    );
+
+    assert_no_duplicate_captures(
+        "row condition",
+        "let x = 1\n[{a: 1}] | where a > $x and a < $x",
+        1,
+    );
+
+    assert_no_duplicate_captures(
+        "recursive def",
+        "let x = 1\ndef f [] { if true { $x } else { f } }",
+        1,
+    );
+
+    // Call chain where each def calls the previous one twice (issue #19891).
+    let mut call_chain = String::from("let x = 1\nlet outer = {||\n  def f0 [] { $x }\n");
+    for level in 1..=16 {
+        writeln!(
+            call_chain,
+            "  def f{level} [] {{ (f{}) + (f{}) }}",
+            level - 1,
+            level - 1
+        )
+        .unwrap();
+    }
+    call_chain.push_str("  $x\n}\n");
+    assert_no_duplicate_captures("call chain", &call_chain, 1);
+
+    // Exceed the linear-scan threshold (32) to exercise the hash-set path.
+    let mut many_vars = String::new();
+    for i in 0..40 {
+        writeln!(many_vars, "let v{i} = {i}").unwrap();
+    }
+    many_vars.push_str("{|| [");
+    for i in 0..40 {
+        write!(many_vars, "$v{i} ").unwrap();
+    }
+    for i in 0..40 {
+        write!(many_vars, "$v{i} ").unwrap();
+    }
+    many_vars.push_str("] }\n");
+    assert_no_duplicate_captures("many captured vars", &many_vars, 40);
+}
+
+#[test]
+fn block_captures_keep_first_span_and_order() {
+    let mut engine_state = EngineState::new();
+    {
+        let mut ws = StateWorkingSet::new(&engine_state);
+        ws.add_decl(Box::new(Let));
+        engine_state.merge_delta(ws.render()).unwrap();
+    }
+
+    let source = "let a = 1\nlet b = 2\n{|| $a + $b + $a + $b }";
+    let mut ws = StateWorkingSet::new(&engine_state);
+    let top_block = parse(&mut ws, None, source.as_bytes(), false);
+    assert!(ws.parse_errors.is_empty(), "{:?}", ws.parse_errors);
+
+    let Expr::Closure(block_id) = top_block.pipelines[2].elements[0].expr.expr else {
+        panic!("expected closure expression");
+    };
+    let closure_block = ws.get_block(block_id);
+    let file_start = top_block.span.unwrap().start;
+    let first_a = source.find("$a").unwrap();
+    let first_b = source.find("$b").unwrap();
+
+    assert_eq!(closure_block.captures.len(), 2);
+    assert_ne!(closure_block.captures[0].0, closure_block.captures[1].0);
+    assert_eq!(
+        closure_block.captures[0].1,
+        Span::new(file_start + first_a, file_start + first_a + 2)
+    );
+    assert_eq!(
+        closure_block.captures[1].1,
+        Span::new(file_start + first_b, file_start + first_b + 2)
+    );
 }

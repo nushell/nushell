@@ -154,6 +154,55 @@ fn into_datetime_cell_path(
     Ok(())
 }
 
+#[rstest]
+#[case::seconds("1 | into datetime --unit sec", "1970-01-01T00:00:01+00:00")]
+#[case::milliseconds("1614434140123 | into datetime -u ms", "2021-02-27T13:55:40.123+00:00")]
+#[case::microseconds("-1 | into datetime -u us", "1969-12-31T23:59:59.999999+00:00")]
+#[case::micro_sign("1 | into datetime -u µs", "1970-01-01T00:00:00.000001+00:00")]
+#[case::nanoseconds("1 | into datetime -u ns", "1970-01-01T00:00:00.000000001+00:00")]
+#[case::beyond_duration("16725225600000 | into datetime -u ms", "2500-01-01T00:00:00+00:00")]
+#[case::offset(
+    "-1 | into datetime -u ms --offset -5 --timezone UTC",
+    "1969-12-31T18:59:59.999-05:00"
+)]
+#[case::timezone(
+    "0 | into datetime -u ms --timezone Asia/Tokyo",
+    "1970-01-01T09:00:00+09:00[Asia/Tokyo]"
+)]
+#[case::list(
+    "[-1 0 1] | into datetime -u ms",
+    "[1969-12-31T23:59:59.999+00:00, 1970-01-01T00:00:00+00:00, 1970-01-01T00:00:00.001+00:00]"
+)]
+#[case::cell_paths(
+    "{a: 0 b: 1 id: 2} | into datetime a b --unit ms",
+    "{a: 1970-01-01T00:00:00+00:00, b: 1970-01-01T00:00:00.001+00:00, id: 2}"
+)]
+#[case::date("1970-01-01 | into datetime -u ms", "1970-01-01T00:00:00+00:00")]
+fn timestamp_unit(#[case] code: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("{code} | to nuon"))
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::unknown("[] | into datetime --unit bad", "invalid_unit")]
+#[case::minutes("1 | into datetime -u min", "invalid_unit")]
+#[case::filesize("1 | into datetime -u B", "invalid_unit")]
+#[case::format(
+    "[] | into datetime --unit sec --format '%s'",
+    "incompatible_parameters"
+)]
+#[case::string("'123' | into datetime -u ms", "incompatible_parameters")]
+#[case::duration("1ms | into datetime -u ms", "incompatible_parameters")]
+#[case::record("{year: 1970} | into datetime -u ms", "incompatible_parameters")]
+#[case::overflow("9223372036854775807 | into datetime -u sec", "incorrect_value")]
+#[case::underflow("-9223372036854775808 | into datetime -u us", "incorrect_value")]
+fn timestamp_unit_error(#[case] code: &str, #[case] error: &str) -> Result {
+    test()
+        .run(code)
+        .expect_error_code_eq(format!("nu::shell::{error}"))
+}
+
 #[test]
 fn into_datetime_from_record() -> Result {
     test().run(

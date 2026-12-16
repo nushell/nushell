@@ -903,6 +903,8 @@ $env.config.hooks.pre_execution = []
 
 # hooks.env_change (record): Hooks to run when environment variables change.
 # Keys are environment variable names; values are lists of hooks.
+# A key must match the variable's name exactly on Linux and macOS (`PWD`, not `pwd`).
+# Windows ignores case.
 # Default: {}
 $env.config.hooks.env_change = {}
 
@@ -1861,6 +1863,7 @@ $env.config.tui.progress_fill = "█"
 # ENV_CONVERSIONS: Specifies how environment variables are converted.
 # from_string: Convert from string to Nushell value on startup.
 # to_string: Convert back to string when running external commands.
+# A key must match the variable's name exactly on Linux and macOS. Windows ignores case.
 # Note: OS Path variable is automatically converted before env.nu loads.
 $env.ENV_CONVERSIONS = {}
 
@@ -1896,6 +1899,8 @@ const NU_PLUGIN_DIRS = []
 # Path Manipulation
 # -----------------
 # The PATH/Path variable is a list that can be manipulated directly.
+# Its name ignores case on every platform: `$env.PATH`, `$env.Path` and `$env.path`
+# are the same variable.
 # It's automatically converted before config.nu loads.
 
 # Example: Append to path:

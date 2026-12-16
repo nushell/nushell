@@ -1067,10 +1067,13 @@ pub fn parse_module_file_or_dir(
             return None;
         };
 
-        let mod_nu_path = module_path
-            .clone()
-            .join("mod.nu")
-            .normalize_slashes_forward();
+        // Keep a real path as written: the directory branch is the only place that
+        // synthesises a spelling, and rewriting a user's path here would make the
+        // same file reachable under two names again.
+        let mod_nu_path = match module_path.clone().join("mod.nu") {
+            real @ ParserPath::RealPath(_) => real,
+            virtual_path => virtual_path.normalize_slashes_forward(),
+        };
 
         if !(mod_nu_path.exists() && mod_nu_path.is_file()) {
             working_set.error(ParseError::ModuleMissingModNuFile(
@@ -1605,7 +1608,11 @@ pub fn parse_use(
     import_pattern.constants = constants.iter().map(|(_, id)| *id).collect();
 
     if let Some(m) = parent_module {
-        m.track_imported_modules(&imported_modules)
+        m.track_imported_modules(&imported_modules);
+        m.bare_imports
+            .extend(definitions.decls.iter().filter_map(|(name, id)| {
+                (name == working_set.get_decl(*id).name().as_bytes()).then_some(*id)
+            }));
     }
     working_set.use_decls(definitions.decls);
     working_set.use_modules(definitions.modules);

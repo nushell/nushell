@@ -606,6 +606,21 @@ mod parse {
                     // to the bare `char` parser on an unknown escape, which would read that as
                     // a backslash followed by a `0` and hand back a four-character string.
                     '0'.value('\0'),
+                    // `escape_quote_string` writes these control characters as short escapes
+                    // and every other escaped control as `\u{..}`; the reader has to accept
+                    // the same forms so `Display` output round-trips through `FromStr`.
+                    alt((
+                        'a'.value('\u{7}'),
+                        'b'.value('\u{8}'),
+                        'e'.value('\u{1b}'),
+                        preceded(
+                            'u',
+                            delimited('{', take_while(1..=6, |c: char| c.is_ascii_hexdigit()), '}'),
+                        )
+                        .verify_map(|hex: &str| {
+                            u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                        }),
+                    )),
                 )),
             )
             .parse_next(input)

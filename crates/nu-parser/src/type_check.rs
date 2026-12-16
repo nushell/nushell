@@ -247,6 +247,11 @@ mod math {
                 (Type::Table(table), Type::List(list)) => {
                     Type::list(Type::Record(table.clone()).union(list.as_ref().clone()))
                 }
+                // A range joins a list as the list of numbers it counts through.
+                (Type::Range, Type::List(list)) => {
+                    Type::list(Type::Number.union(list.as_ref().clone()))
+                }
+                (Type::Range, Type::Range) => Type::list(Type::Number),
                 (Type::String, Type::String) => Type::String,
                 // TODO: should this include glob
                 (Type::Binary, Type::Binary) => Type::Binary,

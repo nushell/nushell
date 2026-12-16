@@ -1111,7 +1111,9 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::ListSpread { src_dst, items } => {
             let list_value = ctx.collect_reg(*src_dst, *span)?;
-            let items = ctx.collect_reg(*items, *span)?;
+            let items = ctx
+                .collect_reg(*items, *span)?
+                .expand_bounded_range(*span)?;
             let list_span = list_value.span();
             let items_span = items.span();
             let items = match items {
@@ -1565,8 +1567,11 @@ fn literal_value(
             let start = ctx.collect_reg(*start, span)?;
             let step = ctx.collect_reg(*step, span)?;
             let end = ctx.collect_reg(*end, span)?;
-            let range = Range::new(start, step, end, *inclusion, span)?;
-            Value::range(range, span)
+            let mut range = Value::range(Range::new(start, step, end, *inclusion, span)?, span);
+            // Counting through the range later, as a spread, a comparison or a command that takes
+            // a list as input does, then stops on Ctrl-C.
+            range.inject_signals(ctx.engine_state);
+            range
         }
         Literal::List { capacity } => Value::list(Vec::with_capacity(*capacity), span),
         Literal::Record { capacity } => Value::record(Record::with_capacity(*capacity), span),
@@ -1857,6 +1862,7 @@ fn eval_call_frame<D: DebugContext>(
         let block = engine_state.get_block(block_id);
 
         // check types after acquiring block to avoid unnecessarily cloning Signature
+        input = input.prepare_range_input(&block.signature, engine_state);
         check_input_types(&input, &block.signature, head)?;
 
         // Expand record spreads into named flags; drop null named values.
@@ -1913,6 +1919,7 @@ fn eval_call_frame<D: DebugContext>(
                 .find_decl(b"ignore", &[])
                 .is_some_and(|ignore_decl_id| ignore_decl_id == decl_id);
         if !allow_error_input {
+            input = input.prepare_range_input(&signature, engine_state);
             check_input_types(&input, &signature, head)?;
         }
 
@@ -2370,7 +2377,7 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
     }
 }
 
-/// Get an environment variable (case-insensitive lookup is handled by EnvName)
+/// Get an environment variable ([`EnvName`] compares names as the platform does)
 fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value> {
     // Read scopes in order
     for overlays in ctx
@@ -2390,7 +2397,7 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
             let is_hidden = |key: &EnvName| hidden.is_some_and(|hidden| hidden.contains(key));
 
             if let Some(val) = map
-                // Check for exact match (now case-insensitive due to EnvName)
+                // `EnvName` decides whether case matters
                 .get(&EnvName::from(key))
                 // Skip when encountering an overlay where the key is hidden
                 .filter(|_| !is_hidden(&EnvName::from(key)))

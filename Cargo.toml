@@ -139,7 +139,7 @@ bstr = "1.13.1"
 byteorder = "1.5"
 bytes = "1.12.1"
 bytesize = "2.3.1"
-calamine = "0.39.0"
+calamine = "0.40.0"
 chardetng = "1.0.0"
 # Only for nu-protocol's optional `chrono` feature and its comparison tests, and for
 # nu_plugin_polars, whose polars API uses chrono.
@@ -158,7 +158,8 @@ encoding_rs = "0.8"
 fancy-regex = "0.21"
 filesize = "0.2"
 filetime = "0.2.27"
-fff-search = { version = "=0.11.0", default-features = false, features = ["ripgrep"] }
+# `libgit2` is fff's only Git backend on crates.io; without it, Git status and recency are off.
+fff-search = { version = "=0.12.0", default-features = false, features = ["ripgrep", "libgit2"] }
 fluent = "0.17.0"
 gatekeeper = "3.0.0"
 heck = "0.5.0"
@@ -193,7 +194,7 @@ lsp-server = "0.10.0"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 lsp-textdocument = "0.5.0"
 linkme = "0.3.37"
-mach2 = "0.7.0"
+mach2 = "0.8.1"
 md5 = { version = "0.11.0", package = "md-5" }
 miette = "7.6"
 mime = "0.3.17"
@@ -204,11 +205,11 @@ multipart-rs = "0.2.3"
 native-tls = "0.2.18"
 # Same minor version as uucore and ctrlc, so only one nix gets built. Bump them together.
 nix = { version = "0.32.0", default-features = false }
-# Not used directly. fff-search 0.11.0 pulls in fff-notify-debouncer-full 0.9.4, whose
-# `notify = "9.0.0-rc.4"` also matches later release candidates, and it fails to compile
-# against rc.9. This exact pin keeps builds without `--locked` on rc.4. Drop it once
-# fff pins notify or supports a newer release.
-notify = { version = "=9.0.0-rc.4", default-features = false }
+# Not used directly. fff-search 0.12.0 needs `notify = "^9.0.0-rc.8"` and pulls in
+# fff-notify-debouncer-full 0.9.4, which fails to compile against rc.9 and 9.0.0.
+# This exact pin keeps builds without `--locked` on rc.8. Drop it once fff's debouncer
+# supports a newer release.
+notify = { version = "=9.0.0-rc.8", default-features = false }
 notify-debouncer-full = { version = "0.7.0", default-features = false }
 nu-ansi-term = "0.50.3"
 nucleo-matcher = "0.3"
@@ -262,7 +263,7 @@ rustc-hash = "2.1.2"
 # Patch updates are allowed though.
 rustls = { version = "~0.23.46", default-features = false, features = ["std", "tls12"] }
 rustls-native-certs = "0.8.4"
-serde-saphyr = "2.0.0"
+serde-saphyr = "3.0.0"
 scopeguard = { version = "1.2.0" }
 ndarray = { version = "0.17", features = ["serde", "approx", "rayon", "matrixmultiply-threading"] }
 semver = "1.0.28"
@@ -287,7 +288,7 @@ typetag = "0.2.21"
 umask = "2.1"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
-ureq = { version = "~3.5.2", default-features = false, features = ["socks-proxy"] }
+ureq = { version = "~3.6.0", default-features = false, features = ["socks-proxy"] }
 url = "2.5"
 uu_cp = "0.13.0"
 uu_mkdir = "0.13.0"

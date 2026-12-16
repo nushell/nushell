@@ -1,6 +1,14 @@
 use git2::{Branch, BranchType, Oid, Repository};
 use nu_protocol::{IntoSpanned, LabeledError, Span, Spanned, Value, record};
-use std::{collections::HashMap, fmt::Write, ops::BitAnd, path::Path};
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    fmt::Write,
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::BitAnd,
+    path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 // git status
 // https://github.com/git/git/blob/9875c515535860450bafd1a177f64f0a478900fa/Documentation/git-status.txt
@@ -11,6 +19,127 @@ use std::{collections::HashMap, fmt::Write, ops::BitAnd, path::Path};
 #[derive(Default)]
 pub struct GStat;
 
+/// The repository of the last call, kept open for the next one.
+///
+/// A plugin process outlives a call, and a prompt asks about the same repository again and again.
+/// Opening it afresh every time reads the index and maps the pack files again, which on a large
+/// repository costs about as much as the status itself. libgit2 notices by itself when the index,
+/// the references, the packs or an ignore file change on disk, so a kept handle still reports the
+/// current state. What it reads from the config it keeps for the life of the handle
+/// (`core.excludesFile`, `core.ignorecase` and others), so a handle is only reused while the
+/// config is the one it was opened with, see [`config_fingerprint`].
+///
+/// The handle is taken out for the length of a call rather than borrowed, so calls running at the
+/// same time never wait on each other: the first gets the kept handle and the others open their
+/// own.
+///
+/// Nothing is kept on Windows. An open handle holds the pack files open, and there that stops
+/// `git gc` from deleting the packs it replaced and anyone from moving or removing the repository
+/// for as long as the plugin runs.
+#[derive(Default)]
+pub struct RepoCache(Mutex<Option<KeptRepo>>);
+
+impl RepoCache {
+    /// Take the kept repository out if it is the one with this git directory and its config is
+    /// unchanged. One that fails either test is of no use to a later call, and is closed.
+    fn take(&self, git_dir: &Path) -> Option<KeptRepo> {
+        // Bound to a name so that the lock is released before the config is read.
+        let kept = self.lock().take();
+        kept.filter(|kept| {
+            kept.repo.path() == git_dir
+                && kept.config.is_some()
+                && config_fingerprint(&kept.repo) == kept.config
+        })
+    }
+
+    /// Keep `repo` for the next call, replacing whichever one was kept before.
+    fn put(&self, repo: KeptRepo) {
+        if !cfg!(windows) {
+            *self.lock() = Some(repo);
+        }
+    }
+
+    /// Close the kept repository, so that leaving it also lets go of its files.
+    fn clear(&self) {
+        self.lock().take();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<KeptRepo>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A repository together with what its config was before the handle was used.
+struct KeptRepo {
+    repo: Repository,
+    /// The [`config_fingerprint`] to compare against on the next call. Taking it before the first
+    /// use means that a config changed in the middle of a call fails the comparison too.
+    config: Option<u64>,
+}
+
+impl KeptRepo {
+    /// Open the repository whose git directory is `git_dir`.
+    fn open(git_dir: &Path) -> Option<Self> {
+        let repo = Repository::open(git_dir).ok()?;
+        let config = config_fingerprint(&repo);
+        Some(Self { repo, config })
+    }
+}
+
+/// A hash of every entry in the config `repo` reads, or `None` when it cannot be read.
+///
+/// Reading the entries makes libgit2 check the config files for changes, the ones pulled in with
+/// `include.path` as well, so this follows the config on disk even through a handle that is kept
+/// open. The values libgit2 has already acted on do not follow, which is why a different
+/// fingerprint means opening the repository again. Two inputs that no config file records go in
+/// too: the branch HEAD points at, for `onbranch` includes, and whether the `config`, `attributes`
+/// and `ignore` files in the XDG git directory exist, since libgit2 only picks those up at open. So
+/// every branch switch reopens the handle, which is rare next to prompt redraws.
+fn config_fingerprint(repo: &Repository) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    repo.config()
+        .ok()?
+        .entries(None)
+        .ok()?
+        .for_each(|entry| {
+            entry.name_bytes().hash(&mut hasher);
+            // An entry without a value is a `true`, and asking for its bytes panics.
+            entry
+                .has_value()
+                .then(|| entry.value_bytes())
+                .hash(&mut hasher);
+        })
+        .ok()?;
+    // `includeIf "onbranch:..."` follows HEAD, which no config file records.
+    repo.find_reference("HEAD")
+        .ok()
+        .and_then(|head| head.symbolic_target_bytes().map(<[u8]>::to_vec))
+        .hash(&mut hasher);
+    // libgit2 looks for its files in the XDG git directory only when the repository is opened: the
+    // config file, and without `core.attributesFile` or `core.excludesFile`, the default global
+    // attributes and ignore files.
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+        .map(|dir| {
+            ["config", "attributes", "ignore"].map(|file| dir.join("git").join(file).exists())
+        })
+        .hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// How much work goes into the `tag` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagMode {
+    /// None: the column reads `no_tag`.
+    Skip,
+    /// Only a tag that sits on `HEAD` itself, which needs no walk through the history.
+    Exact,
+    /// The nearest tag reachable from `HEAD`, like `git describe --tags`.
+    Nearest,
+}
+
 impl GStat {
     pub fn new() -> Self {
         Default::default()
@@ -18,10 +147,11 @@ impl GStat {
 
     pub fn gstat(
         &self,
+        cache: &RepoCache,
         value: &Value,
         current_dir: &str,
         path: Option<Spanned<String>>,
-        calculate_tag: bool,
+        tags: TagMode,
         span: Span,
     ) -> Result<Value, LabeledError> {
         // use std::any::Any;
@@ -80,11 +210,18 @@ impl GStat {
             }
         };
 
-        let (stats, repo) = if let Ok(mut repo) = Repository::discover(repo_path) {
-            (Stats::new(&mut repo), repo)
-        } else {
+        // Finding the git directory opens nothing, so it is cheap enough to do on every call to
+        // learn whether the kept repository is still the right one.
+        let Ok(git_dir) = Repository::discover_path(&repo_path, None::<&OsStr>) else {
+            cache.clear();
             return Ok(self.create_empty_git_status(span));
         };
+        // Open the git directory that was found: `Repository::discover` would search for it again.
+        let Some(mut kept) = cache.take(&git_dir).or_else(|| KeptRepo::open(&git_dir)) else {
+            return Ok(self.create_empty_git_status(span));
+        };
+        let stats = Stats::new(&mut kept.repo);
+        let repo = &kept.repo;
 
         // Name the repo after its working directory. The git dir's parent only works for a plain
         // checkout: a linked worktree's git dir is `.git/worktrees/<name>` and a submodule's is
@@ -96,10 +233,13 @@ impl GStat {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let tag = calculate_tag
-            .then(|| nearest_tag(&repo))
-            .flatten()
-            .unwrap_or_else(|| "no_tag".to_string());
+        let tag = match tags {
+            TagMode::Skip => None,
+            TagMode::Exact => describe_tag(repo, true),
+            TagMode::Nearest => describe_tag(repo, false),
+        }
+        .unwrap_or_else(|| "no_tag".to_string());
+        cache.put(kept);
 
         // Leave this in case we want to turn it into a table instead of a list
         // Ok(Value::List {
@@ -417,7 +557,10 @@ impl Stats {
 /// cost hundreds of milliseconds on large repositories every time a prompt was drawn. Tags are
 /// few, so this maps every tag to the commit it points at once and then walks back from `HEAD`
 /// only until the first tagged commit.
-fn nearest_tag(repo: &Repository) -> Option<String> {
+///
+/// With `exact` the walk is skipped altogether: a tag is only reported when it is on `HEAD`. That
+/// is all a prompt wants to know, and it keeps the cost flat however far back the last tag is.
+fn describe_tag(repo: &Repository, exact: bool) -> Option<String> {
     let mut tagged_commits: HashMap<Oid, String> = HashMap::new();
     for reference in repo.references_glob("refs/tags/*").ok()?.flatten() {
         if let (Ok(name), Ok(commit)) = (reference.shorthand(), reference.peel_to_commit()) {
@@ -433,6 +576,9 @@ fn nearest_tag(repo: &Repository) -> Option<String> {
     let head = repo.head().ok()?.peel_to_commit().ok()?.id();
     if let Some(tag) = tagged_commits.get(&head) {
         return Some(tag.clone());
+    }
+    if exact {
+        return None;
     }
 
     // The default walk order yields commits lazily; a topological sort would load the whole
@@ -490,18 +636,50 @@ mod tests {
     }
 
     fn gstat(dir: &Path) -> Record {
+        gstat_with(&RepoCache::default(), dir, TagMode::Skip)
+    }
+
+    fn gstat_with(cache: &RepoCache, dir: &Path, tags: TagMode) -> Record {
         let span = Span::test_data();
         GStat::new()
             .gstat(
+                cache,
                 &Value::nothing(span),
                 dir.to_str().unwrap(),
                 None,
-                false,
+                tags,
                 span,
             )
             .unwrap()
             .into_record()
             .unwrap()
+    }
+
+    /// Commits whatever is in the working tree of `repo` on top of `HEAD`.
+    fn commit_all(repo: &Repository, message: &str) -> Oid {
+        let mut index = repo.index().unwrap();
+        index.add_all(["*"], IndexAddOption::DEFAULT, None).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let signature = Signature::now("gstat", "gstat@example.com").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .unwrap()
+    }
+
+    /// Whether the next call in `dir` would get the kept repository, which this takes out of the
+    /// cache. Without it the tests pass just as well with a cache that never answers.
+    fn takes_kept(cache: &RepoCache, dir: &Path) -> bool {
+        let dir = dir.canonicalize().unwrap();
+        let git_dir = Repository::discover_path(dir, None::<&OsStr>).unwrap();
+        cache.take(&git_dir).is_some()
     }
 
     fn int(record: &Record, column: &str) -> i64 {
@@ -564,6 +742,163 @@ mod tests {
         // the move shows up either as a rename or as a deletion plus an untracked file.
         assert_eq!(int(&record, "wt_deleted") + int(&record, "wt_renamed"), 1);
         assert_eq!(int(&record, "wt_untracked") + int(&record, "wt_renamed"), 2);
+    }
+
+    #[test]
+    fn exact_tag_is_only_reported_on_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo(dir.path(), "main", &[("a.txt", "a\n")]);
+        let cache = RepoCache::default();
+        let tag = |mode| string(&gstat_with(&cache, dir.path(), mode), "tag").to_string();
+
+        assert_eq!(tag(TagMode::Exact), "no_tag");
+
+        let head = repo.head().unwrap().peel(git2::ObjectType::Commit).unwrap();
+        repo.tag_lightweight("v1", &head, false).unwrap();
+        assert_eq!(tag(TagMode::Exact), "v1");
+        assert_eq!(tag(TagMode::Nearest), "v1");
+
+        fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        commit_all(&repo, "second");
+        assert_eq!(tag(TagMode::Exact), "no_tag");
+        assert!(tag(TagMode::Nearest).starts_with("v1-1-g"));
+        assert_eq!(tag(TagMode::Skip), "no_tag");
+    }
+
+    /// Everything here changes the repository behind the back of the handle that the cache keeps,
+    /// with a second handle, the way `git` run from the shell would between two prompts.
+    #[test]
+    fn kept_repository_sees_what_changed_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo(dir.path(), "main", &[("a.txt", "a\n")]);
+        let cache = RepoCache::default();
+        let stat = || gstat_with(&cache, dir.path(), TagMode::Exact);
+
+        let record = stat();
+        assert_eq!(int(&record, "wt_untracked"), 0);
+        assert_eq!(string(&record, "branch"), "main");
+
+        // A new file, then a rule that ignores it. The extension is one that no developer's global
+        // ignore file covers, since libgit2 reads that one too.
+        fs::write(dir.path().join("build.gstat-log"), "").unwrap();
+        assert_eq!(int(&stat(), "wt_untracked"), 1);
+        fs::write(dir.path().join(".gitignore"), "*.gstat-log\n").unwrap();
+        let record = stat();
+        assert_eq!(int(&record, "ignored"), 1);
+        assert_eq!(int(&record, "wt_untracked"), 1);
+
+        // Staged, then committed and tagged.
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(".gitignore")).unwrap();
+        index.write().unwrap();
+        let record = stat();
+        assert_eq!(int(&record, "idx_added_staged"), 1);
+        assert_eq!(int(&record, "wt_untracked"), 0);
+        let second = commit_all(&repo, "second");
+        repo.tag_lightweight("v2", &repo.find_object(second, None).unwrap(), false)
+            .unwrap();
+        let record = stat();
+        assert_eq!(int(&record, "idx_added_staged"), 0);
+        assert_eq!(string(&record, "tag"), "v2");
+
+        // Another branch checked out.
+        repo.branch("topic", &repo.find_commit(second).unwrap(), false)
+            .unwrap();
+        repo.set_head("refs/heads/topic").unwrap();
+        assert_eq!(string(&stat(), "branch"), "topic");
+
+        // All of that through the handle of the first call, except on Windows where none is kept.
+        assert_eq!(takes_kept(&cache, dir.path()), !cfg!(windows));
+    }
+
+    /// libgit2 reads these settings once per handle, so the kept one has to go when they change.
+    #[test]
+    fn kept_repository_is_reopened_when_the_config_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo(dir.path(), "main", &[("a.txt", "a\n")]);
+        let git_dir = dir.path().join(".git");
+        // An entry without a value, which the fingerprint has to get past.
+        let mut config = fs::read_to_string(git_dir.join("config")).unwrap();
+        config.push_str("[gstat]\n\tvalueless\n");
+        fs::write(git_dir.join("config"), config).unwrap();
+        // Extensions that no developer's global ignore file covers, since libgit2 reads that too.
+        fs::write(git_dir.join("ignore_logs"), "*.gstat-log\n").unwrap();
+        fs::write(git_dir.join("ignore_all"), "*.gstat-log\n*.gstat-tmp\n").unwrap();
+        fs::write(dir.path().join("build.gstat-log"), "").unwrap();
+        fs::write(dir.path().join("build.gstat-tmp"), "").unwrap();
+
+        let cache = RepoCache::default();
+        let counts = || {
+            let record = gstat_with(&cache, dir.path(), TagMode::Skip);
+            (int(&record, "wt_untracked"), int(&record, "ignored"))
+        };
+        let path = |name: &str| git_dir.join(name).to_str().unwrap().to_string();
+        assert_eq!(counts(), (2, 0));
+
+        // In the repository's own config.
+        let mut config = repo.config().unwrap();
+        config
+            .set_str("core.excludesFile", &path("ignore_logs"))
+            .unwrap();
+        assert_eq!(counts(), (1, 1));
+
+        // In a file it includes, first when the include is added and then when the file changes.
+        let included = git_dir.join("included");
+        fs::write(&included, "").unwrap();
+        config.set_str("include.path", &path("included")).unwrap();
+        assert_eq!(counts(), (1, 1));
+        git2::Config::open(&included)
+            .unwrap()
+            .set_str("core.excludesFile", &path("ignore_all"))
+            .unwrap();
+        assert_eq!(counts(), (0, 2));
+
+        // In a file included only on another branch, which a switch to it brings in without any
+        // config file changing.
+        config.remove("include.path").unwrap();
+        // Written through git2, which escapes the backslashes of a Windows path.
+        let topic_config = git_dir.join("topic_config");
+        fs::write(&topic_config, "").unwrap();
+        git2::Config::open(&topic_config)
+            .unwrap()
+            .set_str("core.excludesFile", &path("ignore_logs"))
+            .unwrap();
+        config
+            .set_str("includeIf.onbranch:topic.path", &path("topic_config"))
+            .unwrap();
+        config.remove("core.excludesFile").unwrap();
+        assert_eq!(counts(), (2, 0));
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("topic", &head, false).unwrap();
+        repo.set_head("refs/heads/topic").unwrap();
+        assert_eq!(counts(), (1, 1));
+
+        // An unchanged config leaves the handle in place.
+        assert_eq!(takes_kept(&cache, dir.path()), !cfg!(windows));
+    }
+
+    #[test]
+    fn kept_repository_is_not_used_for_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(&dir.path().join("one"), "main", &[("a.txt", "a\n")]);
+        init_repo(&dir.path().join("two"), "trunk", &[]);
+        let cache = RepoCache::default();
+
+        for (name, branch) in [("one", "main"), ("two", "trunk"), ("one", "main")] {
+            let record = gstat_with(&cache, &dir.path().join(name), TagMode::Skip);
+            assert_eq!(string(&record, "repo_name"), name);
+            assert_eq!(string(&record, "branch"), branch);
+        }
+        let one = dir.path().join("one");
+        assert_eq!(takes_kept(&cache, &one), !cfg!(windows));
+
+        // Outside any repository the kept one must not answer either, and is closed so that the
+        // plugin doesn't hold on to the files of a repository the user has left.
+        gstat_with(&cache, &one, TagMode::Skip);
+        let outside = tempfile::tempdir().unwrap();
+        let record = gstat_with(&cache, outside.path(), TagMode::Skip);
+        assert_eq!(string(&record, "repo_name"), "no_repository");
+        assert!(!takes_kept(&cache, &one));
     }
 
     #[test]

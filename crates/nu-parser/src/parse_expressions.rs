@@ -230,6 +230,7 @@ fn parse_list_expression_lexed(
                     );
                     let elem_ty = match &spread_arg.ty {
                         Type::List(elem_ty) => *elem_ty.clone(),
+                        Type::Range => Type::Number,
                         _ => Type::Any,
                     };
                     let span = Span::new(curr_span.start, curr_span.start + 3);
@@ -891,6 +892,18 @@ pub fn parse_closure_expression(
         ),
         _ => (None, 0),
     };
+
+    // A `def` takes its parameters from its `[...]` list and replaces the body's signature with
+    // it, so a closure parameter list on the body would be silently dropped (#9737).
+    if working_set.def_body_span == Some(span)
+        && let Some((_, sig_span)) = &signature
+    {
+        working_set.error(ParseError::IncorrectValue(
+            "closure parameters".into(),
+            *sig_span,
+            "Declare the command's parameters in the [...] list after its name, like `def foo [x: int] { ... }`".into(),
+        ));
+    }
 
     // TODO: Finish this
     if let SyntaxShape::Closure(Some(v)) = shape

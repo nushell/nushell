@@ -62,8 +62,8 @@ impl Command for Match {
                 result: Some(Value::test_string("yes!")),
             },
             Example {
-                description: "A range matches any number between its ends, not only the steps.",
-                example: "match 2.5 { ..0 => 'low', 1..5 => 'middle', _ => 'high' }",
+                description: "A range matches any number between its ends, as `in` does, not only the numbers it counts through.",
+                example: "match 2.5 { 0..<1 => 'low', 1..<5 => 'middle', _ => 'high' }",
                 result: Some(Value::test_string("middle")),
             },
             Example {

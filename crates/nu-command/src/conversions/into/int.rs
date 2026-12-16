@@ -255,23 +255,19 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
                 Value::int(0, head)
             }
         }
-        Value::Date { val, .. } => {
-            // Whole seconds inside the range of i64 nanoseconds.
-            const LIMIT: i128 = 9_223_372_036_000_000_000;
-            let nanos = val.unix_nanos();
-            if !(-LIMIT..=LIMIT).contains(&nanos) {
-                Value::error (
-                    ShellError::IncorrectValue {
-                        msg: "DateTime out of range for timestamp: 1677-09-21T00:12:43Z to 2262-04-11T23:47:16".to_string(),
-                        val_span,
-                        call_span: head,
-                    },
-                    head,
-                )
-            } else {
-                Value::int(nanos as i64, head)
-            }
-        }
+        Value::Date { val, .. } => match i64::try_from(val.unix_nanos()) {
+            Ok(nanos) => Value::int(nanos, head),
+            Err(_) => Value::error(
+                ShellError::IncorrectValue {
+                    msg: "DateTime out of range for timestamp: \
+                          1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z"
+                        .into(),
+                    val_span,
+                    call_span: head,
+                },
+                head,
+            ),
+        },
         Value::Duration { val, .. } => Value::int(*val, head),
         Value::Binary { val, .. } => {
             use byteorder::{BigEndian, ByteOrder, LittleEndian};
@@ -332,33 +328,18 @@ fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value 
         Value::Int { val, .. } => val.to_string(),
         Value::String { val, .. } => {
             let val = val.trim();
-            if val.starts_with("0x") // hex
-                || val.starts_with("0b") // binary
-                || val.starts_with("0o")
-            // octal
-            {
-                match int_from_string(val, input.span()) {
-                    Ok(x) => return Value::int(x, head),
-                    Err(e) => return Value::error(e, head),
-                }
-            } else if val.starts_with("00") {
-                // It's a padded string
-                match i64::from_str_radix(val, radix) {
-                    Ok(n) => return Value::int(n, head),
-                    Err(e) => {
-                        return Value::error(
-                            ShellError::CantConvert {
-                                to_type: "int".to_string(),
-                                from_type: from_type.to_string(),
-                                span: input.span(),
-                                help: Some(e.to_string()),
-                            },
-                            head,
-                        );
-                    }
-                }
-            }
-            val.to_string()
+            // Strip only a prefix that matches the requested radix.
+            let digits = match radix {
+                2 => val.strip_prefix("0b"),
+                8 => val.strip_prefix("0o"),
+                16 => val.strip_prefix("0x"),
+                _ => None,
+            };
+            digits
+                .map(|digits| digits.replace(get_system_locale().separator(), ""))
+                // A sign is valid only at the start of the input.
+                .filter(|digits| !digits.starts_with(['+', '-']))
+                .unwrap_or_else(|| val.to_owned())
         }
         // Propagate errors by explicitly matching them before the final case.
         Value::Error { .. } => return input.clone(),
@@ -374,7 +355,7 @@ fn convert_int(input: &Value, head: Span, radix: u32, from_type: &str) -> Value 
             );
         }
     };
-    match i64::from_str_radix(i.trim(), radix) {
+    match i64::from_str_radix(i.trim_end(), radix) {
         Ok(n) => Value::int(n, head),
         Err(reason) => Value::error(
             ShellError::CantConvert {
@@ -543,9 +524,11 @@ mod test {
     }
 
     #[rstest]
-    #[case("2262-04-11T23:47:16+00:00", 0x7fff_ffff_ffff_ffff)]
+    #[case("2262-04-11T23:47:16.854775807+00:00", i64::MAX)]
+    #[case("2262-04-11T23:47:16+00:00", 9_223_372_036_000_000_000)]
     #[case("1970-01-01T00:00:00+00:00", 0)]
-    #[case("1677-09-21T00:12:44+00:00", -0x7fff_ffff_ffff_ffff)]
+    #[case("1677-09-21T00:12:44+00:00", -9_223_372_036_000_000_000)]
+    #[case("1677-09-21T00:12:43.145224192+00:00", i64::MIN)]
     fn datetime_to_int_values_that_work(#[case] dt_in: DateTime, #[case] int_expected: i64) {
         let s = Value::test_date(dt_in);
         let actual = action(
@@ -558,15 +541,15 @@ mod test {
             },
             Span::test_data(),
         );
-        // ignore fractional seconds -- I don't want to hard code test values that might vary due to leap nanoseconds.
-        let exp_truncated = (int_expected / 1_000_000_000) * 1_000_000_000;
-        assert_eq!(actual, Value::test_int(exp_truncated));
+        assert_eq!(actual, Value::test_int(int_expected));
     }
 
     #[rstest]
-    #[case("2262-04-11T23:47:17+00:00", "DateTime out of range for timestamp")]
-    #[case("1677-09-21T00:12:43+00:00", "DateTime out of range for timestamp")]
-    fn datetime_to_int_values_that_fail(#[case] dt_in: DateTime, #[case] err_expected: &str) {
+    #[case("2262-04-11T23:47:17+00:00")]
+    #[case("2262-04-11T23:47:16.854775808+00:00")]
+    #[case("1677-09-21T00:12:43.145224191+00:00")]
+    #[case("1677-09-21T00:12:43+00:00")]
+    fn datetime_to_int_values_that_fail(#[case] dt_in: DateTime) {
         let s = Value::test_date(dt_in);
         let actual = action(
             &s,
@@ -580,6 +563,7 @@ mod test {
         );
         if let Value::Error { error, .. } = actual {
             if let ShellError::IncorrectValue { msg: e, .. } = *error {
+                let err_expected = "DateTime out of range for timestamp";
                 assert!(
                     e.contains(err_expected),
                     "{e:?} doesn't contain {err_expected}"
