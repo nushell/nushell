@@ -7,6 +7,7 @@ use crate::parse_patterns::{annotate_binding, parse_binding_pattern};
 use crate::{
     Token, TokenContents,
     lex::lex_signature,
+    lex_once::record_bracket_table,
     parse_helpers::{
         SPREAD_OPERATOR, earlier_use, garbage, invalid_flag_name, invalid_variable_name,
         is_variable,
@@ -606,6 +607,20 @@ pub fn parse_signature(
 
     if (has_paren && bytes.ends_with(b")")) || (!has_paren && bytes.ends_with(b"]")) {
         end -= 1;
+    } else if let Some(closing) = record_bracket_table(bytes, span.start, &[], &[], false)
+        .1
+        .close_of(span.start)
+        .map(|close| close - span.start)
+        .filter(|&pos| bytes.get(pos + 1) == Some(&b'{'))
+    {
+        // The block was glued to the signature token because there is no space between them,
+        // e.g. `def foo [param]{ }`. Point at the missing space and still parse the signature
+        // up to its real closing delimiter.
+        working_set.error(ParseError::MissingSpaceBeforeBlock(Span::new(
+            span.start + closing + 1,
+            span.start + closing + 2,
+        )));
+        end = span.start + closing;
     } else {
         let open = ParseError::opener_span(span, 1);
         working_set.error(ParseError::unclosed("] or )", open, Span::new(end, end)));

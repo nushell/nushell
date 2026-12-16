@@ -2858,6 +2858,26 @@ mod range {
         ),);
     }
 
+    #[test]
+    fn list_argument_to_required_parameter_keeps_plain_type_mismatch() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        // The mock `group-by` takes one required string.
+        working_set.add_decl(Box::new(mock::GroupBy));
+
+        let _ = parse(&mut working_set, None, b"group-by ([a b])", false);
+
+        // A spread can only fill the rest parameter, so a required parameter gets no hint.
+        assert!(
+            matches!(
+                working_set.parse_errors.as_slice(),
+                [ParseError::TypeMismatch(..)]
+            ),
+            "Errors: {:?}",
+            working_set.parse_errors
+        );
+    }
+
     #[rstest]
     #[case("true or ((to-custom) < (to-custom))")]
     #[case("true and ((to-custom) == (to-custom))")]
@@ -6080,6 +6100,37 @@ fn else_on_a_new_line_inside_parentheses_is_not_an_error() {
             .iter()
             .any(|err| matches!(err, ParseError::ElseOnNewLine(_))),
         "unexpected else-on-new-line error: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::required("def f [p]{ }", 9)]
+#[case::typed("def f [p: int]{ }", 14)]
+#[case::empty("def f []{ }", 8)]
+#[case::paren("def f (p){ }", 9)]
+#[case::list_in_body("def f [p]{ [1] }", 9)]
+#[case::raw_string_in_interpolation(r#"def f [p]{ $"(r#'x'#)" }"#, 9)]
+fn def_signature_missing_space_before_block(#[case] source: &str, #[case] block_start: usize) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::MissingSpaceBeforeBlock(span))
+                if *span == Span::new(block_start, block_start + 1)
+        ),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    assert!(
+        !working_set.parse_errors.iter().any(|error| matches!(
+            error,
+            ParseError::Unclosed(..) | ParseError::UnknownType(..) | ParseError::Expected(..)
+        )),
+        "signature should still parse cleanly for `{source}`: {:?}",
         working_set.parse_errors
     );
 }

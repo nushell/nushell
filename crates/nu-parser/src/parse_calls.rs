@@ -16,6 +16,7 @@ use nu_protocol::{
     ast::*,
     did_you_mean,
     engine::{CommandType, ExampleRecheck, StateWorkingSet, longest_decl_name},
+    ir::LIST_SPREAD_HINT,
 };
 use std::str;
 
@@ -25,6 +26,11 @@ pub(crate) enum CallKind {
     Help,
     Valid,
     Invalid,
+}
+
+/// A list whose items fit the parameter, which the spread operator passes one by one.
+fn is_list_for_scalar(expected: &Type, found: &Type) -> bool {
+    matches!(found, Type::List(item) if type_compatible(expected, item))
 }
 
 pub(crate) fn check_call(
@@ -1999,11 +2005,21 @@ pub fn parse_internal_call(
             }
 
             let arg = if !type_compatible(&positional.shape.to_type(), &arg.ty) {
-                working_set.error(ParseError::TypeMismatch(
-                    positional.shape.to_type(),
-                    arg.ty,
-                    arg.span,
-                ));
+                let expected = positional.shape.to_type();
+                // Only the rest parameter can take a spread, so only it gets the hint.
+                let is_rest = positional_idx
+                    >= signature.required_positional.len() + signature.optional_positional.len();
+                let error = if is_rest && is_list_for_scalar(&expected, &arg.ty) {
+                    ParseError::TypeMismatchHelp(
+                        expected,
+                        arg.ty,
+                        arg.span,
+                        LIST_SPREAD_HINT.into(),
+                    )
+                } else {
+                    ParseError::TypeMismatch(expected, arg.ty, arg.span)
+                };
+                working_set.error(error);
                 Expression::garbage(working_set, arg.span)
             } else {
                 arg
