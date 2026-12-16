@@ -289,7 +289,19 @@ impl Call {
     ) -> Result<Vec<T>, ShellError> {
         self.rest_iter_flattened(stack, starting_pos)?
             .into_iter()
-            .map(T::from_value)
+            .map(|val| {
+                let is_list = matches!(val, Value::List { .. });
+                T::from_value(val).map_err(|mut err| {
+                    // A list given where single values are expected: point at the spread operator.
+                    if let ShellError::CantConvert { help, .. } = &mut err
+                        && is_list
+                        && help.as_deref().is_none_or(str::is_empty)
+                    {
+                        *help = Some(super::LIST_SPREAD_HINT.into());
+                    }
+                    err
+                })
+            })
             .collect()
     }
 
@@ -418,5 +430,30 @@ mod tests {
             .leave(&mut stack);
 
         assert_eq!(outer.positional_len(&stack), 1);
+    }
+
+    #[test]
+    fn list_argument_hints_at_the_spread_operator() {
+        let mut stack = Stack::new();
+        let mut call = Call::build(DeclId::new(0), Span::test_data());
+        call.add_positional(
+            &mut stack,
+            Span::test_data(),
+            Value::test_list(vec![Value::test_string("a.txt")]),
+        );
+        let call = call.finish();
+
+        // Only the rest parameter can take a spread, so `req_const` adds no hint.
+        let rest = call.rest_const::<String>(&stack, 0);
+        assert!(
+            matches!(&rest, Err(ShellError::CantConvert { help: Some(help), .. })
+                if help.contains("spread operator")),
+            "{rest:?}"
+        );
+        let req = call.req_const::<String>(&stack, 0);
+        assert!(
+            matches!(&req, Err(ShellError::CantConvert { help: None, .. })),
+            "{req:?}"
+        );
     }
 }
