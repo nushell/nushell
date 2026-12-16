@@ -594,7 +594,7 @@ impl LanguageServer {
                 };
                 rest.is_empty() || rest.starts_with('/')
             })
-            .max_by_key(|folder| folder.uri.to_string().len())
+            .min_by_key(|folder| folder.uri.to_string().len())
     }
 }
 
@@ -814,10 +814,32 @@ mod tests {
 
         let mut document_path = FIXTURES.clone();
         document_path.push("lsp/workspace/foo.nu");
-        assert!(
-            server
-                .get_workspace_folder_by_uri(&path_to_uri(&document_path))
-                .is_none()
+        let document_uri = path_to_uri(&document_path);
+        assert!(server.get_workspace_folder_by_uri(&document_uri).is_none());
+
+        let mut inner_path = FIXTURES.clone();
+        inner_path.push("lsp/workspace");
+        server.workspace_folders.insert(
+            "a_inner".to_string(),
+            WorkspaceFolder {
+                name: "a_inner".to_string(),
+                uri: path_to_uri(&inner_path),
+            },
+        );
+
+        let mut outer_path = FIXTURES.clone();
+        outer_path.push("lsp");
+        let outer_folder = WorkspaceFolder {
+            name: "z_outer".to_string(),
+            uri: path_to_uri(&outer_path),
+        };
+        server
+            .workspace_folders
+            .insert("z_outer".to_string(), outer_folder.clone());
+
+        assert_eq!(
+            server.get_workspace_folder_by_uri(&document_uri),
+            Some(&outer_folder)
         );
     }
 
