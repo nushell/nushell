@@ -235,17 +235,16 @@ pub fn parse_alias(
             let starting_error_count = working_set.parse_errors.len();
             working_set.search_predecls = false;
 
-            let mut expr = parse_call(working_set, replacement_spans, replacement_spans[0], None);
+            let expr = parse_call(working_set, replacement_spans, replacement_spans[0], None);
 
-            // Through another alias, keep the head that alias stored, so `help` can match the
-            // original parent after the intermediate alias is rebound.
-            if let (.., Some(id)) =
-                crate::parse_calls::find_longest_decl(working_set, replacement_spans)
+            // The source head can be `f bar` even though lookup resolved `foo bar`.
+            // Keep the original resolution through alias chains and later rebindings.
+            let (_, _, mut resolved_name, decl_id) =
+                crate::parse_calls::find_longest_decl(working_set, replacement_spans);
+            if let Some(id) = decl_id
                 && let Some(alias) = working_set.get_decl(id).as_alias()
-                && let (Expr::Call(call), Expr::Call(target)) =
-                    (&mut expr.expr, &alias.wrapped_call.expr)
             {
-                call.head = target.head;
+                resolved_name.clone_from(&alias.resolved_name);
             }
 
             working_set.search_predecls = true;
@@ -271,6 +270,12 @@ pub fn parse_alias(
                     ..
                 } => {
                     let cmd = working_set.get_decl(rhs_call.decl_id);
+
+                    // The lookup above sees `%update`, but parse_call resolves `%update cells`
+                    // to the builtin.
+                    if decl_id.is_none() {
+                        resolved_name = cmd.name().into();
+                    }
 
                     if cmd.is_keyword()
                         && !ALIASABLE_PARSER_KEYWORDS.contains(&cmd.name().as_bytes())
@@ -322,6 +327,7 @@ pub fn parse_alias(
                 name: alias_name,
                 command,
                 wrapped_call,
+                resolved_name,
                 description,
                 extra_description,
             };
