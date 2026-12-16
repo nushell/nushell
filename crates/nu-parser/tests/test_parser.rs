@@ -5019,7 +5019,8 @@ fn flatten_includes_a_match_guard() {
 }
 
 /// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
-/// as garbage. It used to get a second `shape_keyword` entry with the same span.
+/// as garbage. It used to get a second `shape_keyword` entry with the same span. An
+/// interpolation's shapes cover the whole token, even an empty `$""` or `()`.
 #[rstest]
 #[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
@@ -5034,14 +5035,44 @@ fn flatten_includes_a_match_guard() {
 #[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
 #[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
 #[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
-fn flatten_keyword_missing_argument_has_one_shape(
-    #[case] source: &[u8],
-    #[case] expected: &[(&str, &str)],
-) {
+#[case::empty_double(br#"$"""#, &[("$\"\"", "shape_string_interpolation")])]
+#[case::empty_single(b"$''", &[("$''", "shape_string_interpolation")])]
+#[case::empty_subexpressions(
+    br#"$"()()()""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::mixed_content(
+    br#"$"a()b""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("a", "shape_string"),
+        ("()", "shape_block"),
+        ("b", "shape_string"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::glob(
+    br#"g $"()""#,
+    &[
+        ("g", "shape_internalcall"),
+        ("$\"", "shape_glob_interpolation"),
+        ("()", "shape_block"),
+        ("\"", "shape_glob_interpolation"),
+    ]
+)]
+fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(IfMocked));
     working_set.add_decl(Box::new(TryMocked));
+    let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
+    working_set.add_decl(sig.predeclare());
     let block = parse(&mut working_set, None, source, false);
 
     let shapes: Vec<_> = flatten_block(&working_set, &block)
