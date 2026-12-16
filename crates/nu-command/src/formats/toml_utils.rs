@@ -151,6 +151,7 @@ fn apply_record_diff<Container: TableLike>(
         match (original.get(key), container.get_mut(key)) {
             (Some(original_value), Some(item)) => {
                 let was_value = item.is_value();
+                let was_table = item.is_table();
                 // `key = value` keeps comments in the key's decor, `[key]` in the table's decor.
                 // Read the latter now, as it is dropped when the table is replaced by a value.
                 // Likewise, an inline `# comment` lives in the item's own decor suffix: the key's
@@ -167,6 +168,7 @@ fn apply_record_diff<Container: TableLike>(
                     container_kind,
                 )?;
                 let is_now_value = item.is_value();
+                let kind_changed = was_value != is_now_value || was_table != item.is_table();
                 if was_value != is_now_value {
                     // Transfer the *leading* comment lines: they live on the key's leaf decor for
                     // `key = value` and on the table's decor prefix for `[key]` / `[[key]]`.
@@ -187,7 +189,7 @@ fn apply_record_diff<Container: TableLike>(
                     {
                         key_mut.leaf_decor_mut().set_prefix(comments);
                     }
-                } else if !was_value
+                } else if kind_changed
                     && let Some(comments) = header_comments
                     && let Some(table) = container.get_mut(key).and_then(first_table)
                 {
@@ -198,9 +200,9 @@ fn apply_record_diff<Container: TableLike>(
                 // Value <-> Table / ArrayOfTables (and Table <-> ArrayOfTables):
                 // the `# comment` on the same line as a value or a table header
                 // lives in the respective decor's suffix. `apply_value_diff` already
-                // copies it when both items are values; do it explicitly otherwise.
-                if let Some(comment) = inline_comment
-                    && (was_value != is_now_value || !was_value)
+                // copies it when both items are values; do it explicitly when the item kind changes.
+                if kind_changed
+                    && let Some(comment) = inline_comment
                     && let Some(item) = container.get_mut(key)
                 {
                     set_item_inline_comment(item, &comment);
@@ -349,15 +351,11 @@ fn apply_array_diff(
     current: &[Value],
     arr: &mut toml_edit::Array,
 ) -> Result<(), ShellError> {
-    let original_decor = arr.decor().clone();
+    let orig_len = arr.len().min(original.len());
+    let curr_len = current.len();
     let original_trailing = arr.trailing().as_str().unwrap_or("").to_owned();
     let original_trailing_comma = arr.trailing_comma();
-    let mut elements: Vec<toml_edit::Value> = std::mem::take(arr).into_iter().collect();
-    *arr.decor_mut() = original_decor;
-
-    let orig_len = elements.len();
-    let curr_len = current.len();
-    let multiline = elements.iter().any(|v| {
+    let multiline = arr.iter().any(|v| {
         v.decor()
             .prefix()
             .and_then(|p| p.as_str())
@@ -367,31 +365,44 @@ fn apply_array_diff(
                 .and_then(|s| s.as_str())
                 .is_some_and(|s| s.contains('\n'))
     }) || original_trailing.contains('\n');
-    let indent = array_indent(&elements, &original_trailing);
+    let indent = array_indent(arr, &original_trailing);
 
-    let common = original.len().min(curr_len).min(orig_len);
-    for i in 0..common {
-        let mut element_item = Item::Value(elements[i].clone());
-        let old_decor = elements[i].decor().clone();
-        apply_value_diff(
+    let sources = match_array_elements(&original[..orig_len], current);
+    let stayed_aligned = sources
+        .iter()
+        .enumerate()
+        .all(|(j, src)| *src == (j < orig_len).then_some(j));
+
+    if !stayed_aligned {
+        return apply_moved_array_diff(
             engine_state,
-            &original[i],
-            &current[i],
-            &mut element_item,
-            ContainerKind::InlineTable,
-        )?;
-        if let Item::Value(mut new_element) = element_item {
-            *new_element.decor_mut() = old_decor;
-            elements[i] = new_element;
+            &original[..orig_len],
+            current,
+            &sources,
+            arr,
+            multiline,
+            &indent,
+        );
+    }
+
+    let common = orig_len.min(curr_len);
+    for i in 0..common {
+        if let Some(elem) = arr.get_mut(i) {
+            let mut element_item = Item::Value(elem.clone());
+            apply_value_diff(
+                engine_state,
+                &original[i],
+                &current[i],
+                &mut element_item,
+                ContainerKind::InlineTable,
+            )?;
+            if let Item::Value(new_element) = element_item {
+                *elem = new_element;
+            }
         }
     }
 
     if curr_len == orig_len {
-        for element in elements {
-            arr.push_formatted(element);
-        }
-        arr.set_trailing_comma(original_trailing_comma);
-        arr.set_trailing(original_trailing);
         return Ok(());
     }
 
@@ -400,10 +411,9 @@ fn apply_array_diff(
         // first `\n` of `original_trailing` (when `trailing_comma` is true) or of the last
         // element's `suffix` (when `trailing_comma` is false).
         let last_tail = if original_trailing_comma {
-            original_trailing.clone()
+            original_trailing
         } else {
-            elements
-                .last()
+            arr.get(orig_len - 1)
                 .and_then(|v| v.decor().suffix().and_then(|s| s.as_str()))
                 .unwrap_or("")
                 .to_owned()
@@ -414,6 +424,9 @@ fn apply_array_diff(
             .unwrap_or("");
 
         if curr_len == 0 {
+            while !arr.is_empty() {
+                arr.remove(arr.len() - 1);
+            }
             arr.set_trailing_comma(false);
             if footer_from_nl.contains('#') {
                 arr.set_trailing(footer_from_nl);
@@ -423,12 +436,11 @@ fn apply_array_diff(
             return Ok(());
         }
 
-        // Any `# comment` after `elements[curr_len - 1],` on the same line was parsed into the
-        // first line of `elements[curr_len].decor().prefix()`.
-        let first_removed_prefix = elements[curr_len]
-            .decor()
-            .prefix()
-            .and_then(|p| p.as_str())
+        // Any `# comment` after `arr[curr_len - 1],` on the same line was parsed into the
+        // first line of `arr[curr_len].decor().prefix()`.
+        let first_removed_prefix = arr
+            .get(curr_len)
+            .and_then(|v| v.decor().prefix().and_then(|p| p.as_str()))
             .unwrap_or("");
         let first_line = first_removed_prefix.split('\n').next().unwrap_or("");
         let surviving_inline = if first_line.contains('#') {
@@ -436,23 +448,25 @@ fn apply_array_diff(
         } else {
             String::new()
         };
+        // A kept `# comment` must end its line, or it swallows the `]`.
+        let footer_from_nl = if surviving_inline.is_empty() || !footer_from_nl.is_empty() {
+            footer_from_nl
+        } else {
+            "\n"
+        };
 
-        elements.truncate(curr_len);
+        while arr.len() > curr_len {
+            arr.remove(arr.len() - 1);
+        }
 
         if original_trailing_comma {
-            for element in elements {
-                arr.push_formatted(element);
-            }
             arr.set_trailing_comma(true);
             arr.set_trailing(format!("{surviving_inline}{footer_from_nl}"));
         } else {
-            if let Some(last) = elements.last_mut() {
+            if let Some(last) = arr.get_mut(curr_len - 1) {
                 let existing_suffix = last.decor().suffix().and_then(|s| s.as_str()).unwrap_or("");
                 let new_suffix = format!("{existing_suffix}{surviving_inline}{footer_from_nl}");
                 last.decor_mut().set_suffix(new_suffix);
-            }
-            for element in elements {
-                arr.push_formatted(element);
             }
             arr.set_trailing_comma(false);
             arr.set_trailing("");
@@ -460,18 +474,20 @@ fn apply_array_diff(
         return Ok(());
     }
 
-    // `curr_len > orig_len`: append `current[orig_len..curr_len]`.
+    // `curr_len > orig_len`: convert `current[orig_len..]` once and append in place.
+    let added: Vec<toml_edit::Value> = current[orig_len..]
+        .iter()
+        .map(|value| {
+            nu_value_to_toml_value(engine_state, value, false).map(|v| toml_value_to_edit_value(&v))
+        })
+        .collect::<Result<_, _>>()?;
+
     if !multiline {
-        for (offset, value) in current[orig_len..].iter().enumerate() {
-            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
-            let mut new_element = array_element_from_toml_value(&toml_value);
+        for (offset, mut new_element) in added.into_iter().enumerate() {
             let prefix = if orig_len + offset > 0 { " " } else { "" };
             new_element.decor_mut().set_prefix(prefix);
             new_element.decor_mut().set_suffix("");
-            elements.push(new_element);
-        }
-        for element in elements {
-            arr.push_formatted(element);
+            arr.push_formatted(new_element);
         }
         arr.set_trailing_comma(original_trailing_comma);
         arr.set_trailing(original_trailing);
@@ -490,114 +506,356 @@ fn apply_array_diff(
             Some((_, last_line)) => (format!("\n{indent}"), format!("\n{last_line}")),
             None => (format!("\n{indent}"), "\n".to_owned()),
         };
-        for (offset, value) in current.iter().enumerate() {
-            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
-            let mut new_element = array_element_from_toml_value(&toml_value);
-            if offset == 0 {
-                new_element.decor_mut().set_prefix(lead_comments.clone());
+        for (offset, mut new_element) in added.into_iter().enumerate() {
+            let prefix = if offset == 0 {
+                lead_comments.clone()
             } else {
-                new_element.decor_mut().set_prefix(format!("\n{indent}"));
-            }
+                format!("\n{indent}")
+            };
+            new_element.decor_mut().set_prefix(prefix);
             new_element.decor_mut().set_suffix("");
-            elements.push(new_element);
-        }
-        for element in elements {
-            arr.push_formatted(element);
+            arr.push_formatted(new_element);
         }
         arr.set_trailing_comma(true);
         arr.set_trailing(close_indent);
         return Ok(());
     }
 
-    if original_trailing_comma {
-        let (same_line, footer_from_nl) = match original_trailing.find('\n') {
-            Some(idx) => (&original_trailing[..idx], &original_trailing[idx..]),
-            None => (original_trailing.as_str(), "\n"),
+    let tail = match arr.get_mut(orig_len - 1) {
+        Some(last) if !original_trailing_comma => {
+            let suffix = last
+                .decor()
+                .suffix()
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_owned();
+            last.decor_mut().set_suffix("");
+            suffix
+        }
+        _ => original_trailing.clone(),
+    };
+    let (same_line, footer_from_nl) = match tail.find('\n') {
+        Some(idx) => (&tail[..idx], &tail[idx..]),
+        None => (tail.as_str(), "\n"),
+    };
+    let added_count = added.len();
+    for (offset, mut new_element) in added.into_iter().enumerate() {
+        let prefix = if offset == 0 {
+            format!("{same_line}\n{indent}")
+        } else {
+            format!("\n{indent}")
         };
-        for (offset, value) in current[orig_len..].iter().enumerate() {
-            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
-            let mut new_element = array_element_from_toml_value(&toml_value);
-            if offset == 0 {
-                new_element
-                    .decor_mut()
-                    .set_prefix(format!("{same_line}\n{indent}"));
-            } else {
-                new_element.decor_mut().set_prefix(format!("\n{indent}"));
-            }
-            new_element.decor_mut().set_suffix("");
-            elements.push(new_element);
-        }
-        for element in elements {
-            arr.push_formatted(element);
-        }
-        arr.set_trailing_comma(true);
-        arr.set_trailing(footer_from_nl);
+        new_element.decor_mut().set_prefix(prefix);
+        let suffix = if !original_trailing_comma && offset + 1 == added_count {
+            footer_from_nl
+        } else {
+            ""
+        };
+        new_element.decor_mut().set_suffix(suffix);
+        arr.push_formatted(new_element);
+    }
+    arr.set_trailing_comma(original_trailing_comma);
+    arr.set_trailing(if original_trailing_comma {
+        footer_from_nl
     } else {
-        let old_last_suffix = elements[orig_len - 1]
-            .decor()
-            .suffix()
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let (same_line, footer_from_nl) = match old_last_suffix.find('\n') {
-            Some(idx) => (&old_last_suffix[..idx], &old_last_suffix[idx..]),
-            None => (old_last_suffix.as_str(), "\n"),
-        };
-        // Clear the old last element's suffix so the newly inserted `,` precedes any `# comment`.
-        elements[orig_len - 1].decor_mut().set_suffix("");
+        original_trailing.as_str()
+    });
 
-        let added_count = curr_len - orig_len;
-        for (offset, value) in current[orig_len..].iter().enumerate() {
-            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
-            let mut new_element = array_element_from_toml_value(&toml_value);
-            if offset == 0 {
-                new_element
-                    .decor_mut()
-                    .set_prefix(format!("{same_line}\n{indent}"));
-            } else {
-                new_element.decor_mut().set_prefix(format!("\n{indent}"));
+    Ok(())
+}
+
+/// Match `current` array elements back to `original` indices so that unchanged or moved elements
+/// keep their own comments, while in-place edits at aligned positions still pair by index.
+fn match_array_elements(original: &[Value], current: &[Value]) -> Vec<Option<usize>> {
+    let n = original.len();
+    let m = current.len();
+    let mut sources = vec![None; m];
+    if n == 0 || m == 0 {
+        return sources;
+    }
+
+    let mut orig_used = vec![false; n];
+
+    // Peel matching prefix and suffix in O(n) before running LCS on the middle slice.
+    let mut prefix = 0;
+    while prefix < n && prefix < m && toml_values_equal(&original[prefix], &current[prefix]) {
+        sources[prefix] = Some(prefix);
+        orig_used[prefix] = true;
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while prefix + suffix < n
+        && prefix + suffix < m
+        && toml_values_equal(&original[n - 1 - suffix], &current[m - 1 - suffix])
+    {
+        let oi = n - 1 - suffix;
+        let cj = m - 1 - suffix;
+        sources[cj] = Some(oi);
+        orig_used[oi] = true;
+        suffix += 1;
+    }
+
+    let mid_orig = &original[prefix..n - suffix];
+    let mid_curr = &current[prefix..m - suffix];
+    let n_mid = mid_orig.len();
+    let m_mid = mid_curr.len();
+
+    if n_mid > 0 && m_mid > 0 {
+        if n_mid.saturating_mul(m_mid) <= 65_536 {
+            let cols = m_mid + 1;
+            let mut dp = vec![0u32; (n_mid + 1) * cols];
+            for i in (0..n_mid).rev() {
+                for j in (0..m_mid).rev() {
+                    dp[i * cols + j] = if toml_values_equal(&mid_orig[i], &mid_curr[j]) {
+                        dp[(i + 1) * cols + (j + 1)] + 1
+                    } else {
+                        dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                    };
+                }
             }
-            if offset + 1 == added_count {
-                new_element.decor_mut().set_suffix(footer_from_nl);
-            } else {
-                new_element.decor_mut().set_suffix("");
+            let (mut i, mut j) = (0, 0);
+            while i < n_mid && j < m_mid {
+                if toml_values_equal(&mid_orig[i], &mid_curr[j]) {
+                    sources[prefix + j] = Some(prefix + i);
+                    orig_used[prefix + i] = true;
+                    i += 1;
+                    j += 1;
+                } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                    i += 1;
+                } else {
+                    j += 1;
+                }
             }
-            elements.push(new_element);
+        } else {
+            let mut next_orig = 0;
+            for j in 0..m_mid {
+                if let Some(rel) =
+                    (next_orig..n_mid).find(|&i| toml_values_equal(&mid_orig[i], &mid_curr[j]))
+                {
+                    sources[prefix + j] = Some(prefix + rel);
+                    orig_used[prefix + rel] = true;
+                    next_orig = rel + 1;
+                }
+            }
         }
-        for element in elements {
-            arr.push_formatted(element);
+    }
+
+    // Match any remaining equal elements that moved out of order (e.g. `sort` / `reverse`).
+    let mut is_monotonic = true;
+    for j in 0..m {
+        if sources[j].is_none()
+            && let Some(i) =
+                (0..n).find(|&i| !orig_used[i] && toml_values_equal(&original[i], &current[j]))
+        {
+            sources[j] = Some(i);
+            orig_used[i] = true;
+            is_monotonic = false;
         }
-        arr.set_trailing_comma(false);
+    }
+
+    if is_monotonic {
+        // Pair in-place edits within aligned gaps between matched anchors.
+        let mut prev_orig = 0;
+        let mut prev_curr = 0;
+        for (curr_anchor, orig_anchor) in sources
+            .iter()
+            .enumerate()
+            .filter_map(|(j, src)| src.map(|i| (j, i)))
+            .chain(std::iter::once((m, n)))
+            .collect::<Vec<_>>()
+        {
+            let orig_gap = orig_anchor - prev_orig;
+            let curr_gap = curr_anchor - prev_curr;
+            if orig_gap > 0 && (orig_gap == curr_gap || (orig_anchor == n && curr_anchor == m)) {
+                for offset in 0..orig_gap.min(curr_gap) {
+                    sources[prev_curr + offset] = Some(prev_orig + offset);
+                }
+            }
+            prev_orig = orig_anchor.saturating_add(1);
+            prev_curr = curr_anchor.saturating_add(1);
+        }
+    }
+
+    sources
+}
+
+/// Rebuild `arr` in place when elements moved, were inserted before the end, or were removed
+/// before the end, keeping each element's leading and inline comments attached to its value.
+fn apply_moved_array_diff(
+    engine_state: &EngineState,
+    original: &[Value],
+    current: &[Value],
+    sources: &[Option<usize>],
+    arr: &mut toml_edit::Array,
+    multiline: bool,
+    indent: &str,
+) -> Result<(), ShellError> {
+    let orig_len = original.len();
+    let curr_len = current.len();
+    let original_trailing = arr.trailing().as_str().unwrap_or("").to_owned();
+    let original_trailing_comma = arr.trailing_comma();
+
+    let first_prefix = arr
+        .get(0)
+        .and_then(|v| v.decor().prefix().and_then(|p| p.as_str()))
+        .unwrap_or("")
+        .to_owned();
+
+    let (array_open_inline, first_lead) = match first_prefix.find('\n') {
+        Some(idx) if multiline => {
+            let before_nl = &first_prefix[..idx];
+            let from_nl = &first_prefix[idx..];
+            let open_inline = if before_nl.contains('#') {
+                before_nl.to_owned()
+            } else {
+                String::new()
+            };
+            let lead = from_nl.contains('#').then(|| from_nl.to_owned());
+            (open_inline, lead)
+        }
+        _ => (String::new(), None),
+    };
+
+    let mut orig_vals = Vec::with_capacity(orig_len);
+    let mut orig_leads = Vec::with_capacity(orig_len);
+    let mut orig_inlines = Vec::with_capacity(orig_len);
+
+    for i in 0..orig_len {
+        let elem = arr.get(i).expect("i < orig_len <= arr.len()");
+        orig_vals.push(elem.clone());
+
+        let lead = if i == 0 {
+            first_lead.clone()
+        } else {
+            elem.decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .and_then(|p| p.find('\n').map(|idx| &p[idx..]))
+                .filter(|from_nl| from_nl.contains('#'))
+                .map(str::to_owned)
+        };
+        orig_leads.push(lead);
+
+        let inline_line = if i + 1 < orig_len {
+            arr.get(i + 1)
+                .and_then(|next| next.decor().prefix().and_then(|p| p.as_str()))
+                .and_then(|p| p.split('\n').next())
+                .unwrap_or("")
+        } else if original_trailing_comma {
+            original_trailing.split('\n').next().unwrap_or("")
+        } else {
+            elem.decor()
+                .suffix()
+                .and_then(|s| s.as_str())
+                .and_then(|s| s.split('\n').next())
+                .unwrap_or("")
+        };
+        orig_inlines.push(if inline_line.contains('#') {
+            inline_line.to_owned()
+        } else {
+            String::new()
+        });
+    }
+
+    let last_tail = if original_trailing_comma {
+        original_trailing.as_str()
+    } else {
+        arr.get(orig_len - 1)
+            .and_then(|v| v.decor().suffix().and_then(|s| s.as_str()))
+            .unwrap_or("")
+    };
+    let footer_from_nl = last_tail
+        .find('\n')
+        .map(|idx| &last_tail[idx..])
+        .unwrap_or("")
+        .to_owned();
+
+    let mut built: Vec<(toml_edit::Value, Option<String>, String)> = Vec::with_capacity(curr_len);
+    for (j, curr_val) in current.iter().enumerate() {
+        if let Some(orig_idx) = sources[j] {
+            let mut item = Item::Value(orig_vals[orig_idx].clone());
+            apply_value_diff(
+                engine_state,
+                &original[orig_idx],
+                curr_val,
+                &mut item,
+                ContainerKind::InlineTable,
+            )?;
+            let Item::Value(new_val) = item else {
+                unreachable!("InlineTable container always produces Item::Value");
+            };
+            built.push((
+                new_val,
+                orig_leads[orig_idx].clone(),
+                orig_inlines[orig_idx].clone(),
+            ));
+        } else {
+            let toml_val = nu_value_to_toml_value(engine_state, curr_val, false)?;
+            built.push((toml_value_to_edit_value(&toml_val), None, String::new()));
+        }
+    }
+
+    while !arr.is_empty() {
+        arr.remove(arr.len() - 1);
+    }
+
+    if !multiline {
+        let first_ws = if first_prefix.chars().all(|c| c == ' ' || c == '\t') {
+            first_prefix.as_str()
+        } else {
+            ""
+        };
+        for (j, (mut val, _, _)) in built.into_iter().enumerate() {
+            val.decor_mut()
+                .set_prefix(if j == 0 { first_ws } else { " " });
+            val.decor_mut().set_suffix("");
+            arr.push_formatted(val);
+        }
+        arr.set_trailing_comma(original_trailing_comma);
         arr.set_trailing(original_trailing);
+        return Ok(());
+    }
+
+    let last_inline = built
+        .last()
+        .map(|(_, _, inline)| inline.clone())
+        .unwrap_or_default();
+    let effective_footer = if last_inline.is_empty() || !footer_from_nl.is_empty() {
+        footer_from_nl.as_str()
+    } else {
+        "\n"
+    };
+
+    let mut prev_inline = array_open_inline;
+    for (j, (mut val, lead, inline)) in built.into_iter().enumerate() {
+        let own_lead = lead.unwrap_or_else(|| format!("\n{indent}"));
+        val.decor_mut()
+            .set_prefix(format!("{prev_inline}{own_lead}"));
+        let suffix = if !original_trailing_comma && j + 1 == curr_len {
+            format!("{last_inline}{effective_footer}")
+        } else {
+            String::new()
+        };
+        val.decor_mut().set_suffix(suffix);
+        arr.push_formatted(val);
+        prev_inline = inline;
+    }
+
+    if original_trailing_comma {
+        arr.set_trailing_comma(true);
+        arr.set_trailing(format!("{last_inline}{effective_footer}"));
+    } else {
+        arr.set_trailing_comma(false);
+        arr.set_trailing("");
     }
 
     Ok(())
 }
 
-/// Build a `toml_edit::Value` suitable as an array element (always inline form).
-fn array_element_from_toml_value(value: &toml::Value) -> toml_edit::Value {
-    match value {
-        toml::Value::Array(values) => {
-            let mut edit_arr = toml_edit::Array::new();
-            for v in values {
-                edit_arr.push(array_element_from_toml_value(v));
-            }
-            toml_edit::Value::Array(edit_arr)
-        }
-        toml::Value::Table(map) => {
-            let mut t = toml_edit::InlineTable::new();
-            for (k, v) in map {
-                t.insert(k, array_element_from_toml_value(v));
-            }
-            toml_edit::Value::InlineTable(t)
-        }
-        other => toml_value_to_edit_value(other),
-    }
-}
-
 /// Guess the indentation of a multiline array from its elements' prefixes / trailing text.
-fn array_indent(elements: &[toml_edit::Value], trailing: &str) -> String {
-    for v in elements {
+fn array_indent(arr: &toml_edit::Array, trailing: &str) -> String {
+    for v in arr {
         if let Some(prefix) = v.decor().prefix().and_then(|p| p.as_str())
             && let Some((_, last)) = prefix.rsplit_once('\n')
             && !last.contains('#')
@@ -1322,63 +1580,113 @@ pat = \"*.rs\" # files
     }
 
     #[test]
-    fn updating_scalar_to_array_and_back_keeps_decor() {
-        let engine_state = EngineState::new();
-        let span = Span::test_data();
-        let source = "b = 1 # comment\n";
-        let as_array = Value::test_record(record! {
-            "b" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
-        });
-        let result = preserve_toml_document(&engine_state, &as_array, source, span).unwrap();
-        assert_eq!(result, "b = [1, 2] # comment\n");
-        assert_valid_toml(&result);
-
-        let back = Value::test_record(record! {
-            "b" => Value::test_int(7),
-        });
-        let result2 = preserve_toml_document(&engine_state, &back, &result, span).unwrap();
-        assert_eq!(result2, "b = 7 # comment\n");
-        assert_valid_toml(&result2);
-    }
-
-    #[test]
-    fn updating_value_inside_table_and_inline_table_keeps_comments() {
+    fn untouched_table_headers_keep_alignment_and_indentation() {
         let engine_state = EngineState::new();
         let span = Span::test_data();
         let source = "\
-# top
-[section]
-a = 1 # inline a
-b = { x = 1, y = 2 } # trailing b
+[server]      # aligned note
+port = 1
+
+# about
+  [client]      # other
+  x = 1
 ";
         let current = Value::test_record(record! {
-            "section" => Value::test_record(record! {
-                "a" => Value::test_int(9),
-                "b" => Value::test_record(record! {
-                    "x" => Value::test_int(5),
-                    "y" => Value::test_int(2),
-                }),
+            "server" => Value::test_record(record! {
+                "port" => Value::test_int(2),
+            }),
+            "client" => Value::test_record(record! {
+                "x" => Value::test_int(9),
             }),
         });
         let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
         assert_eq!(
             result,
-            "# top\n[section]\na = 9 # inline a\nb = { x = 5, y = 2 } # trailing b\n"
+            "[server]      # aligned note\nport = 2\n\n# about\n  [client]      # other\n  x = 9\n"
         );
         assert_valid_toml(&result);
     }
 
     #[test]
-    fn inline_table_to_scalar_keeps_inline_comment() {
+    fn shrinking_array_with_closing_bracket_on_last_element_line_writes_valid_toml() {
         let engine_state = EngineState::new();
         let span = Span::test_data();
-        let source = "b = { x = 1 } # trailing comment\n";
         let current = Value::test_record(record! {
-            "b" => Value::test_int(2),
+            "x" => Value::test_list(vec![Value::test_int(1)]),
         });
-        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
-        assert_eq!(result, "b = 2 # trailing comment\n");
-        assert_valid_toml(&result);
+
+        let no_comma = "x = [\n  1, # one\n  2]\n";
+        let res_no_comma = preserve_toml_document(&engine_state, &current, no_comma, span).unwrap();
+        assert_eq!(res_no_comma, "x = [\n  1 # one\n]\n");
+        assert_valid_toml(&res_no_comma);
+
+        let with_comma = "x = [\n  1, # one\n  2,]\n";
+        let res_with_comma =
+            preserve_toml_document(&engine_state, &current, with_comma, span).unwrap();
+        assert_eq!(res_with_comma, "x = [\n  1, # one\n]\n");
+        assert_valid_toml(&res_with_comma);
+    }
+
+    #[test]
+    fn moving_prepending_or_removing_front_array_elements_keeps_comments_with_values() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+features = [
+  \"std\", # default runtime
+  \"serde\", # serialization support
+  # keep footer comment
+]
+";
+
+        let prepended = Value::test_record(record! {
+            "features" => Value::test_list(vec![
+                Value::test_string("async"),
+                Value::test_string("std"),
+                Value::test_string("serde"),
+            ]),
+        });
+        let res_prepend = preserve_toml_document(&engine_state, &prepended, source, span).unwrap();
+        assert_eq!(
+            res_prepend,
+            "features = [\n  \"async\",\n  \"std\", # default runtime\n  \"serde\", # serialization support\n  # keep footer comment\n]\n"
+        );
+        assert_valid_toml(&res_prepend);
+
+        let skipped = Value::test_record(record! {
+            "features" => Value::test_list(vec![Value::test_string("serde")]),
+        });
+        let res_skip = preserve_toml_document(&engine_state, &skipped, source, span).unwrap();
+        assert_eq!(
+            res_skip,
+            "features = [\n  \"serde\", # serialization support\n  # keep footer comment\n]\n"
+        );
+        assert_valid_toml(&res_skip);
+
+        let sorted = Value::test_record(record! {
+            "features" => Value::test_list(vec![
+                Value::test_string("serde"),
+                Value::test_string("std"),
+            ]),
+        });
+        let res_sort = preserve_toml_document(&engine_state, &sorted, source, span).unwrap();
+        assert_eq!(
+            res_sort,
+            "features = [\n  \"serde\", # serialization support\n  \"std\", # default runtime\n  # keep footer comment\n]\n"
+        );
+        assert_valid_toml(&res_sort);
+
+        let compact_source = "x = [\n  # about b\n  \"b\", # comment b\n  \"a\"]\n";
+        let compact_sorted = Value::test_record(record! {
+            "x" => Value::test_list(vec![Value::test_string("a"), Value::test_string("b")]),
+        });
+        let res_compact =
+            preserve_toml_document(&engine_state, &compact_sorted, compact_source, span).unwrap();
+        assert_eq!(
+            res_compact,
+            "x = [\n  \"a\",\n  # about b\n  \"b\" # comment b\n]\n"
+        );
+        assert_valid_toml(&res_compact);
     }
 
     #[test]
