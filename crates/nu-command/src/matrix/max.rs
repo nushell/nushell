@@ -82,17 +82,17 @@ impl Command for MatrixMax {
         vec![
             Example {
                 description: "Find the maximum element in a matrix",
-                example: "[[1 2] [3 4]] | into matrix | matrix max",
+                example: "[[1 2] [3 4]] | cast matrix | matrix max",
                 result: Some(Value::test_float(4.0)),
             },
             Example {
                 description: "Find max along rows (axis 0)",
-                example: "[[1 2] [3 4]] | into matrix | matrix max --axis 0 | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix max --axis 0 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[3.0, 4.0]]")),
             },
             Example {
                 description: "Find max along columns (axis 1)",
-                example: "[[1 2] [3 4]] | into matrix | matrix max --axis 1 | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix max --axis 1 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[2.0, 4.0]]")),
             },
         ]

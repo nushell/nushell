@@ -86,17 +86,17 @@ impl Command for MatrixReduce {
         vec![
             Example {
                 description: "Sum all elements of a 2x2 matrix",
-                example: "[[1 2] [3 4]] | into matrix | matrix reduce --fold 0.0 {|e, acc| $acc + $e}",
+                example: "[[1 2] [3 4]] | cast matrix | matrix reduce --fold 0.0 {|e, acc| $acc + $e}",
                 result: Some(Value::test_float(10.0)),
             },
             Example {
                 description: "Product of all elements in a matrix",
-                example: "[[1 2] [3 4]] | into matrix | matrix reduce --fold 1.0 {|e, acc| $acc * $e}",
+                example: "[[1 2] [3 4]] | cast matrix | matrix reduce --fold 1.0 {|e, acc| $acc * $e}",
                 result: Some(Value::test_float(24.0)),
             },
             Example {
                 description: "Sum without an initial value (uses first element as starting accumulator)",
-                example: "[[1 2] [3 4]] | into matrix | matrix reduce {|e, acc| $acc + $e}",
+                example: "[[1 2] [3 4]] | cast matrix | matrix reduce {|e, acc| $acc + $e}",
                 result: Some(Value::test_float(10.0)),
             },
         ]

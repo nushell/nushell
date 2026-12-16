@@ -9,11 +9,11 @@ pub struct IntoFloat;
 
 impl Command for IntoFloat {
     fn name(&self) -> &str {
-        "into float"
+        "cast float"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into float")
+        Signature::build("cast float")
             .input_output_types(vec![
                 (Type::Int, Type::Float),
                 (Type::String, Type::Float),
@@ -59,19 +59,19 @@ impl Command for IntoFloat {
         vec![
             Example {
                 description: "Convert string to float in table.",
-                example: "[[num]; ['5.01']] | into float num",
+                example: "[[num]; ['5.01']] | cast float num",
                 result: Some(Value::test_list(vec![Value::test_record(record! {
                     "num" => Value::test_float(5.01),
                 })])),
             },
             Example {
                 description: "Convert string to floating point number.",
-                example: "'1.345' | into float",
+                example: "'1.345' | cast float",
                 result: Some(Value::test_float(1.345)),
             },
             Example {
                 description: "Coerce list of ints and floats to float.",
-                example: "[4 -5.9] | into float",
+                example: "[4 -5.9] | cast float",
                 result: Some(Value::test_list(vec![
                     Value::test_float(4.0),
                     Value::test_float(-5.9),
@@ -79,7 +79,7 @@ impl Command for IntoFloat {
             },
             Example {
                 description: "Convert boolean to float.",
-                example: "true | into float",
+                example: "true | cast float",
                 result: Some(Value::test_float(1.0)),
             },
         ]

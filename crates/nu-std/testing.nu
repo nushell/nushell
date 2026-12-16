@@ -335,7 +335,7 @@ export def run-tests [
     }
 
     let modules = (
-        ls ($path | path join $module_search_pattern | into glob)
+        ls ($path | path join $module_search_pattern | cast glob)
         | par-each --threads $threads {|row|
             {
                 file: $row.name

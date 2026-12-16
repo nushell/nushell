@@ -79,7 +79,7 @@ impl Command for MatrixMap {
         vec![
             Example {
                 description: "Double each element in a matrix",
-                example: "[[1 2] [3 4]] | into matrix | matrix map {|e| $e * 2} | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix map {|e| $e * 2} | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[2.0, 4.0], [6.0, 8.0]]")),
             },
             Example {

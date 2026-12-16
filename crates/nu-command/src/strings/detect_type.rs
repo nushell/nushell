@@ -172,7 +172,7 @@ fn local_midnight(year: i16, month: i8, day: i8) -> Option<DateTime> {
     DateTime::from_civil_local(date.to_datetime(jiff::civil::Time::midnight()))
 }
 
-/// Parse `input` the way `into datetime` does, reading `01/02/2025` as day-month-year when
+/// Parse `input` the way `cast datetime` does, reading `01/02/2025` as day-month-year when
 /// `dayfirst` is set.
 fn parse_date_from_string_with_dayfirst(
     input: &str,

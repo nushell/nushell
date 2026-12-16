@@ -7,11 +7,11 @@ pub struct IntoRecord;
 
 impl Command for IntoRecord {
     fn name(&self) -> &str {
-        "into record"
+        "cast record"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into record")
+        Signature::build("cast record")
             .input_output_types(vec![
                 (Type::Date, Type::record()),
                 (Type::Duration, Type::record()),
@@ -43,14 +43,14 @@ impl Command for IntoRecord {
         vec![
             Example {
                 description: "Convert from one row table to record.",
-                example: "[[value]; [false]] | into record",
+                example: "[[value]; [false]] | cast record",
                 result: Some(Value::test_record(record! {
                     "value" => Value::test_bool(false),
                 })),
             },
             Example {
                 description: "Convert from list of records to record.",
-                example: "[{foo: bar} {baz: quux}] | into record",
+                example: "[{foo: bar} {baz: quux}] | cast record",
                 result: Some(Value::test_record(record! {
                     "foo" => Value::test_string("bar"),
                     "baz" => Value::test_string("quux"),
@@ -58,7 +58,7 @@ impl Command for IntoRecord {
             },
             Example {
                 description: "Convert from list of pairs into record.",
-                example: "[[foo bar] [baz quux]] | into record",
+                example: "[[foo bar] [baz quux]] | cast record",
                 result: Some(Value::test_record(record! {
                     "foo" => Value::test_string("bar"),
                     "baz" => Value::test_string("quux"),
@@ -66,7 +66,7 @@ impl Command for IntoRecord {
             },
             Example {
                 description: "convert duration to record (weeks max).",
-                example: "(-500day - 4hr - 5sec) | into record",
+                example: "(-500day - 4hr - 5sec) | cast record",
                 result: Some(Value::test_record(record! {
                     "week" =>   Value::test_int(71),
                     "day" =>    Value::test_int(3),
@@ -77,7 +77,7 @@ impl Command for IntoRecord {
             },
             Example {
                 description: "convert record to record.",
-                example: "{a: 1, b: 2} | into record",
+                example: "{a: 1, b: 2} | cast record",
                 result: Some(Value::test_record(record! {
                     "a" =>  Value::test_int(1),
                     "b" =>  Value::test_int(2),
@@ -85,7 +85,7 @@ impl Command for IntoRecord {
             },
             Example {
                 description: "convert date to record.",
-                example: "2020-04-12T22:10:57+02:00 | into record",
+                example: "2020-04-12T22:10:57+02:00 | cast record",
                 result: Some(Value::test_record(record! {
                     "year" =>     Value::test_int(2020),
                     "month" =>    Value::test_int(4),
@@ -102,7 +102,7 @@ impl Command for IntoRecord {
             Example {
                 description: "convert a date with a time zone to record. The offset tells apart \
                               the two 1:30s of the day the clocks go back.",
-                example: "2025-11-02T01:30-05:00[America/New_York] | into record",
+                example: "2025-11-02T01:30-05:00[America/New_York] | cast record",
                 result: Some(Value::test_record(record! {
                     "year" =>     Value::test_int(2025),
                     "month" =>    Value::test_int(11),
@@ -119,7 +119,7 @@ impl Command for IntoRecord {
             },
             Example {
                 description: "convert date components to table columns.",
-                example: "2020-04-12T22:10:57+02:00 | into record | transpose | transpose -r",
+                example: "2020-04-12T22:10:57+02:00 | cast record | transpose | transpose -r",
                 result: None,
             },
         ]
@@ -218,7 +218,7 @@ fn into_record(call: &Call, input: PipelineData) -> Result<PipelineData, ShellEr
 
 /// The date's wall-clock fields and `timezone`: the zone's IANA name, or the offset as `+05:30`
 /// for a date without a zone. A date with a zone also gets its `offset`, which tells
-/// `into datetime` which of the two times a clock change repeats the record names.
+/// `cast datetime` which of the two times a clock change repeats the record names.
 fn parse_date_into_record(date: nu_protocol::DateTime, span: Span) -> Value {
     let parts = date.parts();
     let nanosecond = i64::from(parts.nanosecond);

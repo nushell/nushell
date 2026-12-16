@@ -1,4 +1,4 @@
-//! `strftime`-style reading for `into datetime --format`, `seq date --input-format` and
+//! `strftime`-style reading for `cast datetime --format`, `seq date --input-format` and
 //! `from kdl`, on jiff's parser.
 //!
 //! jiff reads most specifiers the way chrono did. The ones it doesn't read take chrono's
@@ -184,7 +184,7 @@ fn has_date(fields: &BrokenDownTime) -> bool {
 /// time `fields` hold, as `CST` or `CDT` is in America/Chicago. `date now` has the system zone, so
 /// `format date '%Z'` writes these, and Python's `strptime` reads `%Z` the same way. On the day
 /// clocks go back, the abbreviation picks one of the two times the zone repeats. A time alone is
-/// today in the system zone, as `into datetime` reads it. `None` for any other name, or when
+/// today in the system zone, as `cast datetime` reads it. `None` for any other name, or when
 /// `fields` has part of a date but not a whole one.
 fn system_abbreviation_offset(fields: &BrokenDownTime, name: &str) -> Option<Offset> {
     let zone = TimeZone::system();

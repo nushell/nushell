@@ -453,7 +453,7 @@ mod tests {
     #[test]
     fn semver_bump_example_result_compares_equal_through_tester() -> nu_test_support::Result {
         let mut tester = nu_test_support::test();
-        let got: Value = tester.run("'1.2.3' | into semver | semver bump major")?;
+        let got: Value = tester.run("'1.2.3' | cast semver | semver bump major")?;
         let expected = SemverValue::test_value("2.0.0");
 
         assert_eq!(got.partial_cmp(&expected), Some(Ordering::Equal));

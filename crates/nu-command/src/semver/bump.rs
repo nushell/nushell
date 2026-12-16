@@ -59,17 +59,17 @@ impl Command for SemverBump {
         vec![
             Example {
                 description: "Bump major version",
-                example: "'1.2.3' | into semver | semver bump major",
+                example: "'1.2.3' | cast semver | semver bump major",
                 result: Some(SemverValue::test_value("2.0.0")),
             },
             Example {
                 description: "Bump minor version",
-                example: "'1.2.3' | into semver | semver bump minor",
+                example: "'1.2.3' | cast semver | semver bump minor",
                 result: Some(SemverValue::test_value("1.3.0")),
             },
             Example {
                 description: "Bump patch version",
-                example: "'1.2.3' | into semver | semver bump patch",
+                example: "'1.2.3' | cast semver | semver bump patch",
                 result: Some(SemverValue::test_value("1.2.4")),
             },
             Example {
@@ -79,17 +79,17 @@ impl Command for SemverBump {
             },
             Example {
                 description: "Add alpha prerelease",
-                example: "'1.2.3' | into semver | semver bump alpha",
+                example: "'1.2.3' | cast semver | semver bump alpha",
                 result: Some(SemverValue::test_value("1.2.3-alpha.1")),
             },
             Example {
                 description: "Remove prerelease",
-                example: "'1.2.3-alpha' | into semver | semver bump release",
+                example: "'1.2.3-alpha' | cast semver | semver bump release",
                 result: Some(SemverValue::test_value("1.2.3")),
             },
             Example {
                 description: "Bump with preserved build metadata",
-                example: "'1.2.3+build.5' | into semver | semver bump patch --preserve-build-metadata",
+                example: "'1.2.3+build.5' | cast semver | semver bump patch --preserve-build-metadata",
                 result: Some(SemverValue::test_value("1.2.4+build.5")),
             },
             Example {
@@ -103,7 +103,7 @@ impl Command for SemverBump {
                 // Assert via `to text` so the example locks the display prefix;
                 // SemverValue equality ignores prefix by design.
                 description: "Bump after converting with --loose (prefix is preserved)",
-                example: "'v1.2.3' | into semver --loose | semver bump major | to text",
+                example: "'v1.2.3' | cast semver --loose | semver bump major | to text",
                 result: Some(Value::test_string("v2.0.0")),
             },
         ]

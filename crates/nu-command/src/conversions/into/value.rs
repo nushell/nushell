@@ -5,7 +5,7 @@ pub struct IntoValue;
 
 impl Command for IntoValue {
     fn name(&self) -> &str {
-        "into value"
+        "cast value"
     }
 
     fn signature(&self) -> Signature {

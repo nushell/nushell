@@ -163,6 +163,6 @@ export def zip-into-record [ # -> table<any>
     other: list                     # the values to zip with
 ] {
     zip $other
-    | into record
+    | cast record
     | [$in]
 }

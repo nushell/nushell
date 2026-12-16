@@ -6,11 +6,11 @@ pub struct IntoBool;
 
 impl Command for IntoBool {
     fn name(&self) -> &str {
-        "into bool"
+        "cast bool"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into bool")
+        Signature::build("cast bool")
             .input_output_types(vec![
                 (Type::Int, Type::Bool),
                 (Type::Number, Type::Bool),
@@ -60,7 +60,7 @@ impl Command for IntoBool {
         vec![
             Example {
                 description: "Convert value to boolean in table.",
-                example: "[[value]; ['false'] ['1'] [0] [1.0] [true]] | into bool value",
+                example: "[[value]; ['false'] ['1'] [0] [1.0] [true]] | cast bool value",
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
                         "value" => Value::test_bool(false),
@@ -81,37 +81,37 @@ impl Command for IntoBool {
             },
             Example {
                 description: "Convert bool to boolean.",
-                example: "true | into bool",
+                example: "true | cast bool",
                 result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "convert int to boolean.",
-                example: "1 | into bool",
+                example: "1 | cast bool",
                 result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "convert float to boolean.",
-                example: "0.3 | into bool",
+                example: "0.3 | cast bool",
                 result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "convert float string to boolean.",
-                example: "'0.0' | into bool",
+                example: "'0.0' | cast bool",
                 result: Some(Value::test_bool(false)),
             },
             Example {
                 description: "convert string to boolean.",
-                example: "'true' | into bool",
+                example: "'true' | cast bool",
                 result: Some(Value::test_bool(true)),
             },
             Example {
                 description: "interpret a null as false.",
-                example: "null | into bool --relaxed",
+                example: "null | cast bool --relaxed",
                 result: Some(Value::test_bool(false)),
             },
             Example {
                 description: "interpret any non-false, non-zero string as true.",
-                example: "'something' | into bool --relaxed",
+                example: "'something' | cast bool --relaxed",
                 result: Some(Value::test_bool(true)),
             },
         ]

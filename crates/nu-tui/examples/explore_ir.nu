@@ -134,7 +134,7 @@ def "ir goto" []: nothing -> any {
         return
     }
     let text = $answer.selected | str trim
-    let index = try { $text | into int } catch {
+    let index = try { $text | cast int } catch {
         error make {msg: $"not an instruction number: ($text)"}
     }
     {action: select, id: ir, index: $index}

@@ -6,11 +6,11 @@ pub struct IntoMatrix;
 
 impl Command for IntoMatrix {
     fn name(&self) -> &str {
-        "into matrix"
+        "cast matrix"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into matrix")
+        Signature::build("cast matrix")
             .input_output_types(vec![
                 (Type::table(), Type::Custom("matrix".into())),
                 (
@@ -45,12 +45,12 @@ impl Command for IntoMatrix {
         vec![
             Example {
                 description: "Convert a list of lists to a matrix",
-                example: "[[1 2 3] [4 5 6]] | into matrix | matrix into-nu | to nuon",
+                example: "[[1 2 3] [4 5 6]] | cast matrix | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]")),
             },
             Example {
                 description: "Convert a list of records to a matrix",
-                example: "[{a: 1 b: 2} {a: 3 b: 4}] | into matrix | matrix into-nu | to nuon",
+                example: "[{a: 1 b: 2} {a: 3 b: 4}] | cast matrix | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0], [3.0, 4.0]]")),
             },
         ]

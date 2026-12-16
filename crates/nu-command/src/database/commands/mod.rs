@@ -21,4 +21,7 @@ pub fn add_commands_decls(working_set: &mut StateWorkingSet) {
 
     // Series commands
     bind_command!(IntoSqliteDb, Query, QueryDb, SchemaDb);
+
+    // Deprecated `into` spelling of `cast sqlite`
+    bind_command!(crate::DeprecatedInto::new(IntoSqliteDb));
 }

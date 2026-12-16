@@ -5,11 +5,11 @@ pub struct Into;
 
 impl Command for Into {
     fn name(&self) -> &str {
-        "into"
+        "cast"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into")
+        Signature::build("cast")
             .category(Category::Conversions)
             .input_output_types(vec![(Type::Nothing, Type::String)])
     }

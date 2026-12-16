@@ -55,7 +55,7 @@ impl PluginCommand for GetNanosecond {
         vec![
             Example {
                 description: "Returns nanosecond from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
     $df | polars get-nanosecond"#,
                 result: Some(
@@ -69,7 +69,7 @@ impl PluginCommand for GetNanosecond {
             },
             Example {
                 description: "Returns nanosecond from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
     $df | polars select (polars col 0 | polars get-nanosecond)"#,
                 result: Some(

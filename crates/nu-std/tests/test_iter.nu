@@ -64,7 +64,7 @@ def iter_filter_map [] {
 
     let res = (
         ["3" "42" "69" "n" "x" ""]
-        | iter filter-map {|it| $it | into int}
+        | iter filter-map {|it| $it | cast int}
         )
     assert equal $res [3 42 69]
 }

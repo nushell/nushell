@@ -70,7 +70,7 @@ impl Command for MatrixSubtract {
             },
             Example {
                 description: "Subtract with broadcasting a row vector",
-                example: "matrix zeros 2 3 | matrix add 5 | matrix subtract --broadcast ([[1.0 2.0 3.0]] | into matrix) | matrix into-nu | to nuon",
+                example: "matrix zeros 2 3 | matrix add 5 | matrix subtract --broadcast ([[1.0 2.0 3.0]] | cast matrix) | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[4.0, 3.0, 2.0], [4.0, 3.0, 2.0]]")),
             },
         ]

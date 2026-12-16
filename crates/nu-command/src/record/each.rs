@@ -33,7 +33,7 @@ impl Command for RecordEach {
     fn extra_description(&self) -> &str {
         "The closure receives each field's key and value as two arguments, like `items`, and `$in` is empty.
 It returns the new entry as a record such as `{newkey: newvalue}` or as a two-element list `[newkey, newvalue]`, or `null` to drop the field. Every field of a returned record is added, so one field can become several.
-Entries are added in order. When two entries share a key, the later value replaces the earlier one in the earlier position, as with `into record`.
+Entries are added in order. When two entries share a key, the later value replaces the earlier one in the earlier position, as with `cast record`.
 Given a list of records, each record is rebuilt on its own and the results are streamed."
     }
 
@@ -95,7 +95,7 @@ Given a list of records, each record is rebuilt on its own and the results are s
 
         let mut closure = ClosureEval::try_new(engine_state, stack, closure, head)?;
         map_records(input, head, engine_state.signals(), move |record, span| {
-            // Like `Record::insert` and `into record`, `IndexMap::insert` keeps the
+            // Like `Record::insert` and `cast record`, `IndexMap::insert` keeps the
             // position of an existing key, but finds it without a linear search.
             let mut output = IndexMap::new();
             for (key, value) in record {

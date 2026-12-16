@@ -22,11 +22,11 @@ pub struct IntoInt;
 
 impl Command for IntoInt {
     fn name(&self) -> &str {
-        "into int"
+        "cast int"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into int")
+        Signature::build("cast int")
             .input_output_types(vec![
                 (Type::String, Type::Int),
                 (Type::Number, Type::Int),
@@ -141,32 +141,32 @@ impl Command for IntoInt {
         vec![
             Example {
                 description: "Convert string to int in table.",
-                example: "[[num]; ['-5'] [4] [1.5]] | into int num",
+                example: "[[num]; ['-5'] [4] [1.5]] | cast int num",
                 result: None,
             },
             Example {
                 description: "Convert string to int.",
-                example: "'2' | into int",
+                example: "'2' | cast int",
                 result: Some(Value::test_int(2)),
             },
             Example {
                 description: "Convert float to int.",
-                example: "5.9 | into int",
+                example: "5.9 | cast int",
                 result: Some(Value::test_int(5)),
             },
             Example {
                 description: "Convert decimal string to int.",
-                example: "'5.9' | into int",
+                example: "'5.9' | cast int",
                 result: Some(Value::test_int(5)),
             },
             Example {
                 description: "Convert file size to int.",
-                example: "4KB | into int",
+                example: "4KB | cast int",
                 result: Some(Value::test_int(4000)),
             },
             Example {
                 description: "Convert bool to int.",
-                example: "[false, true] | into int",
+                example: "[false, true] | cast int",
                 result: Some(Value::list(
                     vec![Value::test_int(0), Value::test_int(1)],
                     Span::test_data(),
@@ -174,42 +174,42 @@ impl Command for IntoInt {
             },
             Example {
                 description: "Convert date to int (Unix nanosecond timestamp).",
-                example: "1983-04-13T12:09:14.123456789-05:00 | into int",
+                example: "1983-04-13T12:09:14.123456789-05:00 | cast int",
                 result: Some(Value::test_int(419101754123456789)),
             },
             Example {
                 description: "Convert to int from binary data (radix: 2).",
-                example: "'1101' | into int --radix 2",
+                example: "'1101' | cast int --radix 2",
                 result: Some(Value::test_int(13)),
             },
             Example {
                 description: "Convert to int from hex.",
-                example: "'FF' |  into int --radix 16",
+                example: "'FF' |  cast int --radix 16",
                 result: Some(Value::test_int(255)),
             },
             Example {
                 description: "Convert octal string to int.",
-                example: "'0o10132' | into int",
+                example: "'0o10132' | cast int",
                 result: Some(Value::test_int(4186)),
             },
             Example {
                 description: "Convert 0 padded string to int.",
-                example: "'0010132' | into int",
+                example: "'0010132' | cast int",
                 result: Some(Value::test_int(10132)),
             },
             Example {
                 description: "Convert 0 padded string to int with radix 8.",
-                example: "'0010132' | into int --radix 8",
+                example: "'0010132' | cast int --radix 8",
                 result: Some(Value::test_int(4186)),
             },
             Example {
                 description: "Convert binary value to int.",
-                example: "0x[10] | into int",
+                example: "0x[10] | cast int",
                 result: Some(Value::test_int(16)),
             },
             Example {
                 description: "Convert binary value to signed int.",
-                example: "0x[a0] | into int --signed",
+                example: "0x[a0] | cast int --signed",
                 result: Some(Value::test_int(-96)),
             },
         ]

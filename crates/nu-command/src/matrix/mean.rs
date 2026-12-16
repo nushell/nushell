@@ -54,7 +54,7 @@ impl Command for MatrixMean {
         vec![
             Example {
                 description: "Compute the mean of a 2x2 matrix",
-                example: "[[1 2] [3 4]] | into matrix | matrix mean",
+                example: "[[1 2] [3 4]] | cast matrix | matrix mean",
                 result: Some(Value::test_float(2.5)),
             },
             Example {

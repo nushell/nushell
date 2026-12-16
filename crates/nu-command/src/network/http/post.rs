@@ -161,7 +161,7 @@ impl Command for HttpPost {
             },
             Example {
                 description: "Convert a text file into binary and upload it to example.com.",
-                example: "http post --content-type multipart/form-data https://www.example.com { file: (open -r file.txt | into binary) }",
+                example: "http post --content-type multipart/form-data https://www.example.com { file: (open -r file.txt | cast binary) }",
                 result: None,
             },
             Example {

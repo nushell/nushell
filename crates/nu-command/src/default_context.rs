@@ -394,6 +394,26 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             SplitCellPath,
         };
 
+        // Deprecated `into` spellings of the `cast` commands
+        bind_command! {
+            DeprecatedInto::new(Into),
+            DeprecatedInto::new(IntoBool),
+            DeprecatedInto::new(IntoBinary),
+            DeprecatedInto::new(IntoCellPath),
+            DeprecatedInto::new(IntoDatetime),
+            DeprecatedInto::new(IntoDuration),
+            DeprecatedInto::new(IntoFloat),
+            DeprecatedInto::new(IntoFilesize),
+            DeprecatedInto::new(IntoInt),
+            DeprecatedInto::new(IntoMatrix),
+            DeprecatedInto::new(IntoRecord),
+            DeprecatedInto::new(IntoSemver),
+            DeprecatedInto::new(IntoSemverRange),
+            DeprecatedInto::new(IntoString),
+            DeprecatedInto::new(IntoGlob),
+            DeprecatedInto::new(IntoValue),
+        };
+
         // Record
         bind_command! {
             RecordCommand,

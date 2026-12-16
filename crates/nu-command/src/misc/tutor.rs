@@ -850,13 +850,13 @@ try { 1 / 0 } catch { "cannot divide by zero" }
 If the `try` block succeeds, `catch` is skipped and the result of the `try`
 block is returned:
 ```
-try { "42" | into int } catch { 0 }
+try { "42" | cast int } catch { 0 }
 ```
 
 Because the `try` command returns a value, you can store it in a variable or
 use it in a pipeline:
 ```
-let count = try { "not a number" | into int } catch { 0 }
+let count = try { "not a number" | cast int } catch { 0 }
 $count
 ```
 

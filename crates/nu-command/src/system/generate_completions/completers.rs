@@ -82,7 +82,7 @@ impl Library {
         }
         | flatten | flatten | where $it !~ '[*?!]' and $it != '' | uniq | each { {value: $in} }"
             }
-            Library::Pids => "ps | each {|p| {value: ($p.pid | into string), description: $p.name} }",
+            Library::Pids => "ps | each {|p| {value: ($p.pid | cast string), description: $p.name} }",
             Library::Processes => "ps | get name | uniq | each { {value: $in} }",
             Library::Commands => {
                 "$env.PATH | where ($it | path exists) | each {|dir| ls $dir | where type != dir | get name | path basename }

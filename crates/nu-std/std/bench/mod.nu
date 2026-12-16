@@ -52,7 +52,7 @@ export def main [
 
             let times: list<duration> = (
                 seq 1 $rounds | each {|i|
-                    if $i mod 10 == 0 { print -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | into int)(ansi st)' }
+                    if $i mod 10 == 0 { print -n $'(ansi osc)9;4;1;(($idx * $rounds + $i) / $total_rounds * 100 | cast int)(ansi st)' }
                     if $progress { print -n $"Benchmark($bench_num): ($i) / ($rounds)\r" }
 
                     if $prepare != null { $idx | do $prepare $idx | ignore }
@@ -69,7 +69,7 @@ export def main [
                 mean: ($times | math avg)
                 min: ($times | math min)
                 max: ($times | math max)
-                std: ($times | into int | into float | math stddev | into int | into duration)
+                std: ($times | cast int | cast float | math stddev | cast int | cast duration)
             }
             | if $verbose { merge { times: $times }} else {}
         }

@@ -101,7 +101,7 @@ When updating a specific index, the closure will instead be run once. The first 
             },
             Example {
                 description: "Update a row in a matrix",
-                example: "[[1 2] [3 4]] | into matrix | update 0 [5 6] | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | update 0 [5 6] | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[5.0, 6.0], [3.0, 4.0]]")),
             },
         ]

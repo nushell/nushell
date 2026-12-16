@@ -14,7 +14,7 @@ def assert-duration-positive [value: duration metadata: record]: nothing -> dura
 }
 
 def replace-timezone [tz: string]: datetime -> datetime {
-	into record | upsert timezone $tz | into datetime
+	cast record | upsert timezone $tz | cast datetime
 }
 
 def extract-offset []: datetime -> duration {
@@ -32,14 +32,14 @@ export def "date floor" [
     let input
     let $period = assert-duration-positive $period (metadata $period)
 
-    let input_nanos = $input | into int
-    let timezone: string = ($input | into record).timezone
-    let offset_nanos = $input | extract-offset | into int
+    let input_nanos = $input | cast int
+    let timezone: string = ($input | cast record).timezone
+    let offset_nanos = $input | extract-offset | cast int
 
-    let period_nanos = $period | into int
+    let period_nanos = $period | cast int
 
     $input_nanos - (($input_nanos + $offset_nanos) mod $period_nanos)
-    | into datetime
+    | cast datetime
     | date to-timezone $timezone
 }
 

@@ -44,11 +44,11 @@ pub struct IntoDuration;
 
 impl Command for IntoDuration {
     fn name(&self) -> &str {
-        "into duration"
+        "cast duration"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into duration")
+        Signature::build("cast duration")
             .input_output_types(vec![
                 (Type::Int, Type::Duration),
                 (Type::Float, Type::Duration),
@@ -116,19 +116,19 @@ impl Command for IntoDuration {
         vec![
             Example {
                 description: "Convert duration string to duration value.",
-                example: "'7min' | into duration",
+                example: "'7min' | cast duration",
                 result: Some(Value::test_duration(7 * 60 * NS_PER_SEC)),
             },
             Example {
                 description: "Convert compound duration string to duration value.",
-                example: "'1day 2hr 3min 4sec' | into duration",
+                example: "'1day 2hr 3min 4sec' | cast duration",
                 result: Some(Value::test_duration(
                     (((((/* 1 * */24) + 2) * 60) + 3) * 60 + 4) * NS_PER_SEC,
                 )),
             },
             Example {
                 description: "Convert table of duration strings to table of duration values.",
-                example: "[[value]; ['1sec'] ['2min'] ['3hr'] ['4day'] ['5wk']] | into duration value",
+                example: "[[value]; ['1sec'] ['2min'] ['3hr'] ['4day'] ['5wk']] | cast duration value",
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
                         "value" => Value::test_duration(NS_PER_SEC),
@@ -149,44 +149,44 @@ impl Command for IntoDuration {
             },
             Example {
                 description: "Convert duration to duration.",
-                example: "420sec | into duration",
+                example: "420sec | cast duration",
                 result: Some(Value::test_duration(7 * 60 * NS_PER_SEC)),
             },
             Example {
                 description: "Convert `hh:mm:ss`-style string to duration",
-                example: "'3:34:00' | into duration",
+                example: "'3:34:00' | cast duration",
                 result: Some(Value::test_duration(3 * NS_PER_HOUR + 34 * NS_PER_MINUTE)),
             },
             Example {
                 description: "Convert `hh:mm:ss.f`-style string to duration",
-                example: "'2:45:31.2' | into duration",
+                example: "'2:45:31.2' | cast duration",
                 result: Some(Value::test_duration(
                     2 * NS_PER_HOUR + 45 * NS_PER_MINUTE + 31 * NS_PER_SEC + 200 * NS_PER_MS,
                 )),
             },
             Example {
                 description: "Convert a number of ns to duration.",
-                example: "1_234_567 | into duration",
+                example: "1_234_567 | cast duration",
                 result: Some(Value::test_duration(1_234_567)),
             },
             Example {
                 description: "Convert a number of an arbitrary unit to duration.",
-                example: "1_234 | into duration --unit ms",
+                example: "1_234 | cast duration --unit ms",
                 result: Some(Value::test_duration(1_234 * 1_000_000)),
             },
             Example {
                 description: "Convert a floating point number of an arbitrary unit to duration.",
-                example: "1.234 | into duration --unit sec",
+                example: "1.234 | cast duration --unit sec",
                 result: Some(Value::test_duration(1_234 * 1_000_000)),
             },
             Example {
                 description: "Convert a number string with spaces around it, like the output of an external command.",
-                example: "' 15 ' | into duration --unit sec",
+                example: "' 15 ' | cast duration --unit sec",
                 result: Some(Value::test_duration(15 * NS_PER_SEC)),
             },
             Example {
                 description: "Convert a record to a duration.",
-                example: "{day: 10, hour: 2, minute: 6, second: 50, sign: '+'} | into duration",
+                example: "{day: 10, hour: 2, minute: 6, second: 50, sign: '+'} | cast duration",
                 result: Some(Value::duration(
                     10 * NS_PER_DAY + 2 * NS_PER_HOUR + 6 * NS_PER_MINUTE + 50 * NS_PER_SEC,
                     Span::test_data(),

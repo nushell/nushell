@@ -761,7 +761,7 @@ fn ls_for_one_pattern(
                         "File or folder not found",
                         format!(
                             "Strings are not expanded as glob patterns. If you meant a glob, use \
-                            `into glob`{backticks}"
+                            `cast glob`{backticks}"
                         ),
                     )
                 } else {

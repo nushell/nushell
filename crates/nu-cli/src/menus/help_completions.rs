@@ -151,8 +151,8 @@ mod test {
     // `whoam` only matches the name `whoami`, so help text elsewhere can't change the result.
     #[case("whoam", 3, 8, &["whoami"])]
     #[case("hash", 1, 5, &["hash", "hash md5", "hash sha256", "hash sha512"])]
-    #[case("into f", 0, 6, &["into float", "into filesize"])]
-    #[case("into nonexistent", 0, 16, &[])]
+    #[case("cast f", 0, 6, &["cast float", "cast filesize"])]
+    #[case("cast nonexistent", 0, 16, &[])]
     fn test_help_completer(
         #[case] line: &str,
         #[case] start: usize,

@@ -38,5 +38,5 @@ def pdf-pages [path: string]: nothing -> int {
     | parse -r 'Pages:\s+(?<n>\d+)'
     | get -o 0.n
     | default 1
-    | into int
+    | cast int
 }

@@ -8,11 +8,11 @@ pub struct IntoSemver;
 
 impl Command for IntoSemver {
     fn name(&self) -> &str {
-        "into semver"
+        "cast semver"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into semver")
+        Signature::build("cast semver")
             .input_output_types(vec![
                 (Type::String, Type::custom("semver")),
                 (Type::custom("semver"), Type::custom("semver")),
@@ -76,27 +76,27 @@ impl Command for IntoSemver {
         vec![
             Example {
                 description: "Convert a string to a semver value",
-                example: "'1.2.3' | into semver",
+                example: "'1.2.3' | cast semver",
                 result: None,
             },
             Example {
                 description: "Convert a string with prerelease",
-                example: "'1.2.3-alpha.1+build.2' | into semver",
+                example: "'1.2.3-alpha.1+build.2' | cast semver",
                 result: None,
             },
             Example {
                 description: "Convert a record to a semver value",
-                example: "{major: 1, minor: 2, patch: 3} | into semver",
+                example: "{major: 1, minor: 2, patch: 3} | cast semver",
                 result: None,
             },
             Example {
                 description: "Parse a version with a common leading v prefix",
-                example: "'v1.2.3' | into semver --loose",
+                example: "'v1.2.3' | cast semver --loose",
                 result: None,
             },
             Example {
                 description: "Parse versions like v.1.2.3, v:1.2.3, v-1.2.3, or v_1.2.3",
-                example: "['v.1.2.3' 'v:2.0.0' 'v-3.0.0' 'v_4.0.0'] | into semver --loose",
+                example: "['v.1.2.3' 'v:2.0.0' 'v-3.0.0' 'v_4.0.0'] | cast semver --loose",
                 result: None,
             },
         ]
@@ -216,8 +216,8 @@ fn parse_record_to_semver(record: &nu_protocol::Record, head: Span) -> Value {
         .and_then(|v| v.as_str().ok())
         .unwrap_or("");
 
-    // Display-only; any string is accepted so `into record` → `into semver` round-trips.
-    // Text re-parse via `into semver --loose` only recognizes known loose prefixes.
+    // Display-only; any string is accepted so `cast record` → `cast semver` round-trips.
+    // Text re-parse via `cast semver --loose` only recognizes known loose prefixes.
     let prefix = record
         .get("prefix")
         .and_then(|v| v.as_str().ok())
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn test_into_semver_record_round_trip_preserves_prefix() -> Result {
         test()
-            .run("'v1.2.3' | into semver --loose | into record | into semver | to text")
+            .run("'v1.2.3' | cast semver --loose | cast record | cast semver | to text")
             .expect_value_eq("v1.2.3")
     }
 
@@ -483,7 +483,7 @@ mod tests {
         ]);
 
         test()
-            .run_with_data("into semver", value)
+            .run_with_data("cast semver", value)
             .expect_value_eq(vec!["1.2.3", "0.1.6"])
     }
 
@@ -494,14 +494,14 @@ mod tests {
             Value::test_string("0.10.5"),
         ]);
         test()
-            .run_with_data("into semver", value)
+            .run_with_data("cast semver", value)
             .expect_value_eq(vec!["3.1.0", "0.10.5"])
     }
 
     #[test]
     fn test_into_semver_loose_list() -> Result {
         test()
-            .run("['v1.0.0' 'v.2.0.0' 'v:3.0.0'] | into semver --loose")
+            .run("['v1.0.0' 'v.2.0.0' 'v:3.0.0'] | cast semver --loose")
             .expect_value_eq(vec!["v1.0.0", "v.2.0.0", "v:3.0.0"])
     }
 
@@ -519,35 +519,35 @@ mod tests {
         });
 
         test()
-            .run_with_data("into semver a c | values", value)
+            .run_with_data("cast semver a c | values", value)
             .expect_value_eq(vec!["0.10.2", "will not error", "5.3.0"])
     }
 
     #[test]
     fn semver_comparison_can_be_or_ed_with_bool() -> Result {
         test()
-            .run("true or (('1.0.0' | into semver) < ('2.0.0' | into semver))")
+            .run("true or (('1.0.0' | cast semver) < ('2.0.0' | cast semver))")
             .expect_value_eq(true)
     }
 
     #[test]
     fn semver_comparison_can_be_and_ed_with_bool() -> Result {
         test()
-            .run("false and (('1.0.0' | into semver) < ('2.0.0' | into semver))")
+            .run("false and (('1.0.0' | cast semver) < ('2.0.0' | cast semver))")
             .expect_value_eq(false)
     }
 
     #[test]
     fn semver_comparison_can_be_bound_with_let() -> Result {
         test()
-            .run("let x = ('1.0.0' | into semver) < ('2.0.0' | into semver); $x")
+            .run("let x = ('1.0.0' | cast semver) < ('2.0.0' | cast semver); $x")
             .expect_value_eq(true)
     }
 
     #[test]
     fn semver_in_range_can_be_or_ed_with_bool() -> Result {
         test()
-            .run("true or (('1.2.3' | into semver) in ('>=1.0.0' | into semver-range))")
+            .run("true or (('1.2.3' | cast semver) in ('>=1.0.0' | cast semver-range))")
             .expect_value_eq(true)
     }
 }

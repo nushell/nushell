@@ -140,7 +140,7 @@ def current-log-level [] {
     let env_level = ($env.NU_LOG_LEVEL? | default $LOG_LEVEL.INFO)
 
     try {
-        $env_level | into int
+        $env_level | cast int
     } catch {
         parse-string-level $env_level
     }
@@ -345,5 +345,5 @@ def "nu-complete log-level" [] {
 # Change logging level
 export def --env set-level [level: int@"nu-complete log-level"] {
     # Keep it as a string so it can be passed to child processes
-    $env.NU_LOG_LEVEL = $level | into string
+    $env.NU_LOG_LEVEL = $level | cast string
 }

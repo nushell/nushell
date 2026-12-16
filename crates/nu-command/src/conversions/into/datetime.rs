@@ -1,4 +1,4 @@
-//! `into datetime`: strings, ints, durations and records to dates.
+//! `cast datetime`: strings, ints, durations and records to dates.
 //!
 //! Each value takes two steps. [`convert`] reads it as a [`Reading`]: an instant when the input
 //! has an offset or is a Unix timestamp, or a wall-clock date and time when it has no offset.
@@ -27,7 +27,7 @@ use nu_engine::command_prelude::*;
 use nu_protocol::{DateParseError, DateTime, ParsedDate, Unit, time_zone_named};
 use std::{ops::Deref, sync::LazyLock};
 
-/// Unix timestamp units, using the spellings accepted by `into duration`.
+/// Unix timestamp units, using the spellings accepted by `cast duration`.
 const TIMESTAMP_UNITS: [&str; 5] = ["sec", "ms", "us", "µs", "ns"];
 
 /// The columns a record can have: the units of a date and time, biggest first, then its time
@@ -131,11 +131,11 @@ pub struct IntoDatetime;
 
 impl Command for IntoDatetime {
     fn name(&self) -> &str {
-        "into datetime"
+        "cast datetime"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into datetime")
+        Signature::build("cast datetime")
             .input_output_types(vec![
                 (Type::Date, Type::Date),
                 (Type::Int, Type::Date),
@@ -268,7 +268,7 @@ impl Command for IntoDatetime {
          and a time without an offset is local time, or in the zone --timezone or --offset names. \
          By default, an int or a string of digits counts nanoseconds since 1970-01-01 UTC. \
          Use --unit to change the unit of integer timestamps. Run \
-         `into datetime --formats` to list each format with an example."
+         `cast datetime --formats` to list each format with an example."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -281,66 +281,66 @@ impl Command for IntoDatetime {
         vec![
             Example {
                 description: "Convert timestamp string to datetime with timezone offset.",
-                example: "'27.02.2021 1:55 pm +0000' | into datetime",
+                example: "'27.02.2021 1:55 pm +0000' | cast datetime",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434100_000000000),
             },
             Example {
                 description: "Convert standard timestamp string to datetime with timezone offset.",
-                example: "'2021-02-27T13:55:40.2246+00:00' | into datetime",
+                example: "'2021-02-27T13:55:40.2246+00:00' | cast datetime",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_224600000),
             },
             Example {
                 description: "Convert a date written with a month name, an ordinal and a 12-hour \
                               time.",
-                example: "'April 18th, 2025 4:04 PM +05:30' | into datetime",
+                example: "'April 18th, 2025 4:04 PM +05:30' | cast datetime",
                 result: DateTime::parse_rfc3339("2025-04-18T16:04:00+05:30")
                     .ok()
                     .map(Value::test_date),
             },
             Example {
                 description: "Convert a date-time in an IANA time zone.",
-                example: "'2025-04-18 04:04:32 America/New_York' | into datetime",
+                example: "'2025-04-18 04:04:32 America/New_York' | cast datetime",
                 result: DateTime::parse_rfc3339("2025-04-18T04:04:32-04:00")
                     .ok()
                     .map(Value::test_date),
             },
             Example {
                 description: "Read a date-time without an offset as a time at UTC+8.",
-                example: "'26-11-2026 05:00:00' | into datetime --offset 8",
+                example: "'26-11-2026 05:00:00' | cast datetime --offset 8",
                 result: DateTime::parse_rfc3339("2026-11-26T05:00:00+08:00")
                     .ok()
                     .map(Value::test_date),
             },
             Example {
                 description: "Convert a relative date.",
-                example: "'tomorrow 10am' | into datetime",
+                example: "'tomorrow 10am' | cast datetime",
                 result: None,
             },
             Example {
                 description: "List the formats read without --format, with an example of each.",
-                example: "into datetime --formats",
+                example: "cast datetime --formats",
                 result: None,
             },
             Example {
                 description: "Convert non-standard timestamp string, with timezone offset, to \
                               datetime using a custom format.",
-                example: "'20210227_135540+0000' | into datetime --format '%Y%m%d_%H%M%S%z'",
+                example: "'20210227_135540+0000' | cast datetime --format '%Y%m%d_%H%M%S%z'",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_000000000),
             },
             Example {
                 description: "Convert non-standard timestamp string, without timezone offset, to \
                               datetime with custom formatting.",
-                example: "'16.11.1984 8:00 am' | into datetime --format '%d.%m.%Y %H:%M %P'",
+                example: "'16.11.1984 8:00 am' | cast datetime --format '%d.%m.%Y %H:%M %P'",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: DateTime::from_civil_local(civil::date(1984, 11, 16).at(8, 0, 0, 0))
                     .map(Value::test_date),
             },
             Example {
                 description: "Interpret a formatted datetime in the Europe/Berlin timezone.",
-                example: "'2024-07-01 12:00' | into datetime --format '%Y-%m-%d %H:%M' --timezone Europe/Berlin",
+                example: "'2024-07-01 12:00' | cast datetime --format '%Y-%m-%d %H:%M' --timezone Europe/Berlin",
                 result: Some(Value::date(
                     DateTime::parse_rfc3339("2024-07-01T12:00:00+02:00")
                         .expect("date calculation should not fail in test"),
@@ -350,51 +350,51 @@ impl Command for IntoDatetime {
             Example {
                 description: "Convert nanosecond-precision unix timestamp to a datetime with \
                               offset from UTC.",
-                example: "1614434140123456789 | into datetime --offset -5",
+                example: "1614434140123456789 | cast datetime --offset -5",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_123456789),
             },
             Example {
                 description: "Convert standard (seconds) unix timestamp to a UTC datetime.",
-                example: "1614434140 | into datetime -f '%s'",
+                example: "1614434140 | cast datetime -f '%s'",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_000000000),
             },
             Example {
                 description: "Convert a Unix timestamp in milliseconds to a UTC datetime.",
-                example: "1614434140123 | into datetime --unit ms",
+                example: "1614434140123 | cast datetime --unit ms",
                 result: example_result_1(1_614_434_140_123_000_000),
             },
             Example {
                 description: "Convert a duration since the Unix epoch to a UTC datetime.",
-                example: "1614434140123 | into duration --unit ms | into datetime",
+                example: "1614434140123 | cast duration --unit ms | cast datetime",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_123000000),
             },
             Example {
                 description: "Using a datetime as input simply returns the value.",
-                example: "2021-02-27T13:55:40 | into datetime",
+                example: "2021-02-27T13:55:40 | cast datetime",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1614434140_000000000),
             },
             Example {
                 description: "Using a record as input.",
                 example: "{year: 2025, month: 3, day: 30, hour: 12, minute: 15, second: 59, \
-                          timezone: '+02:00'} | into datetime",
+                          timezone: '+02:00'} | cast datetime",
                 #[allow(clippy::inconsistent_digit_grouping)]
                 result: example_result_1(1743329759_000000000),
             },
             Example {
                 description: "Using a record with a time zone name, which the date keeps.",
                 example: "{year: 2025, month: 3, day: 29, hour: 12, minute: 33, \
-                          timezone: 'America/New_York'} | into datetime",
+                          timezone: 'America/New_York'} | cast datetime",
                 result: DateTime::parse_rfc9557("2025-03-29T12:33:00-04:00[America/New_York]")
                     .ok()
                     .map(|date| Value::date(date, Span::test_data())),
             },
             Example {
                 description: "Convert list of timestamps to datetimes.",
-                example: r#"["2023-03-30 10:10:07 -05:00", "2023-05-05 13:43:49 -05:00", "2023-06-05 01:37:42 -05:00"] | into datetime"#,
+                example: r#"["2023-03-30 10:10:07 -05:00", "2023-05-05 13:43:49 -05:00", "2023-06-05 01:37:42 -05:00"] | cast datetime"#,
                 result: Some(Value::list(
                     vec![
                         Value::date(
@@ -418,7 +418,7 @@ impl Command for IntoDatetime {
             },
             Example {
                 description: "Passing a list of datetimes through is a no-op.",
-                example: "[2023-03-30T10:10:07-05:00, 2023-05-05T13:43:49-05:00] | into datetime",
+                example: "[2023-03-30T10:10:07-05:00, 2023-05-05T13:43:49-05:00] | cast datetime",
                 result: Some(Value::list(
                     vec![
                         Value::date(
@@ -529,7 +529,7 @@ impl Reading {
                 DateTime::new(Timestamp::from_nanosecond(nanos.into()).ok()?, Offset::UTC)
             }
             // A time the clock skips at a DST change moves forward by the jump, and one it
-            // repeats reads as the earlier, as `into datetime` reads them without `--format`.
+            // repeats reads as the earlier, as `cast datetime` reads them without `--format`.
             Reading::WallClock(wall) => {
                 return match zone {
                     Some(zone) => wall.wall_clock_in(zone),
@@ -544,7 +544,7 @@ impl Reading {
     }
 }
 
-/// A string without `--format`: a date in one of the formats `into datetime --formats` lists,
+/// A string without `--format`: a date in one of the formats `cast datetime --formats` lists,
 /// or else, if it's all digits, nanoseconds since 1970-01-01 UTC, like an int or a duration.
 fn read_text(text: &str, zone: Option<&TimeZone>, span: Span) -> Result<Reading, Value> {
     match parse_date_from_string_in(text, zone, span) {
@@ -615,7 +615,7 @@ fn read_record(record: &Record, args: &Arguments, head: Span, span: Span) -> Res
 /// The date a record of units names. A unit the record leaves out is taken from now while no
 /// bigger unit is given, and is its smallest value (month and day 1, the rest 0) after one is,
 /// so `{year: 2025}` is midnight on January 1st. `timezone` is an offset such as `+02:00`, or an
-/// IANA name such as `America/New_York`, which the date keeps. `offset`, which `into record`
+/// IANA name such as `America/New_York`, which the date keeps. `offset`, which `cast record`
 /// writes beside a name, picks one of the two times a clock change repeats; an offset the zone
 /// doesn't have at that time, as after a field was changed, is ignored, as Temporal's
 /// `ZonedDateTime.with` ignores it. Alone, `offset` places the time at that offset. A record
@@ -788,7 +788,7 @@ fn parse_value_from_record_as_u32(
     Ok(value)
 }
 
-/// A record's `timezone`: an offset, as `into record` writes for a date without a time zone, or
+/// A record's `timezone`: an offset, as `cast record` writes for a date without a time zone, or
 /// the IANA name it writes for a date with one.
 enum RecordZone {
     Offset(Offset),
@@ -819,7 +819,7 @@ fn parse_timezone_from_record(
     }
 }
 
-/// A record's `offset`, such as `-05:00`, as `into record` writes it beside a zone's name.
+/// A record's `offset`, such as `-05:00`, as `cast record` writes it beside a zone's name.
 fn parse_offset_from_record(offset: &Value, head: &Span) -> Result<Offset, ShellError> {
     match offset {
         Value::String { val, .. } => {
@@ -861,7 +861,7 @@ fn incompatible_flag(input: &str, flag: &str, flag_span: Span, head: Span) -> Va
     )
 }
 
-/// The error for an input type `into datetime` doesn't convert.
+/// The error for an input type `cast datetime` doesn't convert.
 fn unsupported_type(value: &Value, head: Span) -> Value {
     Value::error(
         ShellError::OnlySupportsThisInputType {
@@ -882,7 +882,7 @@ fn format_error(format: &str, reason: DateParseError, head: Span) -> Value {
             from_type: reason.to_string(),
             span: head,
             help: Some(
-                "you can use `into datetime` without a format string to enable flexible parsing"
+                "you can use `cast datetime` without a format string to enable flexible parsing"
                     .to_string(),
             ),
         },
@@ -895,7 +895,7 @@ mod tests {
     use super::*;
     use nu_protocol::Type::Error;
 
-    /// `into datetime` on `input`, with the zone flag `zone` and `--format format`.
+    /// `cast datetime` on `input`, with the zone flag `zone` and `--format format`.
     fn into_datetime(input: Value, zone: Option<Spanned<TimeZone>>, format: Option<&str>) -> Value {
         let args = Arguments {
             zone,

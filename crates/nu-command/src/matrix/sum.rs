@@ -76,17 +76,17 @@ impl Command for MatrixSum {
         vec![
             Example {
                 description: "Sum all elements of a 2x2 matrix",
-                example: "[[1 2] [3 4]] | into matrix | matrix sum",
+                example: "[[1 2] [3 4]] | cast matrix | matrix sum",
                 result: Some(Value::test_float(10.0)),
             },
             Example {
                 description: "Sum along rows (axis 0)",
-                example: "[[1 2] [3 4]] | into matrix | matrix sum --axis 0 | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix sum --axis 0 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[4.0, 6.0]]")),
             },
             Example {
                 description: "Sum along columns (axis 1)",
-                example: "[[1 2] [3 4]] | into matrix | matrix sum --axis 1 | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix sum --axis 1 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[3.0, 7.0]]")),
             },
         ]

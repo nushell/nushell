@@ -70,7 +70,7 @@ impl Command for MatrixAdd {
             },
             Example {
                 description: "Add with broadcasting a row vector",
-                example: "matrix zeros 2 3 | matrix add --broadcast ([[1.0 2.0 3.0]] | into matrix) | matrix into-nu | to nuon",
+                example: "matrix zeros 2 3 | matrix add --broadcast ([[1.0 2.0 3.0]] | cast matrix) | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]")),
             },
         ]

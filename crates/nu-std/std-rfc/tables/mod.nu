@@ -39,7 +39,7 @@ export def aggregate [
                 $col
                 | split cell-path
                 | prepend {value: items, optional: false}
-                | into cell-path
+                | cast cell-path
             } else {
                 $col
             }

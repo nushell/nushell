@@ -86,7 +86,7 @@ impl Command for MatrixMultiply {
         vec![
             Example {
                 description: "Multiply two 2x2 matrices",
-                example: "[[1 2] [3 4]] | into matrix | matrix multiply ([[1 0] [0 1]] | into matrix) | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix multiply ([[1 0] [0 1]] | cast matrix) | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0], [3.0, 4.0]]")),
             },
             Example {
@@ -96,12 +96,12 @@ impl Command for MatrixMultiply {
             },
             Example {
                 description: "Swap operands with --swap",
-                example: "[[1 2] [3 4]] | into matrix | matrix multiply --swap ([[0 1] [1 0]] | into matrix) | matrix into-nu | to nuon",
+                example: "[[1 2] [3 4]] | cast matrix | matrix multiply --swap ([[0 1] [1 0]] | cast matrix) | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[3.0, 4.0], [1.0, 2.0]]")),
             },
             Example {
                 description: "Chain-multiply three matrices with --multall",
-                example: "matrix identity 2 | matrix multiply --multall ([[2 0] [0 2]] | into matrix) ([[3 0] [0 3]] | into matrix) | matrix into-nu | to nuon",
+                example: "matrix identity 2 | matrix multiply --multall ([[2 0] [0 2]] | cast matrix) ([[3 0] [0 3]] | cast matrix) | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[6.0, 0.0], [0.0, 6.0]]")),
             },
         ]

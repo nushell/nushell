@@ -134,9 +134,9 @@ fn helper(value: Value, head: Span) -> Value {
 
 /// The date `text` names in GNU `date` syntax, after [`to_gnu_date`]'s rewrites (`today at
 /// 6pm`, `in 3 days`, `next friday`, `2022-11-07`). GNU syntax reads the text only with a time
-/// of day, a date or a month name, or (as in `into datetime`) a relative word, `@` or `TZ=`, so
+/// of day, a date or a month name, or (as in `cast datetime`) a relative word, `@` or `TZ=`, so
 /// a lone zone letter, zone name or number (`x`, `est`, `12`) is no date. Without the `os`
-/// feature, which brings GNU syntax, the text is read as `into datetime` reads it.
+/// feature, which brings GNU syntax, the text is read as `cast datetime` reads it.
 fn read(text: &str, now: &ZonedDateTime) -> Option<DateTime> {
     let gnu = to_gnu_date(text);
     let has = |pattern: &Regex| pattern.is_match(text).unwrap_or(false);

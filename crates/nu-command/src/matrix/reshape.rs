@@ -136,7 +136,7 @@ impl Command for MatrixReshape {
         vec![
             Example {
                 description: "Reshape a 1x6 matrix to 2x3",
-                example: "[[1 2 3 4 5 6]] | into matrix | matrix reshape 2 3 | matrix into-nu | to nuon",
+                example: "[[1 2 3 4 5 6]] | cast matrix | matrix reshape 2 3 | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]")),
             },
             Example {

@@ -61,5 +61,5 @@ export def name-values [...names: string]: [
     list -> record
     range -> record
 ] {
-    zip 0.. | each { [$in.1 $in.0] } | into record | rename ...$names
+    zip 0.. | each { [$in.1 $in.0] } | cast record | rename ...$names
 }

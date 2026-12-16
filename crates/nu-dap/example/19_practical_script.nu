@@ -32,7 +32,7 @@ let analysis = $nu_files | each { |f|
         name: $f.name
         size: $f.size
         lines: $lines
-        bytes_per_line: (if $lines > 0 { ($f.size | into int) / $lines } else { 0 })
+        bytes_per_line: (if $lines > 0 { ($f.size | cast int) / $lines } else { 0 })
     }
 }
 

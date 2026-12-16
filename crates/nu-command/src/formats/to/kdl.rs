@@ -200,7 +200,7 @@ impl Command for ToKdl {
             },
             Example {
                 description: "Emit a glob with a (glob) annotation.",
-                example: r#""*.rs" | into glob | to kdl"#,
+                example: r#""*.rs" | cast glob | to kdl"#,
                 result: Some(Value::test_string("- (glob)*.rs\n")),
             },
             Example {

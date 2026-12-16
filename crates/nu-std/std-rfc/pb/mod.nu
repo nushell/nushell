@@ -12,7 +12,7 @@ export def set-idx [
     index: int # the current index
     total: int # the total value
 ] {
-    print -n $"(ansi osc)9;4;1;($index / $total * 100 | into int)(ansi st)"
+    print -n $"(ansi osc)9;4;1;($index / $total * 100 | cast int)(ansi st)"
 }
 
 # Set progress bar to indeterminate

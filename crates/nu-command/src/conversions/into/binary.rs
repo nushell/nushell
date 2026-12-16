@@ -19,11 +19,11 @@ pub struct IntoBinary;
 
 impl Command for IntoBinary {
     fn name(&self) -> &str {
-        "into binary"
+        "cast binary"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into binary")
+        Signature::build("cast binary")
             .input_output_types(vec![
                 (Type::Binary, Type::Binary),
                 (Type::Int, Type::Binary),
@@ -73,7 +73,7 @@ impl Command for IntoBinary {
         vec![
             Example {
                 description: "convert string to a nushell binary primitive.",
-                example: "'This is a string that is exactly 52 characters long.' | into binary",
+                example: "'This is a string that is exactly 52 characters long.' | cast binary",
                 result: Some(Value::binary(
                     "This is a string that is exactly 52 characters long."
                         .to_string()
@@ -84,7 +84,7 @@ impl Command for IntoBinary {
             },
             Example {
                 description: "convert a number to a nushell binary primitive.",
-                example: "1 | into binary",
+                example: "1 | cast binary",
                 result: Some(Value::binary(
                     i64::from(1).to_ne_bytes().to_vec(),
                     Span::test_data(),
@@ -92,7 +92,7 @@ impl Command for IntoBinary {
             },
             Example {
                 description: "convert a number to a nushell binary primitive (big endian).",
-                example: "258 | into binary --endian big",
+                example: "258 | cast binary --endian big",
                 result: Some(Value::binary(
                     i64::from(258).to_be_bytes().to_vec(),
                     Span::test_data(),
@@ -100,7 +100,7 @@ impl Command for IntoBinary {
             },
             Example {
                 description: "convert a number to a nushell binary primitive (little endian).",
-                example: "258 | into binary --endian little",
+                example: "258 | cast binary --endian little",
                 result: Some(Value::binary(
                     i64::from(258).to_le_bytes().to_vec(),
                     Span::test_data(),
@@ -108,7 +108,7 @@ impl Command for IntoBinary {
             },
             Example {
                 description: "convert a boolean to a nushell binary primitive.",
-                example: "true | into binary",
+                example: "true | cast binary",
                 result: Some(Value::binary(
                     i64::from(1).to_ne_bytes().to_vec(),
                     Span::test_data(),
@@ -116,17 +116,17 @@ impl Command for IntoBinary {
             },
             Example {
                 description: "convert a filesize to a nushell binary primitive.",
-                example: "ls | where name == LICENSE | get size | into binary",
+                example: "ls | where name == LICENSE | get size | cast binary",
                 result: None,
             },
             Example {
                 description: "convert a filepath to a nushell binary primitive.",
-                example: "ls | where name == LICENSE | get name | path expand | into binary",
+                example: "ls | where name == LICENSE | get name | path expand | cast binary",
                 result: None,
             },
             Example {
                 description: "convert a float to a nushell binary primitive.",
-                example: "1.234 | into binary",
+                example: "1.234 | cast binary",
                 result: Some(Value::binary(
                     1.234f64.to_ne_bytes().to_vec(),
                     Span::test_data(),
@@ -134,12 +134,12 @@ impl Command for IntoBinary {
             },
             Example {
                 description: "convert an int to a nushell binary primitive with compact enabled.",
-                example: "10 | into binary --compact",
+                example: "10 | cast binary --compact",
                 result: Some(Value::binary(vec![10], Span::test_data())),
             },
             Example {
                 description: "convert a duration to a nushell binary primitive.",
-                example: "1sec | into binary",
+                example: "1sec | cast binary",
                 result: Some(Value::binary(
                     1_000_000_000i64.to_ne_bytes().to_vec(),
                     Span::test_data(),
@@ -227,7 +227,7 @@ fn action(input: &Value, args: &Arguments, span: Span) -> Value {
             span,
         ),
         Value::Date { val, .. } => {
-            // The C locale's `%c`, as `into string` writes it.
+            // The C locale's `%c`, as `cast string` writes it.
             let text = val.format("%c").unwrap_or_default();
             Value::binary(text.into_bytes(), span)
         }

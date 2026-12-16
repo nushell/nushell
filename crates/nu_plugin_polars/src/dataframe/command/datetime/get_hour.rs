@@ -57,7 +57,7 @@ impl PluginCommand for GetHour {
         vec![
             Example {
                 description: "Returns hour from a date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
     $df | polars get-hour"#,
                 result: Some(
@@ -71,7 +71,7 @@ impl PluginCommand for GetHour {
             },
             Example {
                 description: "Returns hour from a date in a lazyframe",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-lazy);
     $df | polars get-hour"#,
                 result: Some(
@@ -85,7 +85,7 @@ impl PluginCommand for GetHour {
             },
             Example {
                 description: "Returns hour from a date in an expression",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
     $df | polars select (polars col 0 | polars get-hour)"#,
                 result: Some(

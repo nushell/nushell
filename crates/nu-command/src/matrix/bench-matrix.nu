@@ -4,12 +4,12 @@ print ""
 print "=== MATRIX vs PLAIN NUSHELL (100x100, 100 rounds, release) ==="
 print ""
 
-def us [d: duration] { ($d | into int) / 1000.0 | math round | into string }
+def us [d: duration] { ($d | cast int) / 1000.0 | math round | cast string }
 
 def ratio [faster: duration, slower: duration] {
-    let f = ($faster | into int)
-    let s = ($slower | into int)
-    if $f == 0 { "inf" } else { ($s / $f | math round -p 1 | into string) }
+    let f = ($faster | cast int)
+    let s = ($slower | cast int)
+    if $f == 0 { "inf" } else { ($s / $f | math round -p 1 | cast string) }
 }
 
 # 1. SUM

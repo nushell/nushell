@@ -52,7 +52,7 @@ impl Command for MatrixTranspose {
         vec![
             Example {
                 description: "Transpose a 2x3 matrix to a 3x2 matrix",
-                example: "[[1 2 3] [4 5 6]] | into matrix | matrix transpose | matrix into-nu | to nuon",
+                example: "[[1 2 3] [4 5 6]] | cast matrix | matrix transpose | matrix into-nu | to nuon",
                 result: Some(Value::test_string("[[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]")),
             },
             Example {

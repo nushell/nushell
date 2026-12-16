@@ -548,7 +548,7 @@ impl From<SerializeError> for ShellError {
                         span,
                     )
                     .with_code("shell::yaml::serialize::unsupported_custom_value")
-                    .with_help("Try to call `into value` on the custom value first"),
+                    .with_help("Try to call `cast value` on the custom value first"),
                 );
             }
         };

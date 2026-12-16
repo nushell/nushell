@@ -2448,7 +2448,7 @@ fn get_value_member<'a>(
                                         .is_ok_and(|index| usize::try_from(index).is_ok())
                                     {
                                         error = error.with_help(
-                                            "Use `into int` to convert a numeric string.",
+                                            "Use `cast int` to convert a numeric string.",
                                         );
                                     }
                                     Err(ShellError::Generic(error))
@@ -3193,7 +3193,7 @@ impl Value {
                     Err(ShellError::OperatorOverflow {
                         msg: "add operation overflowed".into(),
                         span,
-                        help: Some("Consider using floating point values for increased range by promoting operand with 'into float'. Note: float has reduced precision!".into()),
+                        help: Some("Consider using floating point values for increased range by promoting operand with 'cast float'. Note: float has reduced precision!".into()),
                      })
                 }
             }
@@ -3277,7 +3277,7 @@ impl Value {
                     Err(ShellError::OperatorOverflow {
                         msg: "subtraction operation overflowed".into(),
                         span,
-                        help: Some("Consider using floating point values for increased range by promoting operand with 'into float'. Note: float has reduced precision!".into()),
+                        help: Some("Consider using floating point values for increased range by promoting operand with 'cast float'. Note: float has reduced precision!".into()),
                     })
                 }
             }
@@ -3373,7 +3373,7 @@ impl Value {
                     Err(ShellError::OperatorOverflow {
                         msg: "multiply operation overflowed".into(),
                         span,
-                        help: Some("Consider using floating point values for increased range by promoting operand with 'into float'. Note: float has reduced precision!".into()),
+                        help: Some("Consider using floating point values for increased range by promoting operand with 'cast float'. Note: float has reduced precision!".into()),
                     })
                 }
             }
@@ -3912,7 +3912,7 @@ impl Value {
                     Err(ShellError::OperatorOverflow {
                         msg: "pow operation overflowed".into(),
                         span,
-                        help: Some("Consider using floating point values for increased range by promoting operand with 'into float'. Note: float has reduced precision!".into()),
+                        help: Some("Consider using floating point values for increased range by promoting operand with 'cast float'. Note: float has reduced precision!".into()),
                     })
                 }
             }

@@ -883,7 +883,7 @@ impl ParseError {
 
     /// Where a tool points [`one_line_message`](Self::one_line_message). It's this error's span,
     /// except for a [`ParseTimeEval`](ParseError::ParseTimeEval): there it's the span of the label
-    /// the message shows, as `into int` in `const d = ('abc' | into int)`, if that lies inside
+    /// the message shows, as `cast int` in `const d = ('abc' | cast int)`, if that lies inside
     /// this error's span.
     pub fn one_line_span(&self) -> Span {
         let span = self.span();

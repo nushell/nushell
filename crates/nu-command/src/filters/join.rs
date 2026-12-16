@@ -94,7 +94,7 @@ impl Command for Join {
     }
 
     fn extra_description(&self) -> &str {
-        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key. If the non-null join keys in each table each have a single type and the two types differ (other than `list` and `range`), the join fails with a type-mismatch error; convert one of the join columns first, for example with `into int <column>`. Columns with mixed key types skip this check.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
+        "Join keys use strict value equality. For example, `1`, `1.0`, and `\"1\"` are distinct keys. A `null` key matches another `null` key. If the non-null join keys in each table each have a single type and the two types differ (other than `list` and `range`), the join fails with a type-mismatch error; convert one of the join columns first, for example with `cast int <column>`. Columns with mixed key types skip this check.\n\nIf the input table or the right table has rows but none of them has its join column (`left-on` for the input, `right-on` for the right table), the join fails with a column-not-found error. This applies to every join type, including --left, --right, --outer and --anti. An empty table passes this check. In a table where only some rows have the join column, the other rows join as non-matching rows. To join a table whose rows all lack the column, add it first, for example with `default null <column>`."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -523,27 +523,27 @@ fn check_join_key_types(
     let (l_col, r_col) = (quote(l_key), quote(r_key));
 
     let conversion = match (&left_ty, &right_ty) {
-        (Type::String, Type::Int) => Some(format!("into int {l_col}")),
-        (Type::Int, Type::String) => Some(format!("into int {r_col}")),
+        (Type::String, Type::Int) => Some(format!("cast int {l_col}")),
+        (Type::Int, Type::String) => Some(format!("cast int {r_col}")),
         (Type::String, Type::Float) | (Type::Int, Type::Float) => {
-            Some(format!("into float {l_col}"))
+            Some(format!("cast float {l_col}"))
         }
         (Type::Float, Type::String) | (Type::Float, Type::Int) => {
-            Some(format!("into float {r_col}"))
+            Some(format!("cast float {r_col}"))
         }
-        (Type::String, Type::Bool) => Some(format!("into bool {l_col}")),
-        (Type::Bool, Type::String) => Some(format!("into bool {r_col}")),
-        (Type::String, Type::Filesize) => Some(format!("into filesize {l_col}")),
-        (Type::Filesize, Type::String) => Some(format!("into filesize {r_col}")),
-        (Type::String, Type::Duration) => Some(format!("into duration {l_col}")),
-        (Type::Duration, Type::String) => Some(format!("into duration {r_col}")),
-        (Type::String, Type::Date) => Some(format!("into datetime {l_col}")),
-        (Type::Date, Type::String) => Some(format!("into datetime {r_col}")),
-        (_, Type::String) => Some(format!("into string {l_col}")),
-        (Type::String, _) => Some(format!("into string {r_col}")),
+        (Type::String, Type::Bool) => Some(format!("cast bool {l_col}")),
+        (Type::Bool, Type::String) => Some(format!("cast bool {r_col}")),
+        (Type::String, Type::Filesize) => Some(format!("cast filesize {l_col}")),
+        (Type::Filesize, Type::String) => Some(format!("cast filesize {r_col}")),
+        (Type::String, Type::Duration) => Some(format!("cast duration {l_col}")),
+        (Type::Duration, Type::String) => Some(format!("cast duration {r_col}")),
+        (Type::String, Type::Date) => Some(format!("cast datetime {l_col}")),
+        (Type::Date, Type::String) => Some(format!("cast datetime {r_col}")),
+        (_, Type::String) => Some(format!("cast string {l_col}")),
+        (Type::String, _) => Some(format!("cast string {r_col}")),
         _ => None,
     };
-    let example = conversion.unwrap_or_else(|| "into int <column>".to_string());
+    let example = conversion.unwrap_or_else(|| "cast int <column>".to_string());
     let help = format!(
         "Convert one of the join columns so both sides have the same type, for example with `{example}`"
     );

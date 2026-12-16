@@ -55,7 +55,7 @@ pub fn format_duration(duration: i64, max_unit: DurationMaxUnit) -> String {
     format!("{prefix}{}", format_periods(periods))
 }
 
-/// Format for `into string`. The duration parser adds the components, so
+/// Format for `cast string`. The duration parser adds the components, so
 /// each component of a negative duration needs its own minus sign.
 pub fn format_duration_for_conversion(duration: i64, max_unit: DurationMaxUnit) -> String {
     format_periods(split_duration(duration, max_unit, |n| n))

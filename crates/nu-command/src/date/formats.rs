@@ -1,5 +1,5 @@
 //! Reads a date or date-time written in one of the layouts people commonly use, for
-//! `into datetime` and `detect type` when no format is given.
+//! `cast datetime` and `detect type` when no format is given.
 //!
 //! jiff's strptime reads the fields. This module holds the layouts and the order to try them in,
 //! rewrites that turn spelling variants into those layouts, and the rules for filling in what a
@@ -337,7 +337,7 @@ fn may_be_rfc2822(input: &str) -> bool {
         && input.contains(':')
 }
 
-/// A signed number, a decimal, or one or two digits stays a number, so `into datetime` can read
+/// A signed number, a decimal, or one or two digits stays a number, so `cast datetime` can read
 /// an integer as a timestamp. Unsigned integers of three or more digits can be years
 /// (`2003`) or compact dates (`20250418`).
 fn is_number(text: &str) -> bool {
@@ -661,7 +661,7 @@ fn build(
     }
 }
 
-/// A row of `into datetime --formats`: one of the layouts above, or another form
+/// A row of `cast datetime --formats`: one of the layouts above, or another form
 /// [`parse_date_text`] reads.
 pub(crate) struct FormatRow {
     pub(crate) kind: &'static str,
@@ -768,7 +768,7 @@ const RELATIVE_FORMS: &[Form] = &[
 #[cfg(not(feature = "os"))]
 const RELATIVE_FORMS: &[Form] = &[];
 
-/// What `into datetime --formats` says about a layout, past its kind and example.
+/// What `cast datetime --formats` says about a layout, past its kind and example.
 const NOTES: &[(&str, &str)] = &[
     ("%b %e %H:%M:%S%.f %Y %z", "git log, after the weekday."),
     ("%b %e %H:%M:%S%.f %Y", "ctime, after the weekday."),
@@ -844,7 +844,7 @@ fn layout_example(layout: &str, context: &str, sample: Option<&jiff::ZonedDateTi
         .unwrap_or_default()
 }
 
-/// `layout`'s description in `into datetime --formats`.
+/// `layout`'s description in `cast datetime --formats`.
 fn layout_note(kind: &str, layout: &'static str) -> &'static str {
     if let Some((_, note)) = NOTES.iter().find(|(l, _)| *l == layout) {
         note
@@ -862,7 +862,7 @@ fn layout_note(kind: &str, layout: &'static str) -> &'static str {
     }
 }
 
-/// Everything [`parse_date_text`] reads, for `into datetime --formats`: the standards, the
+/// Everything [`parse_date_text`] reads, for `cast datetime --formats`: the standards, the
 /// layouts in the order they're tried, then the spelling variants and relative forms.
 pub(crate) fn format_rows() -> Vec<FormatRow> {
     let form = |&(kind, format, example, description): &Form| FormatRow {

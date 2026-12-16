@@ -131,7 +131,7 @@ impl Command for DateToTimezone {
             },
             Example {
                 description: "Get a date in a different time zone, from a datetime.",
-                example: r#""2020-10-10 10:00:00 +02:00" | into datetime | date to-timezone "+0500""#,
+                example: r#""2020-10-10 10:00:00 +02:00" | cast datetime | date to-timezone "+0500""#,
                 result: example_result_1(),
             },
             Example {

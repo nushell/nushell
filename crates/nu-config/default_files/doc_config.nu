@@ -699,7 +699,7 @@ $env.config.table.stream_page_size = 1000
 
 # datetime_format.table (string|null): Format for datetime in structured data.
 # null: Humanize the value (e.g., "now", "a day ago").
-# string: Format string (see `into datetime --list` for specifiers).
+# string: Format string (see `cast datetime --list` for specifiers).
 # Default: null
 $env.config.datetime_format.table = null
 

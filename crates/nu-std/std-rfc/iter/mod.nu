@@ -2,7 +2,7 @@ def cell-path-join []: list<cell-path> -> cell-path {
     each --flatten {|e|
         try { split cell-path } catch { [$e] }
     }
-    | into cell-path
+    | cast cell-path
 }
 
 def add-parent [parent: cell-path]: table<path: cell-path> -> table<path: cell-path> {

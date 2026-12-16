@@ -22,8 +22,8 @@ export-env {
         to_string: {|| str join (char esep)}
     }
     $env.ENV_CONVERSIONS.DIRS_POSITION = {
-        from_string: {|| into int}
-        to_string: {|| into string}
+        from_string: {|| cast int}
+        to_string: {|| cast string}
     }
     $env.DIRS_POSITION = $env.DIRS_POSITION? | default (0)
     $env.DIRS_LIST = $env.DIRS_LIST? | default [($env.PWD | path expand)]

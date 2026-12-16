@@ -47,7 +47,7 @@
 //! offset and drops a zone it doesn't know. An offset in the brackets (`[+05:30]`) is a fixed
 //! zone in both, and the lenient reader uses it only when the text has no offset of its own.
 //!
-//! The offset readers follow chrono's, as `into datetime` (a record's `timezone`) and
+//! The offset readers follow chrono's, as `cast datetime` (a record's `timezone`) and
 //! `date to-timezone` read offsets with chrono.
 
 use super::{DateTime, time_zone_named};
@@ -286,7 +286,7 @@ pub(super) fn at_most_a_day(offset: Offset) -> ParseResult<Offset> {
     Ok(offset)
 }
 
-/// Reads the `:SS` that may follow an offset's minutes, as `into record` and
+/// Reads the `:SS` that may follow an offset's minutes, as `cast record` and
 /// `format date '%::z'` write it, with the sign of the offset `text` starts with. Returns the
 /// text left over and the seconds.
 fn offset_seconds<'a>(text: &str, rest: &'a str) -> (&'a str, i32) {
@@ -301,7 +301,7 @@ fn offset_seconds<'a>(text: &str, rest: &'a str) -> (&'a str, i32) {
 }
 
 /// Reads a UTC offset as chrono's `FixedOffset::from_str` did: `±HH:MM`, `±HHMM` or `±HH MM`,
-/// shorter than a day, and also the `:SS` seconds `into record` writes (`+00:19:32`). Text
+/// shorter than a day, and also the `:SS` seconds `cast record` writes (`+00:19:32`). Text
 /// after the offset is ignored.
 pub fn parse_utc_offset(text: &str) -> ParseResult<Offset> {
     let (rest, hours_and_minutes) = read_offset(text, false, false, colon_or_space)?;

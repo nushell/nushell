@@ -45,7 +45,7 @@ fn string_index_on_scalar_list_requires_an_integer(
 ) -> Result {
     let err = test().run(code).expect_shell_error()?;
     let expected_help =
-        suggests_conversion.then_some("Use `into int` to convert a numeric string.");
+        suggests_conversion.then_some("Use `cast int` to convert a numeric string.");
     assert_matches!(err, ShellError::Generic(err)
         if err.error == "List indexes must be integers"
         && err.code == "nu::shell::type_mismatch"

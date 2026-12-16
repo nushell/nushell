@@ -8,11 +8,11 @@ pub struct IntoSemverRange;
 
 impl Command for IntoSemverRange {
     fn name(&self) -> &str {
-        "into semver-range"
+        "cast semver-range"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into semver-range")
+        Signature::build("cast semver-range")
             .input_output_types(vec![
                 (Type::String, Type::Custom("semver-range".into())),
                 (
@@ -56,17 +56,17 @@ impl Command for IntoSemverRange {
         vec![
             Example {
                 description: "Convert a string to a semver range",
-                example: "'>=1.0.0' | into semver-range",
+                example: "'>=1.0.0' | cast semver-range",
                 result: None,
             },
             Example {
                 description: "Convert a complex range",
-                example: "'^1.2.3' | into semver-range",
+                example: "'^1.2.3' | cast semver-range",
                 result: None,
             },
             Example {
                 description: "Parse a range with a leading v on the version",
-                example: "'>=v1.0.0' | into semver-range --loose",
+                example: "'>=v1.0.0' | cast semver-range --loose",
                 result: None,
             },
         ]

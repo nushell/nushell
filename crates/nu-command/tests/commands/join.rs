@@ -569,42 +569,42 @@ fn assert_typed_join_rows(join_type: &str, projection: &str, expected: &str) -> 
     "[{id: 1, name: ann}] id",
     "string",
     "int",
-    "into int id"
+    "cast int id"
 )]
 #[case::null_plus_string_vs_int(
     r#"[{id: null}, {id: "1"}]"#,
     "[{id: 1}] id",
     "string",
     "int",
-    "into int id"
+    "cast int id"
 )]
 #[case::glob_vs_string(
     r#"[{id: ("a*" | into glob)}]"#,
     r#"[{id: "a*"}] id"#,
     "glob",
     "string",
-    "into string id"
+    "cast string id"
 )]
 #[case::int_vs_float_different_columns(
     "[{a: 1}]",
     "[{b: 1.0}] a b",
     "int",
     "float",
-    "into float a"
+    "cast float a"
 )]
 #[case::spaced_column_name_quoted_in_hint(
     r#""Customer ID,item\n1,apple" | from csv"#,
     r#"[{"Customer ID": 1, name: ann}] "Customer ID""#,
     "string",
     "int",
-    r#"into int "Customer ID""#
+    r#"cast int "Customer ID""#
 )]
 #[case::numeric_column_name_quoted_in_hint(
     r#"[{"2024": "1"}]"#,
     r#"[{"2024": 1}] "2024""#,
     "string",
     "int",
-    r#"into int "2024""#
+    r#"cast int "2024""#
 )]
 fn join_errors_on_mismatched_key_types(
     #[case] left: &str,

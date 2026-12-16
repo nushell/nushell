@@ -48,7 +48,7 @@ Given a list of records, the transforms are applied to each record in turn and t
         vec![
             Example {
                 description: "Convert the fields of a parsed row.",
-                example: "{name: ' alice ', age: '42'} | record apply {name: {str trim}, age: {into int}}",
+                example: "{name: ' alice ', age: '42'} | record apply {name: {str trim}, age: {cast int}}",
                 result: Some(Value::test_record(record! {
                     "name" => Value::test_string("alice"),
                     "age" => Value::test_int(42),
@@ -56,7 +56,7 @@ Given a list of records, the transforms are applied to each record in turn and t
             },
             Example {
                 description: "Transform a nested field with a nested record of closures.",
-                example: "{server: {host: localhost, port: '8080'}} | record apply {server: {port: {into int}}}",
+                example: "{server: {host: localhost, port: '8080'}} | record apply {server: {port: {cast int}}}",
                 result: Some(Value::test_record(record! {
                     "server" => Value::test_record(record! {
                         "host" => Value::test_string("localhost"),
@@ -73,7 +73,7 @@ Given a list of records, the transforms are applied to each record in turn and t
             },
             Example {
                 description: "Convert a column of every row of a table.",
-                example: "[{name: a, size: '1'} {name: b, size: '2'}] | record apply {size: {into int}}",
+                example: "[{name: a, size: '1'} {name: b, size: '2'}] | record apply {size: {cast int}}",
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
                         "name" => Value::test_string("a"),

@@ -23,11 +23,11 @@ pub struct IntoString;
 
 impl Command for IntoString {
     fn name(&self) -> &str {
-        "into string"
+        "cast string"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into string")
+        Signature::build("cast string")
             .input_output_types(vec![
                 (Type::Binary, Type::String),
                 (Type::Int, Type::String),
@@ -74,7 +74,7 @@ impl Command for IntoString {
     }
 
     fn extra_description(&self) -> &str {
-        "Binary input is accepted only to point you to the right command: `into string` does not decode bytes, so it returns an error that suggests `decode`. Use `decode` (for example `decode utf-8`) to turn binary data into a string."
+        "Binary input is accepted only to point you to the right command: `cast string` does not decode bytes, so it returns an error that suggests `decode`. Use `decode` (for example `decode utf-8`) to turn binary data into a string."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -95,72 +95,72 @@ impl Command for IntoString {
         vec![
             Example {
                 description: "convert int to string and append three decimal places.",
-                example: "5 | into string --decimals 3",
+                example: "5 | cast string --decimals 3",
                 result: Some(Value::test_string("5.000")),
             },
             Example {
                 description: "convert float to string and round to nearest integer.",
-                example: "1.7 | into string --decimals 0",
+                example: "1.7 | cast string --decimals 0",
                 result: Some(Value::test_string("2")),
             },
             Example {
                 description: "convert float to string.",
-                example: "1.7 | into string --decimals 1",
+                example: "1.7 | cast string --decimals 1",
                 result: Some(Value::test_string("1.7")),
             },
             Example {
                 description: "convert float to string and limit to 2 decimals.",
-                example: "1.734 | into string --decimals 2",
+                example: "1.734 | cast string --decimals 2",
                 result: Some(Value::test_string("1.73")),
             },
             Example {
                 description: "convert float to string.",
-                example: "4.3 | into string",
+                example: "4.3 | cast string",
                 result: Some(Value::test_string("4.3")),
             },
             Example {
                 description: "convert string to string.",
-                example: "'1234' | into string",
+                example: "'1234' | cast string",
                 result: Some(Value::test_string("1234")),
             },
             Example {
                 description: "convert boolean to string.",
-                example: "true | into string",
+                example: "true | cast string",
                 result: Some(Value::test_string("true")),
             },
             Example {
                 description: "convert date to string.",
-                example: "'2020-10-10 10:00:00 +02:00' | into datetime | into string",
+                example: "'2020-10-10 10:00:00 +02:00' | cast datetime | cast string",
                 result: Some(Value::test_string("Sat Oct 10 10:00:00 2020")),
             },
             Example {
                 description: "convert filepath to string.",
-                example: "ls Cargo.toml | get name | into string",
+                example: "ls Cargo.toml | get name | cast string",
                 result: None,
             },
             Example {
                 description: "convert filesize to string.",
-                example: "1kB | into string",
+                example: "1kB | cast string",
                 result: Some(Value::test_string("1.0 kB")),
             },
             Example {
                 description: "convert duration to string.",
-                example: "9day | into string",
+                example: "9day | cast string",
                 result: Some(Value::test_string("1wk 2day")),
             },
             Example {
-                description: "Keep the sign of each duration component for conversion back with `into duration`.",
-                example: "-119sec | into string",
+                description: "Keep the sign of each duration component for conversion back with `cast duration`.",
+                example: "-119sec | cast string",
                 result: Some(Value::test_string("-1min -59sec")),
             },
             Example {
                 description: "convert cell-path to string.",
-                example: "$.name | into string",
+                example: "$.name | cast string",
                 result: Some(Value::test_string("$.name")),
             },
             Example {
                 description: "convert semver to string.",
-                example: "'1.2.3' | into semver | into string",
+                example: "'1.2.3' | cast semver | cast string",
                 result: Some(Value::test_string("1.2.3")),
             },
         ]
@@ -382,7 +382,7 @@ fn action(input: &Value, args: &Arguments, span: Span) -> Value {
     }
 }
 
-/// `into string` never decodes bytes, so binary input always ends up here.
+/// `cast string` never decodes bytes, so binary input always ends up here.
 /// The help points to `decode`, which is the command that does that conversion.
 fn binary_input_error(span: Span) -> ShellError {
     ShellError::CantConvert {
@@ -390,7 +390,7 @@ fn binary_input_error(span: Span) -> ShellError {
         from_type: "binary".into(),
         span,
         help: Some(
-            "`into string` does not decode bytes; use the `decode` command instead, for example `decode utf-8`"
+            "`cast string` does not decode bytes; use the `decode` command instead, for example `decode utf-8`"
                 .into(),
         ),
     }

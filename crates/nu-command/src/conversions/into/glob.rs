@@ -16,11 +16,11 @@ pub struct IntoGlob;
 
 impl Command for IntoGlob {
     fn name(&self) -> &str {
-        "into glob"
+        "cast glob"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into glob")
+        Signature::build("cast glob")
             .input_output_types(vec![
                 (Type::Glob, Type::Glob),
                 (Type::String, Type::Glob),
@@ -62,17 +62,17 @@ impl Command for IntoGlob {
         vec![
             Example {
                 description: "Convert string to glob.",
-                example: "'1234' | into glob",
+                example: "'1234' | cast glob",
                 result: Some(Value::test_glob("1234")),
             },
             Example {
                 description: "Convert glob to glob.",
-                example: "'1234' | into glob | into glob",
+                example: "'1234' | cast glob | cast glob",
                 result: Some(Value::test_glob("1234")),
             },
             Example {
                 description: "Convert filepath to glob.",
-                example: "ls Cargo.toml | get name | into glob",
+                example: "ls Cargo.toml | get name | cast glob",
                 result: None,
             },
         ]

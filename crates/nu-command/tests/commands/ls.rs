@@ -312,7 +312,7 @@ fn quoted_glob_pattern_explains_that_it_is_not_expanded(
         err.help.as_deref(),
         Some(&*format!(
             "Strings are not expanded as glob patterns. If you meant a glob, use \
-                `into glob` or backticks, as in ls `{pattern}`"
+                `cast glob` or backticks, as in ls `{pattern}`"
         ))
     );
 
@@ -332,7 +332,7 @@ fn quoted_glob_pattern_with_backtick_only_suggests_into_glob(playground: Playgro
     };
     assert_eq!(
         err.help.as_deref(),
-        Some("Strings are not expanded as glob patterns. If you meant a glob, use `into glob`")
+        Some("Strings are not expanded as glob patterns. If you meant a glob, use `cast glob`")
     );
 
     test()

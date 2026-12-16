@@ -6,11 +6,11 @@ pub struct IntoCellPath;
 
 impl Command for IntoCellPath {
     fn name(&self) -> &str {
-        "into cell-path"
+        "cast cell-path"
     }
 
     fn signature(&self) -> nu_protocol::Signature {
-        Signature::build("into cell-path")
+        Signature::build("cast cell-path")
             .input_output_types(vec![
                 (Type::CellPath, Type::CellPath),
                 (Type::Int, Type::CellPath),
@@ -57,21 +57,21 @@ impl Command for IntoCellPath {
         vec![
             Example {
                 description: "Convert integer into cell path.",
-                example: "5 | into cell-path",
+                example: "5 | cast cell-path",
                 result: Some(Value::test_cell_path(CellPath {
                     members: vec![PathMember::test_int(5, false)],
                 })),
             },
             Example {
                 description: "Convert cell path into cell path.",
-                example: "5 | into cell-path | into cell-path",
+                example: "5 | cast cell-path | cast cell-path",
                 result: Some(Value::test_cell_path(CellPath {
                     members: vec![PathMember::test_int(5, false)],
                 })),
             },
             Example {
                 description: "Convert string into cell path.",
-                example: "'some.path' | split row '.' | into cell-path",
+                example: "'some.path' | split row '.' | cast cell-path",
                 result: Some(Value::test_cell_path(CellPath {
                     members: vec![
                         PathMember::test_string("some", false, Casing::Sensitive),
@@ -81,7 +81,7 @@ impl Command for IntoCellPath {
             },
             Example {
                 description: "Convert list into cell path.",
-                example: "[5 c 7 h] | into cell-path",
+                example: "[5 c 7 h] | cast cell-path",
                 result: Some(Value::test_cell_path(CellPath {
                     members: vec![
                         PathMember::test_int(5, false),
@@ -93,7 +93,7 @@ impl Command for IntoCellPath {
             },
             Example {
                 description: "Convert table into cell path.",
-                example: "[[value, optional, insensitive]; [5 true false] [c false false] [d false true]] | into cell-path",
+                example: "[[value, optional, insensitive]; [5 true false] [c false false] [d false true]] | cast cell-path",
                 result: Some(Value::test_cell_path(CellPath {
                     members: vec![
                         PathMember::test_int(5, true),

@@ -171,7 +171,7 @@ pub(super) const NO_INFER_FLAG_DESC: &str =
 /// Extra help text shared by `from csv` and `from tsv`.
 pub(super) const INFER_EXTRA_DESC: &str = "Every field is read as a string, so values like `007` or `1E5` stay as written. Pass \
      `--infer` to turn fields that parse as numbers into ints and floats, or convert the \
-     columns you need afterwards, e.g. `update id { into int }`. `open` and `http get` run \
+     columns you need afterwards, e.g. `update id { cast int }`. `open` and `http get` run \
      this command without flags, so read the file or response with `--raw` to use `--infer`.";
 
 /// Read `--infer`, and accept the deprecated `--no-infer` as a no-op since

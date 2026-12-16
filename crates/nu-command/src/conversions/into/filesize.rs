@@ -8,11 +8,11 @@ pub struct IntoFilesize;
 
 impl Command for IntoFilesize {
     fn name(&self) -> &str {
-        "into filesize"
+        "cast filesize"
     }
 
     fn signature(&self) -> Signature {
-        Signature::build("into filesize")
+        Signature::build("cast filesize")
             .input_output_types(vec![
                 (Type::Int, Type::Filesize),
                 (Type::Number, Type::Filesize),
@@ -75,7 +75,7 @@ impl Command for IntoFilesize {
         vec![
             Example {
                 description: "Convert string to filesize in table.",
-                example: r#"[[device size]; ["/dev/sda1" "200"] ["/dev/loop0" "50"]] | into filesize size"#,
+                example: r#"[[device size]; ["/dev/sda1" "200"] ["/dev/loop0" "50"]] | cast filesize size"#,
                 result: Some(Value::test_list(vec![
                     Value::test_record(record! {
                         "device" => Value::test_string("/dev/sda1"),
@@ -89,27 +89,27 @@ impl Command for IntoFilesize {
             },
             Example {
                 description: "Convert string to filesize.",
-                example: "'2' | into filesize",
+                example: "'2' | cast filesize",
                 result: Some(Value::test_filesize(2)),
             },
             Example {
                 description: "Convert float to filesize.",
-                example: "8.3 | into filesize",
+                example: "8.3 | cast filesize",
                 result: Some(Value::test_filesize(8)),
             },
             Example {
                 description: "Convert int to filesize.",
-                example: "5 | into filesize",
+                example: "5 | cast filesize",
                 result: Some(Value::test_filesize(5)),
             },
             Example {
                 description: "Convert file size to filesize.",
-                example: "4KB | into filesize",
+                example: "4KB | cast filesize",
                 result: Some(Value::test_filesize(4000)),
             },
             Example {
                 description: "Convert string with unit to filesize.",
-                example: "'-1KB' | into filesize",
+                example: "'-1KB' | cast filesize",
                 result: Some(Value::test_filesize(-1000)),
             },
         ]

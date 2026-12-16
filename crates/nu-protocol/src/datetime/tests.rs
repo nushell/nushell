@@ -124,7 +124,7 @@ fn reads_jiffs_forms() {
         "2001-2-3T04:05:06Z",
         "2001-02-29T04:05:06Z",
         "",
-        // A zone in brackets would be dropped, so `into datetime` reads it instead.
+        // A zone in brackets would be dropped, so `cast datetime` reads it instead.
         "2025-04-18T04:04:32Z[America/Chicago]",
         "2025-04-18T04:04:32-07:00[America/Chicago]",
         // jiff reads offsets up to 25:59:59; nushell's other readers stop at a day.
@@ -618,7 +618,7 @@ fn zone_offsets() {
     }
 }
 
-/// A record's `timezone` keeps the seconds `into record` writes (`+00:19:32`), so the record
+/// A record's `timezone` keeps the seconds `cast record` writes (`+00:19:32`), so the record
 /// reads back as the same instant.
 #[test]
 fn utc_offsets_keep_seconds() {

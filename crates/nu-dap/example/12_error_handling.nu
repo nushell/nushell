@@ -61,7 +61,7 @@ outer
 # Practical pattern: parse with fallback
 def safe_parse_int [s: string] {
     try {
-        $s | into int
+        $s | cast int
     } catch {
         null
     }

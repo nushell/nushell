@@ -35,10 +35,10 @@ pub(crate) fn parse_date_from_string_in(
     })
 }
 
-/// The table for `into datetime --formats`: what `into datetime` reads without `--format`, with
+/// The table for `cast datetime --formats`: what `cast datetime` reads without `--format`, with
 /// an example of each.
 pub(crate) fn generate_date_formats_list(head: Span) -> Value {
-    // read by `into datetime` itself, after the string isn't a date
+    // read by `cast datetime` itself, after the string isn't a date
     let timestamp = FormatRow {
         kind: "timestamp",
         format: "integer",
@@ -68,7 +68,7 @@ pub(crate) fn generate_date_formats_list(head: Span) -> Value {
 ///
 /// # Arguments
 /// * `head` - use the call's head
-/// * `show_parse_only_formats` - whether parse-only format specifiers (that can't be outputted) should be shown. Should only be used for `into datetime`, not `format date`
+/// * `show_parse_only_formats` - whether parse-only format specifiers (that can't be outputted) should be shown. Should only be used for `cast datetime`, not `format date`
 pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) -> Value {
     // `date now`'s date, so the examples of `%Z` and `%:Q` show what it prints.
     let now = nu_protocol::DateTime::from_zoned_keep_zone(&jiff::ZonedDateTime::now());
@@ -319,7 +319,7 @@ pub(crate) fn generate_strftime_list(head: Span, show_parse_only_formats: bool) 
 
     let mut records = specifications
         .iter()
-        // jiff doesn't read the quarter, and `into datetime` doesn't read a zone's name, so it
+        // jiff doesn't read the quarter, and `cast datetime` doesn't read a zone's name, so it
         // doesn't list them.
         .filter(|s| !(show_parse_only_formats && matches!(s.spec, "%q" | "%:Q")))
         .map(|s| {

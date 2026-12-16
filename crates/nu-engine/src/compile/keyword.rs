@@ -409,7 +409,7 @@ pub(crate) fn compile_let(
     // a `Glob` (expandable) *before* storing.  We use `GlobFrom { no_expand: false }`
     // so the stored Value::Glob behaves like a glob literal and will expand at
     // runtime (e.g. `let g: glob = "*.toml"; ls $g` should expand).  This
-    // mirrors the `into glob` conversion and matches interpreter coercion in
+    // mirrors the `cast glob` conversion and matches interpreter coercion in
     // `nu-cmd-lang::let` (see tests in `nu-command`).
     if working_set.get_variable(var_id).ty == Type::Glob {
         builder.push(

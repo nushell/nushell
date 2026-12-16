@@ -56,7 +56,7 @@ impl PluginCommand for StrFTime {
         vec![
             Example {
                 description: "Formats date column as a string",
-                example: r#"let date = '2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC';
+                example: r#"let date = '2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC';
     let df = ([[a]; [$date]] | polars into-df);
     let df2 = $df | polars with-column [(polars col a | polars strftime "%Y/%m/%d" | polars as b)] | polars collect;
     $df2.b"#,
@@ -75,7 +75,7 @@ impl PluginCommand for StrFTime {
             },
             Example {
                 description: "Formats date",
-                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | into datetime --timezone 'UTC');
+                example: r#"let dt = ('2020-08-04T16:39:18+00:00' | cast datetime --timezone 'UTC');
     let df = ([$dt $dt] | polars into-df);
     $df | polars strftime "%Y/%m/%d""#,
                 result: Some(

@@ -404,9 +404,9 @@ fn is_structured_type(ty: &Type) -> bool {
     matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_))
 }
 
-/// Custom values are assignable to list/table/record so `get` / `into record` type-check.
+/// Custom values are assignable to list/table/record so `get` / `cast record` type-check.
 /// That special case must not steal the output type of a real custom IO pair
-/// (`semver | into string` is a string, not `oneof<list, table, record>`).
+/// (`semver | cast string` is a string, not `oneof<list, table, record>`).
 ///
 /// A union input is checked one member at a time. The pair is a fallback only when every member
 /// that is assignable to `declared` gets there through that special case. Comparing the whole
@@ -469,7 +469,7 @@ impl Signature {
     /// - IO pairs where the given `input` is [assignable to](crate::CompareTypes::is_assignable_to)
     ///   the input type are considered valid.
     /// - Custom values are assignable to list/table/record. Those fallback pairs are ignored
-    ///   when a lattice match exists (so `semver | into string` is `string`).
+    ///   when a lattice match exists (so `semver | cast string` is `string`).
     /// - [Union](TypeSet::union) of remaining outputs is returned.
     /// - When no pair takes a `range` input, the pairs that take it as a list of numbers are
     ///   used (see [`Type::takes_range_as_list`]).
