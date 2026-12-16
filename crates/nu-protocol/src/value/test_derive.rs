@@ -1,4 +1,4 @@
-use crate::{FromValue, IntoValue, Record, Span, Value, record};
+use crate::{FromValue, IntoValue, Record, ShellError, Span, Value, record};
 use bytes::Bytes;
 use std::collections::HashMap;
 
@@ -165,6 +165,26 @@ fn named_fields_struct_missing_value() {
 }
 
 #[test]
+fn named_fields_struct_missing_field_error_has_input_span() {
+    let input_span = Span::new(10, 20);
+    let value = Value::record(Record::new(), input_span);
+    let err = NamedFieldsStruct::<u32>::from_value(value).unwrap_err();
+    match err {
+        ShellError::CantFindColumn {
+            col_name,
+            span,
+            src_span,
+        } => {
+            assert_eq!(col_name, "array");
+            assert_eq!(span, input_span);
+            assert_ne!(span, Span::unknown());
+            assert_eq!(src_span, input_span);
+        }
+        err => panic!("expected CantFindColumn, got {err:?}"),
+    }
+}
+
+#[test]
 fn named_fields_struct_incorrect_type() {
     // Should work for every type that is not a record.
     let value = Value::test_nothing();
@@ -281,6 +301,26 @@ fn unnamed_fields_struct_missing_value() {
     let value = Value::test_list(vec![]);
     let res: Result<UnnamedFieldsStruct<f64>, _> = UnnamedFieldsStruct::from_value(value);
     assert!(res.is_err());
+}
+
+#[test]
+fn unnamed_fields_struct_missing_element_error_has_input_span() {
+    let input_span = Span::new(10, 20);
+    let value = Value::list(vec![], input_span);
+    let err = UnnamedFieldsStruct::<f64>::from_value(value).unwrap_err();
+    match err {
+        ShellError::CantFindColumn {
+            col_name,
+            span,
+            src_span,
+        } => {
+            assert_eq!(col_name, "0");
+            assert_eq!(span, input_span);
+            assert_ne!(span, Span::unknown());
+            assert_eq!(src_span, input_span);
+        }
+        err => panic!("expected CantFindColumn, got {err:?}"),
+    }
 }
 
 #[test]

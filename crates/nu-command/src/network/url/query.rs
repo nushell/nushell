@@ -82,7 +82,7 @@ fn key_value_from_record(
         .get("key")
         .ok_or_else(|| ShellError::CantFindColumn {
             col_name: "key".into(),
-            span: None,
+            span,
             src_span: span,
         })?
         .coerce_str()?;
@@ -90,7 +90,7 @@ fn key_value_from_record(
         .get("value")
         .ok_or_else(|| ShellError::CantFindColumn {
             col_name: "value".into(),
-            span: None,
+            span,
             src_span: span,
         })?
         .coerce_str()?;

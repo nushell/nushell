@@ -447,7 +447,7 @@ macro_rules! tuple_from_value {
                             {
                                 let v = deque.pop_front().ok_or_else(|| ShellError::CantFindColumn {
                                     col_name: $n.to_string(),
-                                    span: None,
+                                    span,
                                     src_span: span
                                 })?;
                                 $t::from_value(v)?
@@ -910,7 +910,7 @@ fn int_too_large_error(int: impl fmt::Display, max: impl fmt::Display, span: Spa
 #[cfg(test)]
 mod tests {
     use crate::{
-        FromValue, IntoValue, Record, Span, Type, Value,
+        FromValue, IntoValue, Record, ShellError, Span, Type, Value,
         ast::{CellPath, PathMember},
         casing::Casing,
         engine::Closure,
@@ -959,6 +959,26 @@ mod tests {
 
         assert!(Vec::<u8>::from_value(vec![u8::MIN as i32 - 1].into_value(span)).is_err());
         assert!(Vec::<u8>::from_value(vec![u8::MAX as i32 + 1].into_value(span)).is_err());
+    }
+
+    #[test]
+    fn tuple_from_value_missing_element_error_has_input_span() {
+        let input_span = Span::new(10, 20);
+        let value = Value::list(vec![Value::int(1, input_span)], input_span);
+        let err = <(i64, bool)>::from_value(value).unwrap_err();
+        match err {
+            ShellError::CantFindColumn {
+                col_name,
+                span,
+                src_span,
+            } => {
+                assert_eq!(col_name, "1");
+                assert_eq!(span, input_span);
+                assert_ne!(span, Span::unknown());
+                assert_eq!(src_span, input_span);
+            }
+            err => panic!("expected CantFindColumn, got {err:?}"),
+        }
     }
 
     #[test]

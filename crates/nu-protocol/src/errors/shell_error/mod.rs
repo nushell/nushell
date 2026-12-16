@@ -672,7 +672,7 @@ pub enum ShellError {
     CantFindColumn {
         col_name: String,
         #[label = "column '{col_name}' is missing in one or more values"]
-        span: Option<Span>,
+        span: Span,
         #[label = "value originates here"]
         src_span: Span,
     },
@@ -1771,6 +1771,28 @@ fn shell_error_serialize_roundtrip() {
         original_error.help().map(|c| c.to_string()),
         deserialized.help().map(|c| c.to_string())
     );
+}
+
+#[test]
+fn cant_find_column_labels_both_spans() {
+    let error = ShellError::CantFindColumn {
+        col_name: "foo".into(),
+        span: Span::new(10, 20),
+        src_span: Span::new(30, 40),
+    };
+
+    let labels = error.labels().into_iter().flatten().collect::<Vec<_>>();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[0].offset(), 10);
+    assert_eq!(
+        labels[0].label(),
+        Some("column 'foo' is missing in one or more values")
+    );
+    assert_eq!(labels[1].offset(), 30);
+    assert_eq!(labels[1].label(), Some("value originates here"));
+
+    // Serialization goes through `LabeledError::from_diagnostic`, so both labels are kept.
+    assert_eq!(LabeledError::from_diagnostic(&error).labels.len(), 2);
 }
 
 /// Represents where an error originated.
