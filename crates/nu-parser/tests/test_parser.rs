@@ -6083,3 +6083,66 @@ fn else_on_a_new_line_inside_parentheses_is_not_an_error() {
         working_set.parse_errors
     );
 }
+
+#[rstest]
+#[case::empty_double(r#"$"""#, &[("$\"\"", "shape_string_interpolation")])]
+#[case::empty_single("$''", &[("$''", "shape_string_interpolation")])]
+#[case::empty_subexpressions(
+    r#"$"()()()""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::mixed_content(
+    r#"$"a()b""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("a", "shape_string"),
+        ("()", "shape_block"),
+        ("b", "shape_string"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::glob(
+    r#"g $"()""#,
+    &[
+        ("g", "shape_internalcall"),
+        ("$\"", "shape_glob_interpolation"),
+        ("()", "shape_block"),
+        ("\"", "shape_glob_interpolation"),
+    ]
+)]
+fn flatten_interpolation_covers_whole_token(
+    #[case] source: &str,
+    #[case] expected: &[(&str, &str)],
+) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
+    working_set.add_decl(sig.predeclare());
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "{:?}",
+        working_set.parse_errors
+    );
+
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| {
+            (
+                String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned(),
+                shape.as_str().to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(text, shape)| (text.to_string(), shape.to_string()))
+        .collect();
+    assert_eq!(shapes, expected);
+}
