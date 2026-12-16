@@ -511,19 +511,88 @@ pub(super) fn random_unicode_string(rng: &mut Xorshift64, max_tokens: usize) -> 
     s
 }
 
+/// The signature `stream_starts_with`, `stream_ends_with` and `stream_contains` share.
+#[cfg(test)]
+pub(super) type StreamPredicateFn =
+    fn(ByteStream, Option<PipelineMetadata>, &str, bool, Span) -> Result<PipelineData, ShellError>;
+
+/// Runs `predicate` on `reader` as a String stream and returns its bool.
+#[cfg(test)]
+pub(super) fn run_stream_predicate(
+    predicate: StreamPredicateFn,
+    reader: impl io::Read + Send + 'static,
+    pattern: &str,
+    case_insensitive: bool,
+) -> bool {
+    let span = Span::test_data();
+    let stream = ByteStream::read(
+        reader,
+        span,
+        nu_protocol::Signals::empty(),
+        ByteStreamType::String,
+    );
+    let out = predicate(stream, None, pattern, case_insensitive, span)
+        .expect("stream predicate should succeed");
+    match out.into_value(span).expect("value should not error") {
+        Value::Bool { val, .. } => val,
+        other => panic!("expected bool, got {other:?}"),
+    }
+}
+
+/// Checks `predicate` against `reference` on each `(haystack, pattern)`, with and without `-i`,
+/// for several chunk sizes and every two-way byte split.
+#[cfg(test)]
+pub(super) fn check_chunks_and_splits(
+    predicate: StreamPredicateFn,
+    reference: fn(&str, &str, bool) -> bool,
+    cases: &[(&str, &str)],
+) {
+    for &(haystack, pattern) in cases {
+        for case_insensitive in [false, true] {
+            let expected = reference(haystack, pattern, case_insensitive);
+            for chunk_size in [1, 2, 3, 7, 13, 64] {
+                let actual = run_stream_predicate(
+                    predicate,
+                    ChunkedReader {
+                        data: haystack.as_bytes().to_vec(),
+                        pos: 0,
+                        chunk_size,
+                    },
+                    pattern,
+                    case_insensitive,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "chunk mismatch: haystack={haystack:?} pattern={pattern:?} ci={case_insensitive} chunk={chunk_size}"
+                );
+            }
+
+            let bytes = haystack.as_bytes();
+            for split_at in 0..=bytes.len() {
+                let actual = run_stream_predicate(
+                    predicate,
+                    SplitReader {
+                        data: bytes.to_vec(),
+                        split_at,
+                        stage: 0,
+                    },
+                    pattern,
+                    case_insensitive,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "split mismatch: haystack={haystack:?} pattern={pattern:?} ci={case_insensitive} split_at={split_at}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
     use nu_protocol::{DataSource, Signals};
     use std::sync::{Arc, atomic::AtomicBool};
-
-    type StreamPredicateFn = fn(
-        ByteStream,
-        Option<PipelineMetadata>,
-        &str,
-        bool,
-        Span,
-    ) -> Result<PipelineData, ShellError>;
 
     type RefPredicateFn = fn(&str, &str) -> bool;
 

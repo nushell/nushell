@@ -207,10 +207,9 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
 mod test {
     use super::*;
     use crate::strings::str_::{
-        AlternatingChunkReader, ChunkedReader, SplitReader, Xorshift64, random_unicode_string,
+        AlternatingChunkReader, ChunkedReader, Xorshift64, check_chunks_and_splits,
+        random_unicode_string, run_stream_predicate,
     };
-    use nu_protocol::ByteStreamType;
-    use std::io;
 
     fn ref_ends_with(haystack: &str, pattern: &str, case_insensitive: bool) -> bool {
         let span = Span::test_data();
@@ -226,21 +225,6 @@ mod test {
         match val {
             Value::Bool { val, .. } => val,
             other => panic!("expected bool from action, got {other:?}"),
-        }
-    }
-
-    fn run_stream(
-        reader: impl io::Read + Send + 'static,
-        pattern: &str,
-        case_insensitive: bool,
-    ) -> bool {
-        let span = Span::test_data();
-        let stream = ByteStream::read(reader, span, Signals::empty(), ByteStreamType::String);
-        let out = stream_ends_with(stream, None, pattern, case_insensitive, span)
-            .expect("stream_ends_with should succeed");
-        match out.into_value(span).expect("value should not error") {
-            Value::Bool { val, .. } => val,
-            other => panic!("expected bool, got {other:?}"),
         }
     }
 
@@ -290,43 +274,7 @@ mod test {
             ("abcΣσς", "σσσ"),
         ];
 
-        for &(haystack, pattern) in cases {
-            for case_insensitive in [false, true] {
-                let expected = ref_ends_with(haystack, pattern, case_insensitive);
-                for chunk_size in [1, 2, 3, 7, 13, 64] {
-                    let actual = run_stream(
-                        ChunkedReader {
-                            data: haystack.as_bytes().to_vec(),
-                            pos: 0,
-                            chunk_size,
-                        },
-                        pattern,
-                        case_insensitive,
-                    );
-                    assert_eq!(
-                        actual, expected,
-                        "chunk mismatch: haystack={haystack:?} pattern={pattern:?} ci={case_insensitive} chunk={chunk_size}"
-                    );
-                }
-
-                let bytes = haystack.as_bytes();
-                for split_at in 0..=bytes.len() {
-                    let actual = run_stream(
-                        SplitReader {
-                            data: bytes.to_vec(),
-                            split_at,
-                            stage: 0,
-                        },
-                        pattern,
-                        case_insensitive,
-                    );
-                    assert_eq!(
-                        actual, expected,
-                        "split mismatch: haystack={haystack:?} pattern={pattern:?} ci={case_insensitive} split_at={split_at}"
-                    );
-                }
-            }
-        }
+        check_chunks_and_splits(stream_ends_with, ref_ends_with, cases);
     }
 
     #[test]
@@ -349,7 +297,8 @@ mod test {
                 vec![512, 17, 9000, 1],
                 vec![257],
             ] {
-                let actual = run_stream(
+                let actual = run_stream_predicate(
+                    stream_ends_with,
                     AlternatingChunkReader {
                         data: haystack.as_bytes().to_vec(),
                         pos: 0,
@@ -399,7 +348,8 @@ mod test {
                 for ci in [false, true] {
                     let expected = ref_ends_with(&haystack, pat, ci);
                     let chunk_size = [1, 2, 3, 7, 17, 64][rng.next_usize(6)];
-                    let actual = run_stream(
+                    let actual = run_stream_predicate(
+                        stream_ends_with,
                         ChunkedReader {
                             data: haystack.as_bytes().to_vec(),
                             pos: 0,
