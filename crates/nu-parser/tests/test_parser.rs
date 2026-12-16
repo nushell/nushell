@@ -2858,6 +2858,26 @@ mod range {
         ),);
     }
 
+    #[test]
+    fn list_argument_to_required_parameter_keeps_plain_type_mismatch() {
+        let engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        // The mock `group-by` takes one required string.
+        working_set.add_decl(Box::new(mock::GroupBy));
+
+        let _ = parse(&mut working_set, None, b"group-by ([a b])", false);
+
+        // A spread can only fill the rest parameter, so a required parameter gets no hint.
+        assert!(
+            matches!(
+                working_set.parse_errors.as_slice(),
+                [ParseError::TypeMismatch(..)]
+            ),
+            "Errors: {:?}",
+            working_set.parse_errors
+        );
+    }
+
     #[rstest]
     #[case("true or ((to-custom) < (to-custom))")]
     #[case("true and ((to-custom) == (to-custom))")]
