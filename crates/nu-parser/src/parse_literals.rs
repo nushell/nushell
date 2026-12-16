@@ -826,6 +826,9 @@ pub(crate) fn dispatch_brace_expr(kind: BraceKind, shape: &SyntaxShape) -> Brace
         (_, SyntaxShape::Closure(_)) => BraceDispatch::Closure,
         (_, SyntaxShape::Block) => BraceDispatch::Block,
         (_, SyntaxShape::MatchBlock) => BraceDispatch::MatchBlock,
+        // An empty `{}` is not a cell path. Parsing it as a record here would make a shape like
+        // `oneof<cell-path, closure>` succeed with a record instead of trying the closure.
+        (BraceKind::Empty, SyntaxShape::CellPath) => BraceDispatch::ExpectedNonBlock,
         (BraceKind::Empty | BraceKind::SpreadRecord, _) => BraceDispatch::Record,
         (BraceKind::EmptyRecordCellPath, _) => BraceDispatch::FullCellPath,
         (BraceKind::BlockOrClosure, SyntaxShape::Any) => BraceDispatch::Closure,
@@ -847,7 +850,17 @@ pub fn parse_brace_expr(
     // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
     // and then revisit the parsing.
 
-    match dispatch_brace_expr(classify_brace_expr(working_set, span), shape) {
+    let kind = classify_brace_expr(working_set, span);
+    match dispatch_brace_expr(kind, shape) {
+        // `{}` is an empty record, so report the type mismatch the record would have hit.
+        BraceDispatch::ExpectedNonBlock if kind == BraceKind::Empty => {
+            working_set.error(ParseError::TypeMismatch(
+                shape.to_type(),
+                Type::record(),
+                span,
+            ));
+            Expression::garbage(working_set, span)
+        }
         BraceDispatch::ExpectedNonBlock => {
             working_set.error(ParseError::ExpectedWithStringMsg(
                 format!("non-block value: {shape}"),
