@@ -812,6 +812,16 @@ pub enum ParseError {
         help("try following this line with a `def` or `extern` definition")
     )]
     AttributeRequiresDefinition(#[label("must be followed by a definition")] Span),
+
+    /// A signature is directly followed by a block without a space, like `def foo [param]{ }`.
+    #[error("Missing space between the signature and the block.")]
+    #[diagnostic(
+        code(nu::parser::missing_space_before_block),
+        help(
+            "add a space after the closing delimiter of the signature: `def foo [param] {{ ... }}`"
+        )
+    )]
+    MissingSpaceBeforeBlock(#[label("add a space before this block")] Span),
 }
 
 impl ParseError {
@@ -1015,6 +1025,7 @@ impl ParseError {
             ParseError::AssignmentRequiresVar(s) => *s,
             ParseError::AssignmentRequiresMutableVar(s) => *s,
             ParseError::AttributeRequiresDefinition(s) => *s,
+            ParseError::MissingSpaceBeforeBlock(s) => *s,
             ParseError::KeywordShadowModuleMain(_, s) => *s,
         }
     }
