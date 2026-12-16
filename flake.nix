@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    naersk = {
+      url = "github:nix-community/naersk";
+      flake = false;
+    };
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -108,6 +112,21 @@
           ) (pluginArgs pkgs nushell);
         };
 
+      # Both Naersk overlays use the consumer's package set and the pinned Rust.
+      naerskBuild =
+        pkgs:
+        let
+          rust = toolchain pkgs;
+        in
+        pkgs.callPackage ./scripts/nix/naersk.nix {
+          naersk = pkgs.callPackage inputs.naersk {
+            cargo = rust;
+            rustc = rust;
+          };
+          rustPlatform = rustPlatformFor pkgs rust;
+          NU_COMMIT_HASH = if commitHash == null then "" else commitHash;
+        };
+
       # Replaces nixpkgs' nushell and its in-tree plugins with builds of this
       # source tree.
       overlay =
@@ -120,6 +139,8 @@
           nushellPlugins = previous.nushellPlugins // built.plugins;
         };
 
+      naerskOverlay = final: _: { nushellNaersk = naerskBuild final; };
+
       forEachSupportedSystem =
         f:
         lib.genAttrs systems (
@@ -127,13 +148,19 @@
           f {
             pkgs = import inputs.nixpkgs {
               inherit system;
-              overlays = [ overlay ];
+              overlays = [
+                overlay
+                naerskOverlay
+              ];
             };
           }
         );
     in
     {
       overlays.default = overlay;
+      # Choose a side-by-side install or replace nushell. Both expose .plugins.
+      overlays.naersk = naerskOverlay;
+      overlays.naerskOverride = final: _: { nushell = naerskBuild final; };
 
       packages = forEachSupportedSystem (
         { pkgs, ... }:
@@ -156,7 +183,7 @@
         # Every plugin under its binary name, e.g. `nix run .#nu_plugin_polars`.
         lib.mapAttrs' (name: lib.nameValuePair "nu_plugin_${name}") plugins
         // {
-          inherit (pkgs) nushell;
+          inherit (pkgs) nushell nushellNaersk;
           default = pkgs.nushell;
           dev = pkgs.nushell.override { buildType = "debug"; };
           full = full pkgs.nushell plugins;
