@@ -1,4 +1,4 @@
-use super::util::try_interaction;
+use super::util::{InteractionError, try_interaction};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_path::expand_path_with;
@@ -436,16 +436,24 @@ fn rm(
     }
 
     if interactive_once && !all_targets.is_empty() {
-        let (interaction, confirmed) = try_interaction(
+        let confirmed = match try_interaction(
             interactive_once,
             format!("rm: remove {} files? ", all_targets.len()),
-        );
-        if let Err(e) = interaction {
-            return Err(ShellError::Generic(GenericError::new_internal(
-                format!("Error during interaction: {e:}"),
-                "could not move",
-            )));
-        } else if !confirmed {
+            engine_state.signals(),
+        ) {
+            Ok(Some(confirmed)) => confirmed,
+            Ok(None) => false,
+            Err(InteractionError::Interrupted) => {
+                return Err(ShellError::Interrupted { span: call.head });
+            }
+            Err(error) => {
+                return Err(ShellError::Generic(GenericError::new_internal(
+                    format!("Error during interaction: {error}"),
+                    "could not move",
+                )));
+            }
+        };
+        if !confirmed {
             if verbose {
                 return Ok(PipelineData::value(
                     Value::list(verbose_out, call.head),
@@ -482,13 +490,18 @@ fn rm(
                 || is_fifo
                 || is_empty()
             {
-                let (interaction, confirmed) = try_interaction(
+                let interaction = try_interaction(
                     interactive,
                     format!("rm: remove '{}'? ", f.to_string_lossy()),
+                    engine_state.signals(),
                 );
+                let confirmed = matches!(&interaction, Ok(Some(true)));
 
-                let result = if let Err(e) = interaction {
-                    Err(Error::other(&*e.to_string()))
+                let result = if let Err(error) = interaction {
+                    if matches!(error, InteractionError::Interrupted) {
+                        return Err(ShellError::Interrupted { span: call.head });
+                    }
+                    Err(Error::other(error.to_string()))
                 } else if interactive && !confirmed {
                     Ok(())
                 } else if TRASH_SUPPORTED && (trash || (rm_always_trash && !permanent)) {

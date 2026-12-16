@@ -1,11 +1,15 @@
+use super::util::{confirm, entry_exists, is_directory, is_same_file, run_interruptible};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_path::expand_path_with;
 use nu_protocol::{
-    NuGlob, record,
+    NuGlob, Signals, record,
     shell_error::{self, generic::GenericError, io::IoError},
 };
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 use uu_mv::{BackupMode, UpdateMode};
 use uucore::{localized_help_template, translate};
 
@@ -254,12 +258,6 @@ impl Command for UMv {
                 .collect::<Vec<_>>()
         });
 
-        let mut files_for_mv = source_files;
-        files_for_mv.push(abs_target_path);
-        let files_for_mv = files_for_mv
-            .into_iter()
-            .map(|p| p.into_os_string())
-            .collect::<Vec<OsString>>();
         let options = uu_mv::Options {
             overwrite,
             progress_bar: progress,
@@ -274,12 +272,14 @@ impl Command for UMv {
             context: None,
             exchange: false,
         };
-        if let Err(error) = uu_mv::mv(&files_for_mv, &options) {
-            return Err(ShellError::Generic(GenericError::new_internal(
-                format!("{error}"),
-                translate!(&error.to_string()),
-            )));
-        }
+        move_sources(
+            &source_files,
+            &abs_target_path,
+            exact,
+            &options,
+            engine_state.signals(),
+            call.head,
+        )?;
 
         let Some(verbose) = verbose else {
             return Ok(PipelineData::empty());
@@ -301,5 +301,304 @@ impl Command for UMv {
             })
             .collect();
         Ok(PipelineData::Value(Value::list(output, call.head), None))
+    }
+}
+
+/// Moves every source to `target`, polling `signals` between files.
+fn move_sources(
+    source_files: &[PathBuf],
+    target_path: &Path,
+    exact: bool,
+    options: &uu_mv::Options,
+    signals: &Signals,
+    span: Span,
+) -> Result<(), ShellError> {
+    signals.check(&span)?;
+
+    // Without `--exact`, `uu_mv` only accepts several sources when the target
+    // is an existing directory. Let it produce the error for that case.
+    if source_files.len() > 1 && !exact && !target_path.is_dir() {
+        return move_batch(source_files, target_path, options);
+    }
+
+    let interactive = matches!(options.overwrite, uu_mv::OverwriteMode::Interactive);
+    let target_is_dir = !exact && target_path.is_dir();
+
+    run_interruptible(source_files, signals, span, |source| {
+        let dest = if target_is_dir {
+            source
+                .file_name()
+                .map_or_else(|| target_path.to_path_buf(), |name| target_path.join(name))
+        } else {
+            target_path.to_path_buf()
+        };
+
+        let mut options = options.clone();
+        if interactive {
+            if should_prompt_for_overwrite(source, &dest, &options.update)
+                && !confirm_overwrite(&dest, signals, span)?
+            {
+                return Ok(());
+            }
+            // The overwrite was already confirmed with a `Signals`-aware prompt.
+            options.overwrite = uu_mv::OverwriteMode::Force;
+        }
+
+        move_one(source, target_path, target_is_dir, &options)
+    })
+}
+
+/// Moves one source with the same `uu_mv` entry point a batch move would use.
+fn move_one(
+    source: &Path,
+    target_path: &Path,
+    target_is_dir: bool,
+    options: &uu_mv::Options,
+) -> Result<(), ShellError> {
+    if target_is_dir {
+        // Passing the target as `target_dir` reaches `move_files_into_dir` for a
+        // single source too, so per-file errors stay non-fatal like a batch move.
+        let mut options = options.clone();
+        options.target_dir = Some(target_path.to_path_buf().into_os_string());
+        run_mv(&[source.to_path_buf().into_os_string()], &options)
+    } else {
+        let files = [
+            source.to_path_buf().into_os_string(),
+            target_path.to_path_buf().into_os_string(),
+        ];
+        run_mv(&files, options)
+    }
+}
+
+/// Moves the given sources with a single call, appending `target_path`.
+fn move_batch(
+    source_files: &[PathBuf],
+    target_path: &Path,
+    options: &uu_mv::Options,
+) -> Result<(), ShellError> {
+    let mut files = source_files
+        .iter()
+        .cloned()
+        .map(PathBuf::into_os_string)
+        .collect::<Vec<OsString>>();
+    files.push(target_path.to_path_buf().into_os_string());
+    run_mv(&files, options)
+}
+
+fn run_mv(files: &[OsString], options: &uu_mv::Options) -> Result<(), ShellError> {
+    if let Err(error) = uu_mv::mv(files, options) {
+        return Err(ShellError::Generic(GenericError::new_internal(
+            format!("{error}"),
+            translate!(&error.to_string()),
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `uu_mv` would ask before overwriting `dest` for `source`.
+fn should_prompt_for_overwrite(source: &Path, dest: &Path, update: &UpdateMode) -> bool {
+    let Ok(source_metadata) = source.symlink_metadata() else {
+        return false;
+    };
+    if !entry_exists(dest) {
+        return false;
+    }
+    if is_same_file(source, dest) || (is_directory(dest) && !source_metadata.is_dir()) {
+        return false;
+    }
+    if update == &UpdateMode::IfOlder {
+        let source_time = source.metadata().and_then(|metadata| metadata.modified());
+        let dest_time = dest.metadata().and_then(|metadata| metadata.modified());
+        if let (Ok(source_time), Ok(dest_time)) = (source_time, dest_time)
+            && source_time <= dest_time
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn confirm_overwrite(dest: &Path, signals: &Signals, span: Span) -> Result<bool, ShellError> {
+    confirm(
+        format!("mv: overwrite '{}'?", dest.display()),
+        signals,
+        span,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    fn move_options() -> uu_mv::Options {
+        uu_mv::Options {
+            overwrite: uu_mv::OverwriteMode::Force,
+            ..uu_mv::Options::default()
+        }
+    }
+
+    fn interactive_move_options() -> uu_mv::Options {
+        uu_mv::Options {
+            overwrite: uu_mv::OverwriteMode::Interactive,
+            ..uu_mv::Options::default()
+        }
+    }
+
+    fn interrupted_signals() -> Signals {
+        Signals::new(Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Fails a prompt quickly if one is shown, instead of blocking on the TTY.
+    fn signals_interrupted_later() -> Signals {
+        let flag = Arc::new(AtomicBool::new(false));
+        let signals = Signals::new(flag.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            flag.store(true, Ordering::Relaxed);
+        });
+        signals
+    }
+
+    #[test]
+    fn interrupted_move_returns_interrupted_without_moving() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&source, "hello").expect("write source");
+
+        let result = move_sources(
+            std::slice::from_ref(&source),
+            &dest,
+            false,
+            &move_options(),
+            &interrupted_signals(),
+            Span::test_data(),
+        );
+
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+        assert!(source.exists());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn interrupted_interactive_move_returns_interrupted() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        std::fs::write(&dest, "old").expect("write dest");
+
+        let result = move_sources(
+            std::slice::from_ref(&source),
+            &dest,
+            false,
+            &interactive_move_options(),
+            &interrupted_signals(),
+            Span::test_data(),
+        );
+
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+        assert!(source.exists());
+        assert_eq!(std::fs::read_to_string(&dest).expect("read dest"), "old");
+    }
+
+    #[test]
+    fn confirm_overwrite_aborts_when_interrupted() {
+        let dest = Path::new("existing.txt");
+        let result = confirm_overwrite(dest, &interrupted_signals(), Span::test_data());
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+    }
+
+    #[test]
+    fn prompt_is_skipped_for_same_file_and_file_over_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        let existing_dir = dir.path().join("existing-dir");
+        std::fs::create_dir(&existing_dir).expect("create existing dir");
+        let existing_file = dir.path().join("existing.txt");
+        std::fs::write(&existing_file, "old").expect("write existing file");
+
+        assert!(!should_prompt_for_overwrite(
+            &source,
+            &source,
+            &UpdateMode::All
+        ));
+        assert!(!should_prompt_for_overwrite(
+            &source,
+            &existing_dir,
+            &UpdateMode::All
+        ));
+        assert!(should_prompt_for_overwrite(
+            &source,
+            &existing_file,
+            &UpdateMode::All
+        ));
+    }
+
+    #[test]
+    fn dangling_symlink_destination_prompts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        let link = dir.path().join("dangling");
+        if crate::filesystem::util::create_dangling_symlink(&link).is_err() {
+            return;
+        }
+
+        assert!(!link.exists());
+        assert!(entry_exists(&link));
+        assert!(should_prompt_for_overwrite(
+            &source,
+            &link,
+            &UpdateMode::All
+        ));
+    }
+
+    #[test]
+    fn interactive_move_same_file_returns_error_without_prompting() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        std::fs::write(&source, "hello").expect("write source");
+
+        let result = move_sources(
+            std::slice::from_ref(&source),
+            &source,
+            false,
+            &interactive_move_options(),
+            &signals_interrupted_later(),
+            Span::test_data(),
+        );
+
+        let error = result.expect_err("moving a file onto itself must fail");
+        assert!(error.to_string().contains("same"), "unexpected: {error}");
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn interactive_move_file_over_directory_is_not_dropped() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("item");
+        std::fs::write(&source, "hello").expect("write source");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(target.join("item")).expect("create destination directory");
+
+        let result = move_sources(
+            std::slice::from_ref(&source),
+            &target,
+            false,
+            &interactive_move_options(),
+            &signals_interrupted_later(),
+            Span::test_data(),
+        );
+
+        assert!(result.is_ok());
+        assert!(source.exists());
+        assert!(target.join("item").is_dir());
     }
 }

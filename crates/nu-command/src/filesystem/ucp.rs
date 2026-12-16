@@ -1,10 +1,14 @@
+use super::util::{confirm, entry_exists, is_directory, is_same_file, run_interruptible};
 use nu_engine::command_prelude::*;
 use nu_glob::MatchOptions;
 use nu_protocol::{
-    NuGlob,
+    NuGlob, Signals,
     shell_error::{self, generic::GenericError, io::IoError},
 };
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{MAIN_SEPARATOR, Path, PathBuf},
+};
 use uu_cp::{BackupMode, CopyMode, CpError, UpdateMode};
 use uucore::{localized_help_template, translate};
 
@@ -313,22 +317,275 @@ impl Command for UCp {
             context: None,
         };
 
-        if let Err(error) = uu_cp::copy(&sources, &target_path, &options) {
-            match error {
-                // code should still be EXIT_ERR as does GNU cp
-                CpError::NotAllFilesCopied => {}
-                _ => {
-                    return Err(ShellError::Generic(GenericError::new_internal(
-                        format!("{error}"),
-                        translate!(&error.to_string()),
-                    )));
-                }
-            };
-            // TODO: What should we do in place of set_exit_code?
-            // uucore::error::set_exit_code(EXIT_ERR);
-        }
+        copy_sources(
+            &sources,
+            &target_path,
+            &options,
+            engine_state.signals(),
+            call.head,
+        )?;
         Ok(PipelineData::empty())
     }
+}
+
+/// Copies every source to `target`, polling `signals` between files.
+fn copy_sources(
+    sources: &[PathBuf],
+    target: &Path,
+    options: &uu_cp::Options,
+    signals: &Signals,
+    span: Span,
+) -> Result<(), ShellError> {
+    signals.check(&span)?;
+
+    // `uu_cp` rejects several sources that are not copied into a directory.
+    // Let it validate the whole list once so the error stays unchanged.
+    if sources.len() > 1 && !target.is_dir() {
+        return copy_batch(sources, target, options);
+    }
+
+    run_interruptible(sources, signals, span, |source| {
+        if matches!(options.overwrite, uu_cp::OverwriteMode::Interactive(_)) {
+            copy_source_interactive(source, target, options, signals, span)
+        } else {
+            copy_batch(std::slice::from_ref(source), target, options)
+        }
+    })
+}
+
+/// Copies one source interactively, asking a [`Signals`]-aware prompt before
+/// overwriting existing files.
+///
+/// Confirmed overwrites are copied first. The source tree is then copied with
+/// `--no-clobber`, which fills in every destination that does not exist yet
+/// (or was just confirmed) and leaves declined files untouched.
+fn copy_source_interactive(
+    source: &Path,
+    target: &Path,
+    options: &uu_cp::Options,
+    signals: &Signals,
+    span: Span,
+) -> Result<(), ShellError> {
+    signals.check(&span)?;
+
+    let source = source.to_path_buf();
+    let dest = destination_for(&source, target, target.is_dir());
+    if skips_interactive_prompt(&source, &dest, options) {
+        // `uu_cp` rejects these copies before it would ask to overwrite, so let
+        // it report the error instead of swallowing the copy behind a decline.
+        return copy_batch(
+            std::slice::from_ref(&source),
+            target,
+            &clobber_options(options),
+        );
+    }
+
+    let mut approved = Vec::new();
+    let mut visited = HashSet::new();
+    collect_approved_overwrites(
+        &source,
+        &dest,
+        options,
+        signals,
+        span,
+        &mut visited,
+        &mut approved,
+    )?;
+
+    for (source, dest) in &approved {
+        signals.check(&span)?;
+        copy_approved_file(source, dest, options)?;
+        signals.check(&span)?;
+    }
+
+    signals.check(&span)?;
+    let no_clobber = uu_cp::Options {
+        overwrite: uu_cp::OverwriteMode::NoClobber,
+        ..options.clone()
+    };
+    copy_batch(std::slice::from_ref(&source), target, &no_clobber)?;
+    signals.check(&span)?;
+    Ok(())
+}
+
+/// Mirrors `uu_cp`'s destination path computation for a single source.
+fn destination_for(source: &Path, target: &Path, target_is_dir: bool) -> PathBuf {
+    if !target_is_dir {
+        return target.to_path_buf();
+    }
+    if source == Path::new(".") {
+        return target.to_path_buf();
+    }
+    let root = source.parent().unwrap_or(source);
+    uu_cp::localize_to_target(root, source, target).unwrap_or_else(|_| target.to_path_buf())
+}
+
+/// Walks the source tree and asks the user about every destination that already
+/// exists, collecting the overwrites that were confirmed.
+fn collect_approved_overwrites(
+    source: &Path,
+    dest: &Path,
+    options: &uu_cp::Options,
+    signals: &Signals,
+    span: Span,
+    visited: &mut HashSet<PathBuf>,
+    approved: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<(), ShellError> {
+    signals.check(&span)?;
+
+    if source.symlink_metadata().is_err() {
+        // Let `uu_cp` report missing sources while copying the tree.
+        return Ok(());
+    }
+    let is_dir = source_is_directory(source, options);
+    if is_dir {
+        if !options.recursive || dest.starts_with(source) {
+            return Ok(());
+        }
+        let visited_dir = if options.dereference {
+            let Ok(canonical) = source.canonicalize() else {
+                return Ok(());
+            };
+            if !visited.insert(canonical.clone()) {
+                return Ok(());
+            }
+            Some(canonical)
+        } else {
+            None
+        };
+
+        let entries = std::fs::read_dir(source);
+        if let Ok(entries) = entries {
+            for entry in entries {
+                signals.check(&span)?;
+                let Ok(entry) = entry else { continue };
+                collect_approved_overwrites(
+                    &entry.path(),
+                    &dest.join(entry.file_name()),
+                    options,
+                    signals,
+                    span,
+                    visited,
+                    approved,
+                )?;
+            }
+        }
+
+        if let Some(canonical) = visited_dir {
+            visited.remove(&canonical);
+        }
+        return Ok(());
+    }
+
+    if !entry_exists(dest) {
+        return Ok(());
+    }
+    if is_same_file(source, dest) {
+        // The no-clobber pass reports the same-file error from `uu_cp`.
+        return Ok(());
+    }
+    if is_directory(dest) && !source_is_directory(source, options) {
+        // Copying a file over a directory is an error in `uu_cp`; copy it
+        // directly so that error is reported instead of treated as declined.
+        approved.push((source.to_path_buf(), dest.to_path_buf()));
+        return Ok(());
+    }
+    if should_prompt_for_overwrite(source, dest, options) && confirm_overwrite(dest, signals, span)?
+    {
+        approved.push((source.to_path_buf(), dest.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn source_is_directory(source: &Path, options: &uu_cp::Options) -> bool {
+    source.is_dir() && (options.dereference || !source.is_symlink())
+}
+
+/// Whether `uu_cp` rejects the copy for structural reasons before it would ask
+/// about overwriting.
+fn skips_interactive_prompt(source: &Path, dest: &Path, options: &uu_cp::Options) -> bool {
+    is_same_file(source, dest) || (is_directory(dest) && !source_is_directory(source, options))
+}
+
+/// Whether `uu_cp` would ask before overwriting `dest` for `source`.
+fn should_prompt_for_overwrite(source: &Path, dest: &Path, options: &uu_cp::Options) -> bool {
+    match options.update {
+        UpdateMode::IfOlder => {
+            let newer = source
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .and_then(|source_time| {
+                    dest.metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .map(|dest_time| source_time > dest_time)
+                });
+            newer.unwrap_or(true)
+        }
+        // Nushell's `cp` only builds `All` or `IfOlder` (`--update`).
+        UpdateMode::All => true,
+        _ => false,
+    }
+}
+
+fn confirm_overwrite(dest: &Path, signals: &Signals, span: Span) -> Result<bool, ShellError> {
+    confirm(
+        format!("cp: overwrite '{}'?", dest.display()),
+        signals,
+        span,
+    )
+}
+
+/// Copies a single file whose overwrite the user confirmed.
+fn copy_approved_file(
+    source: &Path,
+    dest: &Path,
+    options: &uu_cp::Options,
+) -> Result<(), ShellError> {
+    let options = uu_cp::Options {
+        // `dest` is already resolved, so copy to that exact path.
+        no_target_dir: true,
+        recursive: false,
+        parents: false,
+        progress_bar: false,
+        ..clobber_options(options)
+    };
+    let source = source.to_path_buf();
+    copy_batch(std::slice::from_ref(&source), dest, &options)
+}
+
+/// Turns the interactive overwrite mode into plain clobbering.
+fn clobber_options(options: &uu_cp::Options) -> uu_cp::Options {
+    let overwrite = match options.overwrite {
+        uu_cp::OverwriteMode::Interactive(clobber) => uu_cp::OverwriteMode::Clobber(clobber),
+        overwrite => overwrite,
+    };
+    uu_cp::Options {
+        overwrite,
+        ..options.clone()
+    }
+}
+
+/// Runs [`uu_cp::copy`], ignoring the non-fatal partial-copy result.
+fn copy_batch(
+    sources: &[PathBuf],
+    target: &Path,
+    options: &uu_cp::Options,
+) -> Result<(), ShellError> {
+    if let Err(error) = uu_cp::copy(sources, target, options) {
+        match error {
+            // code should still be EXIT_ERR as does GNU cp
+            CpError::NotAllFilesCopied => {}
+            _ => {
+                return Err(ShellError::Generic(GenericError::new_internal(
+                    format!("{error}"),
+                    translate!(&error.to_string()),
+                )));
+            }
+        };
+        // TODO: What should we do in place of set_exit_code?
+        // uucore::error::set_exit_code(EXIT_ERR);
+    }
+    Ok(())
 }
 
 const ATTR_UNSET: uu_cp::Preserve = uu_cp::Preserve::No { explicit: true };
@@ -431,8 +688,163 @@ fn parse_and_set_attribute(
 #[cfg(test)]
 mod test {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    fn copy_options() -> uu_cp::Options {
+        uu_cp::Options {
+            overwrite: uu_cp::OverwriteMode::Clobber(uu_cp::ClobberMode::Standard),
+            ..uu_cp::Options::default()
+        }
+    }
+
+    fn interactive_copy_options() -> uu_cp::Options {
+        uu_cp::Options {
+            overwrite: uu_cp::OverwriteMode::Interactive(uu_cp::ClobberMode::Standard),
+            ..uu_cp::Options::default()
+        }
+    }
+
+    fn interrupted_signals() -> Signals {
+        Signals::new(Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Fails a prompt quickly if one is shown, instead of blocking on the TTY.
+    fn signals_interrupted_later() -> Signals {
+        let flag = Arc::new(AtomicBool::new(false));
+        let signals = Signals::new(flag.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            flag.store(true, Ordering::Relaxed);
+        });
+        signals
+    }
+
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(UCp)
+    }
+
+    #[test]
+    fn interrupted_copy_returns_interrupted_without_copying() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&source, "hello").expect("write source");
+
+        let result = copy_sources(
+            std::slice::from_ref(&source),
+            &dest,
+            &copy_options(),
+            &interrupted_signals(),
+            Span::test_data(),
+        );
+
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn interrupted_interactive_copy_returns_interrupted() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        std::fs::write(&dest, "old").expect("write dest");
+
+        let result = copy_sources(
+            std::slice::from_ref(&source),
+            &dest,
+            &interactive_copy_options(),
+            &interrupted_signals(),
+            Span::test_data(),
+        );
+
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+        assert_eq!(std::fs::read_to_string(&dest).expect("read dest"), "old");
+    }
+
+    #[test]
+    fn confirm_overwrite_aborts_when_interrupted() {
+        let dest = Path::new("existing.txt");
+        let result = confirm_overwrite(dest, &interrupted_signals(), Span::test_data());
+        assert!(matches!(result, Err(ShellError::Interrupted { .. })));
+    }
+
+    #[test]
+    fn interactive_prompt_skips_same_file_and_directory_destination() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        let dest_dir = dir.path().join("dest-dir");
+        std::fs::create_dir(&dest_dir).expect("create dest dir");
+        let other = dir.path().join("other.txt");
+        std::fs::write(&other, "other").expect("write other");
+
+        let options = interactive_copy_options();
+        assert!(skips_interactive_prompt(&source, &source, &options));
+        assert!(skips_interactive_prompt(&source, &dest_dir, &options));
+        assert!(!skips_interactive_prompt(&source, &other, &options));
+    }
+
+    #[test]
+    fn interactive_copy_does_not_prompt_for_same_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        std::fs::write(&source, "hello").expect("write source");
+
+        let result = copy_source_interactive(
+            &source,
+            &source,
+            &interactive_copy_options(),
+            &signals_interrupted_later(),
+            Span::test_data(),
+        );
+
+        assert!(result.is_ok());
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn interactive_copy_does_not_skip_file_over_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("item");
+        std::fs::write(&source, "hello").expect("write source");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(target.join("item")).expect("create destination directory");
+
+        let result = copy_source_interactive(
+            &source,
+            &target,
+            &interactive_copy_options(),
+            &signals_interrupted_later(),
+            Span::test_data(),
+        );
+
+        assert!(result.is_ok());
+        assert!(source.exists());
+        assert!(target.join("item").is_dir());
+    }
+
+    #[test]
+    fn dangling_symlink_is_an_existing_destination() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("source.txt");
+        std::fs::write(&source, "hello").expect("write source");
+        let link = dir.path().join("dangling");
+        if crate::filesystem::util::create_dangling_symlink(&link).is_err() {
+            return;
+        }
+
+        assert!(!link.exists());
+        assert!(entry_exists(&link));
+        assert!(!skips_interactive_prompt(
+            &source,
+            &link,
+            &interactive_copy_options()
+        ));
     }
 }
