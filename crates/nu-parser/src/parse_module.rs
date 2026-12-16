@@ -498,7 +498,15 @@ pub fn parse_module_block(
     module_name: &[u8],
 ) -> (Block, Module, Vec<Span>) {
     working_set.enter_scope();
+    parse_scoped_module(working_set, span, module_name)
+}
 
+// Consumes the scope entered by the inline or file caller.
+fn parse_scoped_module(
+    working_set: &mut StateWorkingSet,
+    span: Span,
+    module_name: &[u8],
+) -> (Block, Module, Vec<Span>) {
     // A bracket table recorded for the module's file serves only this parse (see `lex_file`).
     let bracket_tables = working_set.bracket_tables.len();
     let (output, err) = lex_file(working_set, span, &[], &[], false);
@@ -817,8 +825,10 @@ fn parse_module_file(
             return None;
         }
 
-        let (block, mut module, module_comments) =
-            parse_module_block(working_set, new_span, module_name.as_bytes());
+        let (block, mut module, module_comments) = {
+            working_set.delta.enter_file_scope();
+            parse_scoped_module(working_set, new_span, module_name.as_bytes())
+        };
 
         working_set.files.pop();
 

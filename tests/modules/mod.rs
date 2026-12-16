@@ -139,6 +139,76 @@ fn module_nested_imports(playground: Playground) -> Result {
     tester.run("bar").expect_value_eq("bar")
 }
 
+// A file module must not see the importer's private commands (#11801).
+#[test]
+fn module_file_scope_private_command(playground: Playground) -> Result {
+    playground.file(
+        "parent.nu",
+        "def helper11801 [] { 77 }; use child.nu probe; probe",
+    )?;
+    playground.file("child.nu", "export def probe [] { helper11801 }")?;
+    test()
+        .cwd(playground.path())
+        .run("source parent.nu")
+        .expect_error_code_eq("nu::shell::external_command")
+}
+
+// A file module must not capture the importer's constants (#11801).
+#[test]
+fn module_file_scope_constant(playground: Playground) -> Result {
+    playground.file("mod.nu", "export def probe [] { $x11801 }")?;
+    test()
+        .cwd(playground.path())
+        .run("const x11801 = 77; use mod.nu probe; probe")
+        .expect_error_code_eq("nu::parser::variable_not_found")
+}
+
+// A file imported through a different module must still resolve the same built-in (#11801).
+#[rstest]
+#[case::different_arity("use child.nu other; export def merge [a b c] { 0 }")]
+#[case::predeclared("use child.nu other; export def merge [a] { {score: 0} }")]
+#[case::declared("export def merge [a] { {score: 0} }; use child.nu other")]
+fn module_file_scope_import_order(
+    #[case] parent: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file("parent.nu", parent)?;
+    playground.file(
+        "child.nu",
+        indoc::indoc! {"
+            export def other [] {}
+            export def score [] { {x: 1} | merge {score: 42} | get score }
+        "},
+    )?;
+
+    for imports in [
+        "use child.nu score; use parent.nu",
+        "use parent.nu; use child.nu score",
+    ] {
+        test()
+            .cwd(playground.path())
+            .run(format!("{imports}; score"))
+            .expect_value_eq(42)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn module_file_scope_forward_reference(playground: Playground) -> Result {
+    playground.file(
+        "parent.nu",
+        indoc::indoc! {"
+            module inner { export def local [] { helper } }
+            export use inner local
+            def helper [] { 42 }
+        "},
+    )?;
+    test()
+        .cwd(playground.path())
+        .run("use parent.nu; parent local")
+        .expect_value_eq(42)
+}
+
 #[test]
 fn module_nested_imports_in_dirs(playground: Playground) -> Result {
     playground.file("main.nu", "export use spam/spam.nu [ foo bar ]")?;
