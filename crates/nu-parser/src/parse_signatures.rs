@@ -258,8 +258,8 @@ pub fn parse_var_with_opt_type(
             let ty = parse_annotation(working_set, spans, spans_idx);
 
             if !is_variable(&var_name) {
-                working_set.error(invalid_variable_name(&var_name, spans[*spans_idx - 1]));
-                return (garbage(working_set, spans[*spans_idx - 1]), None);
+                working_set.error(invalid_variable_name(&var_name, name_span));
+                return (garbage(working_set, name_span), None);
             }
 
             ensure_not_reserved_variable_name(working_set, &var_name, name_span);
