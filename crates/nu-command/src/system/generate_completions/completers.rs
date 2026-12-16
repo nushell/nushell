@@ -458,7 +458,13 @@ pub(super) fn nu_word(text: &str) -> String {
     } else if !text.contains('\'') {
         format!("'{text}'")
     } else {
-        format!("r#'{text}'#")
+        // A raw string closes at the first `'#` followed by as many hashes as its opener, so
+        // choose a hash count the text can't close, as Rust raw strings do.
+        let mut hashes = String::from("#");
+        while text.contains(format!("'{hashes}").as_str()) {
+            hashes.push('#');
+        }
+        format!("r{hashes}'{text}'{hashes}")
     }
 }
 
@@ -649,5 +655,10 @@ mod tests {
                 "'true'"
             ]
         );
+    }
+
+    #[test]
+    fn quotes_a_single_quote_followed_by_a_hash() {
+        assert_eq!(nu_word("it'#s"), "r##'it'#s'##");
     }
 }

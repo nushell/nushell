@@ -93,6 +93,26 @@ fn generated_module_parses(
         .expect_value_eq(test_record! { "parses" => true, "defines" => true })
 }
 
+/// A value clap lists can contain a single quote followed by `#`, which needs a raw string
+/// with enough hashes so that it doesn't close early.
+#[test]
+fn quotes_a_value_with_a_single_quote_followed_by_a_hash() -> Result {
+    let code = r#"
+        let text = $in
+        let module = $text | generate completions tool --source help
+        {
+            parses: ($module | nu-check --as-module)
+            escapes: ($module | str contains "r##'it'#s'##")
+        }
+    "#;
+    test()
+        .run_with_data(
+            code,
+            "Options:\n  --format <FMT>  fmt [possible values: it'#s]\n",
+        )
+        .expect_value_eq(test_record! { "parses" => true, "escapes" => true })
+}
+
 /// `use` names the module after the file, and a module can't export an extern with its own
 /// name, so a module loaded with `use` is saved under a name other than the tool's.
 #[test]
