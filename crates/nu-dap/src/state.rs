@@ -68,6 +68,28 @@ pub(crate) struct PauseSnapshot {
     pub config: Arc<nu_protocol::Config>,
     /// Engine-derived rendering facts, for the same reason as `config`.
     pub cache: Arc<RenderCache>,
+    /// Where the stop is in its IR listing, for the extension's IR panel.
+    pub ir: Option<IrView>,
+}
+
+/// An instruction's place in its block's IR listing: what the extension's IR
+/// panel shows, sent as the custom `nuDapIr` event.
+#[derive(Debug, Clone)]
+pub(crate) struct IrView {
+    /// The whole listing, shared by every stop recorded in the same block.
+    pub text: Arc<str>,
+    pub instruction_index: usize,
+    pub instruction_count: usize,
+}
+
+impl IrView {
+    pub(crate) fn event(&self) -> crate::dap::types::DapEvent {
+        crate::dap::types::DapEvent::NuDapIr {
+            text: self.text.to_string(),
+            instruction_index: self.instruction_index,
+            instruction_count: self.instruction_count,
+        }
+    }
 }
 
 /// Rendering facts that need `EngineState` to resolve, computed once after
@@ -102,6 +124,7 @@ impl PauseSnapshot {
             next_ref: 7, // 1..=6 reserved for scope roots
             config: Arc::default(),
             cache: Arc::default(),
+            ir: None,
         }
     }
 
@@ -407,6 +430,8 @@ pub(crate) struct TimelineEntry {
     pub depth: usize,
     /// Whether execution actually paused here, for reverse-continue.
     pub is_breakpoint: bool,
+    /// Sent again when time travel stops here, so the IR panel follows.
+    pub ir: IrView,
 }
 
 /// Answer to a UI request (QuickPick / InputBox) shown by the client.
@@ -513,6 +538,10 @@ pub(crate) struct DebugState {
     /// Interrupt flag for the eval thread's own scratch evaluations
     /// (conditions, logpoints); raised by terminate and restart.
     pub scratch_interrupt: Arc<std::sync::atomic::AtomicBool>,
+    /// The run's own interrupt signal, installed by `engine::prepare_engine`
+    /// and raised by terminate and restart. A run with no debugger
+    /// (`noDebug`) has nothing else to stop it.
+    pub run_interrupt: Arc<std::sync::atomic::AtomicBool>,
     /// Eval thread waits on this while paused; server thread notifies
     /// after setting `resume_requested` + new `run_mode`.
     pub resume_cv: Condvar,
@@ -564,6 +593,7 @@ impl DebugState {
             terminate_flag: std::sync::atomic::AtomicBool::new(false),
             scratch: Mutex::new(None),
             scratch_interrupt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            run_interrupt: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             resume_cv: Condvar::new(),
             paused_cv: Condvar::new(),
             cache: Mutex::new(Arc::default()),
@@ -599,6 +629,8 @@ impl DebugState {
         drop(session);
         self.terminate_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.run_interrupt
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.interrupt_scratch();
         self.resume_cv.notify_all();
         self.ui.cv.notify_all();
@@ -613,6 +645,8 @@ impl DebugState {
         session.resume_requested = true;
         drop(session);
         self.terminate_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.run_interrupt
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.interrupt_scratch();
         self.resume_cv.notify_all();
