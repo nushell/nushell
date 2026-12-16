@@ -31,3 +31,95 @@ fn format_duration_caps_float_precision() -> Result {
     let code = "$env.config.float_precision = 70000; 1234567ns | format duration ms | str length";
     test().run(code).expect_value_eq(65540)
 }
+
+#[rstest]
+#[case::zero("0sec", "PT0S")]
+#[case::hours_and_seconds("1hr + 59sec", "PT1H59S")]
+#[case::negative("-3day", "-PT72H")]
+#[case::fractional("1.5sec", "PT1.5S")]
+#[case::nanosecond("1ns", "PT0.000000001S")]
+#[case::compound("2day + 3hr + 4min + 5006ms", "PT51H4M5.006S")]
+#[case::max_nanoseconds("9223372036854775807ns", "PT2562047H47M16.854775807S")]
+#[case::min_nanoseconds("(-9223372036854775807ns - 1ns)", "-PT2562047H47M16.854775808S")]
+#[case::negative_nanosecond("-1ns", "-PT0.000000001S")]
+fn format_duration_iso8601(#[case] duration: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("({duration}) | format duration --iso8601"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn format_duration_iso8601_ignores_float_precision() -> Result {
+    let code = "$env.config.float_precision = 1; 1.234567sec | format duration --iso8601";
+    test().run(code).expect_value_eq("PT1.234567S")
+}
+
+#[test]
+fn format_duration_iso8601_list() -> Result {
+    test()
+        .run("[0sec 1min] | format duration --iso8601")
+        .expect_value_eq(vec!["PT0S", "PT1M"])
+}
+
+#[test]
+fn format_duration_iso8601_const() -> Result {
+    let code = "const D = (1hr + 59sec | format duration --iso8601); $D";
+    test().run(code).expect_value_eq("PT1H59S")
+}
+
+#[test]
+fn format_duration_iso8601_table_column() -> Result {
+    let code = "[[elapsed]; [1hr]] | update elapsed { format duration --iso8601 } | get elapsed.0";
+    test().run(code).expect_value_eq("PT1H")
+}
+
+#[test]
+fn format_duration_cell_paths() -> Result {
+    let code = "[[elapsed]; [1hr]] | format duration sec elapsed | get elapsed.0";
+    test().run(code).expect_value_eq("3600 sec")
+}
+
+#[test]
+fn format_duration_requires_unit() -> Result {
+    let err = test().run("1hr | format duration").expect_error()?;
+    assert!(matches!(err, ShellError::MissingParameter { .. }));
+    Ok(())
+}
+
+#[rstest]
+#[case::column_name("[[elapsed]; [1hr]] | format duration --iso8601 elapsed")]
+#[case::unit("1hr | format duration --iso8601 sec")]
+#[case::unit_and_cell_path("[[elapsed]; [1hr]] | format duration --iso8601 sec elapsed")]
+fn format_duration_iso8601_rejects_positional(#[case] code: &str) -> Result {
+    let ShellError::Generic(err) = test().run(code).expect_error()? else {
+        panic!("expected a generic error");
+    };
+    assert_eq!(err.error, "Incompatible parameters");
+    assert_eq!(err.msg, "cannot pass positional arguments with `--iso8601`");
+    let help = err.help.as_deref().unwrap_or_default();
+    assert!(help.contains("update"), "unexpected help: {help}");
+    assert!(
+        help.contains("format duration --iso8601"),
+        "unexpected help: {help}"
+    );
+    Ok(())
+}
+
+#[test]
+fn format_duration_iso8601_const_rejects_positional() -> Result {
+    let err = test()
+        .run("const D = (1hr | format duration --iso8601 sec); $D")
+        .expect_parse_error()?;
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Incompatible parameters") || msg.contains("--iso8601"),
+        "unexpected parse error: {msg}"
+    );
+    Ok(())
+}
+
+#[test]
+fn format_duration_iso8601_allows_omitted_optional_variable() -> Result {
+    let code = "def fmt [--iso8601, unit?: string] { format duration --iso8601=$iso8601 $unit }; 1hr | fmt --iso8601";
+    test().run(code).expect_value_eq("PT1H")
+}
