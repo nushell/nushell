@@ -1,5 +1,7 @@
 use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
 pub struct FromSsv;
@@ -78,6 +80,18 @@ enum HeaderOptions<'a> {
     WithoutHeaders,
 }
 
+/// Byte offset of the first grapheme starting at or after display column `col`.
+fn byte_at_column(line: &str, col: usize) -> usize {
+    let mut width = 0;
+    for (i, grapheme) in line.grapheme_indices(true) {
+        if width >= col {
+            return i;
+        }
+        width += grapheme.width();
+    }
+    line.len()
+}
+
 fn parse_aligned_columns<'a>(
     lines: impl Iterator<Item = &'a str>,
     headers: HeaderOptions,
@@ -93,23 +107,13 @@ fn parse_aligned_columns<'a>(
                     .iter()
                     .enumerate()
                     .map(|(i, (header_name, start_position))| {
-                        let char_index_start = match l.char_indices().nth(*start_position) {
-                            Some(idx) => idx.0,
-                            None => l.len(),
-                        };
+                        let byte_index_start = byte_at_column(l, *start_position);
                         let val = match headers.get(i + 1) {
                             Some((_, end)) => {
-                                if *end < l.chars().count() {
-                                    let char_index_end = match l.char_indices().nth(*end) {
-                                        Some(idx) => idx.0,
-                                        None => l.len(),
-                                    };
-                                    l.get(char_index_start..char_index_end)
-                                } else {
-                                    l.get(char_index_start..)
-                                }
+                                let byte_index_end = byte_at_column(l, *end);
+                                l.get(byte_index_start..byte_index_end.max(byte_index_start))
                             }
-                            None => l.get(char_index_start..),
+                            None => l.get(byte_index_start..),
                         }
                         .unwrap_or("")
                         .trim()
@@ -133,7 +137,7 @@ fn parse_aligned_columns<'a>(
                     None => (current_pos, indices),
                     Some(index) => {
                         let absolute_index = current_pos + index;
-                        indices.push(line[..absolute_index].chars().count());
+                        indices.push(line[..absolute_index].width());
                         (absolute_index + value.len(), indices)
                     }
                 },
@@ -311,6 +315,21 @@ mod tests {
     fn aligned_columns_multibyte_header() {
         let result = string_to_table("é  b\n1  2  3", false, true, 2);
         assert_eq!(result, vec![vec![owned("é", "1"), owned("b", "2  3")]]);
+    }
+
+    #[test]
+    fn aligned_columns_wide_and_joined_emoji() {
+        let result = string_to_table("aa  x\n😀  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("aa", "😀"), owned("x", "y")]]);
+
+        let result = string_to_table("aa  x\n👨‍👩‍👧‍👦  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("aa", "👨‍👩‍👧‍👦"), owned("x", "y")]]);
+    }
+
+    #[test]
+    fn aligned_columns_leading_tab() {
+        let result = string_to_table("a   b\n\tx  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "x"), owned("b", "y")]]);
     }
 
     #[test]
