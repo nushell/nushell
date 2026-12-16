@@ -348,6 +348,12 @@ pub enum ParseError {
     )]
     ElseOnNewLine(#[label("`else` cannot start a new statement")] Span),
 
+    /// A variable name, such as a `def` parameter or a `let` binding, contains a character that is
+    /// not allowed, or is empty.
+    #[error("Invalid name.")]
+    #[diagnostic(code(nu::parser::invalid_variable_name), help("{2}"))]
+    InvalidVariableName(#[label("{1}")] Span, String, String),
+
     #[error("Alias name not supported.")]
     #[diagnostic(code(nu::parser::variable_not_valid))]
     AliasNotValid(
@@ -938,6 +944,7 @@ impl ParseError {
             ParseError::VariableNotFound(_, s) => *s,
             ParseError::EnvVarNotVar(_, s) => *s,
             ParseError::VariableNotValid(s) => *s,
+            ParseError::InvalidVariableName(s, _, _) => *s,
             ParseError::AliasNotValid(s) => *s,
             ParseError::CommandDefNotValid(s) => *s,
             ParseError::ModuleNotFound(s, _) => *s,
