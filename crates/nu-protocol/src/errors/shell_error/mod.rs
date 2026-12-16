@@ -116,12 +116,12 @@ pub enum ShellError {
     ///
     /// ## Resolution
     ///
-    /// Replace the `null` with an empty list first, with `default []`.
+    /// Replace the `null` first with a value the command takes, for example with `default []`.
     #[error("Input type not supported.")]
     #[diagnostic(
         code(nu::shell::only_supports_this_input_type),
         help(
-            "The input is null, for example from an optional access like `$x.a?`. Replace it with an empty list first: `... | default [] | ...`"
+            "The input is null, for example from an optional access like `$x.a?`. Replace it first with a value this command takes, for example `... | default [] | ...`"
         )
     )]
     NothingInputNotSupported {

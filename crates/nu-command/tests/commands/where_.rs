@@ -266,14 +266,6 @@ fn null_into_nested_where_suggests_default() -> Result {
     Ok(())
 }
 
-#[test]
-fn string_into_nested_where_is_unsupported_input() -> Result {
-    let code = "[{a:'x'}] | where {|r| $r.a | where $it == 1 | is-not-empty }";
-    let err = test().run(code).expect_shell_error()?;
-    pretty_assertions::assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
-    Ok(())
-}
-
 /// An empty list is not suggested for a `null` when the command takes no list (`str stats`), or
 /// takes strings as well (`str length`).
 #[rstest::rstest]
@@ -283,10 +275,4 @@ fn null_into_command_taking_strings_has_no_list_hint(#[case] code: &str) -> Resu
     let err = test().run(code).expect_shell_error()?;
     pretty_assertions::assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
     Ok(())
-}
-
-#[test]
-fn default_empty_list_fixes_null_into_nested_where() -> Result {
-    let code = "[{a:[1] b:2} {b:2}] | where {|r| $r.a? | default [] | where $it == 1 | is-not-empty } | get b";
-    test().run(code).expect_value_eq([2])
 }

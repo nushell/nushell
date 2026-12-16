@@ -2259,19 +2259,6 @@ fn check_assignment_type(
     }
 }
 
-/// Whether an empty list is a sensible replacement for `null` as input of a command taking
-/// `input_types`: it takes a list or table, and no string, for which `""` could be meant instead.
-fn empty_list_replaces_null(input_types: &[Type]) -> bool {
-    let accepts = |pred: fn(&Type) -> bool| {
-        input_types.iter().any(|ty| match ty {
-            Type::OneOf(oneof) => oneof.iter().any(pred),
-            ty => pred(ty),
-        })
-    };
-    accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_)))
-        && !accepts(|ty| matches!(ty, Type::String))
-}
-
 /// Type check pipeline input against command's input types
 fn check_input_types(
     input: &PipelineData,
@@ -2279,6 +2266,13 @@ fn check_input_types(
     head: Span,
 ) -> Result<(), ShellError> {
     let io_types = &signature.input_output_types;
+    // Whether the command takes a type matching `pred`, directly or inside a `oneof`.
+    let accepts = |pred: fn(&Type) -> bool| {
+        io_types.iter().any(|(ty, _)| match ty {
+            Type::OneOf(oneof) => oneof.iter().any(pred),
+            ty => pred(ty),
+        })
+    };
 
     // If a command doesn't have any input/output types, then treat command input type as any
     if io_types.is_empty() {
@@ -2299,14 +2293,7 @@ fn check_input_types(
         // checked like any other input, so `[nothing -> X, polars_dataframe -> X]` rejects some
         // other plugin's custom value the same way `polars_dataframe -> X` does.
         PipelineData::Value(Value::Custom { .. }, ..)
-            if io_types.iter().any(|(input_type, _)| {
-                let is_collection =
-                    |ty: &Type| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_));
-                match input_type {
-                    Type::OneOf(oneof) => oneof.iter().any(is_collection),
-                    ty => is_collection(ty),
-                }
-            }) =>
+            if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_))) =>
         {
             return Ok(());
         }
@@ -2326,9 +2313,11 @@ fn check_input_types(
 
     match (input, expected_string) {
         (PipelineData::Empty, _) => Err(ShellError::PipelineEmpty { dst_span: head }),
-        // `null` into a command taking lists: suggest `default []`
+        // `null` into a command taking lists but no string, for which `""` could be meant instead:
+        // suggest `default []`
         (PipelineData::Value(Value::Nothing { .. }, ..), Some(expected_string))
-            if empty_list_replaces_null(&input_types) =>
+            if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_)))
+                && !accepts(|ty| matches!(ty, Type::String)) =>
         {
             Err(ShellError::NothingInputNotSupported {
                 exp_input_type: expected_string,
