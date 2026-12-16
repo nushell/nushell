@@ -1388,11 +1388,14 @@ fn debuggee_receives_converted_path_without_config(
 fn startup_config_reaches_the_debuggee(playground: Playground) -> nu_test_support::Result {
     // The adapter evaluates the user's startup files before serving, so a
     // debugged script sees the same shell the user has: custom commands and
-    // `$env` from config.nu, not a bare engine.
+    // `$env` from config.nu, not a bare engine. An external there writes to
+    // stderr: with no newline after it, its output would otherwise run into
+    // the first DAP header and no reply could be read.
     let config = playground.path().join("config.nu");
     std::fs::write(
         &config,
-        "def dap-config-helper [] { \"helper-ran\" }\n$env.DAP_FROM_CONFIG = \"env-ok\"\n",
+        "^$nu.current-exe -n --no-std-lib -c \"print --no-newline config-external\"\n\
+         def dap-config-helper [] { \"helper-ran\" }\n$env.DAP_FROM_CONFIG = \"env-ok\"\n",
     )?;
 
     let script = playground.path().join("uses_config.nu");
