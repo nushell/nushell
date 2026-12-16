@@ -2313,11 +2313,13 @@ fn check_input_types(
 
     match (input, expected_string) {
         (PipelineData::Empty, _) => Err(ShellError::PipelineEmpty { dst_span: head }),
-        // `null` into a command taking lists but no string, for which `""` could be meant instead:
-        // suggest `default []`
+        // `null` into a command taking lists but no string or number, for which `""` or `0` could
+        // be meant instead: suggest `default []`
         (PipelineData::Value(Value::Nothing { .. }, ..), Some(expected_string))
             if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_)))
-                && !accepts(|ty| matches!(ty, Type::String)) =>
+                && !accepts(|ty| {
+                    ty.is_numeric() || matches!(ty, Type::String | Type::Duration | Type::Filesize)
+                }) =>
         {
             Err(ShellError::NothingInputNotSupported {
                 exp_input_type: expected_string,

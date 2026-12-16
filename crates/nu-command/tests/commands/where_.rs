@@ -267,11 +267,12 @@ fn null_into_nested_where_suggests_default() -> Result {
 }
 
 /// An empty list is not suggested for a `null` when the command takes no list (`str stats`), or
-/// takes strings as well (`str length`).
+/// takes strings (`str length`) or numbers (`math abs`) as well.
 #[rstest::rstest]
 #[case::only_string("[{a:'x'} {b:2}] | where {|r| $r.a? | str stats | is-not-empty }")]
 #[case::string_or_list("[{a:'x'} {b:2}] | where {|r| ($r.a? | str length) > 0 }")]
-fn null_into_command_taking_strings_has_no_list_hint(#[case] code: &str) -> Result {
+#[case::number_or_list("[{a:-1} {b:2}] | where {|r| ($r.a? | math abs) > 0 }")]
+fn null_into_command_taking_scalars_has_no_list_hint(#[case] code: &str) -> Result {
     let err = test().run(code).expect_shell_error()?;
     pretty_assertions::assert_matches!(err, ShellError::OnlySupportsThisInputType { .. });
     Ok(())
