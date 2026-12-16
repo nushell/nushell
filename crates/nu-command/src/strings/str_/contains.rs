@@ -264,9 +264,10 @@ fn action(
 mod test {
     use super::*;
     use crate::strings::str_::{
-        AlternatingChunkReader, ChunkedReader, Xorshift64, check_chunks_and_splits,
+        AlternatingChunkReader, ChunkedReader, check_chunks_and_splits, next_usize,
         random_unicode_string, run_stream_predicate,
     };
+    use rand_chacha::{ChaCha8Rng, rand_core::SeedableRng};
 
     fn ref_contains(haystack: &str, pattern: &str, case_insensitive: bool) -> bool {
         let span = Span::test_data();
@@ -383,7 +384,7 @@ mod test {
 
     #[test]
     fn stream_contains_differential_fuzz() {
-        let mut rng = Xorshift64::new(0xC017_A115_C0DE_0003);
+        let mut rng = ChaCha8Rng::seed_from_u64(0xC017_A115_C0DE_0003);
         for case_idx in 0..240 {
             let haystack = random_unicode_string(&mut rng, 45);
             let char_boundaries: Vec<usize> = haystack
@@ -392,8 +393,8 @@ mod test {
                 .chain(std::iter::once(haystack.len()))
                 .collect();
 
-            let i1 = rng.next_usize(char_boundaries.len());
-            let i2 = rng.next_usize(char_boundaries.len());
+            let i1 = next_usize(&mut rng, char_boundaries.len());
+            let i2 = next_usize(&mut rng, char_boundaries.len());
             let (start, end) = if i1 <= i2 {
                 (char_boundaries[i1], char_boundaries[i2])
             } else {
@@ -418,7 +419,7 @@ mod test {
             for &pat in &patterns {
                 for ci in [false, true] {
                     let expected = ref_contains(&haystack, pat, ci);
-                    let chunk_size = [1, 2, 3, 7, 17, 64][rng.next_usize(6)];
+                    let chunk_size = [1, 2, 3, 7, 17, 64][next_usize(&mut rng, 6)];
                     let actual = run_stream_predicate(
                         stream_contains,
                         ChunkedReader {

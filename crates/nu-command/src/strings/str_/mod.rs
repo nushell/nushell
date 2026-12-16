@@ -35,6 +35,8 @@ use nu_protocol::{
     Value,
 };
 use nu_utils::IgnoreCaseExt;
+#[cfg(test)]
+use rand_chacha::ChaCha8Rng;
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -407,47 +409,6 @@ impl io::Read for ChunkedReader {
 }
 
 #[cfg(test)]
-pub(super) struct SplitReader {
-    pub(super) data: Vec<u8>,
-    pub(super) split_at: usize,
-    pub(super) stage: u8,
-}
-
-#[cfg(test)]
-impl io::Read for SplitReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let slice = match self.stage {
-            0 => {
-                self.stage = 1;
-                &self.data[..self.split_at]
-            }
-            1 => {
-                self.stage = 2;
-                &self.data[self.split_at..]
-            }
-            _ => return Ok(0),
-        };
-        if slice.is_empty() {
-            return self.read(buf);
-        }
-        let n = buf.len().min(slice.len());
-        buf[..n].copy_from_slice(&slice[..n]);
-        if n < slice.len() {
-            // Rewind split boundary if caller buffer was smaller than the slice.
-            if self.stage == 1 {
-                self.data.drain(..n);
-                self.split_at -= n;
-                self.stage = 0;
-            } else {
-                self.split_at += n;
-                self.stage = 1;
-            }
-        }
-        Ok(n)
-    }
-}
-
-#[cfg(test)]
 pub(super) struct AlternatingChunkReader {
     pub(super) data: Vec<u8>,
     pub(super) pos: usize,
@@ -471,27 +432,10 @@ impl io::Read for AlternatingChunkReader {
     }
 }
 
+/// Draws a number below `bound` from a fuzz test's seeded RNG.
 #[cfg(test)]
-pub(super) struct Xorshift64(u64);
-
-#[cfg(test)]
-impl Xorshift64 {
-    pub(super) fn new(seed: u64) -> Self {
-        Self(seed.max(1))
-    }
-
-    pub(super) fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    pub(super) fn next_usize(&mut self, bound: usize) -> usize {
-        (self.next_u64() as usize) % bound
-    }
+pub(super) fn next_usize(rng: &mut ChaCha8Rng, bound: usize) -> usize {
+    (rand_chacha::rand_core::Rng::next_u64(rng) as usize) % bound
 }
 
 #[cfg(test)]
@@ -502,11 +446,11 @@ pub(super) const FUZZ_TOKENS: &[&str] = &[
 ];
 
 #[cfg(test)]
-pub(super) fn random_unicode_string(rng: &mut Xorshift64, max_tokens: usize) -> String {
-    let count = rng.next_usize(max_tokens + 1);
+pub(super) fn random_unicode_string(rng: &mut ChaCha8Rng, max_tokens: usize) -> String {
+    let count = next_usize(rng, max_tokens + 1);
     let mut s = String::new();
     for _ in 0..count {
-        s.push_str(FUZZ_TOKENS[rng.next_usize(FUZZ_TOKENS.len())]);
+        s.push_str(FUZZ_TOKENS[next_usize(rng, FUZZ_TOKENS.len())]);
     }
     s
 }
@@ -569,13 +513,13 @@ pub(super) fn check_chunks_and_splits(
 
             let bytes = haystack.as_bytes();
             for split_at in 0..=bytes.len() {
+                let (left, right) = bytes.split_at(split_at);
                 let actual = run_stream_predicate(
                     predicate,
-                    SplitReader {
-                        data: bytes.to_vec(),
-                        split_at,
-                        stage: 0,
-                    },
+                    io::Read::chain(
+                        io::Cursor::new(left.to_vec()),
+                        io::Cursor::new(right.to_vec()),
+                    ),
                     pattern,
                     case_insensitive,
                 );

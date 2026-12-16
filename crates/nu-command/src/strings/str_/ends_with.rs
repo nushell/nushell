@@ -207,9 +207,10 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
 mod test {
     use super::*;
     use crate::strings::str_::{
-        AlternatingChunkReader, ChunkedReader, Xorshift64, check_chunks_and_splits,
+        AlternatingChunkReader, ChunkedReader, check_chunks_and_splits, next_usize,
         random_unicode_string, run_stream_predicate,
     };
+    use rand_chacha::{ChaCha8Rng, rand_core::SeedableRng};
 
     fn ref_ends_with(haystack: &str, pattern: &str, case_insensitive: bool) -> bool {
         let span = Span::test_data();
@@ -318,7 +319,7 @@ mod test {
 
     #[test]
     fn stream_ends_with_differential_fuzz() {
-        let mut rng = Xorshift64::new(0xE1D5_0F17_C0DE_0002);
+        let mut rng = ChaCha8Rng::seed_from_u64(0xE1D5_0F17_C0DE_0002);
         for case_idx in 0..240 {
             let haystack = random_unicode_string(&mut rng, 40);
             let char_boundaries: Vec<usize> = haystack
@@ -327,7 +328,7 @@ mod test {
                 .chain(std::iter::once(haystack.len()))
                 .collect();
 
-            let suffix_start = char_boundaries[rng.next_usize(char_boundaries.len())];
+            let suffix_start = char_boundaries[next_usize(&mut rng, char_boundaries.len())];
             let exact_suffix = haystack[suffix_start..].to_string();
             let upper_suffix = exact_suffix.to_uppercase();
             let perturbed = format!("Z{exact_suffix}");
@@ -347,7 +348,7 @@ mod test {
             for &pat in &patterns {
                 for ci in [false, true] {
                     let expected = ref_ends_with(&haystack, pat, ci);
-                    let chunk_size = [1, 2, 3, 7, 17, 64][rng.next_usize(6)];
+                    let chunk_size = [1, 2, 3, 7, 17, 64][next_usize(&mut rng, 6)];
                     let actual = run_stream_predicate(
                         stream_ends_with,
                         ChunkedReader {
