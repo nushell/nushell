@@ -216,6 +216,14 @@ impl Command for IntoInt {
     }
 }
 
+/// Truncate a float to an `i64`, or `None` if it is NaN, infinite or out of range.
+fn float_to_i64(val: f64) -> Option<i64> {
+    // -2^63 is exactly representable as f64, while 2^63 is the first value above i64::MAX.
+    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+        .contains(&val)
+        .then_some(val as i64)
+}
+
 fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     let radix = args.radix;
     let signed = args.signed;
@@ -231,13 +239,27 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
             }
         }
         Value::Filesize { val, .. } => Value::int(val.get(), head),
-        Value::Float { val, .. } => {
-            if radix == 10 {
-                Value::int(*val as i64, head)
-            } else {
-                convert_int(&Value::int(*val as i64, val_span), head, radix, "float")
+        Value::Float { val, .. } => match float_to_i64(*val) {
+            Some(n) => {
+                if radix == 10 {
+                    Value::int(n, head)
+                } else {
+                    convert_int(&Value::int(n, val_span), head, radix, "float")
+                }
             }
-        }
+            None => Value::error(
+                ShellError::CantConvert {
+                    to_type: "int".to_string(),
+                    from_type: "float".to_string(),
+                    span: val_span,
+                    help: Some(
+                        "the float is NaN, infinite, or outside the range of a 64-bit integer"
+                            .to_string(),
+                    ),
+                },
+                head,
+            ),
+        },
         Value::String { val, .. } => {
             if radix == 10 {
                 match int_from_string(val, val_span) {

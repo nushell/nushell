@@ -47,3 +47,24 @@ fn into_int_datetime(#[case] time_in: &str, #[case] int_out: i64) -> Result {
         .run_with_data("$in | into datetime --format '%+' | into int", time_in)
         .expect_value_eq(int_out)
 }
+
+#[rstest]
+#[case("\"nan\" | into float | into int")]
+#[case("\"inf\" | into float | into int")]
+#[case("\"-inf\" | into float | into int")]
+#[case("1e19 | into int")]
+#[case("-1e19 | into int")]
+#[case("1e19 | into int --radix 16")]
+fn into_int_float_not_representable(#[case] code: &str) -> Result {
+    test().run(code).expect_shell_error()?;
+    Ok(())
+}
+
+#[rstest]
+#[case("9.2e18 | into int", 9_200_000_000_000_000_000)]
+#[case("3.7 | into int", 3)]
+#[case("-3.7 | into int", -3)]
+#[case("-9223372036854775808.0 | into int", i64::MIN)]
+fn into_int_float_in_range(#[case] code: &str, #[case] expected: i64) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
