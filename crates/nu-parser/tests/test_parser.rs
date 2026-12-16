@@ -6021,3 +6021,65 @@ fn block_captures_keep_first_span_and_order() {
         Span::new(file_start + first_b, file_start + first_b + 2)
     );
 }
+
+#[rstest]
+#[case::newline(b"if 1 { }\nelse { 2 }")]
+#[case::semicolon(b"if 1 { }; else { 2 }")]
+#[case::newline_else_if(b"if 1 { }\nelse if 2 { }")]
+fn else_on_a_new_line_is_a_parse_error(#[case] source: &[u8]) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    let _ = parse(&mut working_set, None, source, false);
+
+    let Some(err) = working_set
+        .parse_errors
+        .iter()
+        .find(|err| matches!(err, ParseError::ElseOnNewLine(_)))
+    else {
+        panic!(
+            "expected an else-on-new-line error for {:?}, got {:?}",
+            String::from_utf8_lossy(source),
+            working_set.parse_errors
+        );
+    };
+    let ParseError::ElseOnNewLine(span) = err else {
+        unreachable!()
+    };
+    assert_eq!(working_set.get_span_contents(*span), b"else");
+}
+
+#[test]
+fn caret_else_is_an_external_call() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, b"^else foo", false);
+
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn else_on_a_new_line_inside_parentheses_is_not_an_error() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(IfMocked));
+    let _ = parse(
+        &mut working_set,
+        None,
+        b"(if 1 { 1 }\nelse if 2 { 2 }\nelse { 3 })",
+        false,
+    );
+
+    assert!(
+        !working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::ElseOnNewLine(_))),
+        "unexpected else-on-new-line error: {:?}",
+        working_set.parse_errors
+    );
+}
