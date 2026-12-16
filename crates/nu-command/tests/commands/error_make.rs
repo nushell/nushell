@@ -116,6 +116,49 @@ fn error_no_span_if_unspanned() -> Result {
 }
 
 #[test]
+fn error_no_span_if_unspanned_with_external_src() -> Result {
+    let code = "
+        error make -u {
+            msg: foo
+            src: { text: 'foo bar' }
+            labels: [{
+                text: bar
+                span: { start: 0 end: 3 }
+            }]
+        }
+    ";
+
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::OutsideSourceNoUrl { labels, .. } = err else {
+        return Err(err.into());
+    };
+    assert!(labels.is_empty());
+    Ok(())
+}
+
+#[test]
+fn error_no_span_if_unspanned_with_external_src_and_url() -> Result {
+    let code = "
+        error make -u {
+            msg: foo
+            src: { text: 'foo bar' }
+            url: 'https://example.com'
+            labels: [{
+                text: bar
+                span: { start: 0 end: 3 }
+            }]
+        }
+    ";
+
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::OutsideSource { labels, .. } = err else {
+        return Err(err.into());
+    };
+    assert!(labels.is_empty());
+    Ok(())
+}
+
+#[test]
 fn error_start_bigger_than_end_should_fail() -> Result {
     let code = "
         error make {

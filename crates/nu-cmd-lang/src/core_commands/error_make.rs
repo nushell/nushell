@@ -208,7 +208,11 @@ impl ErrorInfo {
                 Err(err) => err,
             })
             .collect();
-        let labels = self.clone().labels();
+        let labels = if show_labels {
+            self.clone().labels()
+        } else {
+            Vec::new()
+        };
 
         match self {
             // External error with src code and url
