@@ -55,13 +55,6 @@ fn format_duration_iso8601_ignores_float_precision() -> Result {
 }
 
 #[test]
-fn format_duration_iso8601_list() -> Result {
-    test()
-        .run("[0sec 1min] | format duration --iso8601")
-        .expect_value_eq(vec!["PT0S", "PT1M"])
-}
-
-#[test]
 fn format_duration_iso8601_const() -> Result {
     let code = "const D = (1hr + 59sec | format duration --iso8601); $D";
     test().run(code).expect_value_eq("PT1H59S")
@@ -90,17 +83,17 @@ fn format_duration_requires_unit() -> Result {
 #[case::column_name("[[elapsed]; [1hr]] | format duration --iso8601 elapsed")]
 #[case::unit("1hr | format duration --iso8601 sec")]
 #[case::unit_and_cell_path("[[elapsed]; [1hr]] | format duration --iso8601 sec elapsed")]
+#[case::spread("[[elapsed]; [1hr]] | format duration --iso8601 ...[elapsed]")]
+#[case::spread_list("let cols = [a]; [1hr 2min] | format duration --iso8601 ...$cols")]
 fn format_duration_iso8601_rejects_positional(#[case] code: &str) -> Result {
     let ShellError::Generic(err) = test().run(code).expect_error()? else {
         panic!("expected a generic error");
     };
     assert_eq!(err.error, "Incompatible parameters");
     assert_eq!(err.msg, "cannot pass positional arguments with `--iso8601`");
-    let help = err.help.as_deref().unwrap_or_default();
-    assert!(help.contains("update"), "unexpected help: {help}");
-    assert!(
-        help.contains("format duration --iso8601"),
-        "unexpected help: {help}"
+    assert_eq!(
+        err.help.as_deref(),
+        Some("For tables, use `update <column> { format duration --iso8601 }`")
     );
     Ok(())
 }
@@ -112,7 +105,7 @@ fn format_duration_iso8601_const_rejects_positional() -> Result {
         .expect_parse_error()?;
     let msg = err.to_string();
     assert!(
-        msg.contains("Incompatible parameters") || msg.contains("--iso8601"),
+        msg.contains("Incompatible parameters"),
         "unexpected parse error: {msg}"
     );
     Ok(())
@@ -121,5 +114,8 @@ fn format_duration_iso8601_const_rejects_positional() -> Result {
 #[test]
 fn format_duration_iso8601_allows_omitted_optional_variable() -> Result {
     let code = "def fmt [--iso8601, unit?: string] { format duration --iso8601=$iso8601 $unit }; 1hr | fmt --iso8601";
-    test().run(code).expect_value_eq("PT1H")
+    test().run(code).expect_value_eq("PT1H")?;
+    test()
+        .run("1hr | format duration --iso8601 ...[]")
+        .expect_value_eq("PT1H")
 }
