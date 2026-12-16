@@ -369,6 +369,49 @@ value = 2
 }
 
 #[test]
+fn save_preserves_toml_inline_and_array_comments(playground: Playground) -> Result {
+    playground.file(
+        "sample.toml",
+        r#"# package metadata
+[package]
+name = "demo" # crate name
+version = "0.1.0" # bumped on release
+features = [
+  "std", # default runtime
+  "serde", # serialization support
+  # keep footer comment
+]
+"#,
+    )?;
+
+    let expected_file = playground.path().join("out.toml");
+
+    let () = test().cwd(playground.path()).run(
+        "open sample.toml \
+             | update package.version '0.2.0' \
+             | update package.features { append 'async' } \
+             | save -f out.toml",
+    )?;
+
+    let actual = fs::read_to_string(expected_file)?;
+    assert_eq!(
+        actual,
+        r#"# package metadata
+[package]
+name = "demo" # crate name
+version = "0.2.0" # bumped on release
+features = [
+  "std", # default runtime
+  "serde", # serialization support
+  "async",
+  # keep footer comment
+]
+"#
+    );
+    Ok(())
+}
+
+#[test]
 #[deps(TESTBIN_ECHO_ENV_MIXED)]
 fn save_append_works_on_stderr(playground: Playground) -> Result {
     playground.file("log.txt", "Old")?;

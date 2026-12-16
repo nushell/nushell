@@ -153,8 +153,12 @@ fn apply_record_diff<Container: TableLike>(
                 let was_value = item.is_value();
                 // `key = value` keeps comments in the key's decor, `[key]` in the table's decor.
                 // Read the latter now, as it is dropped when the table is replaced by a value.
+                // Likewise, an inline `# comment` lives in the item's own decor suffix: the key's
+                // leaf decor holds the leading comment lines, the value/table decor suffix holds
+                // the comment that follows the value or the table header on the same line.
                 let header_comments =
                     first_table(item).and_then(|table| prefix_comments(table.decor()));
+                let inline_comment = item_inline_comment(item);
                 apply_value_diff(
                     engine_state,
                     original_value,
@@ -162,7 +166,10 @@ fn apply_record_diff<Container: TableLike>(
                     item,
                     container_kind,
                 )?;
-                if was_value != item.is_value() {
+                let is_now_value = item.is_value();
+                if was_value != is_now_value {
+                    // Transfer the *leading* comment lines: they live on the key's leaf decor for
+                    // `key = value` and on the table's decor prefix for `[key]` / `[[key]]`.
                     let key_comments = container.key_mut(key).and_then(|mut key_mut| {
                         let decor = key_mut.leaf_decor_mut();
                         let comments = prefix_comments(decor);
@@ -180,6 +187,23 @@ fn apply_record_diff<Container: TableLike>(
                     {
                         key_mut.leaf_decor_mut().set_prefix(comments);
                     }
+                } else if !was_value
+                    && let Some(comments) = header_comments
+                    && let Some(table) = container.get_mut(key).and_then(first_table)
+                {
+                    // Table <-> ArrayOfTables: both keep their leading comments on the first
+                    // table's decor, which is lost when a fresh item is constructed.
+                    table.decor_mut().set_prefix(comments);
+                }
+                // Value <-> Table / ArrayOfTables (and Table <-> ArrayOfTables):
+                // the `# comment` on the same line as a value or a table header
+                // lives in the respective decor's suffix. `apply_value_diff` already
+                // copies it when both items are values; do it explicitly otherwise.
+                if let Some(comment) = inline_comment
+                    && (was_value != is_now_value || !was_value)
+                    && let Some(item) = container.get_mut(key)
+                {
+                    set_item_inline_comment(item, &comment);
                 }
             }
             _ => {
@@ -285,8 +309,311 @@ fn apply_value_diff(
         return apply_array_of_tables_diff(engine_state, orig_list, curr_list, arr);
     }
 
-    *item = item_from_value(engine_state, current, container_kind)?;
+    // A regular TOML array (`key = [ ... ]`) has per-element decor: `prefix` holds the
+    // whitespace/newlines and comment lines *before* an element, `suffix` holds whitespace and
+    // inline comments *after* an element but before the comma. `Array::trailing()` holds
+    // everything after the last comma up to `]`. Diff the elements in place so that this
+    // formatting survives; only fall back to a fresh array when the old item isn't an array.
+    if let (Value::List { vals: orig, .. }, Value::List { vals: curr, .. }) = (original, current) {
+        let promotes_to_array_of_tables = matches!(container_kind, ContainerKind::Table)
+            && !curr.is_empty()
+            && curr.iter().all(|v| matches!(v, Value::Record { .. }))
+            && (orig.is_empty() || !orig.iter().all(|v| matches!(v, Value::Record { .. })));
+        if !promotes_to_array_of_tables && let Some(arr) = item.as_array_mut() {
+            return apply_array_diff(engine_state, orig, curr, arr);
+        }
+    }
+
+    let mut new_item = item_from_value(engine_state, current, container_kind)?;
+    // When both sides are `Item::Value`, copy the old value's `Decor` (prefix whitespace after
+    // `=` and the trailing inline `# comment`) onto the replacement. Without this, a scalar
+    // update wipes `b = 1 # comment` down to `b = 2`.
+    if let (Item::Value(old), Item::Value(new)) = (&*item, &mut new_item) {
+        let decor = old.decor().clone();
+        *new.decor_mut() = decor;
+    }
+    *item = new_item;
     Ok(())
+}
+
+/// Element-wise diff for a regular `toml_edit::Array` (`key = [ ... ]`).
+///
+/// In `toml_edit`, each element's `decor().prefix()` holds the whitespace/newlines/comments
+/// between the preceding `[` or `,` and the element (including any `# inline` comment that sat
+/// after the previous element's comma on the previous line). When `trailing_comma` is `true`,
+/// `Array::trailing()` holds the text after the final `,` up to `]`; when `trailing_comma` is
+/// `false`, the last element's `decor().suffix()` holds everything after the last value up to `]`.
+fn apply_array_diff(
+    engine_state: &EngineState,
+    original: &[Value],
+    current: &[Value],
+    arr: &mut toml_edit::Array,
+) -> Result<(), ShellError> {
+    let original_decor = arr.decor().clone();
+    let original_trailing = arr.trailing().as_str().unwrap_or("").to_owned();
+    let original_trailing_comma = arr.trailing_comma();
+    let mut elements: Vec<toml_edit::Value> = std::mem::take(arr).into_iter().collect();
+    *arr.decor_mut() = original_decor;
+
+    let orig_len = elements.len();
+    let curr_len = current.len();
+    let multiline = elements.iter().any(|v| {
+        v.decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .is_some_and(|p| p.contains('\n'))
+            || v.decor()
+                .suffix()
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| s.contains('\n'))
+    }) || original_trailing.contains('\n');
+    let indent = array_indent(&elements, &original_trailing);
+
+    let common = original.len().min(curr_len).min(orig_len);
+    for i in 0..common {
+        let mut element_item = Item::Value(elements[i].clone());
+        let old_decor = elements[i].decor().clone();
+        apply_value_diff(
+            engine_state,
+            &original[i],
+            &current[i],
+            &mut element_item,
+            ContainerKind::InlineTable,
+        )?;
+        if let Item::Value(mut new_element) = element_item {
+            *new_element.decor_mut() = old_decor;
+            elements[i] = new_element;
+        }
+    }
+
+    if curr_len == orig_len {
+        for element in elements {
+            arr.push_formatted(element);
+        }
+        arr.set_trailing_comma(original_trailing_comma);
+        arr.set_trailing(original_trailing);
+        return Ok(());
+    }
+
+    if curr_len < orig_len {
+        // Footer lines (standalone comments before `]` + closing-bracket indent) start at the
+        // first `\n` of `original_trailing` (when `trailing_comma` is true) or of the last
+        // element's `suffix` (when `trailing_comma` is false).
+        let last_tail = if original_trailing_comma {
+            original_trailing.clone()
+        } else {
+            elements
+                .last()
+                .and_then(|v| v.decor().suffix().and_then(|s| s.as_str()))
+                .unwrap_or("")
+                .to_owned()
+        };
+        let footer_from_nl = last_tail
+            .find('\n')
+            .map(|idx| &last_tail[idx..])
+            .unwrap_or("");
+
+        if curr_len == 0 {
+            arr.set_trailing_comma(false);
+            if footer_from_nl.contains('#') {
+                arr.set_trailing(footer_from_nl);
+            } else {
+                arr.set_trailing("");
+            }
+            return Ok(());
+        }
+
+        // Any `# comment` after `elements[curr_len - 1],` on the same line was parsed into the
+        // first line of `elements[curr_len].decor().prefix()`.
+        let first_removed_prefix = elements[curr_len]
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("");
+        let first_line = first_removed_prefix.split('\n').next().unwrap_or("");
+        let surviving_inline = if first_line.contains('#') {
+            first_line.to_owned()
+        } else {
+            String::new()
+        };
+
+        elements.truncate(curr_len);
+
+        if original_trailing_comma {
+            for element in elements {
+                arr.push_formatted(element);
+            }
+            arr.set_trailing_comma(true);
+            arr.set_trailing(format!("{surviving_inline}{footer_from_nl}"));
+        } else {
+            if let Some(last) = elements.last_mut() {
+                let existing_suffix = last.decor().suffix().and_then(|s| s.as_str()).unwrap_or("");
+                let new_suffix = format!("{existing_suffix}{surviving_inline}{footer_from_nl}");
+                last.decor_mut().set_suffix(new_suffix);
+            }
+            for element in elements {
+                arr.push_formatted(element);
+            }
+            arr.set_trailing_comma(false);
+            arr.set_trailing("");
+        }
+        return Ok(());
+    }
+
+    // `curr_len > orig_len`: append `current[orig_len..curr_len]`.
+    if !multiline {
+        for (offset, value) in current[orig_len..].iter().enumerate() {
+            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
+            let mut new_element = array_element_from_toml_value(&toml_value);
+            let prefix = if orig_len + offset > 0 { " " } else { "" };
+            new_element.decor_mut().set_prefix(prefix);
+            new_element.decor_mut().set_suffix("");
+            elements.push(new_element);
+        }
+        for element in elements {
+            arr.push_formatted(element);
+        }
+        arr.set_trailing_comma(original_trailing_comma);
+        arr.set_trailing(original_trailing);
+        return Ok(());
+    }
+
+    // Multiline append: split the previous tail into `(same_line_after_prev, footer_from_nl)`
+    // so an inline comment on the old last element stays on its line instead of sliding onto
+    // the newly appended elements.
+    if orig_len == 0 {
+        let (lead_comments, close_indent) = match original_trailing.rsplit_once('\n') {
+            Some((before_last_nl, last_line)) if before_last_nl.contains('#') => (
+                format!("{before_last_nl}\n{indent}"),
+                format!("\n{last_line}"),
+            ),
+            Some((_, last_line)) => (format!("\n{indent}"), format!("\n{last_line}")),
+            None => (format!("\n{indent}"), "\n".to_owned()),
+        };
+        for (offset, value) in current.iter().enumerate() {
+            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
+            let mut new_element = array_element_from_toml_value(&toml_value);
+            if offset == 0 {
+                new_element.decor_mut().set_prefix(lead_comments.clone());
+            } else {
+                new_element.decor_mut().set_prefix(format!("\n{indent}"));
+            }
+            new_element.decor_mut().set_suffix("");
+            elements.push(new_element);
+        }
+        for element in elements {
+            arr.push_formatted(element);
+        }
+        arr.set_trailing_comma(true);
+        arr.set_trailing(close_indent);
+        return Ok(());
+    }
+
+    if original_trailing_comma {
+        let (same_line, footer_from_nl) = match original_trailing.find('\n') {
+            Some(idx) => (&original_trailing[..idx], &original_trailing[idx..]),
+            None => (original_trailing.as_str(), "\n"),
+        };
+        for (offset, value) in current[orig_len..].iter().enumerate() {
+            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
+            let mut new_element = array_element_from_toml_value(&toml_value);
+            if offset == 0 {
+                new_element
+                    .decor_mut()
+                    .set_prefix(format!("{same_line}\n{indent}"));
+            } else {
+                new_element.decor_mut().set_prefix(format!("\n{indent}"));
+            }
+            new_element.decor_mut().set_suffix("");
+            elements.push(new_element);
+        }
+        for element in elements {
+            arr.push_formatted(element);
+        }
+        arr.set_trailing_comma(true);
+        arr.set_trailing(footer_from_nl);
+    } else {
+        let old_last_suffix = elements[orig_len - 1]
+            .decor()
+            .suffix()
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let (same_line, footer_from_nl) = match old_last_suffix.find('\n') {
+            Some(idx) => (&old_last_suffix[..idx], &old_last_suffix[idx..]),
+            None => (old_last_suffix.as_str(), "\n"),
+        };
+        // Clear the old last element's suffix so the newly inserted `,` precedes any `# comment`.
+        elements[orig_len - 1].decor_mut().set_suffix("");
+
+        let added_count = curr_len - orig_len;
+        for (offset, value) in current[orig_len..].iter().enumerate() {
+            let toml_value = nu_value_to_toml_value(engine_state, value, false)?;
+            let mut new_element = array_element_from_toml_value(&toml_value);
+            if offset == 0 {
+                new_element
+                    .decor_mut()
+                    .set_prefix(format!("{same_line}\n{indent}"));
+            } else {
+                new_element.decor_mut().set_prefix(format!("\n{indent}"));
+            }
+            if offset + 1 == added_count {
+                new_element.decor_mut().set_suffix(footer_from_nl);
+            } else {
+                new_element.decor_mut().set_suffix("");
+            }
+            elements.push(new_element);
+        }
+        for element in elements {
+            arr.push_formatted(element);
+        }
+        arr.set_trailing_comma(false);
+        arr.set_trailing(original_trailing);
+    }
+
+    Ok(())
+}
+
+/// Build a `toml_edit::Value` suitable as an array element (always inline form).
+fn array_element_from_toml_value(value: &toml::Value) -> toml_edit::Value {
+    match value {
+        toml::Value::Array(values) => {
+            let mut edit_arr = toml_edit::Array::new();
+            for v in values {
+                edit_arr.push(array_element_from_toml_value(v));
+            }
+            toml_edit::Value::Array(edit_arr)
+        }
+        toml::Value::Table(map) => {
+            let mut t = toml_edit::InlineTable::new();
+            for (k, v) in map {
+                t.insert(k, array_element_from_toml_value(v));
+            }
+            toml_edit::Value::InlineTable(t)
+        }
+        other => toml_value_to_edit_value(other),
+    }
+}
+
+/// Guess the indentation of a multiline array from its elements' prefixes / trailing text.
+fn array_indent(elements: &[toml_edit::Value], trailing: &str) -> String {
+    for v in elements {
+        if let Some(prefix) = v.decor().prefix().and_then(|p| p.as_str())
+            && let Some((_, last)) = prefix.rsplit_once('\n')
+            && !last.contains('#')
+            && !last.is_empty()
+            && last.chars().all(|c| c == ' ' || c == '\t')
+        {
+            return last.to_owned();
+        }
+    }
+    if let Some((_, last)) = trailing.rsplit_once('\n')
+        && !last.contains('#')
+        && last.chars().all(|c| c == ' ' || c == '\t')
+    {
+        return format!("{last}  ");
+    }
+    "  ".to_owned()
 }
 
 /// Element-wise diff for `[[array_of_tables]]` sections.
@@ -352,6 +679,39 @@ fn prefix_comments(decor: &toml_edit::Decor) -> Option<String> {
         .and_then(|prefix| prefix.as_str())
         .filter(|prefix| prefix.contains('#'))
         .map(|prefix| prefix.trim_end_matches([' ', '\t']).to_owned())
+}
+
+/// The `# inline comment` that follows a `key = value` line lives in the *value's* decor suffix
+/// (e.g. `b = 1 # comment` -> `Item::Value(v)` with `v.decor().suffix() == " # comment"`).
+/// For `[section] # comment` / `[[section]] # comment` it lives in the table's decor suffix.
+fn item_inline_comment(item: &Item) -> Option<String> {
+    let suffix = match item {
+        Item::Value(v) => v.decor().suffix(),
+        Item::Table(t) => t.decor().suffix(),
+        Item::ArrayOfTables(a) => a.get(0)?.decor().suffix(),
+        Item::None => None,
+    };
+    let text = suffix?.as_str()?;
+    let start = text.find('#')?;
+    Some(text[start..].to_owned())
+}
+
+/// Put an inline comment on the appropriate decor of an item.
+fn set_item_inline_comment(item: &mut Item, comment: &str) {
+    let decor = match item {
+        Item::Value(v) => Some(v.decor_mut()),
+        Item::Table(t) => Some(t.decor_mut()),
+        Item::ArrayOfTables(a) => a.get_mut(0).map(|t| t.decor_mut()),
+        Item::None => None,
+    };
+    if let Some(decor) = decor {
+        let prefix = decor
+            .suffix()
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.contains('#'))
+            .unwrap_or(" ");
+        decor.set_suffix(format!("{prefix}{comment}"));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -936,6 +1296,278 @@ pat = \"*.rs\" # files
             Some(&toml::Value::Table(toml::map::Map::new())),
             "emptied dotted table should not vanish: {res_empty}"
         );
+    }
+
+    /// Parse the result with `toml_edit` and `toml` to prove it is valid TOML.
+    fn assert_valid_toml(text: &str) {
+        text.parse::<DocumentMut>()
+            .unwrap_or_else(|err| panic!("invalid toml_edit document: {err}\n{text}"));
+        toml::from_str::<toml::Value>(text)
+            .unwrap_or_else(|err| panic!("invalid TOML: {err}\n{text}"));
+    }
+
+    #[test]
+    fn updating_scalar_keeps_inline_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "a = 1\nb = 1 # trailing comment\nc = 3\n";
+        let current = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "b" => Value::test_int(2),
+            "c" => Value::test_int(3),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "a = 1\nb = 2 # trailing comment\nc = 3\n");
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn updating_scalar_to_array_and_back_keeps_decor() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "b = 1 # comment\n";
+        let as_array = Value::test_record(record! {
+            "b" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
+        });
+        let result = preserve_toml_document(&engine_state, &as_array, source, span).unwrap();
+        assert_eq!(result, "b = [1, 2] # comment\n");
+        assert_valid_toml(&result);
+
+        let back = Value::test_record(record! {
+            "b" => Value::test_int(7),
+        });
+        let result2 = preserve_toml_document(&engine_state, &back, &result, span).unwrap();
+        assert_eq!(result2, "b = 7 # comment\n");
+        assert_valid_toml(&result2);
+    }
+
+    #[test]
+    fn updating_value_inside_table_and_inline_table_keeps_comments() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+# top
+[section]
+a = 1 # inline a
+b = { x = 1, y = 2 } # trailing b
+";
+        let current = Value::test_record(record! {
+            "section" => Value::test_record(record! {
+                "a" => Value::test_int(9),
+                "b" => Value::test_record(record! {
+                    "x" => Value::test_int(5),
+                    "y" => Value::test_int(2),
+                }),
+            }),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(
+            result,
+            "# top\n[section]\na = 9 # inline a\nb = { x = 5, y = 2 } # trailing b\n"
+        );
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn inline_table_to_scalar_keeps_inline_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "b = { x = 1 } # trailing comment\n";
+        let current = Value::test_record(record! {
+            "b" => Value::test_int(2),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "b = 2 # trailing comment\n");
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn scalar_to_table_and_table_to_scalar_preserve_inline_comments() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "# about a\na = 1 # inline about a\n";
+        let as_table = Value::test_record(record! {
+            "a" => Value::test_record(record! {
+                "x" => Value::test_int(1),
+            }),
+        });
+        let result = preserve_toml_document(&engine_state, &as_table, source, span).unwrap();
+        // The key's leading comments move to the table header's decor prefix, and the
+        // inline comment moves to the table header's decor suffix.
+        assert_eq!(result, "# about a\n[a] # inline about a\nx = 1\n");
+        assert_valid_toml(&result);
+
+        // Round-trip back to a scalar: `[a] # inline` -> `a = 3 # inline`.
+        let as_scalar = Value::test_record(record! {
+            "a" => Value::test_int(3),
+        });
+        let result2 = preserve_toml_document(&engine_state, &as_scalar, &result, span).unwrap();
+        assert_eq!(result2, "# about a\na = 3 # inline about a\n");
+        assert_valid_toml(&result2);
+    }
+
+    #[test]
+    fn array_of_tables_to_value_keeps_inline_header_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "[[items]] # inline items\nname = \"a\"\n";
+        let current = Value::test_record(record! {
+            "items" => Value::test_int(1),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "items = 1 # inline items\n");
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn updating_multiline_commented_array_keeps_layout_and_comments() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+features = [
+  \"a\", # comment a
+  \"b\", # comment b
+  # before bracket
+]
+";
+        let current = Value::test_record(record! {
+            "features" => Value::test_list(vec![
+                Value::test_string("A"),
+                Value::test_string("b"),
+            ]),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(
+            result,
+            "features = [\n  \"A\", # comment a\n  \"b\", # comment b\n  # before bracket\n]\n"
+        );
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn appending_to_multiline_commented_array_matches_style() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+features = [
+  \"a\", # comment a
+  \"b\", # comment b
+  # before bracket
+]
+";
+        let current = Value::test_record(record! {
+            "features" => Value::test_list(vec![
+                Value::test_string("a"),
+                Value::test_string("b"),
+                Value::test_string("c"),
+            ]),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(
+            result,
+            "features = [\n  \"a\", # comment a\n  \"b\", # comment b\n  \"c\",\n  # before bracket\n]\n"
+        );
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn shrinking_multiline_commented_array_keeps_surviving_comments_and_trailing() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+features = [
+  \"a\", # comment a
+  \"b\", # comment b
+  \"c\", # comment c
+  # before bracket
+]
+";
+        let current = Value::test_record(record! {
+            "features" => Value::test_list(vec![Value::test_string("a")]),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(
+            result, "features = [\n  \"a\", # comment a\n  # before bracket\n]\n",
+            "output: {result}"
+        );
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn multiline_array_without_trailing_comma_append_and_shrink_keep_comments() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+features = [
+  \"a\", # comment a
+  \"b\" # comment b
+  # before bracket
+]
+";
+        let appended = Value::test_record(record! {
+            "features" => Value::test_list(vec![
+                Value::test_string("a"),
+                Value::test_string("b"),
+                Value::test_string("c"),
+            ]),
+        });
+        let result_append = preserve_toml_document(&engine_state, &appended, source, span).unwrap();
+        assert_eq!(
+            result_append,
+            "features = [\n  \"a\", # comment a\n  \"b\", # comment b\n  \"c\"\n  # before bracket\n]\n"
+        );
+        assert_valid_toml(&result_append);
+
+        let shrunk = Value::test_record(record! {
+            "features" => Value::test_list(vec![Value::test_string("a")]),
+        });
+        let result_shrink = preserve_toml_document(&engine_state, &shrunk, source, span).unwrap();
+        assert_eq!(
+            result_shrink,
+            "features = [\n  \"a\" # comment a\n  # before bracket\n]\n"
+        );
+        assert_valid_toml(&result_shrink);
+    }
+
+    #[test]
+    fn appending_to_single_line_array_keeps_inline_comment() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "ports = [1, 2] # open ports\n";
+        let current = Value::test_record(record! {
+            "ports" => Value::test_list(vec![
+                Value::test_int(1),
+                Value::test_int(2),
+                Value::test_int(3),
+            ]),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(result, "ports = [1, 2, 3] # open ports\n");
+        assert_valid_toml(&result);
+    }
+
+    #[test]
+    fn nested_records_and_arrays_inside_array_are_diffed_in_place() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+        let source = "\
+values = [
+  { n = 1 }, # first
+  [1, 2], # second
+]
+";
+        let current = Value::test_record(record! {
+            "values" => Value::test_list(vec![
+                Value::test_record(record! { "n" => Value::test_int(9) }),
+                Value::test_list(vec![Value::test_int(1), Value::test_int(3)]),
+            ]),
+        });
+        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
+        assert_eq!(
+            result,
+            "values = [\n  { n = 9 }, # first\n  [1, 3], # second\n]\n"
+        );
+        assert_valid_toml(&result);
     }
 
     #[test]
