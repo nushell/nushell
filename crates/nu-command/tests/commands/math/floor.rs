@@ -29,3 +29,23 @@ fn filesize_floor_is_noop_on_base_units() -> Result {
     let expected: Value = test().run("2.1KB")?;
     test().run("2.1KB | math floor").expect_value_eq(expected)
 }
+
+#[test]
+fn floor_rejects_non_finite_and_out_of_range_floats() -> Result {
+    for input in [
+        "'nan' | into float",
+        "'inf' | into float",
+        "'-inf' | into float",
+        "1e19",
+        "-1e19",
+    ] {
+        let err = test()
+            .run(format!("{input} | math floor"))
+            .expect_shell_error()?;
+        assert!(
+            matches!(err, ShellError::UnsupportedInput { .. }),
+            "{input}"
+        );
+    }
+    test().run("-3.5 | math floor").expect_value_eq(-4)
+}
