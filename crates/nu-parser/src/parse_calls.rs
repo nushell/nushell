@@ -2259,6 +2259,12 @@ pub fn parse_call(
         }
         trace!("parsing: external call");
 
+        // `else` is only a keyword inside an `if` call. Reaching here without `^` means it
+        // follows the closing `}` on a new line or after a `;`.
+        if working_set.get_span_contents(spans[0]) == b"else" {
+            working_set.error(ParseError::ElseOnNewLine(spans[0]));
+        }
+
         // Otherwise, try external command
         parse_external_call(working_set, spans, call_span)
     }

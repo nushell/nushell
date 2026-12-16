@@ -339,6 +339,15 @@ pub enum ParseError {
     #[diagnostic(code(nu::parser::variable_not_valid))]
     VariableNotValid(#[label = "variable name can't contain spaces or quotes"] Span),
 
+    /// `else` was used as a command, usually because it was put on a new line after the closing
+    /// `}` of the `if` block instead of directly after it.
+    #[error("`else` must directly follow the closing `}}` of an `if` block.")]
+    #[diagnostic(
+        code(nu::parser::else_on_new_line),
+        help("Put `else` right after the `}}` that closes the `if` block: `}} else {{ ... }}`.")
+    )]
+    ElseOnNewLine(#[label("`else` cannot start a new statement")] Span),
+
     #[error("Alias name not supported.")]
     #[diagnostic(code(nu::parser::variable_not_valid))]
     AliasNotValid(
@@ -914,6 +923,7 @@ impl ParseError {
             ParseError::OperatorIncompatibleTypes { op_span, .. } => *op_span,
             ParseError::ExpectedKeyword(_, s) => *s,
             ParseError::UnexpectedKeyword(_, s) => *s,
+            ParseError::ElseOnNewLine(s) => *s,
             ParseError::CantAliasKeyword(_, s) => *s,
             ParseError::CantAliasExpression(_, s) => *s,
             ParseError::BuiltinCommandInPipeline(_, s) => *s,
