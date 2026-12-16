@@ -17,11 +17,6 @@ pub enum ParseError<'i> {
     TooManyDocuments {
         span: Span,
     },
-    UnsupportedVersion {
-        major: u32,
-        minor: u32,
-        span: Span,
-    },
     Scan {
         source: ScanError,
         span: Span,
@@ -184,14 +179,6 @@ impl From<ParseError<'_>> for ShellError {
             )
             .with_code("shell::yaml::parse::too_many_documents")
             .with_help("Try without `--multiple single`"),
-
-            ParseError::UnsupportedVersion { major, minor, span } => GenericError::new(
-                "Unsupported YAML version",
-                format!("YAML version {major}.{minor} is not supported"),
-                span,
-            )
-            .with_code("shell::yaml::parse::unsupported_version")
-            .with_help("Supported YAML versions are 1.1 and 1.2"),
 
             ParseError::Scan { source, span } => GenericError::new(
                 "Scanning YAML failed",

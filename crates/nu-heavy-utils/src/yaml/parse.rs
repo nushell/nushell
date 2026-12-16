@@ -84,7 +84,7 @@ pub struct ParseOptions {
     /// Configure how multiple documents in a YAML stream are handled.
     pub multiple: ParseMultiple,
 
-    /// Configure which YAML spec to follow.
+    /// Configure which YAML spec to follow for documents without a `%YAML` directive.
     pub spec: Spec,
 
     /// Ignore any tags found during parsing.
@@ -335,17 +335,12 @@ fn parse_document<'i>(
     version: Option<YamlVersion>,
 ) -> Result<Value, ShellError> {
     // Explicit `%YAML` directives override the configured spec locally for this document.
+    // `granit-parser` already rejects major versions other than 1. A later 1.x minor is read as
+    // 1.2 (YAML 1.2 §6.8.1), and 1.0 as 1.1.
     ctx.spec = match version {
         None => ctx.options.spec,
-        Some(YamlVersion { major: 1, minor: 1 }) => Spec::V1_1,
-        Some(YamlVersion { major: 1, minor: 2 }) => Spec::V1_2,
-        Some(YamlVersion { major, minor }) => {
-            return Err(ShellError::from(ParseError::UnsupportedVersion {
-                major,
-                minor,
-                span: ctx.yaml_span,
-            }));
-        }
+        Some(YamlVersion { minor: 0 | 1, .. }) => Spec::V1_1,
+        Some(_) => Spec::V1_2,
     };
 
     // Anchors are scoped to a single document, not the whole YAML stream.
@@ -1794,14 +1789,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::yaml_1_0("%YAML 1.0\n---\nvalue\n", "1.0")]
-    #[case::yaml_1_3("%YAML 1.3\n---\nvalue\n", "1.3")]
-    #[case::yaml_1_9("%YAML 1.9\n---\nvalue\n", "1.9")]
-    fn parse_unsupported_document_version_errors(#[case] input: &str, #[case] version: &str) {
-        let err = parse(input.into_spanned(SPAN), SPAN, ParseOptions::default()).unwrap_err();
-        let code = err.code().unwrap().to_string();
-        assert_eq!(code, "shell::yaml::parse::unsupported_version");
-        assert_contains(version, format!("{err:?}"));
+    #[case::yaml_1_0_as_1_1("%YAML 1.0\n---\nyes\n", Spec::V1_2, Value::test_bool(true))]
+    #[case::yaml_1_3_as_1_2("%YAML 1.3\n---\nyes\n", Spec::V1_1, Value::test_string("yes"))]
+    fn parse_other_minor_versions(
+        #[case] input: &str,
+        #[case] spec: Spec,
+        #[case] expected: Value,
+    ) -> Result {
+        let options = ParseOptions::default().with_spec(spec);
+        assert_eq!(parse(input.into_spanned(SPAN), SPAN, options)?, expected);
+        Ok(())
     }
 
     #[rstest]

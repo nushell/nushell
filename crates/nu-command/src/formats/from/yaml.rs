@@ -19,7 +19,7 @@ impl Command for FromYamlLike {
             .param(
                 Flag::new("spec")
                     .arg(SyntaxShape::String)
-                    .desc("YAML spec version ('1.1' or '1.2' (default)).")
+                    .desc("YAML spec version for documents without a %YAML directive ('1.1' or '1.2' (default)).")
                     .completion(Completion::new_list(&["1.1", "1.2"])),
             )
             .param(

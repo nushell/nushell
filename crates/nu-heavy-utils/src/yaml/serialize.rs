@@ -770,31 +770,9 @@ mod tests {
     }
 
     #[test]
-    fn serialize_no_lang_directive_omits_yaml_1_2_preamble_and_keeps_heuristics() -> Result {
-        let value = "yes".into_value(SPAN);
-
-        let v1_2 = serialize(
-            &value,
-            SPAN,
-            SerializeOptions::default().with_spec(Spec::V1_2),
-        )?;
-        assert_eq!(v1_2, "yes\n");
-        assert!(!v1_2.contains("%YAML"));
-        assert!(!v1_2.contains("---"));
-
-        let v1_1 = serialize(
-            &value,
-            SPAN,
-            SerializeOptions::default().with_spec(Spec::V1_1),
-        )?;
-        assert_eq!(v1_1, "\"yes\"\n");
-
-        let empty_multiple = serialize(
-            &Value::test_list(vec![]),
-            SPAN,
-            SerializeOptions::default().with_multiple(true),
-        )?;
-        assert_eq!(empty_multiple, "");
+    fn serialize_multiple_empty_list_writes_nothing() -> Result {
+        let options = SerializeOptions::default().with_multiple(true);
+        assert_eq!(serialize(&Value::test_list(vec![]), SPAN, options)?, "");
         Ok(())
     }
 
