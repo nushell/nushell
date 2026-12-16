@@ -2266,6 +2266,13 @@ fn check_input_types(
     head: Span,
 ) -> Result<(), ShellError> {
     let io_types = &signature.input_output_types;
+    // Whether the command takes a type matching `pred`, directly or inside a `oneof`.
+    let accepts = |pred: fn(&Type) -> bool| {
+        io_types.iter().any(|(ty, _)| match ty {
+            Type::OneOf(oneof) => oneof.iter().any(pred),
+            ty => pred(ty),
+        })
+    };
 
     // If a command doesn't have any input/output types, then treat command input type as any
     if io_types.is_empty() {
@@ -2286,14 +2293,7 @@ fn check_input_types(
         // checked like any other input, so `[nothing -> X, polars_dataframe -> X]` rejects some
         // other plugin's custom value the same way `polars_dataframe -> X` does.
         PipelineData::Value(Value::Custom { .. }, ..)
-            if io_types.iter().any(|(input_type, _)| {
-                let is_collection =
-                    |ty: &Type| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_));
-                match input_type {
-                    Type::OneOf(oneof) => oneof.iter().any(is_collection),
-                    ty => is_collection(ty),
-                }
-            }) =>
+            if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_))) =>
         {
             return Ok(());
         }
@@ -2313,6 +2313,20 @@ fn check_input_types(
 
     match (input, expected_string) {
         (PipelineData::Empty, _) => Err(ShellError::PipelineEmpty { dst_span: head }),
+        // `null` into a command taking lists but no string or number, for which `""` or `0` could
+        // be meant instead: suggest `default []`
+        (PipelineData::Value(Value::Nothing { .. }, ..), Some(expected_string))
+            if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_)))
+                && !accepts(|ty| {
+                    ty.is_numeric() || matches!(ty, Type::String | Type::Duration | Type::Filesize)
+                }) =>
+        {
+            Err(ShellError::NothingInputNotSupported {
+                exp_input_type: expected_string,
+                dst_span: head,
+                src_span: input.span().unwrap_or(head),
+            })
+        }
         (_, Some(expected_string)) => Err(ShellError::OnlySupportsThisInputType {
             exp_input_type: expected_string,
             wrong_type: input.get_type().to_string(),
