@@ -319,12 +319,14 @@ fn eval_default_config(
 }
 
 /// The stack the startup files run on when stdout carries a server's protocol: `--lsp`, `--dap`,
-/// and `--mcp` over stdio. Nothing they run reaches stdout. The last statement's output is
-/// collected and printed to stderr, like `print` in these modes, an external in any other
-/// statement writes to stderr, and externals get no stdin, since stdin carries the protocol too.
+/// and `--mcp` over stdio. Nothing they run reaches stdout. An external in any statement writes
+/// straight to stderr, a value the last statement returns is printed to stderr like `print` in
+/// these modes, and externals get no stdin, since stdin carries the protocol too. The last
+/// statement's output isn't collected: a process it leaves in the background could hold the pipe
+/// open and keep the server from starting.
 pub(crate) fn server_startup_stack() -> Stack {
     Stack::new()
-        .collect_value()
+        .reset_pipes()
         .stdout_to_stderr()
         .suppress_stdin()
 }

@@ -902,6 +902,46 @@ fn server_startup_output_stays_off_stdout() -> TestResult {
     Ok(())
 }
 
+/// A server mustn't wait for a process that the last statement of a startup file leaves in the
+/// background. That process holds whatever stdout the external got. It runs until the test's
+/// temporary directory is gone, and if it gives up first it creates `gave_up`. If startup waits
+/// for it, the server can only answer after `gave_up` exists. The order holds at any machine speed.
+#[cfg(all(unix, feature = "lsp"))]
+#[test]
+fn server_startup_does_not_wait_for_background_process() -> TestResult {
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("start"))?;
+    let session: String = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ]
+    .iter()
+    .map(|message| {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    })
+    .collect();
+    let config = r#"
+        $env.HOLD = $nu.config-path
+        $env.GAVE_UP = $nu.config-path | path dirname | path join gave_up
+        ^sh -c '(i=0; while [ -e "$HOLD" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; [ -e "$HOLD" ] && : > "$GAVE_UP") &'
+    "#;
+
+    let stdout = run_server_session("--lsp", root.path(), config, &session)?;
+    let gave_up = root.path().join("gave_up").exists();
+
+    assert!(
+        stdout.contains("capabilities"),
+        "no initialize reply: {stdout}"
+    );
+    assert!(!gave_up, "the server waited for the background process");
+    Ok(())
+}
+
 #[cfg(feature = "mcp")]
 #[test]
 fn mcp_evaluate_receives_converted_path_without_config() -> TestResult {
