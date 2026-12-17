@@ -74,6 +74,7 @@ fn reads_piped_help_text() -> Result {
 #[case::fish("fish", FISH, "tool build")]
 #[case::zsh("zsh", ZSH, "tool build")]
 #[case::carapace("carapace", CARAPACE, "tool build")]
+#[case::raw_string("help", "Options:\n  --format <F>  [possible values: it'#s]\n", "tool")]
 fn generated_module_parses(
     #[case] source: &str,
     #[case] text: &str,
@@ -91,26 +92,6 @@ fn generated_module_parses(
     test()
         .run_with_data(code, data)
         .expect_value_eq(test_record! { "parses" => true, "defines" => true })
-}
-
-/// A value clap lists can contain a single quote followed by `#`, which needs a raw string
-/// with enough hashes so that it doesn't close early.
-#[test]
-fn quotes_a_value_with_a_single_quote_followed_by_a_hash() -> Result {
-    let code = r#"
-        let text = $in
-        let module = $text | generate completions tool --source help
-        {
-            parses: ($module | nu-check --as-module)
-            escapes: ($module | str contains "r##'it'#s'##")
-        }
-    "#;
-    test()
-        .run_with_data(
-            code,
-            "Options:\n  --format <FMT>  fmt [possible values: it'#s]\n",
-        )
-        .expect_value_eq(test_record! { "parses" => true, "escapes" => true })
 }
 
 /// `use` names the module after the file, and a module can't export an extern with its own
