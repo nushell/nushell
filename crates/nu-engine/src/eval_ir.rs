@@ -844,6 +844,10 @@ fn eval_instruction<D: DebugContext>(
 
                 let value = if is_config {
                     value
+                } else if update_conversions {
+                    // Every later conversion would fail on a non-record, so don't store one.
+                    value.as_record()?;
+                    value
                 } else {
                     convert_env_var(ctx.engine_state, ctx.stack, &key, value)?
                 };
