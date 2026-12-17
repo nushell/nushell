@@ -1,5 +1,6 @@
 use nu_protocol::Span;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 // Required columns present
 #[test]
@@ -115,44 +116,23 @@ fn error_no_span_if_unspanned() -> Result {
     Ok(())
 }
 
-#[test]
-fn error_no_span_if_unspanned_with_external_src() -> Result {
-    let code = "
-        error make -u {
-            msg: foo
-            src: { text: 'foo bar' }
-            labels: [{
-                text: bar
-                span: { start: 0 end: 3 }
-            }]
-        }
-    ";
-
-    let err = test().run(code).expect_shell_error()?;
-    let ShellError::OutsideSourceNoUrl { labels, .. } = err else {
-        return Err(err.into());
-    };
-    assert!(labels.is_empty());
-    Ok(())
-}
-
-#[test]
-fn error_no_span_if_unspanned_with_external_src_and_url() -> Result {
-    let code = "
-        error make -u {
-            msg: foo
-            src: { text: 'foo bar' }
-            url: 'https://example.com'
-            labels: [{
-                text: bar
-                span: { start: 0 end: 3 }
-            }]
-        }
-    ";
-
-    let err = test().run(code).expect_shell_error()?;
-    let ShellError::OutsideSource { labels, .. } = err else {
-        return Err(err.into());
+#[rstest]
+#[case::src(
+    "error make -u {msg: foo, src: {text: 'foo bar'}, labels: [{text: bar, span: {start: 0, end: 3}}]}",
+    false
+)]
+#[case::src_and_url(
+    "error make -u {msg: foo, src: {text: 'foo bar'}, url: 'https://example.com', labels: [{text: bar, span: {start: 0, end: 3}}]}",
+    true
+)]
+fn error_no_span_if_unspanned_with_external_src(
+    #[case] code: &str,
+    #[case] has_url: bool,
+) -> Result {
+    let labels = match test().run(code).expect_shell_error()? {
+        ShellError::OutsideSource { labels, .. } if has_url => labels,
+        ShellError::OutsideSourceNoUrl { labels, .. } if !has_url => labels,
+        err => return Err(err.into()),
     };
     assert!(labels.is_empty());
     Ok(())
