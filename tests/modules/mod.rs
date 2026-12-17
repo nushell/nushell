@@ -210,6 +210,19 @@ fn module_file_scope_forward_reference(playground: Playground) -> Result {
 }
 
 #[test]
+fn module_file_scope_std_rfc_submodule() -> Result {
+    // #15438: The caller's path module must not shadow std-rfc's own submodule.
+    let mut tester = test();
+    let () = tester.run("module path { export def foo [] {} }; use path; use std-rfc")?;
+    tester
+        .run("'a.txt' | std-rfc with-extension md")
+        .expect_value_eq("a.md")?;
+    tester
+        .run("scope modules | where name == 'std-rfc' | get commands.0.name | 'foo' in $in")
+        .expect_value_eq(false)
+}
+
+#[test]
 fn module_nested_imports_in_dirs(playground: Playground) -> Result {
     playground.file("main.nu", "export use spam/spam.nu [ foo bar ]")?;
     playground.at("spam", |spam| {
