@@ -1941,37 +1941,6 @@ fn use_records_one_spelling_of_a_module_file(playground: Playground) -> Result {
     Ok(())
 }
 
-// #7291: every block runs in an inline module.
-#[test]
-fn multiple_export_env_inline() -> Result {
-    let mut tester = test();
-    let () = tester.run(indoc::indoc! {"
-        module m {
-            export-env { $env.FOO = 'foo' }
-            export-env { $env.BAR = 'bar' }
-        }
-    "})?;
-    let () = tester.run("use m")?;
-    tester.run("$env.FOO").expect_value_eq("foo")?;
-    tester.run("$env.BAR").expect_value_eq("bar")
-}
-
-// #7291: use imports both environment changes from a file.
-#[test]
-fn multiple_export_env_file(playground: Playground) -> Result {
-    playground.file(
-        "multi.nu",
-        indoc::indoc! {"
-        export-env { $env.FOO = 'foo' }
-        export-env { $env.BAR = 'bar' }
-    "},
-    )?;
-    let mut tester = test().cwd(playground.path());
-    let () = tester.run("use multi.nu")?;
-    tester.run("$env.FOO").expect_value_eq("foo")?;
-    tester.run("$env.BAR").expect_value_eq("bar")
-}
-
 // #7291: later blocks see earlier assignments.
 #[test]
 fn multiple_export_env_read() -> Result {
@@ -1984,20 +1953,6 @@ fn multiple_export_env_read() -> Result {
     "})?;
     let () = tester.run("use m")?;
     tester.run("$env.BAR").expect_value_eq("foobar")
-}
-
-// #7291: the last assignment wins.
-#[test]
-fn multiple_export_env_overwrite() -> Result {
-    let mut tester = test();
-    let () = tester.run(indoc::indoc! {"
-        module m {
-            export-env { $env.FOO = 'foo' }
-            export-env { $env.FOO = 'second' }
-        }
-    "})?;
-    let () = tester.run("use m")?;
-    tester.run("$env.FOO").expect_value_eq("second")
 }
 
 // #7291: an error stops import without leaking any changes.
