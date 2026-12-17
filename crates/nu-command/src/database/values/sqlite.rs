@@ -1314,16 +1314,16 @@ impl CustomValue for SQLiteQueryBuilder {
         _self_span: Span,
         column_name: String,
         path_span: Span,
-        _optional: bool,
-        _: Casing,
+        optional: bool,
+        casing: Casing,
     ) -> Result<Value, ShellError> {
         // For now, just execute and get the column - this could be optimized later
         let data = self.to_base_value(path_span)?;
         data.follow_cell_path(&[ast::PathMember::String {
             val: column_name,
             span: path_span,
-            optional: false,
-            casing: Casing::default(),
+            optional,
+            casing,
         }])
         .map(|v| v.into_owned())
     }
