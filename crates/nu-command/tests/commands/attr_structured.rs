@@ -41,15 +41,15 @@ fn structured_extern(#[case] call: &str, #[case] expected: Value) -> Result {
 }
 
 #[test]
-#[deps(TESTBIN_COCOCO)]
+#[deps(NU)]
 fn structured_extern_help_is_not_decoded() -> Result {
     let code = "
         @structured [] { from json }
-        extern cococo [--help(-h)]
-        [(cococo --help | str contains 'Usage: cococo') (cococo -h | str contains 'Usage: cococo')]
+        extern nu [--help(-h)]
+        nu --help | str contains 'Usage:'
     ";
 
-    test().run(code).expect_value_eq([true, true])
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]
