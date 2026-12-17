@@ -125,10 +125,9 @@ fn expand_tilde_with_another_user_home(path: &Path) -> PathBuf {
             let Some(after_tilde) = file_path.strip_prefix('~') else {
                 return path.to_path_buf();
             };
-            match after_tilde.find(std::path::is_separator) {
+            match after_tilde.split_once(['/', '\\']) {
                 None => user_home_dir(after_tilde),
-                Some(i) => {
-                    let (name, rest_of_path) = after_tilde.split_at(i);
+                Some((name, rest_of_path)) => {
                     let rest_path = rest_of_path.trim_start_matches(std::path::is_separator);
                     let mut path = user_home_dir(name);
                     path.push(Path::new(rest_path));
@@ -202,10 +201,12 @@ mod tests {
 
         assert_eq!(expand_tilde(Path::new("~someone//test/")), expected);
         assert_eq!(expand_tilde(Path::new("~someone///test/")), expected);
+        let expanded = expand_tilde(Path::new("~someone//"));
         assert_eq!(
-            expand_tilde(Path::new("~someone//")),
+            expanded,
             PathBuf::from(format!("{FALLBACK_USER_HOME_BASE_DIR}/someone/"))
         );
+        assert!(expanded.to_str().unwrap().ends_with(MAIN_SEPARATOR));
     }
 
     #[cfg(windows)]
