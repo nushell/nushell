@@ -26,8 +26,8 @@ fn extract_semantic_tokens_from_expression(
             // Exclude some keywords that are supposed to be already highlighted properly,
             // e.g. by tree-sitter-nu
             if command_name.contains(&b' ')
-                && !command_name.starts_with(b"export")
-                && !command_name.starts_with(b"overlay")
+                && !command_name.starts_with(b"export ")
+                && !command_name.starts_with(b"overlay ")
             {
                 vec![call.head]
             } else {
@@ -93,7 +93,7 @@ impl LanguageServer {
 #[cfg(test)]
 mod tests {
     use crate::path_to_uri;
-    use crate::tests::{initialize_language_server, open_unchecked, result_from_message};
+    use crate::tests::{initialize_language_server, open, open_unchecked, result_from_message};
     use assert_json_diff::assert_json_eq;
     use lsp_server::{Connection, Message};
     use lsp_types::{PartialResultParams, SemanticTokensParams};
@@ -121,6 +121,31 @@ mod tests {
             .receiver
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap()
+    }
+
+    #[test]
+    fn semantic_token_for_export_prefixed_custom_command() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        let mut script = FIXTURES.clone();
+        script.push("lsp/semantic_tokens/export_prefixed.nu");
+        let script = path_to_uri(&script);
+
+        open(
+            &client_connection,
+            script.clone(),
+            Some(
+                "def \"exported data\" [] {}; exported data\ndef \"foo bar\" [] {}; foo bar\n"
+                    .into(),
+            ),
+        )
+        .unwrap();
+        let resp = send_semantic_token_request(&client_connection, script);
+
+        assert_json_eq!(
+            result_from_message(resp),
+            serde_json::json!({ "data": [0, 27, 13, 0, 0, 1, 21, 7, 0, 0] })
+        );
     }
 
     #[test]
