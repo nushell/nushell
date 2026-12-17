@@ -569,9 +569,18 @@ pub fn truncated_source_window(input: &str, byte_span: Span, context: usize) -> 
     }
 
     let truncated = input[window_start..window_end].to_string();
+    // The error span can be much wider than the truncated window; clamp the
+    // adjusted offsets to the returned string so slicing it by the span and
+    // miette's source-span lookup cannot go out of bounds.
     let adjusted_span = Span::new(
-        byte_span.start.saturating_sub(window_start),
-        byte_span.end.saturating_sub(window_start),
+        byte_span
+            .start
+            .saturating_sub(window_start)
+            .min(truncated.len()),
+        byte_span
+            .end
+            .saturating_sub(window_start)
+            .min(truncated.len()),
     );
     (truncated, adjusted_span)
 }
@@ -758,5 +767,21 @@ mod tests {
         );
         assert!(src.contains("ERROR"), "should contain the error region");
         assert_eq!(&src[span.start..span.end], "ERROR");
+    }
+
+    #[test]
+    fn truncated_source_window_wide_span_stays_in_window() {
+        // A span much wider than the truncated window must not produce offsets
+        // beyond the returned string: callers slice `&src[span.start..span.end]`.
+        let input = "x".repeat(20_000);
+        let (src, span) =
+            truncated_source_window(&input, Span::new(0, 10_000), DEFAULT_ERROR_CONTEXT);
+        assert!(
+            span.end <= src.len(),
+            "adjusted span end {} exceeds truncated source length {}",
+            span.end,
+            src.len()
+        );
+        let _ = &src[span.start..span.end];
     }
 }
