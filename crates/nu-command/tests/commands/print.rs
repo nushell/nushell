@@ -34,3 +34,33 @@ fn print_raw_stream() -> Result {
     assert_eq!(actual.stdout, "foo");
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn print_stream_newlines() -> Result {
+    for (code, stdout, stderr) in [
+        // #14179: tee passes each string as a separate stream.
+        (
+            "[one two] | each { tee { print } } | ignore",
+            "one\ntwo\n",
+            "",
+        ),
+        // #14179: str join produces a string stream without tee.
+        ("[a b] | str join | print", "ab\n", ""),
+        // #14179: -n suppresses the extra newline.
+        ("[a b] | str join | print -n", "ab", ""),
+        // #14179: the newline follows the stream to stderr.
+        ("[a b] | str join | print --stderr", "", "ab\n"),
+        // #14179: raw strings still get a newline.
+        ("[a b] | str join | print --raw", "ab\n", ""),
+        // #14179: existing newlines are preserved, not replaced.
+        (r#"["one\n"] | str join | print"#, "one\n\n", ""),
+        // #14179: use the test dependency as a portable external byte stream.
+        (r#"^nu -n -c "print -n x" | print"#, "x", ""),
+    ] {
+        let actual: CompleteResult = test().run(format!("nu -n -c '{code}' | complete"))?;
+        assert_eq!(actual.stdout, stdout, "{code}");
+        assert_eq!(actual.stderr, stderr, "{code}");
+    }
+    Ok(())
+}

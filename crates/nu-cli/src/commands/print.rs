@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::OutDest;
+use nu_protocol::{ByteStreamType, OutDest};
 
 #[derive(Clone)]
 pub struct Print;
@@ -82,10 +82,18 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
                 }
             }
         } else if !input.is_nothing() {
+            let append_newline = !no_newline
+                && matches!(&input, PipelineData::ByteStream(stream, _) if stream.type_() == ByteStreamType::String);
             if raw {
                 input.print_raw(engine_state, no_newline, to_stderr)?;
             } else {
                 input.print_table(engine_state, stack, no_newline, to_stderr)?;
+            }
+            // Like string values, string streams get a newline even if they already end in one.
+            if append_newline {
+                Value::string("\n", call.head)
+                    .into_pipeline_data()
+                    .print_raw(engine_state, true, to_stderr)?;
             }
         }
 
