@@ -161,16 +161,16 @@ fn make_arguments(
     float_precision: usize,
 ) -> Result<Arguments, ShellError> {
     if iso8601 {
-        if let Some(first) = call
+        if call
             .rest_iter_flattened(stack, 0)?
-            .into_iter()
-            .find(|v| !v.is_nothing())
+            .iter()
+            .any(|v| !v.is_nothing())
         {
             return Err(ShellError::Generic(
                 GenericError::new(
                     "Incompatible parameters",
                     "cannot pass positional arguments with `--iso8601`",
-                    first.span(),
+                    call.arguments_span(),
                 )
                 .with_help("For tables, use `update <column> { format duration --iso8601 }`"),
             ));
