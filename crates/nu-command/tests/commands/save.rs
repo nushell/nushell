@@ -181,6 +181,22 @@ fn save_stderr_and_stdout_to_same_file(playground: Playground) -> Result {
 }
 
 #[test]
+fn save_stderr_and_stdout_to_same_file_does_not_truncate(playground: Playground) -> Result {
+    playground.file("same.txt", "original")?;
+    let expected_file = playground.path().join("same.txt");
+
+    let err = test()
+        .cwd(playground.path())
+        .run(r#""replacement" | save -r -f same.txt --stderr same.txt"#)
+        .expect_error()?;
+    assert_contains("input and stderr input to same file", err.to_string());
+
+    let actual = fs::read_to_string(expected_file)?;
+    assert_eq!(actual, "original");
+    Ok(())
+}
+
+#[test]
 #[deps(TESTBIN_ECHO_ENV_MIXED)]
 fn save_stderr_and_stdout_to_diff_file(playground: Playground) -> Result {
     let expected_file = playground.path().join("log.txt");
