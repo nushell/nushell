@@ -53,8 +53,11 @@ fn into_int_datetime(#[case] time_in: &str, #[case] int_out: i64) -> Result {
 #[case("\"inf\" | into float | into int")]
 #[case("\"-inf\" | into float | into int")]
 #[case("1e19 | into int")]
+#[case("9223372036854775808.0 | into int")]
 #[case("-1e19 | into int")]
-#[case("1e19 | into int --radix 16")]
+#[case("'nan' | into int")]
+#[case("'1e19' | into int")]
+#[case("\"nan\" | into float | into int --radix 16")]
 fn into_int_float_not_representable(#[case] code: &str) -> Result {
     test().run(code).expect_shell_error()?;
     Ok(())

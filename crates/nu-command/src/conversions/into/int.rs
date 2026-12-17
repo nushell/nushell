@@ -447,9 +447,9 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
         }
         _ => match trimmed.parse::<i64>() {
             Ok(n) => Ok(n),
-            Err(_) => match a_string.trim().parse::<f64>() {
-                Ok(f) => Ok(f as i64),
-                _ => Err(ShellError::CantConvert {
+            Err(_) => match a_string.trim().parse::<f64>().ok().and_then(float_to_i64) {
+                Some(n) => Ok(n),
+                None => Err(ShellError::CantConvert {
                     to_type: "int".to_string(),
                     from_type: "string".to_string(),
                     span,
