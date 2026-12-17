@@ -84,8 +84,10 @@ pub struct ParseOptions {
     /// Configure how multiple documents in a YAML stream are handled.
     pub multiple: ParseMultiple,
 
-    /// Configure which YAML spec to follow for documents without a `%YAML` directive.
-    pub spec: Spec,
+    /// Force one YAML spec for every document.
+    ///
+    /// `None` follows each document's `%YAML` directive, and YAML 1.2 without one.
+    pub spec: Option<Spec>,
 
     /// Ignore any tags found during parsing.
     ///
@@ -121,8 +123,8 @@ impl ParseOptions {
 
     /// Sets [`spec`](Self::spec).
     #[must_use]
-    pub fn with_spec(mut self, value: Spec) -> Self {
-        self.spec = value;
+    pub fn with_spec(mut self, value: impl Into<Option<Spec>>) -> Self {
+        self.spec = value.into();
         self
     }
 
@@ -206,7 +208,7 @@ pub fn parse(yaml: Spanned<&str>, span: Span, options: ParseOptions) -> Result<V
         parser_span: span,
         yaml_span: yaml.span,
         anchors: HashMap::new(),
-        spec: options.spec,
+        spec: options.spec.unwrap_or_default(),
         options: &options,
     };
 
@@ -334,13 +336,14 @@ fn parse_document<'i>(
     ctx: &mut ParseCtx<'i>,
     version: Option<YamlVersion>,
 ) -> Result<Value, ShellError> {
-    // Explicit `%YAML` directives override the configured spec locally for this document.
+    // An explicit spec wins. Otherwise a `%YAML` directive picks the spec for its document.
     // `granit-parser` already rejects major versions other than 1. A later 1.x minor is read as
     // 1.2 (YAML 1.2 §6.8.1), and 1.0 as 1.1.
-    ctx.spec = match version {
-        None => ctx.options.spec,
-        Some(YamlVersion { minor: 0 | 1, .. }) => Spec::V1_1,
-        Some(_) => Spec::V1_2,
+    ctx.spec = match (ctx.options.spec, version) {
+        (Some(spec), _) => spec,
+        (None, None) => Spec::default(),
+        (None, Some(YamlVersion { minor: 0 | 1, .. })) => Spec::V1_1,
+        (None, Some(_)) => Spec::V1_2,
     };
 
     // Anchors are scoped to a single document, not the whole YAML stream.
@@ -1779,7 +1782,14 @@ mod tests {
             SPAN,
             ParseOptions::default().with_spec(Spec::V1_1),
         )?;
-        assert_eq!(parsed_under_1_1, test_list!["yes", true].into_value(SPAN));
+        assert_eq!(parsed_under_1_1, test_list![true, true].into_value(SPAN));
+
+        let parsed_under_1_2 = parse(
+            "%YAML 1.1\n---\n010\n".into_spanned(SPAN),
+            SPAN,
+            ParseOptions::default().with_spec(Spec::V1_2),
+        )?;
+        assert_eq!(parsed_under_1_2, Value::test_int(10));
 
         let tagged_1_1 = "%YAML 1.1\n---\n!duration 1_000\n".into_spanned(SPAN);
         let parsed_tagged = parse(tagged_1_1, SPAN, ParseOptions::default())?;
@@ -1789,15 +1799,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::yaml_1_0_as_1_1("%YAML 1.0\n---\nyes\n", Spec::V1_2, Value::test_bool(true))]
-    #[case::yaml_1_3_as_1_2("%YAML 1.3\n---\nyes\n", Spec::V1_1, Value::test_string("yes"))]
-    fn parse_other_minor_versions(
-        #[case] input: &str,
-        #[case] spec: Spec,
-        #[case] expected: Value,
-    ) -> Result {
-        let options = ParseOptions::default().with_spec(spec);
-        assert_eq!(parse(input.into_spanned(SPAN), SPAN, options)?, expected);
+    #[case::yaml_1_0_as_1_1("%YAML 1.0\n---\nyes\n", Value::test_bool(true))]
+    #[case::yaml_1_3_as_1_2("%YAML 1.3\n---\nyes\n", Value::test_string("yes"))]
+    fn parse_other_minor_versions(#[case] input: &str, #[case] expected: Value) -> Result {
+        assert_eq!(
+            parse(input.into_spanned(SPAN), SPAN, ParseOptions::default())?,
+            expected
+        );
         Ok(())
     }
 
