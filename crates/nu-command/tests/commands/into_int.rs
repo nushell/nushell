@@ -58,6 +58,9 @@ fn into_int_datetime(#[case] time_in: &str, #[case] int_out: i64) -> Result {
 #[case("'nan' | into int")]
 #[case("'1e19' | into int")]
 #[case("\"nan\" | into float | into int --radix 16")]
+#[case("'-9223372036854775809' | into int")]
+#[case("'-9223372036854775809.0' | into int")]
+#[case("'9223372036854775808.5' | into int")]
 fn into_int_float_not_representable(#[case] code: &str) -> Result {
     test().run(code).expect_shell_error()?;
     Ok(())
@@ -68,6 +71,11 @@ fn into_int_float_not_representable(#[case] code: &str) -> Result {
 #[case("3.7 | into int", 3)]
 #[case("-3.7 | into int", -3)]
 #[case("-9223372036854775808.0 | into int", i64::MIN)]
+#[case("'9223372036854775807.5' | into int", i64::MAX)]
+#[case("'9223372036854775806.5' | into int", 9223372036854775806)]
+#[case("'-9223372036854775808.5' | into int", i64::MIN)]
+#[case("' -5.9 ' | into int", -5)]
+#[case("'1.5e3' | into int", 1500)]
 fn into_int_float_in_range(#[case] code: &str, #[case] expected: i64) -> Result {
     test().run(code).expect_value_eq(expected)
 }

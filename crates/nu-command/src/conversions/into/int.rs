@@ -447,7 +447,16 @@ fn int_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
         }
         _ => match trimmed.parse::<i64>() {
             Ok(n) => Ok(n),
-            Err(_) => match a_string.trim().parse::<f64>().ok().and_then(float_to_i64) {
+            // Parse a plain decimal's integer digits exactly: f64 rounds values just past i64 onto ±2^63.
+            Err(_) => match a_string
+                .trim()
+                .split_once('.')
+                .filter(|(_, frac)| frac.bytes().all(|b| b.is_ascii_digit()))
+                .map_or(a_string.trim(), |(int, _)| int)
+                .parse::<i128>()
+                .map(|n| i64::try_from(n).ok())
+                .unwrap_or_else(|_| a_string.trim().parse::<f64>().ok().and_then(float_to_i64))
+            {
                 Some(n) => Ok(n),
                 None => Err(ShellError::CantConvert {
                     to_type: "int".to_string(),
