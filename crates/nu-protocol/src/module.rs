@@ -43,8 +43,9 @@ pub struct Module {
     pub submodules: IndexMap<Vec<u8>, ModuleId>,
     pub constants: IndexMap<Vec<u8>, VarId>,
     pub type_aliases: IndexMap<Vec<u8>, TypeAliasId>,
-    pub env_block: Option<BlockId>, // `export-env { ... }` block
-    pub main: Option<DeclId>,       // `export def main`
+    /// `export-env` blocks in declaration order.
+    pub env_blocks: Vec<BlockId>,
+    pub main: Option<DeclId>, // `export def main`
     pub span: Option<Span>,
     pub imported_modules: Vec<ModuleId>, // use other_module.nu
     /// Declarations imported under their bare names, including private imports.
@@ -60,7 +61,7 @@ impl Module {
             submodules: IndexMap::new(),
             constants: IndexMap::new(),
             type_aliases: IndexMap::new(),
-            env_block: None,
+            env_blocks: Vec::new(),
             main: None,
             span: None,
             imported_modules: vec![],
@@ -76,7 +77,7 @@ impl Module {
             submodules: IndexMap::new(),
             constants: IndexMap::new(),
             type_aliases: IndexMap::new(),
-            env_block: None,
+            env_blocks: Vec::new(),
             main: None,
             span: Some(span),
             imported_modules: vec![],
@@ -106,7 +107,7 @@ impl Module {
     }
 
     pub fn add_env_block(&mut self, block_id: BlockId) {
-        self.env_block = Some(block_id);
+        self.env_blocks.push(block_id);
     }
 
     /// The file the module was read from, unless that's a virtual file.
