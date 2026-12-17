@@ -2028,22 +2028,22 @@ fn multiple_export_env_paths(playground: Playground) -> Result {
     "},
     )?;
     let mut tester = test().cwd(playground.path());
-    let dir = playground.path().canonicalize()?;
-    let file = dir.join("multi.nu");
+    let dir: Value = tester.run("$env.PWD | path expand")?;
+    let file: Value = tester.run("'multi.nu' | path expand")?;
     let before: Value = tester.run("[$env.FILE_PWD? $env.CURRENT_FILE?]")?;
     let () = tester.run("use multi.nu")?;
     tester
         .run("$env.FIRST_DIR | path expand")
-        .expect_value_eq(dir.to_string_lossy().as_ref())?;
+        .expect_value_eq(dir.clone())?;
     tester
         .run("$env.FIRST_FILE | path expand")
-        .expect_value_eq(file.to_string_lossy().as_ref())?;
+        .expect_value_eq(file.clone())?;
     tester
         .run("$env.SECOND_DIR | path expand")
-        .expect_value_eq(dir.to_string_lossy().as_ref())?;
+        .expect_value_eq(dir)?;
     tester
         .run("$env.SECOND_FILE | path expand")
-        .expect_value_eq(file.to_string_lossy().as_ref())?;
+        .expect_value_eq(file)?;
     tester
         .run("[$env.FILE_PWD? $env.CURRENT_FILE?]")
         .expect_value_eq(before)
