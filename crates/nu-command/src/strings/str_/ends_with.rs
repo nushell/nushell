@@ -301,10 +301,8 @@ mod test {
                 let actual = run_stream_predicate(
                     stream_ends_with,
                     AlternatingChunkReader {
-                        data: haystack.as_bytes().to_vec(),
-                        pos: 0,
-                        sizes: sizes.clone(),
-                        idx: 0,
+                        data: std::io::Cursor::new(haystack.as_bytes().to_vec()),
+                        sizes: sizes.clone().into_iter().cycle(),
                     },
                     pattern,
                     ci,

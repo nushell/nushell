@@ -410,25 +410,15 @@ impl io::Read for ChunkedReader {
 
 #[cfg(test)]
 pub(super) struct AlternatingChunkReader {
-    pub(super) data: Vec<u8>,
-    pub(super) pos: usize,
-    pub(super) sizes: Vec<usize>,
-    pub(super) idx: usize,
+    pub(super) data: io::Cursor<Vec<u8>>,
+    pub(super) sizes: std::iter::Cycle<std::vec::IntoIter<usize>>,
 }
 
 #[cfg(test)]
 impl io::Read for AlternatingChunkReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let rem = self.data.len().saturating_sub(self.pos);
-        if rem == 0 {
-            return Ok(0);
-        }
-        let chunk_size = self.sizes[self.idx % self.sizes.len()].max(1);
-        self.idx += 1;
-        let n = buf.len().min(chunk_size).min(rem);
-        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
+        let n = buf.len().min(self.sizes.next().unwrap_or(1));
+        io::Read::read(&mut self.data, &mut buf[..n])
     }
 }
 
