@@ -969,4 +969,55 @@ version = "1.0.0"
         assert_eq!(result, "{\n  a: {},\n  b: [\n    []\n  ]\n}");
         assert_eq!(val, from_nuon(&result, None).unwrap());
     }
+
+    #[test]
+    fn zero_indent_and_tabs_without_commas_round_trip() {
+        let engine_state = EngineState::new();
+        let list = Value::test_list(vec![
+            Value::test_int(1),
+            Value::test_int(2),
+            Value::test_int(3),
+        ]);
+        let rec = Value::test_record(record! {
+            "a" => Value::test_int(1),
+            "b" => Value::test_int(2),
+        });
+        let table = Value::test_list(vec![Value::test_record(record! {
+            "name" => Value::test_string("Alice"),
+            "age" => Value::test_int(30),
+        })]);
+
+        for style in [ToStyle::Spaces(0), ToStyle::Tabs(0)] {
+            let cfg = ToNuonConfig::default().style(style).use_commas(false);
+
+            let out_list = to_nuon(&engine_state, &list, cfg.clone()).unwrap();
+            assert_eq!(out_list, "[\n1\n2\n3\n]");
+            assert_eq!(from_nuon(&out_list, None).unwrap(), list);
+
+            let out_rec = to_nuon(&engine_state, &rec, cfg.clone()).unwrap();
+            assert_eq!(out_rec, "{\na: 1\nb: 2\n}");
+            assert_eq!(from_nuon(&out_rec, None).unwrap(), rec);
+
+            let out_table = to_nuon(&engine_state, &table, cfg.clone()).unwrap();
+            assert_eq!(out_table, "[\n[name   age];\n[Alice  30]\n]");
+            assert_eq!(from_nuon(&out_table, None).unwrap(), table);
+
+            let out_lor = to_nuon(&engine_state, &table, cfg.list_of_records(true)).unwrap();
+            assert_eq!(out_lor, "[\n{name: Alice age: 30}\n]");
+            assert_eq!(from_nuon(&out_lor, None).unwrap(), table);
+        }
+
+        let err = to_nuon(
+            &engine_state,
+            &list,
+            ToNuonConfig::default()
+                .style(ToStyle::Raw)
+                .use_commas(false),
+        )
+        .expect_err("Raw style without commas must be rejected");
+        assert!(matches!(
+            err,
+            nu_protocol::ShellError::IncompatibleParameters { .. }
+        ));
+    }
 }
