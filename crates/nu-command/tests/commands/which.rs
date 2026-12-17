@@ -1,5 +1,47 @@
 use nu_test_support::prelude::*;
 
+// #4837: report the local alias and its expansion.
+#[test]
+fn local_alias() -> Result {
+    test().run("def helper [] { alias xaz = echo x; which xaz | select type definition | to nuon }; helper").expect_value_eq("[[type, definition]; [alias, \"echo x\"]]")
+}
+
+// #4837: local custom commands are visible.
+#[test]
+fn local_def() -> Result {
+    test()
+        .run("def helper [] { def xaz [] {}; which xaz | get type.0 }; helper")
+        .expect_value_eq("custom")
+}
+
+// #4837: even --all excludes the shadowed alias.
+#[test]
+fn local_alias_shadows_global() -> Result {
+    test().run("alias xaz = echo outer; do { alias xaz = echo inner; [(which xaz) (which -a xaz)] | flatten | get definition | str join ',' }").expect_value_eq("echo inner,echo inner")
+}
+
+// #4837: resolve declarations inside a closure.
+#[test]
+fn local_in_closure() -> Result {
+    test()
+        .run("[1] | each { alias xaz = echo x; which xaz | length } | first")
+        .expect_value_eq(1)
+}
+
+// #4837: caller bindings are not inherited.
+#[test]
+fn caller_alias_is_not_visible() -> Result {
+    test().run("def other [] { which xaz | length }; def helper [] { alias xaz = echo x; other }; helper").expect_value_eq(0)
+}
+
+// #4837: the name can originate outside the lookup scope.
+#[test]
+fn local_alias_by_variable() -> Result {
+    test()
+        .run("let n = 'xaz'; def helper [] { alias xaz = echo x; which $n | length }; helper")
+        .expect_value_eq(1)
+}
+
 #[test]
 fn which_ls() -> Result {
     test()
