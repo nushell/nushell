@@ -1940,3 +1940,85 @@ fn use_records_one_spelling_of_a_module_file(playground: Playground) -> Result {
     );
     Ok(())
 }
+
+// #7291: later blocks see earlier assignments.
+#[test]
+fn multiple_export_env_read() -> Result {
+    let mut tester = test();
+    let () = tester.run(indoc::indoc! {"
+        module m {
+            export-env { $env.FOO = 'foo' }
+            export-env { $env.BAR = $env.FOO + 'bar' }
+        }
+    "})?;
+    let () = tester.run("use m")?;
+    tester.run("$env.BAR").expect_value_eq("foobar")
+}
+
+// #7291: an error stops import without leaking any changes.
+#[test]
+fn multiple_export_env_error() -> Result {
+    let mut tester = test();
+    let () = tester.run(indoc::indoc! {"
+        module m {
+            export-env { $env.FOO = 'partial'; error make {msg: 'first'} }
+            export-env { $env.BAR = 'bar' }
+        }
+    "})?;
+    tester
+        .run("try { use m } catch {|e| $e.msg }")
+        .expect_value_eq("first")?;
+    tester.run("$env.FOO?").expect_value_eq(())?;
+    tester.run("$env.BAR?").expect_value_eq(())
+}
+
+// #7291: both blocks see module paths and the caller gets its paths back.
+#[test]
+fn multiple_export_env_paths(playground: Playground) -> Result {
+    playground.file(
+        "multi.nu",
+        indoc::indoc! {"
+        export-env { $env.FIRST_DIR = $env.FILE_PWD; $env.FIRST_FILE = $env.CURRENT_FILE }
+        export-env { $env.SECOND_DIR = $env.FILE_PWD; $env.SECOND_FILE = $env.CURRENT_FILE }
+    "},
+    )?;
+    let mut tester = test().cwd(playground.path());
+    let dir: Value = tester.run("$env.PWD | path expand")?;
+    let file: Value = tester.run("'multi.nu' | path expand")?;
+    let before: Value = tester.run("[$env.FILE_PWD? $env.CURRENT_FILE?]")?;
+    let () = tester.run("use multi.nu")?;
+    tester
+        .run("$env.FIRST_DIR | path expand")
+        .expect_value_eq(dir.clone())?;
+    tester
+        .run("$env.FIRST_FILE | path expand")
+        .expect_value_eq(file.clone())?;
+    tester
+        .run("$env.SECOND_DIR | path expand")
+        .expect_value_eq(dir)?;
+    tester
+        .run("$env.SECOND_FILE | path expand")
+        .expect_value_eq(file)?;
+    tester
+        .run("[$env.FILE_PWD? $env.CURRENT_FILE?]")
+        .expect_value_eq(before)
+}
+
+// #7291: has_env_block distinguishes multiple blocks from none.
+#[test]
+fn multiple_export_env_scope() -> Result {
+    let mut tester = test();
+    let () = tester.run(indoc::indoc! {"
+        module m {
+            export-env { $env.FOO = 'foo' }
+            export-env { $env.BAR = 'bar' }
+        }
+    "})?;
+    let () = tester.run("module blank {}")?;
+    tester
+        .run("scope modules | where name == m | first | get has_env_block")
+        .expect_value_eq(true)?;
+    tester
+        .run("scope modules | where name == blank | first | get has_env_block")
+        .expect_value_eq(false)
+}
