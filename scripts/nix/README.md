@@ -13,6 +13,10 @@ The flake builds nushell and its plugins with `scripts/nix/default.nix`, which u
 `buildRustPackage`. That file stays here and not in the root, since configs outside this repo
 `callPackage` it by this path, and it works without flakes; see "Using without flakes".
 
+`scripts/nix/flake.nix` is a symlink to the one in the root, so that inputs with the old
+`github:nushell/nushell?dir=scripts/nix` URL keep working. Do not add one for `flake.lock`: Nix
+refuses a lock file that is a symlink. New configurations should use the URL without `?dir`.
+
 ## Outputs
 
 | Output | What it is |
