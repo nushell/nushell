@@ -53,8 +53,13 @@ fn print_stream_newlines() -> Result {
         ("[a b] | str join | print --stderr", "", "ab\n"),
         // #14179: raw strings still get a newline.
         ("[a b] | str join | print --raw", "ab\n", ""),
-        // #14179: existing newlines are preserved, not replaced.
-        (r#"["one\n"] | str join | print"#, "one\n\n", ""),
+        // #14179: an existing trailing newline isn't doubled.
+        (r#"["one\n"] | str join | print"#, "one\n", ""),
+        (r#"["one\n"] | str join | print --raw"#, "one\n", ""),
+        // #14179: an empty string stream still prints a newline.
+        (r#"[""] | str join | print"#, "\n", ""),
+        // #14179: binary streams are printed unchanged.
+        ("[a b] | str join | into binary | print --raw", "ab", ""),
         // #14179: use the test dependency as a portable external byte stream.
         (r#"^nu -n -c "print -n x" | print"#, "x", ""),
     ] {

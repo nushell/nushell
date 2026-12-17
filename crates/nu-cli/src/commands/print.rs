@@ -1,5 +1,32 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{ByteStreamType, OutDest};
+use nu_protocol::OutDest;
+use std::io::{self, Read};
+
+/// Supply a missing newline at EOF, including for an empty string stream.
+struct NewlineReader<R> {
+    inner: Option<R>,
+    ends_in_newline: bool,
+}
+
+impl<R: Read> Read for NewlineReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = match &mut self.inner {
+            Some(reader) => reader.read(buf)?,
+            None => 0,
+        };
+        if n > 0 {
+            self.ends_in_newline = buf[n - 1] == b'\n';
+        } else if !self.ends_in_newline {
+            self.ends_in_newline = true;
+            buf[0] = b'\n';
+            return Ok(1);
+        }
+        Ok(n)
+    }
+}
 
 #[derive(Clone)]
 pub struct Print;
@@ -82,18 +109,27 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
                 }
             }
         } else if !input.is_nothing() {
-            let append_newline = !no_newline
-                && matches!(&input, PipelineData::ByteStream(stream, _) if stream.type_() == ByteStreamType::String);
+            let input = match input {
+                PipelineData::ByteStream(stream, metadata)
+                    if !no_newline && stream.type_() == ByteStreamType::String =>
+                {
+                    let span = stream.span();
+                    let signals = stream.signals().clone();
+                    let reader = NewlineReader {
+                        inner: stream.reader(),
+                        ends_in_newline: false,
+                    };
+                    PipelineData::ByteStream(
+                        ByteStream::read(reader, span, signals, ByteStreamType::String),
+                        metadata,
+                    )
+                }
+                input => input,
+            };
             if raw {
                 input.print_raw(engine_state, no_newline, to_stderr)?;
             } else {
                 input.print_table(engine_state, stack, no_newline, to_stderr)?;
-            }
-            // Like string values, string streams get a newline even if they already end in one.
-            if append_newline {
-                Value::string("\n", call.head)
-                    .into_pipeline_data()
-                    .print_raw(engine_state, true, to_stderr)?;
             }
         }
 
