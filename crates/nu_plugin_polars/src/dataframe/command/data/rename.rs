@@ -156,6 +156,14 @@ fn command_eager(
     let new_names: Value = call.req(1)?;
     let new_names = extract_strings(new_names)?;
 
+    if columns.len() != new_names.len() {
+        let value: Value = call.req(1)?;
+        return Err(ShellError::IncompatibleParametersSingle {
+            msg: "New name list has different size to column list".into(),
+            span: value.span(),
+        });
+    }
+
     let mut polars_df = df.to_polars();
 
     for (from, to) in columns.iter().zip(new_names.iter()) {
@@ -202,10 +210,51 @@ fn command_lazy(
 mod test {
     use crate::test::test_polars_plugin_command;
 
+    use nu_plugin_test_support::PluginTest;
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
     fn test_examples() -> Result<(), ShellError> {
         test_polars_plugin_command(&RenameDF)
+    }
+
+    #[test]
+    fn test_rename_eager_mismatched_lists() -> Result<(), ShellError> {
+        let plugin: Arc<PolarsPlugin> = PolarsPlugin::new_test_mode()?.into();
+        let mut plugin_test = PluginTest::new("polars", Arc::clone(&plugin))?;
+
+        // Equal-length lists still rename both columns.
+        let renamed = plugin_test.eval(
+            "[[a b]; [1 2] [3 4]] | polars into-df | polars rename [a b] [a_new b_new] | polars columns",
+        )?;
+        assert_eq!(
+            renamed.into_value(Span::test_data())?,
+            Value::list(
+                vec![Value::test_string("a_new"), Value::test_string("b_new")],
+                Span::test_data()
+            )
+        );
+
+        let eager =
+            plugin_test.eval("[[a b]; [1 2] [3 4]] | polars into-df | polars rename [a b] [a_new]");
+        let err = eager.expect_err("mismatched column and new-name lists must be rejected");
+        assert!(
+            err.to_string().contains("Incompatible parameters")
+                && format!("{err:?}").contains("New name list has different size to column list"),
+            "unexpected error: {err:?}"
+        );
+
+        let reverse = plugin_test
+            .eval("[[a b]; [1 2] [3 4]] | polars into-df | polars rename [a] [a_new b_new]");
+        assert!(reverse.is_err(), "extra new names must also be rejected");
+
+        // The lazy path already rejects the same input.
+        let lazy = plugin_test
+            .eval("[[a b]; [1 2] [3 4]] | polars into-lazy | polars rename [a b] [a_new]");
+        assert!(lazy.is_err());
+
+        Ok(())
     }
 }
