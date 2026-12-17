@@ -235,11 +235,11 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                let alias_name = match spans.get(2) {
-                    Some(span) => working_set.get_span_contents(*span),
-                    None => &[],
+                // `parse_alias` already reported the missing name
+                let Some(alias_name) = spans.get(2) else {
+                    return (pipeline, result);
                 };
-                let alias_name = trim_quotes(alias_name);
+                let alias_name = trim_quotes(working_set.get_span_contents(*alias_name));
 
                 if let Some(alias_id) = working_set.find_decl(alias_name) {
                     result.push(Exportable::Decl {
