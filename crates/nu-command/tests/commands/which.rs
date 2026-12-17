@@ -6,6 +6,30 @@ fn local_alias() -> Result {
     test().run("def helper [] { alias xaz = echo x; which xaz | select type definition | to nuon }; helper").expect_value_eq("[[type, definition]; [alias, \"echo x\"]]")
 }
 
+// #4837: a later wrapper alias must not make a missing tool look installed.
+#[test]
+fn later_alias_does_not_satisfy_guard() -> Result {
+    test().run("def helper [] { if (which nosuchtool | is-empty) { return 'missing' }; alias nosuchtool = ^nosuchtool --flag; 'found' }; helper").expect_value_eq("missing")
+}
+
+// #4837: the outer alias remains visible until the inner alias is defined.
+#[test]
+fn outer_alias_before_local_shadow() -> Result {
+    test().run("alias xaz = echo outer; do { let r = (which xaz | get definition.0); alias xaz = echo inner; $r }").expect_value_eq("echo outer")
+}
+
+// #4837: an imported alias can have a later span in another file.
+#[test]
+fn imported_alias_from_file(playground: Playground) -> Result {
+    playground.file("mymod.nu", "export alias mya = echo imported")?;
+    test()
+        .cwd(playground.path())
+        .run(
+            "do { use mymod.nu mya; [(which mya | get definition.0) (view source mya)] } | to nuon",
+        )
+        .expect_value_eq(r#"["echo imported", "echo imported"]"#)
+}
+
 // #4837: local custom commands are visible.
 #[test]
 fn local_def() -> Result {
