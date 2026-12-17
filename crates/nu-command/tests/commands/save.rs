@@ -169,29 +169,16 @@ fn save_append_will_not_overwrite_content(playground: Playground) -> Result {
 #[test]
 #[deps(TESTBIN_ECHO_ENV_MIXED)]
 fn save_stderr_and_stdout_to_same_file(playground: Playground) -> Result {
+    playground.file("new-file.txt", "original")?;
     let code = r#"
         $env.FOO = "bar";
         $env.BAZ = "ZZZ";
-        echo_env_mixed out-err FOO BAZ | save -r new-file.txt --stderr new-file.txt
+        echo_env_mixed out-err FOO BAZ | save -r -f new-file.txt --stderr new-file.txt
     "#;
 
     let err = test().cwd(playground.path()).run(code).expect_error()?;
     assert_contains("input and stderr input to same file", err.to_string());
-    Ok(())
-}
-
-#[test]
-fn save_stderr_and_stdout_to_same_file_does_not_truncate(playground: Playground) -> Result {
-    playground.file("same.txt", "original")?;
-    let expected_file = playground.path().join("same.txt");
-
-    let err = test()
-        .cwd(playground.path())
-        .run(r#""replacement" | save -r -f same.txt --stderr same.txt"#)
-        .expect_error()?;
-    assert_contains("input and stderr input to same file", err.to_string());
-
-    let actual = fs::read_to_string(expected_file)?;
+    let actual = fs::read_to_string(playground.path().join("new-file.txt"))?;
     assert_eq!(actual, "original");
     Ok(())
 }
