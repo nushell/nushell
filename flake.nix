@@ -109,8 +109,8 @@
           ) (pluginArgs pkgs nushell);
         };
 
-      # The whole result of ./scripts/nix/crane.nix for a package set: `nushell`,
-      # `plugins` and `checks`. It takes `.override`: `nushellSrc` builds another
+      # The whole result of ./scripts/nix/crane.nix for a package set: `nushell`
+      # and `plugins`. It takes `.override`: `nushellSrc` builds another
       # checkout with this expression, `craneLib` swaps the toolchain, `profile`
       # the cargo profile, and `sharedPluginDeps = false` gives every plugin a
       # dependency build of its own.
@@ -206,24 +206,6 @@
           # `nushell` and `plugins` built with `buildRustPackage`, e.g.
           # `.#nushellRustPlatform.plugins.polars`.
           nushellRustPlatform = rustPlatformBuild pkgs;
-        }
-      );
-
-      checks = forEachSupportedSystem (
-        { pkgs, ... }:
-        pkgs.nushellCrane.checks
-        // {
-          # Spell check over the whole tree, as CI's typos workflow does. The
-          # crane checks see a filtered source without typos.toml or the docs.
-          typos = pkgs.runCommand "nushell-typos" { nativeBuildInputs = [ pkgs.typos ]; } ''
-            cd ${inputs.self}
-            typos
-            touch $out
-          '';
-          nixfmt = pkgs.runCommand "nushell-nixfmt" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
-            find ${inputs.self} -name '*.nix' -exec nixfmt --check {} +
-            touch $out
-          '';
         }
       );
 

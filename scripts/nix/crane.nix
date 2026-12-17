@@ -1,4 +1,4 @@
-# Incremental builds of nushell, its plugins and the CI checks, using crane.
+# Incremental builds of nushell and its plugins, using crane.
 #
 # Unlike `default.nix`, which builds everything in one `buildRustPackage`
 # derivation, crane splits the third-party dependencies into their own
@@ -28,7 +28,7 @@
   nushellSrc ? ../..,
   # Written into `version` output; the flake passes its own git revision.
   commitHash ? null,
-  # Cargo profile for the packages. The checks always use `ci`, like CI.
+  # Cargo profile for the packages.
   profile ? "release",
   # Whether the plugins share one dependency build. Shared, the crates they
   # have in common compile once, which is the cheapest way to build all of
@@ -39,12 +39,6 @@
 }:
 let
   cargoToml = lib.importTOML (nushellSrc + "/Cargo.toml");
-
-  # The lint flags of the `nuclippy` cargo alias, i.e. what follows its `--`.
-  # Read from the alias so the clippy check cannot drift from what CI runs.
-  clippyLints = lib.last (
-    lib.splitString " -- " (lib.importTOML (nushellSrc + "/.cargo/config.toml")).alias.nuclippy
-  );
 
   # A local checkout is filtered down to what the build reads, so editing the
   # Nix files or docs does not rebuild anything. A flake input arrives as a
@@ -117,7 +111,7 @@ let
   pluginBuildInputs = lib.unique (lib.concatMap (p: p.buildInputs or [ ]) (lib.attrValues plugins));
 
   # Dependency builds for the packages. These skip `cargo check` and the test
-  # build, which only the checks need. nu and the plugins get separate ones
+  # build, since no package runs tests. nu and the plugins get separate ones
   # so that building nu alone does not compile polars; `sharedPluginDeps`
   # decides whether the plugins are separated from each other too.
   depsOnly =
@@ -152,7 +146,7 @@ let
       }
   ) plugins;
 
-  # Tests run in `checks`, against the `ci` profile, not in the packages.
+  # The packages do not run the tests; CI and the dev shells do, with cargo.
   package =
     args:
     craneLib.buildPackage (
@@ -190,52 +184,8 @@ let
       };
     }
   ) plugins;
-
-  # The checks build the whole workspace in CI's `ci` profile, so they share
-  # one dependency build that includes dev-dependencies and the plugins.
-  ciArgs = commonArgs // {
-    CARGO_PROFILE = "ci";
-    buildInputs = commonArgs.buildInputs ++ pluginBuildInputs;
-  };
-  ciDeps = craneLib.buildDepsOnly (
-    ciArgs
-    // {
-      cargoExtraArgs = "--locked --workspace";
-    }
-  );
-
-  checks = {
-    fmt = craneLib.cargoFmt { inherit src; };
-
-    # The `nuclippy` alias in .cargo/config.toml, with its lint flags taken
-    # from there.
-    clippy = craneLib.cargoClippy (
-      ciArgs
-      // {
-        cargoArtifacts = ciDeps;
-        cargoExtraArgs = "--locked --workspace --exclude 'nu_plugin_*'";
-        cargoClippyExtraArgs = "--all-targets -- ${clippyLints}";
-      }
-    );
-
-    test = craneLib.cargoTest (
-      ciArgs
-      // {
-        cargoArtifacts = ciDeps;
-        cargoExtraArgs = "--locked --workspace";
-        cargoTestExtraArgs = "--all-targets";
-        # Builds the plugins for the tests using the right profile, otherwise
-        # the plugins cannot be found.
-        NUSHELL_CARGO_PROFILE = "ci";
-        NU_TEST_LOCALE_OVERRIDE = "en_US.UTF-8";
-        preCheck = ''
-          export HOME=$(mktemp -d)
-        '';
-      }
-    );
-  };
 in
 {
-  inherit nushell checks;
+  inherit nushell;
   plugins = pluginDrvs;
 }

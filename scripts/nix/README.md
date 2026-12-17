@@ -6,13 +6,12 @@
 $ nix run
 $ nix build
 $ nix develop
-$ nix flake check
 $ nix run github:nushell/nushell/<rev or branch>
 ```
 
 The expressions the flake calls live here in `scripts/nix`:
 
-- `crane.nix` builds nushell, its plugins and the CI checks with
+- `crane.nix` builds nushell and its plugins with
   [crane](https://github.com/ipetkov/crane). It is what the flake's packages and
   `overlays.default` use. Crane compiles the third-party dependencies in derivations of their
   own, which only rebuild when `Cargo.toml` or `Cargo.lock` change. Editing the sources then
@@ -38,12 +37,12 @@ refuses a lock file that is a symlink. New configurations should use the URL wit
 | `legacyPackages.<system>.nushellRustPlatform` | `nushell` and `plugins`, built with `buildRustPackage` |
 | `overlays.default` | Replaces `nushell` and the in-tree `nushellPlugins` in a package set |
 | `overlays.rustPlatform` | The same replacement, built with `buildRustPackage` |
-| `checks.<system>` | `fmt`, `clippy`, `test`, `typos`, `nixfmt` |
 | `devShells.<system>` | `default`, `full`, `latest` |
 | `formatter.<system>` | `nix fmt` for the Nix files |
 
-The default packages do not run the tests; they are a check. The flake passes its own git revision
-as `NU_COMMIT_HASH`, so `version` shows the commit the package was built from.
+The default packages do not run the tests; run those with cargo in a dev shell. The flake passes
+its own git revision as `NU_COMMIT_HASH`, so `version` shows the commit the package was built
+from.
 
 ## Building with `buildRustPackage`
 
@@ -78,17 +77,6 @@ $ nix develop .#full
 - `latest` has the latest stable toolchain instead of the pinned one, to try a toolchain bump.
 
 With direnv, a `.envrc` containing `use flake .#full` loads the shell on `cd`.
-
-## Checks
-
-`nix flake check` runs the same fmt, clippy and test steps as CI, in the `ci` profile, plus the
-spell check and a format check of the Nix files. One at a time:
-
-```console
-$ nix build .#checks.x86_64-linux.clippy
-```
-
-The clippy check reads its lint flags from the `nuclippy` alias in `.cargo/config.toml`.
 
 ## Including in another flake
 
