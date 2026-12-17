@@ -168,6 +168,22 @@ fn http_get_with_custom_headers_as_records() -> Result {
 }
 
 #[test]
+fn http_get_with_unconvertible_custom_header_value_errors() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("GET", "/").expect(0).create();
+
+    let err = test()
+        .run_with_data("http get -H {X-Token: null} $in", server.url())
+        .expect_shell_error()?;
+    assert!(
+        matches!(err, ShellError::CantConvert { .. }),
+        "expected cant_convert, got {err:?}"
+    );
+    mock.assert();
+    Ok(())
+}
+
+#[test]
 fn http_get_full_response() -> Result {
     let mut server = Server::new();
 
