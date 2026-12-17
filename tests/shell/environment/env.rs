@@ -407,6 +407,44 @@ fn env_conversion_on_assignment() -> Result {
 }
 
 #[test]
+fn env_conversion_runs_on_plain_assignment() -> Result {
+    let code = r#"
+        $env.ENV_CONVERSIONS = { FOO: { from_string: {|| split row ":"} } }
+        $env.FOO = "bar:baz:quox"
+        $env.FOO
+    "#;
+
+    test().run(code).expect_value_eq(["bar", "baz", "quox"])
+}
+
+#[test]
+fn env_conversion_failure_leaves_assigned_value_unchanged() -> Result {
+    let code = r#"
+        $env.ENV_CONVERSIONS = {
+            FOO: { from_string: {|value|
+                if $value == "bad" { error make { msg: boom } } else { $value }
+            } }
+        }
+        $env.FOO = "keep"
+        try { $env.FOO = "bad" }
+        $env.FOO
+    "#;
+
+    test().run(code).expect_value_eq("keep")
+}
+
+#[test]
+fn env_conversion_skips_non_string_assignment() -> Result {
+    let code = r#"
+        $env.ENV_CONVERSIONS = { FOO: { from_string: {|| error make { msg: boom } } } }
+        $env.FOO = [1 2]
+        $env.FOO
+    "#;
+
+    test().run(code).expect_value_eq([1, 2])
+}
+
+#[test]
 #[deps(NU)]
 fn std_log_env_vars_are_not_overridden() -> Result {
     let result: CompleteResult = test()
