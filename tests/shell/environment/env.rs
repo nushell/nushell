@@ -435,11 +435,11 @@ fn env_conversion_failure_leaves_assigned_value_unchanged() -> Result {
 
 #[test]
 fn env_conversion_skips_non_string_assignment() -> Result {
-    let code = r#"
+    let code = "
         $env.ENV_CONVERSIONS = { FOO: { from_string: {|| error make { msg: boom } } } }
         $env.FOO = [1 2]
         $env.FOO
-    "#;
+    ";
 
     test().run(code).expect_value_eq([1, 2])
 }
