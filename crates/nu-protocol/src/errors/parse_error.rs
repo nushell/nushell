@@ -348,6 +348,12 @@ pub enum ParseError {
     )]
     ElseOnNewLine(#[label("`else` cannot start a new statement")] Span),
 
+    /// A variable name, such as a `def` parameter or a `let` binding, contains a character that is
+    /// not allowed, or is empty.
+    #[error("Invalid name.")]
+    #[diagnostic(code(nu::parser::invalid_variable_name), help("{2}"))]
+    InvalidVariableName(#[label("{1}")] Span, String, String),
+
     #[error("Alias name not supported.")]
     #[diagnostic(code(nu::parser::variable_not_valid))]
     AliasNotValid(
@@ -892,12 +898,16 @@ impl ParseError {
 
     /// The message for a tool that shows an error as one line of text, as an editor or a
     /// debugger does. It's this error's message, except for a
-    /// [`ParseTimeEval`](ParseError::ParseTimeEval), whose message is a full report: that gives
-    /// the [`headline_and_label`](Self::headline_and_label) of the evaluation error inside it, as
-    /// `Incorrect value: Range must be bounded`.
+    /// [`ParseTimeEval`](ParseError::ParseTimeEval), whose message is a full report, and an
+    /// [`InvalidVariableName`](ParseError::InvalidVariableName), whose headline is too short to
+    /// say what is wrong: those give the [`headline_and_label`](Self::headline_and_label) instead,
+    /// as `Incorrect value: Range must be bounded` or
+    /// ``Invalid name: `-` is not allowed in a variable name``.
     pub fn one_line_message(&self) -> String {
         match self {
-            ParseError::ParseTimeEval { .. } => self.headline_and_label(),
+            ParseError::ParseTimeEval { .. } | ParseError::InvalidVariableName(..) => {
+                self.headline_and_label()
+            }
             error => error.to_string(),
         }
     }
@@ -950,6 +960,7 @@ impl ParseError {
             ParseError::VariableNotFound(_, s) => *s,
             ParseError::EnvVarNotVar(_, s) => *s,
             ParseError::VariableNotValid(s) => *s,
+            ParseError::InvalidVariableName(s, _, _) => *s,
             ParseError::AliasNotValid(s) => *s,
             ParseError::CommandDefNotValid(s) => *s,
             ParseError::ModuleNotFound(s, _) => *s,
@@ -1106,8 +1117,22 @@ impl Display for DidYouMean {
 
 #[cfg(test)]
 mod tests {
-    use super::restates;
+    use super::{ParseError, restates};
+    use crate::Span;
     use rstest::rstest;
+
+    #[test]
+    fn one_line_message_of_invalid_name_includes_the_label() {
+        let error = ParseError::InvalidVariableName(
+            Span::new(4, 7),
+            "`-` is not allowed in a variable name".into(),
+            "Use a name such as `x`".into(),
+        );
+        assert_eq!(
+            error.one_line_message(),
+            "Invalid name: `-` is not allowed in a variable name"
+        );
+    }
 
     #[rstest]
     #[case(
