@@ -1,5 +1,7 @@
 use nu_engine::command_prelude::*;
-use nu_engine::env::{convert_env_var, convert_env_vars, ensure_path, is_automatic_env_var, var};
+use nu_engine::env::{
+    convert_env_var, convert_env_vars, ensure_path, invalid_path_error, is_automatic_env_var, var,
+};
 use nu_protocol::engine::env_var_eq;
 
 #[derive(Clone)]
@@ -15,7 +17,7 @@ impl Command for LoadEnv {
     }
 
     fn extra_description(&self) -> &str {
-        "A config record updates the current configuration. Each string value with a `from_string` conversion in $env.ENV_CONVERSIONS is converted, as nushell converts the environment it starts with, and a string PATH becomes a list; `with-env` converts the same way. When a conversion fails, nothing is loaded. A record holding ENV_CONVERSIONS is loaded first and then converts every variable, as assigning it does, so a failed conversion leaves it loaded. With --no-convert, the values are loaded as given."
+        "A config record updates the current configuration. Each string value with a `from_string` conversion in $env.ENV_CONVERSIONS is converted, as nushell converts the environment it starts with, and a string PATH becomes a list; `with-env` converts the same way. An invalid PATH or a failed conversion prevents the record from loading. A record holding ENV_CONVERSIONS is loaded first and then converts every variable, as assigning it does, so a failed conversion leaves it loaded. With --no-convert, the values are loaded as given."
     }
 
     fn signature(&self) -> nu_protocol::Signature {
@@ -79,23 +81,6 @@ impl Command for LoadEnv {
 
         let (vars, load) = EnvLoad::prepare(engine_state, stack, record.item, convert)?;
 
-        // `update_config` and `EnvLoad::finish` can still fail after the vars are set. Keep the
-        // environment to restore it: a failed conversion loads nothing, except for a record that
-        // sets ENV_CONVERSIONS, which stays loaded as assigning it does.
-        let holds_env_conversions = load.holds_env_conversions();
-        let env_vars = stack.env_vars.clone();
-        let env_hidden = stack.env_hidden.clone();
-        let env_hide_history = stack.env_hide_history.clone();
-        let config = stack.config.clone();
-        let last_exit_code_written = stack.last_exit_code_written;
-        let restore_env = |stack: &mut Stack| {
-            stack.env_vars = env_vars;
-            stack.env_hidden = env_hidden;
-            stack.env_hide_history = env_hide_history;
-            stack.config = config;
-            stack.last_exit_code_written = last_exit_code_written;
-        };
-
         let mut loaded_config = false;
         for (name, value) in vars {
             if env_var_eq(&name, var::CONFIG) {
@@ -111,17 +96,11 @@ impl Command for LoadEnv {
             }
         }
 
-        if loaded_config && let Err(err) = stack.update_config(engine_state) {
-            restore_env(stack);
-            return Err(err);
+        if loaded_config {
+            stack.update_config(engine_state)?
         }
 
-        if let Err(err) = load.finish(engine_state, stack) {
-            if !holds_env_conversions {
-                restore_env(stack);
-            }
-            return Err(err);
-        }
+        load.finish(engine_state, stack)?;
 
         Ok(PipelineData::empty())
     }
@@ -173,12 +152,6 @@ pub(crate) struct EnvLoad {
 }
 
 impl EnvLoad {
-    /// Whether [`EnvLoad::finish`] applies conversions the record sets, so a failed conversion
-    /// leaves the loaded variables in place.
-    fn holds_env_conversions(&self) -> bool {
-        self.convert && self.conversions
-    }
-
     /// Converts each string value of `record` with its `from_string` closure before any is set,
     /// so a failed conversion sets nothing. `config` stays as it is, and so does every value
     /// without `convert` or when the record holds ENV_CONVERSIONS, which [`EnvLoad::finish`]
@@ -203,19 +176,33 @@ impl EnvLoad {
             // As with `$env.ENV_CONVERSIONS = ...`, refuse a non-record before it's set.
             conversions.as_record()?;
         }
-        if !convert || load.conversions {
+        if !convert {
             return Ok((record, load));
         }
-        let record = record
-            .into_iter()
-            .map(|(name, value)| {
-                if env_var_eq(&name, var::CONFIG) {
-                    Ok((name, value))
-                } else {
-                    convert_env_var(engine_state, stack, &name, value).map(|value| (name, value))
-                }
-            })
-            .collect::<Result<Record, ShellError>>()?;
+        let record = if load.conversions {
+            record
+        } else {
+            record
+                .into_iter()
+                .map(|(name, value)| {
+                    if env_var_eq(&name, var::CONFIG) {
+                        Ok((name, value))
+                    } else {
+                        convert_env_var(engine_state, stack, &name, value)
+                            .map(|value| (name, value))
+                    }
+                })
+                .collect::<Result<Record, ShellError>>()?
+        };
+        // Check PATH before setting any variables, even when the record supplies conversions.
+        if load.path
+            && let Some(err) = record
+                .iter()
+                .filter(|(name, _)| env_var_eq(name, var::PATH))
+                .find_map(|(_, value)| invalid_path_error(value))
+        {
+            return Err(err);
+        }
         Ok((record, load))
     }
 

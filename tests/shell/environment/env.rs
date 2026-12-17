@@ -139,12 +139,13 @@ fn protected_env_names_are_checked_before_mutation(#[case] command: &str) -> Res
 
 #[rstest]
 #[case::path("load-env { FOO: 'after', PATH: 123 }")]
-#[case::config("load-env { FOO: 'after', config: 'bad' }")]
-fn load_env_failure_does_not_leave_vars_loaded(#[case] command: &str) -> Result {
+#[case::path_with_conversions("load-env { FOO: 'after', ENV_CONVERSIONS: {}, PATH: 123 }")]
+#[case::mixed_list("load-env { FOO: 'after', path: ['/bin' 123] }")]
+fn load_env_rejects_invalid_path_before_setting_vars(#[case] command: &str) -> Result {
     let code = format!(
-        "$env.FOO = 'before'; $env.PATH = ['/bin']; try {{ {command} }}; [$env.FOO ($env.PATH | describe)]"
+        "$env.FOO = 'before'; $env.PATH = ['/bin']; let failed = try {{ {command}; false }} catch {{ true }}; [$failed ($env.FOO == 'before') ($env.PATH == ['/bin'])] | to nuon"
     );
-    test().run(code).expect_value_eq(["before", "list<string>"])
+    test().run(code).expect_value_eq("[true, true, true]")
 }
 
 /// A record that sets ENV_CONVERSIONS converts every variable once it's loaded, as assigning it
@@ -171,26 +172,15 @@ fn load_env_failed_conversion_keeps_env_conversions_loaded() -> Result {
     test().run(code).expect_value_eq("[true, true, true, true]")
 }
 
-/// A failed config update restores the whole environment, even when the record set conversions.
 #[test]
-fn load_env_failed_config_update_restores_env_conversions() -> Result {
+fn load_env_keeps_valid_config_fields_on_error() -> Result {
     let code = "
+        $env.config.show_banner = true
         $env.FOO = 'before'
-        let conversions_before = ($env.ENV_CONVERSIONS? | default {} | columns)
-        try {
-            load-env {
-                FOO: 'after'
-                config: 'bad'
-                ENV_CONVERSIONS: { FOO: { from_string: {|| error make {msg: bad} } } }
-            }
-        }
-        [
-            ($env.FOO == 'before')
-            (($env.ENV_CONVERSIONS? | default {} | columns) == $conversions_before)
-        ] | to nuon
+        try { load-env { FOO: 'after', config: {show_banner: false, no_such_key: 1} } }
+        [($env.FOO == 'after') $env.config.show_banner] | to nuon
     ";
-
-    test().run(code).expect_value_eq("[true, true]")
+    test().run(code).expect_value_eq("[true, false]")
 }
 
 #[rstest]
