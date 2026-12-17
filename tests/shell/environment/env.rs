@@ -443,13 +443,17 @@ fn env_conversion_skips_non_string_assignment() -> Result {
 
     test().run(code).expect_value_eq([1, 2])
 }
-#[test]
-fn env_conversions_must_be_a_record() -> Result {
-    let code = "
-        try { $env.ENV_CONVERSIONS = 1 }
+#[rstest]
+#[case::assignment("$env.ENV_CONVERSIONS = 1")]
+#[case::load_env("load-env {ENV_CONVERSIONS: 1}")]
+fn env_conversions_must_be_a_record(#[case] set: &str) -> Result {
+    let code = format!(
+        "
+        try {{ {set} }}
         $env.EDITOR = 'vim'
         $env.EDITOR
-    ";
+    "
+    );
 
     test().run(code).expect_value_eq("vim")
 }
