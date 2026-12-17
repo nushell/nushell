@@ -431,7 +431,11 @@ fn first_helper(
                             nu_protocol::process::check_exit_status_future(vec![
                                 exit_status.map(|status| status.with_span(span)),
                             ])?;
-                            Err(ShellError::AccessEmptyContent { span: head })
+                            if strict_mode {
+                                Err(ShellError::AccessEmptyContent { span: head })
+                            } else {
+                                Ok(Value::nothing(head).into_pipeline_data_with_metadata(metadata))
+                            }
                         }
                     } else {
                         // Just take 'rows' bytes off the stream, mimicking the binary behavior
