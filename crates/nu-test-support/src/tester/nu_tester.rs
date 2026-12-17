@@ -432,7 +432,6 @@ impl NuTester {
     /// is configured through environment variables.
     ///
     /// The following variables are inherited when present:
-    /// - `PATH`
     /// - `CARGO_HOME`
     /// - `RUSTUP_HOME`
     /// - `RUSTUP_TOOLCHAIN`
@@ -444,11 +443,14 @@ impl NuTester {
     /// - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`
     /// - `http_proxy`, `https_proxy`, `no_proxy`
     ///
+    /// Unlike those variables, the process `PATH` is always appended to the tester's existing
+    /// `PATH` via [`NuTester::inherit_path`], so entries added by [`test()`] or
+    /// [`NuTester::prepend_path`] are preserved.
+    ///
     /// This does not guarantee identical behavior to an interactive shell since the
     /// current working directory can still affect rustup toolchain resolution.
     pub fn inherit_rust_toolchain_env(self) -> Self {
         self.inherit_path()
-            .inherit_env_if_set("PATH")
             .inherit_env_if_set("CARGO_HOME")
             .inherit_env_if_set("RUSTUP_HOME")
             .inherit_env_if_set("RUSTUP_TOOLCHAIN")
@@ -621,5 +623,47 @@ impl NuTester {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+
+    use nu_protocol::Value;
+    use nu_utils::consts::ENV_PATH_SEPARATOR_CHAR;
+
+    use super::test;
+
+    #[test]
+    fn inherit_rust_toolchain_env_preserves_path() {
+        // Read the process PATH without changing it: this test shares the environment with other
+        // tests, and `inherit_path()` inherits the real process PATH.
+        let inherited: Vec<Value> = env::var("PATH")
+            .expect("PATH not available in env")
+            .split(ENV_PATH_SEPARATOR_CHAR)
+            .map(Value::test_string)
+            .collect();
+        let marker = "/nu/test/support/deps";
+        let marker_value = Value::test_string(marker);
+
+        assert!(
+            !inherited.contains(&marker_value),
+            "marker must not already be part of the process PATH"
+        );
+
+        let path = test()
+            .prepend_path([marker])
+            .inherit_rust_toolchain_env()
+            .path();
+
+        assert!(
+            path.contains(&marker_value),
+            "tester PATH lost entries added before inherit_rust_toolchain_env"
+        );
+        assert!(
+            inherited.iter().all(|entry| path.contains(entry)),
+            "tester PATH lost entries inherited from the process"
+        );
     }
 }
