@@ -32,9 +32,10 @@ fn can_get_help(#[case] exp_result: &str) -> TestResult {
 // the color is taken, so `cyan_bold` and a bold record draw no bold, and a record without `fg`
 // leaves the terminal's default color, as flag names do. `color` is the color's SGR parameter
 // with its leading `;`, empty for the default color. `name` and
-// `git status --short` parse as an external command and its arguments, and a bare `alias`
-// doesn't parse at all. They all get that one color, not the theme's separate colors for
-// resolved externals (yellow) and external arguments (green). `str trim` keeps its theme colors.
+// `git status --short` parse as an external command and its arguments, and a bare `alias` is an
+// incomplete internal call. The external code gets that one fallback color, not the theme's
+// separate colors for resolved externals (yellow) and external arguments (green). `str trim` and
+// `alias` keep their internal call theme colors.
 #[rstest]
 #[case::color_name("'red'", ";31")]
 #[case::color_with_bold("'cyan_bold'", ";36")]
@@ -63,7 +64,7 @@ fn help_code_fallback_uses_shape_external(
         .expect("help shows the description");
     assert_contains("\x1b[3;39m\x1b[34mstr trim\x1b[0m", description);
     assert_contains(format!("\x1b[3;39m\x1b[4{color}mname\x1b[0m"), description);
-    assert_contains(format!("\x1b[3;4{color}malias\x1b[0m"), description);
+    assert_contains("\x1b[3;39m\x1b[34malias\x1b[0m", description);
     for word in ["git", "status", "--short"] {
         assert_contains(format!("\x1b[4{color}m{word}\x1b[0m"), description);
     }
@@ -97,3 +98,4 @@ fn help_code_has_no_matching_bracket_underline() -> Result {
     }
     Ok(())
 }
+
