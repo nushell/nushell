@@ -331,7 +331,10 @@ fn help_adds_the_subcommands_fish_knows_nothing_about(
     write_script(
         &playground,
         "fish",
-        &format!("#!/bin/sh\n/bin/cat <<'EOF'\n{fish}\nEOF\n"),
+        // Only builtins: the PATH is the playground, and NixOS has no /bin/cat.
+        &format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done <<'EOF'\n{fish}\nEOF\n"
+        ),
     );
     let zsh_file = playground.path().join("_tool");
     std::fs::write(&zsh_file, ZSH).expect("write the zsh completions");
