@@ -20,7 +20,7 @@ use nu_protocol::{
     },
 };
 
-use crate::env::{is_automatic_env_var, var};
+use crate::env::{convert_env_var, is_automatic_env_var, var};
 use crate::{
     convert_env_vars, eval_block_with_early_return,
     named_flags::{check_switch_value, normalize_engine_arguments},
@@ -841,6 +841,16 @@ fn eval_instruction<D: DebugContext>(
                 if env_var_eq(&key, var::LAST_EXIT_CODE) {
                     ctx.stack.last_exit_code_written = true;
                 }
+
+                let value = if is_config {
+                    value
+                } else if update_conversions {
+                    // Every later conversion would fail on a non-record, so don't store one.
+                    value.as_record()?;
+                    value
+                } else {
+                    convert_env_var(ctx.engine_state, ctx.stack, &key, value)?
+                };
 
                 ctx.stack.add_env_var(key.into_owned(), value.clone());
 
