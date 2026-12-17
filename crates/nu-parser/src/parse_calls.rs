@@ -2412,7 +2412,9 @@ pub fn find_longest_decl_with_prefix(
     }
     let mut pos = word_ends.len();
 
-    let mut maybe_decl_id = working_set.find_decl(&name);
+    let mut maybe_decl_id = working_set
+        .find_decl(&name)
+        .or_else(|| working_set.importer_decl(&name, Span::concat(&spans[..pos])));
 
     while maybe_decl_id.is_none() {
         if pos <= 1 {
@@ -2422,7 +2424,9 @@ pub fn find_longest_decl_with_prefix(
 
         pos -= 1;
         name.truncate(word_ends[pos - 1]);
-        maybe_decl_id = working_set.find_decl(&name);
+        maybe_decl_id = working_set
+            .find_decl(&name)
+            .or_else(|| working_set.importer_decl(&name, Span::concat(&spans[..pos])));
     }
 
     // If there is a declaration and there are remaining spans, check if it's an alias.

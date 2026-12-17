@@ -26,7 +26,7 @@ use nu_protocol::{
         Argument, Block, Call, Expr, Expression, ImportPattern, ImportPatternHead,
         ImportPatternMember, Pipeline,
     },
-    engine::{ScopeFrame, StateWorkingSet},
+    engine::StateWorkingSet,
     eval_const::eval_constant,
 };
 use std::{collections::HashSet, sync::Arc};
@@ -824,8 +824,7 @@ fn parse_module_file(
         // Parse the file without the importer's scope, so its names resolve the same way
         // whoever imports it (#11801). Putting the frames back also drops any scope an
         // unclosed block in the file left open.
-        let importer_scope =
-            std::mem::replace(&mut working_set.delta.scope, vec![ScopeFrame::new()]);
+        working_set.enter_module_file();
         for (name, var_id) in dirs_vars {
             if let Some(var_id) = var_id {
                 working_set.insert_variable_into_scope(name.into(), var_id);
@@ -833,7 +832,7 @@ fn parse_module_file(
         }
         let (block, mut module, module_comments) =
             parse_module_block(working_set, new_span, module_name.as_bytes());
-        working_set.delta.scope = importer_scope;
+        working_set.exit_module_file();
 
         working_set.files.pop();
 

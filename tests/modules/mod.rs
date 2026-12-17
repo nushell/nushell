@@ -139,6 +139,31 @@ fn module_nested_imports(playground: Playground) -> Result {
     tester.run("bar").expect_value_eq("bar")
 }
 
+// Check the command output and the number of deprecation warnings (#11801).
+fn check_module_scope(
+    playground: &Playground,
+    code: &str,
+    expected: &str,
+    warning: Option<&str>,
+) -> Result {
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run(format!("nu -n --no-history -c '{code}' | complete"))?;
+    assert_eq!(result.stdout.trim(), expected, "{}", result.stderr);
+    if let Some(name) = warning {
+        assert_contains(name, &result.stderr);
+        assert_eq!(
+            result.stderr.matches(" deprecated.").count(),
+            1,
+            "{}",
+            result.stderr
+        );
+    } else {
+        assert_eq!(result.stderr, "");
+    }
+    Ok(())
+}
+
 // Nested imports still search the script's library directories (#11801).
 #[test]
 fn module_file_scope_lib_dirs(playground: Playground) -> Result {
@@ -186,28 +211,75 @@ fn module_file_scope_unclosed(playground: Playground) -> Result {
     Ok(())
 }
 
-// A file module must not see the importer's private commands (#11801).
+// Importer-only commands still work with a migration warning (#11801).
 #[test]
+#[deps(NU)]
 fn module_file_scope_private_command(playground: Playground) -> Result {
     playground.file(
         "parent.nu",
         "def helper11801 [] { 77 }; use child.nu probe; probe",
     )?;
     playground.file("child.nu", "export def probe [] { helper11801 }")?;
-    test()
-        .cwd(playground.path())
-        .run("source parent.nu")
-        .expect_error_code_eq("nu::shell::external_command")
+    check_module_scope(&playground, "source parent.nu", "77", Some("helper11801"))
 }
 
-// A file module must not capture the importer's constants (#11801).
+// The fallback crosses nested files but warns only once per name (#11801).
 #[test]
+#[deps(NU)]
+fn module_file_scope_nested(playground: Playground) -> Result {
+    playground.file("a.nu", "use b.nu probe; export def outer11801 [] { probe }")?;
+    playground.file("b.nu", "export def probe [] { helper; helper }")?;
+    check_module_scope(
+        &playground,
+        "def helper [] { 77 }; use a.nu outer11801; outer11801",
+        "77",
+        Some("helper"),
+    )
+}
+
+// A builtin wins over the importer in either import order (#11801).
+#[test]
+#[deps(NU)]
+fn module_file_scope_builtin(playground: Playground) -> Result {
+    playground.file(
+        "parent.nu",
+        "export def merge [a] { 0 }; use child.nu other",
+    )?;
+    playground.file(
+        "child.nu",
+        "export def other [] {}; export def score [] { {x: 1} | merge {score: 42} | get score }",
+    )?;
+    for imports in [
+        "use child.nu score; use parent.nu",
+        "use parent.nu; use child.nu score",
+    ] {
+        check_module_scope(&playground, &format!("{imports}; score"), "42", None)?;
+    }
+    Ok(())
+}
+
+// Local names and builtins need no migration (#11801).
+#[test]
+#[deps(NU)]
+fn module_file_scope_local(playground: Playground) -> Result {
+    playground.file(
+        "child.nu",
+        "def helper [] { [1 2] }; export def probe [] { helper | length }",
+    )?;
+    check_module_scope(&playground, "use child.nu probe; probe", "2", None)
+}
+
+// Importer constants also warn (#11801).
+#[test]
+#[deps(NU)]
 fn module_file_scope_constant(playground: Playground) -> Result {
     playground.file("mod.nu", "export def probe [] { $x11801 }")?;
-    test()
-        .cwd(playground.path())
-        .run("const x11801 = 77; use mod.nu probe; probe")
-        .expect_error_code_eq("nu::parser::variable_not_found")
+    check_module_scope(
+        &playground,
+        "const x11801 = 77; use mod.nu probe; probe",
+        "77",
+        Some("$x11801"),
+    )
 }
 
 // A file imported through a different module must still resolve the same built-in (#11801).

@@ -1,7 +1,7 @@
 use crate::{
     BlockId, Category, CompileError, Config, DeclId, FileId, GetSpan, Module, ModuleId, OverlayId,
-    ParseError, ParseWarning, ResolvedImportPattern, ResolvedSpan, Signature, Span, SpanId,
-    SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
+    ParseError, ParseWarning, ReportMode, ResolvedImportPattern, ResolvedSpan, Signature, Span,
+    SpanId, SyntaxShape, Type, TypeAlias, TypeAliasId, TypeSet, Value, VarId, VirtualPathId,
     ast::Block,
     engine::{
         BoundNames, BracketTable, CachedFile, Command, CommandType, DEFAULT_OVERLAY_NAME,
@@ -42,6 +42,8 @@ pub struct StateWorkingSet<'a> {
     pub skipped_module_load: bool,
     pub parse_errors: Vec<ParseError>,
     pub parse_warnings: Vec<ParseWarning>,
+    /// Suspended importers and names already warned about in each file module.
+    importer_scopes: Vec<(Vec<ScopeFrame>, HashSet<Vec<u8>>)>,
     pub compile_errors: Vec<CompileError>,
     /// Whether the lexer records and uses [`bracket_tables`](Self::bracket_tables) to skip over
     /// nested groups. Always on; it only changes how fast the lexer is, never what it produces,
@@ -174,6 +176,7 @@ impl<'a> StateWorkingSet<'a> {
             skipped_module_load: false,
             parse_errors: vec![],
             parse_warnings: vec![],
+            importer_scopes: vec![],
             compile_errors: vec![],
             lex_once: true,
             bracket_tables: vec![],
@@ -699,11 +702,51 @@ impl<'a> StateWorkingSet<'a> {
     /// (if [`StateWorkingSet::search_predecls`] is set), and declarations from scopes existing
     /// only in [`StateDelta`].
     pub fn find_decl(&self, name: &[u8]) -> Option<DeclId> {
+        self.lookup_decl(name, &self.delta.scope, true)
+    }
+
+    /// Suspend the importer while parsing a file module.
+    pub fn enter_module_file(&mut self) {
+        let frames = std::mem::replace(&mut self.delta.scope, vec![ScopeFrame::new()]);
+        self.importer_scopes.push((frames, Default::default()));
+    }
+
+    /// Restore the immediate importer.
+    pub fn exit_module_file(&mut self) {
+        if let Some((frames, _)) = self.importer_scopes.pop() {
+            self.delta.scope = frames;
+        }
+    }
+
+    /// Compatibility lookup for unresolved command calls only.
+    pub fn importer_decl(&mut self, name: &[u8], span: Span) -> Option<DeclId> {
+        let id = self
+            .importer_scopes
+            .iter()
+            .rev()
+            .find_map(|(frames, _)| self.lookup_decl(name, frames, false))?;
+        self.warn_importer_name(name, span);
+        Some(id)
+    }
+
+    fn warn_importer_name(&mut self, name: &[u8], span: Span) {
+        if let Some((_, warned)) = self.importer_scopes.last_mut()
+            && warned.insert(name.to_vec())
+        {
+            self.warning(ParseWarning::Deprecated {
+                dep_type: "Implicit importer lookup".into(),
+                label: format!("`{}` is defined in a file that imports this module", String::from_utf8_lossy(name)),
+                span,
+                help: Some("Add a `use` for it to the module. A future release won't find names from the importing file.".into()),
+                report_mode: ReportMode::EveryUse,
+            });
+        }
+    }
+
+    fn lookup_decl(&self, name: &[u8], frames: &[ScopeFrame], permanent: bool) -> Option<DeclId> {
         let mut removed_overlays = vec![];
-
         let mut visibility = VisibilityStack::default();
-
-        for scope_frame in self.delta.scope.iter().rev() {
+        for scope_frame in frames.iter().rev() {
             if self.search_predecls
                 && let Some(decl_id) = scope_frame.predecls.get(name)
                 && visibility.is_decl_id_visible(decl_id)
@@ -731,7 +774,11 @@ impl<'a> StateWorkingSet<'a> {
         }
 
         // check overlay in perma
-        self.permanent_state.find_decl(name, &removed_overlays)
+        if permanent {
+            self.permanent_state.find_decl(name, &removed_overlays)
+        } else {
+            None
+        }
     }
 
     /// Find the name of the declaration corresponding to `decl_id`.
@@ -927,6 +974,26 @@ impl<'a> StateWorkingSet<'a> {
     }
 
     pub fn find_variable(&self, name: &[u8]) -> Option<VarId> {
+        self.lookup_variable(name, &self.delta.scope, true)
+    }
+
+    /// Compatibility lookup for unresolved variable expressions only.
+    pub fn importer_variable(&mut self, name: &[u8], span: Span) -> Option<VarId> {
+        let id = self
+            .importer_scopes
+            .iter()
+            .rev()
+            .find_map(|(frames, _)| self.lookup_variable(name, frames, false))?;
+        self.warn_importer_name(&[b"$", name].concat(), span);
+        Some(id)
+    }
+
+    fn lookup_variable(
+        &self,
+        name: &[u8],
+        frames: &[ScopeFrame],
+        permanent: bool,
+    ) -> Option<VarId> {
         let mut name = name.to_vec();
         if !name.starts_with(b"$") {
             name.insert(0, b'$');
@@ -936,18 +1003,21 @@ impl<'a> StateWorkingSet<'a> {
         // one, isn't found, and the lookup doesn't go on to a variable of the same name further
         // out. A permanent variable is bound outside every frame of the delta.
         let unless_hidden = |var_id: VarId, binding_frame: usize| {
-            let hidden = self.delta.scope[binding_frame..]
+            let hidden = frames[binding_frame..]
                 .iter()
                 .any(|scope_frame| scope_frame.hidden_vars.contains(&var_id));
             (!hidden).then_some(var_id)
         };
 
-        for (frame_idx, scope_frame) in self.delta.scope.iter().enumerate().rev() {
+        for (frame_idx, scope_frame) in frames.iter().enumerate().rev() {
             for overlay_frame in scope_frame.active_overlays(&mut removed_overlays).rev() {
                 if let Some(var_id) = overlay_frame.vars.get(&name) {
                     return unless_hidden(*var_id, frame_idx);
                 }
             }
+        }
+        if !permanent {
+            return None;
         }
 
         for overlay_frame in self
