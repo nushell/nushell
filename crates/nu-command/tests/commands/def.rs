@@ -457,6 +457,18 @@ fn def_body_if_output_matches_return_type() -> Result {
 }
 
 #[rstest]
+#[case::if_with_else(
+    r#"def pick [k]: nothing -> nothing { if $k == a { error make {msg: a} } else { error make {msg: b} } }"#
+)]
+#[case::match(
+    r#"def pick [k]: nothing -> nothing { match $k { a => { error make {msg: a} }, _ => { error make {msg: b} } } }"#
+)]
+fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
+    let _ = test().run(code)?;
+    Ok(())
+}
+
+#[rstest]
 #[case::oneof("oneof<string@baz>", "string@baz")]
 #[case::oneof_with_more_types("oneof<string@baz, int>", "string@baz")]
 #[case::list("list<string@baz>", "string@baz")]
