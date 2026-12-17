@@ -44,7 +44,10 @@ impl Command for ConfigReset {
         let no_backup = call.has_flag(engine_state, stack, "without-backup")?;
         let span = call.head;
         let config_path = &engine_state.config_dirs.config_home;
-        if !only_env {
+        // Both "only" switches together mean the same as neither: reset both files.
+        let reset_nu = !only_env || (only_nu && only_env);
+        let reset_env = !only_nu || (only_nu && only_env);
+        if reset_nu {
             let kind = ConfigFileKind::Config;
             let mut nu_config = config_path.clone();
             nu_config.push(kind.path());
@@ -64,9 +67,15 @@ impl Command for ConfigReset {
                     )));
                 }
             }
-            if let Ok(mut file) = std::fs::File::create(&nu_config)
-                && let Err(err) = writeln!(&mut file, "{config_file}")
-            {
+            let mut file = std::fs::File::create(&nu_config).map_err(|err| {
+                ShellError::Io(IoError::new_with_additional_context(
+                    err.not_found_as(NotFound::Directory),
+                    span,
+                    nu_config.clone(),
+                    "config.nu could not be written to",
+                ))
+            })?;
+            if let Err(err) = writeln!(&mut file, "{config_file}") {
                 return Err(ShellError::Io(IoError::new_with_additional_context(
                     err.not_found_as(NotFound::File),
                     span,
@@ -75,7 +84,7 @@ impl Command for ConfigReset {
                 )));
             }
         }
-        if !only_nu {
+        if reset_env {
             let kind = ConfigFileKind::Env;
             let mut env_config = config_path.clone();
             env_config.push(kind.path());
@@ -95,9 +104,15 @@ impl Command for ConfigReset {
                     )));
                 }
             }
-            if let Ok(mut file) = std::fs::File::create(&env_config)
-                && let Err(err) = writeln!(&mut file, "{config_file}")
-            {
+            let mut file = std::fs::File::create(&env_config).map_err(|err| {
+                ShellError::Io(IoError::new_with_additional_context(
+                    err.not_found_as(NotFound::Directory),
+                    span,
+                    env_config.clone(),
+                    "env.nu could not be written to",
+                ))
+            })?;
+            if let Err(err) = writeln!(&mut file, "{config_file}") {
                 return Err(ShellError::Io(IoError::new_with_additional_context(
                     err.not_found_as(NotFound::File),
                     span,
