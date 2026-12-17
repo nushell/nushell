@@ -1250,19 +1250,29 @@ fn experimental_options_accepts_unquoted_bracketed_multivalue() -> TestResult {
 
 #[test]
 fn experimental_options_accepts_all() -> TestResult {
-    let mut cmd = Command::new(cargo_bin!());
-    let output = cmd
-        .args([
-            "--no-config-file",
-            "--no-std-lib",
-            "--experimental-options",
-            "all",
-            "-c",
-            "print 'test'",
-        ])
-        .output()?;
+    for (options, expected) in [
+        ("all", "dc-glob=true"),
+        ("all=true", "dc-glob=true"),
+        ("all = true", "dc-glob=true"),
+        ("all,all=false", "dc-glob=false"),
+    ] {
+        let output = Command::new(cargo_bin!())
+            .args([
+                "--no-config-file",
+                "--no-std-lib",
+                "--experimental-options",
+                options,
+                "-c",
+                "version | get experimental_options",
+            ])
+            .output()?;
 
-    assert!(output.status.success());
+        assert!(output.status.success(), "{options}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{options}: {output:?}"
+        );
+    }
     Ok(())
 }
 
