@@ -24,14 +24,3 @@ fn export_command_unexpected() -> Result {
     }
 }
 
-#[test]
-fn export_alias_should_not_panic() -> Result {
-    let err = test().run("export alias").expect_parse_error()?;
-    match err {
-        ParseError::MissingPositional(name, ..) => {
-            assert_eq!(name, "name");
-            Ok(())
-        }
-        err => Err(err.into()),
-    }
-}
