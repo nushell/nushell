@@ -443,6 +443,16 @@ fn env_conversion_skips_non_string_assignment() -> Result {
 
     test().run(code).expect_value_eq([1, 2])
 }
+#[test]
+fn env_conversions_must_be_a_record() -> Result {
+    let code = "
+        try { $env.ENV_CONVERSIONS = 1 }
+        $env.EDITOR = 'vim'
+        $env.EDITOR
+    ";
+
+    test().run(code).expect_value_eq("vim")
+}
 
 #[test]
 #[deps(NU)]
