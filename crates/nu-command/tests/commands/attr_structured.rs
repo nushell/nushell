@@ -42,6 +42,18 @@ fn structured_extern(#[case] call: &str, #[case] expected: Value) -> Result {
 
 #[test]
 #[deps(TESTBIN_COCOCO)]
+fn structured_extern_help_is_not_decoded() -> Result {
+    let code = "
+        @structured [] { from json }
+        extern cococo [--help(-h)]
+        [(cococo --help | str contains 'Usage: cococo') (cococo -h | str contains 'Usage: cococo')]
+    ";
+
+    test().run(code).expect_value_eq([true, true])
+}
+
+#[test]
+#[deps(TESTBIN_COCOCO)]
 fn structured_extern_from_module() -> Result {
     let code = r#"
         module tools {
