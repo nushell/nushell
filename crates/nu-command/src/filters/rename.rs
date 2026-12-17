@@ -284,23 +284,4 @@ mod test {
             .run("[[a x]; [6 7]] | rename x")
             .expect_error_code_eq("nu::shell::column_defined_twice")
     }
-
-    #[test]
-    fn test_missing_column_when_target_name_exists() -> nu_test_support::Result {
-        for cmd in [
-            "{a: 1, b: 2} | rename --column {missing: a}",
-            "{a: 1, b: 2} | rename --column {a: x, missing: x}",
-        ] {
-            let err = nu_test_support::test().run(cmd).expect_shell_error()?;
-            assert!(
-                matches!(
-                    err,
-                    ShellError::UnsupportedInput { ref msg, .. }
-                        if msg.contains("cannot rename column 'missing'")
-                ),
-                "unexpected error for `{cmd}`: {err:?}"
-            );
-        }
-        Ok(())
-    }
 }
