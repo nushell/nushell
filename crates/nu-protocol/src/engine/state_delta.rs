@@ -26,8 +26,6 @@ pub struct StateDelta {
     pub spans: Vec<Span>,                    // indexed by SpanId
     pub(super) doccomments: Doccomments,
     pub scope: Vec<ScopeFrame>,
-    // Suspended importer frames, one stack per nested file boundary.
-    file_scopes: Vec<Vec<ScopeFrame>>,
     #[cfg(feature = "plugin")]
     pub(super) plugins: Vec<Arc<dyn RegisteredPlugin>>,
     #[cfg(feature = "plugin")]
@@ -53,7 +51,6 @@ impl StateDelta {
             type_aliases: vec![],
             spans: vec![],
             scope: vec![scope_frame],
-            file_scopes: Vec::new(),
             doccomments: Doccomments::new(),
             #[cfg(feature = "plugin")]
             plugins: vec![],
@@ -144,19 +141,8 @@ impl StateDelta {
         self.scope.push(ScopeFrame::new());
     }
 
-    /// Start a file scope without exposing importer bindings to any lookup.
-    pub fn enter_file_scope(&mut self) {
-        self.file_scopes.push(std::mem::take(&mut self.scope));
-        self.enter_scope();
-    }
-
     pub fn exit_scope(&mut self) {
         self.scope.pop();
-        if self.scope.is_empty()
-            && let Some(parent) = self.file_scopes.pop()
-        {
-            self.scope = parent;
-        }
     }
 
     pub fn get_file_contents(&self) -> &[CachedFile] {

@@ -26,7 +26,7 @@ use nu_protocol::{
         Argument, Block, Call, Expr, Expression, ImportPattern, ImportPatternHead,
         ImportPatternMember, Pipeline,
     },
-    engine::StateWorkingSet,
+    engine::{ScopeFrame, StateWorkingSet},
     eval_const::eval_constant,
 };
 use std::{collections::HashSet, sync::Arc};
@@ -498,15 +498,7 @@ pub fn parse_module_block(
     module_name: &[u8],
 ) -> (Block, Module, Vec<Span>) {
     working_set.enter_scope();
-    parse_scoped_module(working_set, span, module_name)
-}
 
-// Consumes the scope entered by the inline or file caller.
-fn parse_scoped_module(
-    working_set: &mut StateWorkingSet,
-    span: Span,
-    module_name: &[u8],
-) -> (Block, Module, Vec<Span>) {
     // A bracket table recorded for the module's file serves only this parse (see `lex_file`).
     let bracket_tables = working_set.bracket_tables.len();
     let (output, err) = lex_file(working_set, span, &[], &[], false);
@@ -825,10 +817,23 @@ fn parse_module_file(
             return None;
         }
 
-        let (block, mut module, module_comments) = {
-            working_set.delta.enter_file_scope();
-            parse_scoped_module(working_set, new_span, module_name.as_bytes())
-        };
+        // These bindings say where to find files, not what names mean (#11801).
+        let dirs_vars = [crate::parse_source::LIB_DIRS_VAR, "NU_PLUGIN_DIRS"]
+            .map(|name| (name, crate::parse_source::find_dirs_var(working_set, name)));
+
+        // Parse the file without the importer's scope, so its names resolve the same way
+        // whoever imports it (#11801). Putting the frames back also drops any scope an
+        // unclosed block in the file left open.
+        let importer_scope =
+            std::mem::replace(&mut working_set.delta.scope, vec![ScopeFrame::new()]);
+        for (name, var_id) in dirs_vars {
+            if let Some(var_id) = var_id {
+                working_set.insert_variable_into_scope(name.into(), var_id);
+            }
+        }
+        let (block, mut module, module_comments) =
+            parse_module_block(working_set, new_span, module_name.as_bytes());
+        working_set.delta.scope = importer_scope;
 
         working_set.files.pop();
 

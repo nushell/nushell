@@ -139,6 +139,53 @@ fn module_nested_imports(playground: Playground) -> Result {
     tester.run("bar").expect_value_eq("bar")
 }
 
+// Nested imports still search the script's library directories (#11801).
+#[test]
+fn module_file_scope_lib_dirs(playground: Playground) -> Result {
+    playground.dir("lib1")?;
+    playground.dir("lib2")?;
+    playground.file("lib1/a.nu", "use b.nu; export def go [] { b hi }")?;
+    playground.file("lib2/b.nu", "export def hi [] { 'hi from b' }")?;
+    playground.file("script.nu", "const NU_LIB_DIRS = [(path self | path dirname | path join lib1) (path self | path dirname | path join lib2)]; use a.nu; a go")?;
+    test()
+        .cwd(playground.path())
+        .run("source script.nu")
+        .expect_value_eq("hi from b")
+}
+
+// Hiding the session overlay must not hide module-local commands (#11801).
+#[test]
+fn module_file_scope_overlay(playground: Playground) -> Result {
+    playground.file("spam.nu", "export def x [] {}")?;
+    playground.file(
+        "hider.nu",
+        "def helper [] { 'helper' }; export def go [] { overlay hide spam; helper }",
+    )?;
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("overlay use spam.nu")?;
+    tester
+        .run("use hider.nu; hider go")
+        .expect_value_eq("helper")
+}
+
+// An unclosed module block must not hide the importer's constants (#11801).
+#[test]
+fn module_file_scope_unclosed(playground: Playground) -> Result {
+    playground.file("broken.nu", "export def f [] { do {|| 1 }")?;
+    playground.file("importer.nu", "const k = 1; use broken.nu; $k")?;
+    let output = std::process::Command::new(assert_cmd::cargo_bin!())
+        .current_dir(playground.path())
+        .args(["-n", "--no-history", "--ide-check", "100", "importer.nu"])
+        .output()?;
+    let diagnostics = String::from_utf8_lossy(&output.stdout);
+    assert!(diagnostics.contains("Unclosed delimiter."), "{diagnostics}");
+    assert!(
+        !diagnostics.contains("Variable not found."),
+        "{diagnostics}"
+    );
+    Ok(())
+}
+
 // A file module must not see the importer's private commands (#11801).
 #[test]
 fn module_file_scope_private_command(playground: Playground) -> Result {
