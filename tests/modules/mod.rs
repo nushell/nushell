@@ -2,6 +2,37 @@ use nu_test_support::prelude::*;
 use rstest::rstest;
 
 #[test]
+fn module_hide_private_decl(playground: Playground) -> Result {
+    for private_first in [true, false] {
+        for (body, expected) in [
+            // #5985: hide the private command directly or in a nested block.
+            ("hide length; [1 2] | length", 2),
+            ("do { hide length; [1 2] | length }", 2),
+            // #5985: without hide, the private command shadows the builtin.
+            ("[1 2] | length", 99),
+        ] {
+            let private = "def length [] { 99 }";
+            let caller = format!("export def caller [] {{ {body} }}");
+            let defs = if private_first {
+                format!("{private}\n{caller}")
+            } else {
+                format!("{caller}\n{private}")
+            };
+            playground.file(
+                "top.nu",
+                format!("{defs}\nexport def other [] {{ [1 2] | length }}"),
+            )?;
+            let mut tester = test().cwd(playground.path());
+            let () = tester.run("use top.nu")?;
+            tester.run("top caller").expect_value_eq(expected)?;
+            // #5985: hiding in caller must not affect another exported command.
+            tester.run("top other").expect_value_eq(99)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn module_private_import_decl(playground: Playground) -> Result {
     playground.file(
         "main.nu",
