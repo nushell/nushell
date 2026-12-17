@@ -617,10 +617,7 @@ fn main() -> Result<()> {
 
             if parsed_nu_cli_args.no_config_file.is_none() {
                 let mut stack = if is_stdio_transport {
-                    // Keep MCP stdio transport clean by capturing startup stdout in stack output.
-                    // This is cross-platform and avoid spilling stdout into mcp messages.
-                    // The `print` command also checks for MCP/LCP before printing to stdout.
-                    nu_protocol::engine::Stack::new().collect_value()
+                    config_files::server_startup_stack()
                 } else {
                     nu_protocol::engine::Stack::new()
                 };
@@ -682,7 +679,7 @@ fn main() -> Result<()> {
             // — which also drives how the adapter renders values in the variables
             // pane.
             if parsed_nu_cli_args.no_config_file.is_none() {
-                let mut config_stack = Stack::new();
+                let mut config_stack = config_files::server_startup_stack();
                 config_files::setup_config(
                     &mut engine_state,
                     &mut config_stack,

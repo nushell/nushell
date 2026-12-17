@@ -74,6 +74,7 @@ fn reads_piped_help_text() -> Result {
 #[case::fish("fish", FISH, "tool build")]
 #[case::zsh("zsh", ZSH, "tool build")]
 #[case::carapace("carapace", CARAPACE, "tool build")]
+#[case::raw_string("help", "Options:\n  --format <F>  [possible values: it'#s]\n", "tool")]
 fn generated_module_parses(
     #[case] source: &str,
     #[case] text: &str,

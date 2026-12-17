@@ -736,9 +736,7 @@ fn server_startup_files_receive_converted_path() -> TestResult {
                 r#"
                 $env.PATH = $env.PATH | where $it !~ "mcp-path-excluded"
                 $env.PATH | to json | save --force $env.MCP_PATH_OUTPUT
-                if $nu.is-mcp {
-                    ^$nu.current-exe --no-config-file --no-std-lib -c "'startup output'"
-                }
+                ^$nu.current-exe --no-config-file --no-std-lib -c "'startup output'"
             "#,
             )?;
 
@@ -775,6 +773,172 @@ fn server_startup_files_receive_converted_path() -> TestResult {
         }
     }
 
+    Ok(())
+}
+
+/// A server's stdout carries its protocol, so nothing the startup files run may write there. Each
+/// file runs an external in an early statement, in a `def`, with no trailing newline, and in its
+/// last statement; that output goes to stderr. A first run, which creates the files, says so on
+/// stderr too.
+#[cfg(any(feature = "mcp", feature = "lsp", feature = "dap"))]
+#[test]
+fn server_startup_output_stays_off_stdout() -> TestResult {
+    use serde_json::json;
+
+    let content_length = |messages: &[serde_json::Value]| -> String {
+        messages
+            .iter()
+            .map(|message| {
+                let body = message.to_string();
+                format!("Content-Length: {}\r\n\r\n{body}", body.len())
+            })
+            .collect()
+    };
+    let lsp_session = content_length(&[
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ]);
+    let dap_session = content_length(&[
+        json!({ "seq": 1, "type": "request", "command": "initialize", "arguments": { "adapterID": "nushell" } }),
+        json!({ "seq": 2, "type": "request", "command": "disconnect", "arguments": {} }),
+    ]);
+    let mcp_session: String = [
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    ]
+    .iter()
+    .map(|message| format!("{message}\n"))
+    .collect();
+
+    for (flag, session) in [
+        #[cfg(feature = "lsp")]
+        ("--lsp", &lsp_session),
+        #[cfg(feature = "dap")]
+        ("--dap", &dap_session),
+        #[cfg(feature = "mcp")]
+        ("--mcp", &mcp_session),
+    ] {
+        for first_run in [false, true] {
+            let root = tempfile::tempdir()?;
+            let config_home = root.path().join("nushell");
+            if !first_run {
+                std::fs::create_dir(&config_home)?;
+                for file in ["env.nu", "config.nu"] {
+                    std::fs::write(
+                        config_home.join(file),
+                        // The `--stdin` child would swallow the protocol if it
+                        // inherited the server's stdin, leaving nothing to answer.
+                        format!(
+                            r#"
+                            ^$nu.current-exe -n --no-std-lib --stdin -c "$'{file} read stdin: ($in | into string | str length)'"
+                            ^$nu.current-exe -n --no-std-lib -c "'{file} early'"
+                            def from-def [] {{ ^$nu.current-exe -n --no-std-lib -c "'{file} def'" }}
+                            from-def
+                            ^$nu.current-exe -n --no-std-lib -c "print --no-newline '{file} no newline'"
+                            ^$nu.current-exe -n --no-std-lib -c "'{file} last'"
+                            "#
+                        ),
+                    )?;
+                }
+            }
+
+            let output = assert_cmd::Command::new(cargo_bin!())
+                .args(["--no-std-lib", flag, "--config-home"])
+                .arg(&config_home)
+                .write_stdin(session.as_str())
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            if flag == "--mcp" {
+                assert!(!stdout.is_empty(), "{flag}: no reply: {stderr}");
+                for line in stdout.lines() {
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(line).is_ok(),
+                        "{flag} first run {first_run}: not JSON-RPC: {line:?}"
+                    );
+                }
+            } else {
+                assert!(
+                    stdout.starts_with("Content-Length:"),
+                    "{flag} first run {first_run}: stdout starts with {:?}",
+                    stdout.get(..80).unwrap_or(&stdout)
+                );
+            }
+
+            let expected: &[&str] = if first_run {
+                &["file created at"]
+            } else {
+                &[
+                    "env.nu read stdin: 0",
+                    "env.nu early",
+                    "env.nu def",
+                    "env.nu no newline",
+                    "env.nu last",
+                    "config.nu read stdin: 0",
+                    "config.nu early",
+                    "config.nu def",
+                    "config.nu no newline",
+                    "config.nu last",
+                ]
+            };
+            for text in expected {
+                assert!(
+                    stderr.contains(text),
+                    "{flag}: {text:?} missing from stderr: {stderr}"
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// A server mustn't wait for a process that the last statement of a startup file leaves in the
+/// background. That process holds whatever stdout the external got. It runs until the test's
+/// temporary directory is gone, and if it gives up first it creates `gave_up`. If startup waits
+/// for it, the server can only answer after `gave_up` exists. The order holds at any machine speed.
+#[cfg(all(unix, feature = "lsp"))]
+#[test]
+fn server_startup_does_not_wait_for_background_process() -> TestResult {
+    use serde_json::json;
+
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("start"))?;
+    let session: String = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ]
+    .iter()
+    .map(|message| {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    })
+    .collect();
+    let config = r#"
+        $env.HOLD = $nu.config-path
+        $env.GAVE_UP = $nu.config-path | path dirname | path join gave_up
+        ^sh -c '(i=0; while [ -e "$HOLD" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; [ -e "$HOLD" ] && : > "$GAVE_UP") &'
+    "#;
+
+    let stdout = run_server_session("--lsp", root.path(), config, &session)?;
+    let gave_up = root.path().join("gave_up").exists();
+
+    assert!(
+        stdout.contains("capabilities"),
+        "no initialize reply: {stdout}"
+    );
+    assert!(!gave_up, "the server waited for the background process");
     Ok(())
 }
 
@@ -821,6 +985,55 @@ fn mcp_evaluate_receives_converted_path_without_config() -> TestResult {
         .find(|response| response["id"] == 2)
         .ok_or_else(|| format!("missing evaluate response: {stdout}\n{stderr}"))?;
     assert_eq!(response["result"]["structuredContent"]["output"], "list");
+    Ok(())
+}
+
+/// An external in an early statement of an MCP tool call writes to stderr, not onto the protocol's
+/// stdout. Only the last statement is captured for the response.
+#[cfg(feature = "mcp")]
+#[test]
+fn mcp_evaluate_keeps_early_external_output_off_stdout() -> TestResult {
+    use serde_json::json;
+
+    let session: String = [
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "evaluate", "arguments": {
+                "input": "^$nu.current-exe -n --no-std-lib -c \"'early external'\"; 'last value'"
+            } }
+        }),
+    ]
+    .iter()
+    .map(|message| format!("{message}\n"))
+    .collect();
+    let output = assert_cmd::Command::new(cargo_bin!())
+        .args(["--no-config-file", "--no-std-lib", "--mcp"])
+        .write_stdin(session)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let responses: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let response = responses
+        .iter()
+        .find(|response| response["id"] == 2)
+        .ok_or_else(|| format!("missing evaluate response: {stdout}\n{stderr}"))?;
+    assert_eq!(
+        response["result"]["structuredContent"]["output"],
+        "last value"
+    );
+    assert!(stderr.contains("early external"), "{stderr}");
     Ok(())
 }
 

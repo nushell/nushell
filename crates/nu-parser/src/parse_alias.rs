@@ -150,9 +150,9 @@ pub fn parse_alias(
             None,
         );
 
-        working_set
+        let call_errors = working_set
             .parse_errors
-            .truncate(original_starting_error_count);
+            .split_off(original_starting_error_count);
 
         let alias_pipeline = Pipeline::from_vec(vec![Expression::new(
             working_set,
@@ -166,11 +166,8 @@ pub fn parse_alias(
         }
 
         let Some(alias_name_expr) = alias_call.positional_iter().next() else {
-            working_set.error(ParseError::UnknownState(
-                "Missing positional after call check".to_string(),
-                Span::concat(spans),
-            ));
-            return garbage_pipeline(working_set, spans);
+            working_set.parse_errors.extend(call_errors);
+            return alias_pipeline;
         };
 
         let alias_name = if let Some(name) = alias_name_expr.as_string() {

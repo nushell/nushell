@@ -2379,39 +2379,25 @@ dependencies = [
 
 [[package]]
 name = "fff-grep"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2f48432c7e8949a4ecb0a6a93f051f163a72f9358dcaafaef2160de015414cd"
+checksum = "2c5b52f7b9c6cbb6e90463a60e318ba75a72ab106fa3a09b26974b557867c6a6"
 dependencies = [
  "bstr",
  "memchr",
 ]
 
 [[package]]
-name = "fff-notify-debouncer-full"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29a4ebea7b8a2840cd59358bbf396f6f04313ce8eae84ac79703ce80298b8731"
-dependencies = [
- "file-id",
- "log",
- "notify 9.0.0-rc.8",
- "notify-types",
- "rustc-hash",
- "walkdir",
-]
-
-[[package]]
 name = "fff-query-parser"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ecd450c3d9bee46325aef8c90c202954d3bf82eab161a081fe8ea7b9ad494f3"
+checksum = "a6453abeb757571c45ccfd9c8e6d7d9d81aad9ddc5f24966fbe72c2d76da70f3"
 
 [[package]]
 name = "fff-search"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96a31b7fda5eddb066ff2121f759136c08d7a844496f3ea0f4d25e7f68c3de1"
+checksum = "b4e51dcb52de030b9c352e936cbebbc63a58ffd1dcb46c6aa063a4dfbbd3ce8b"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -2420,7 +2406,6 @@ dependencies = [
  "dirs 5.0.1",
  "dunce",
  "fff-grep",
- "fff-notify-debouncer-full",
  "fff-query-parser",
  "git2",
  "glidesort",
@@ -2431,7 +2416,8 @@ dependencies = [
  "memchr",
  "memmap2",
  "neo_frizbee",
- "notify 9.0.0-rc.8",
+ "notify 9.0.0",
+ "notify-debouncer-full 0.8.0",
  "parking_lot",
  "pathdiff",
  "rayon",
@@ -4649,9 +4635,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "9.0.0-rc.8"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9eba4aae18a1495cd8eb448bdca59fd348db884b1cd7b6a899a8c82d78f9f0f6"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags 2.13.1",
  "inotify",
@@ -4677,6 +4663,20 @@ dependencies = [
  "log",
  "notify 8.2.0",
  "notify-types",
+ "walkdir",
+]
+
+[[package]]
+name = "notify-debouncer-full"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b4029a4d8d71c0c466e412c30a0bf3bfb009677f6c4172a76a02d11f8d39047"
+dependencies = [
+ "file-id",
+ "log",
+ "notify 9.0.0",
+ "notify-types",
+ "rustc-hash",
  "walkdir",
 ]
 
@@ -4933,6 +4933,7 @@ dependencies = [
  "log",
  "lscolors",
  "md-5 0.11.0",
+ "memchr",
  "mime",
  "mime_guess",
  "mockito",
@@ -4941,8 +4942,7 @@ dependencies = [
  "native-tls",
  "ndarray",
  "nix 0.32.0",
- "notify 9.0.0-rc.8",
- "notify-debouncer-full",
+ "notify-debouncer-full 0.7.0",
  "nu-ansi-term",
  "nu-cmd-base",
  "nu-cmd-lang",

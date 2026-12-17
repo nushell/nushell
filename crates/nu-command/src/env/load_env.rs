@@ -195,6 +195,14 @@ impl EnvLoad {
             conversions: holds(var::ENV_CONVERSIONS),
             path: holds(var::PATH),
         };
+        if convert
+            && let Some((_, conversions)) = record
+                .iter()
+                .find(|(key, _)| env_var_eq(key, var::ENV_CONVERSIONS))
+        {
+            // As with `$env.ENV_CONVERSIONS = ...`, refuse a non-record before it's set.
+            conversions.as_record()?;
+        }
         if !convert || load.conversions {
             return Ok((record, load));
         }
