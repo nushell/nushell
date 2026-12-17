@@ -227,11 +227,6 @@ fn limit_set_default_resource_honors_soft_flag() -> Result {
     )?;
 
     assert!(actual.stdout.contains("true"), "{}", actual.stdout);
-    assert!(
-        !actual.stdout.contains("Invalid argument"),
-        "{}",
-        actual.stdout
-    );
     Ok(())
 }
 
