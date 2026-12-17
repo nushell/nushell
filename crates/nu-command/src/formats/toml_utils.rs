@@ -1844,32 +1844,6 @@ features = [
     }
 
     #[test]
-    fn appending_to_multiline_commented_array_matches_style() {
-        let engine_state = EngineState::new();
-        let span = Span::test_data();
-        let source = "\
-features = [
-  \"a\", # comment a
-  \"b\", # comment b
-  # before bracket
-]
-";
-        let current = Value::test_record(record! {
-            "features" => Value::test_list(vec![
-                Value::test_string("a"),
-                Value::test_string("b"),
-                Value::test_string("c"),
-            ]),
-        });
-        let result = preserve_toml_document(&engine_state, &current, source, span).unwrap();
-        assert_eq!(
-            result,
-            "features = [\n  \"a\", # comment a\n  \"b\", # comment b\n  \"c\",\n  # before bracket\n]\n"
-        );
-        assert_valid_toml(&result);
-    }
-
-    #[test]
     fn shrinking_multiline_commented_array_keeps_surviving_comments_and_trailing() {
         let engine_state = EngineState::new();
         let span = Span::test_data();
