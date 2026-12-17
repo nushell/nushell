@@ -79,6 +79,23 @@ impl Command for LoadEnv {
 
         let (vars, load) = EnvLoad::prepare(engine_state, stack, record.item, convert)?;
 
+        // `update_config` and `EnvLoad::finish` can still fail after the vars are set. Keep the
+        // environment to restore it: a failed conversion loads nothing, except for a record that
+        // sets ENV_CONVERSIONS, which stays loaded as assigning it does.
+        let holds_env_conversions = load.holds_env_conversions();
+        let env_vars = stack.env_vars.clone();
+        let env_hidden = stack.env_hidden.clone();
+        let env_hide_history = stack.env_hide_history.clone();
+        let config = stack.config.clone();
+        let last_exit_code_written = stack.last_exit_code_written;
+        let restore_env = |stack: &mut Stack| {
+            stack.env_vars = env_vars;
+            stack.env_hidden = env_hidden;
+            stack.env_hide_history = env_hide_history;
+            stack.config = config;
+            stack.last_exit_code_written = last_exit_code_written;
+        };
+
         let mut loaded_config = false;
         for (name, value) in vars {
             if env_var_eq(&name, var::CONFIG) {
@@ -94,11 +111,17 @@ impl Command for LoadEnv {
             }
         }
 
-        if loaded_config {
-            stack.update_config(engine_state)?
+        if loaded_config && let Err(err) = stack.update_config(engine_state) {
+            restore_env(stack);
+            return Err(err);
         }
 
-        load.finish(engine_state, stack)?;
+        if let Err(err) = load.finish(engine_state, stack) {
+            if !holds_env_conversions {
+                restore_env(stack);
+            }
+            return Err(err);
+        }
 
         Ok(PipelineData::empty())
     }
@@ -150,6 +173,12 @@ pub(crate) struct EnvLoad {
 }
 
 impl EnvLoad {
+    /// Whether [`EnvLoad::finish`] applies conversions the record sets, so a failed conversion
+    /// leaves the loaded variables in place.
+    fn holds_env_conversions(&self) -> bool {
+        self.convert && self.conversions
+    }
+
     /// Converts each string value of `record` with its `from_string` closure before any is set,
     /// so a failed conversion sets nothing. `config` stays as it is, and so does every value
     /// without `convert` or when the record holds ENV_CONVERSIONS, which [`EnvLoad::finish`]

@@ -138,6 +138,62 @@ fn protected_env_names_are_checked_before_mutation(#[case] command: &str) -> Res
 }
 
 #[rstest]
+#[case::path("load-env { FOO: 'after', PATH: 123 }")]
+#[case::config("load-env { FOO: 'after', config: 'bad' }")]
+fn load_env_failure_does_not_leave_vars_loaded(#[case] command: &str) -> Result {
+    let code = format!(
+        "$env.FOO = 'before'; $env.PATH = ['/bin']; try {{ {command} }}; [$env.FOO ($env.PATH | describe)]"
+    );
+    test().run(code).expect_value_eq(["before", "list<string>"])
+}
+
+/// A record that sets ENV_CONVERSIONS converts every variable once it's loaded, as assigning it
+/// does: when a conversion fails, the loaded variables and the conversions remain.
+#[test]
+fn load_env_failed_conversion_keeps_env_conversions_loaded() -> Result {
+    let code = "
+        $env.FOO = 'before'
+        let err = try {
+            load-env {
+                ENV_CONVERSIONS: { FOO: { from_string: {|| error make {msg: bad} } } }
+                CR_KEEP: 'after'
+            }
+            ''
+        } catch {|e| $e.msg }
+        [
+            ($err | str contains 'bad')
+            ($env.CR_KEEP == 'after')
+            ('CR_KEEP' in ($env | columns))
+            ('FOO' in ($env.ENV_CONVERSIONS | columns))
+        ] | to nuon
+    ";
+
+    test().run(code).expect_value_eq("[true, true, true, true]")
+}
+
+/// A failed config update restores the whole environment, even when the record set conversions.
+#[test]
+fn load_env_failed_config_update_restores_env_conversions() -> Result {
+    let code = "
+        $env.FOO = 'before'
+        let conversions_before = ($env.ENV_CONVERSIONS? | default {} | columns)
+        try {
+            load-env {
+                FOO: 'after'
+                config: 'bad'
+                ENV_CONVERSIONS: { FOO: { from_string: {|| error make {msg: bad} } } }
+            }
+        }
+        [
+            ($env.FOO == 'before')
+            (($env.ENV_CONVERSIONS? | default {} | columns) == $conversions_before)
+        ] | to nuon
+    ";
+
+    test().run(code).expect_value_eq("[true, true]")
+}
+
+#[rstest]
 #[case::hide_env("hide-env config", "nu::shell::cannot_hide_config_env_var")]
 #[case::load_env("load-env { config: 'bad' }", "nu::shell::invalid_config")]
 #[cfg_attr(
