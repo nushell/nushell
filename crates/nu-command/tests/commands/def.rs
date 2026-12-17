@@ -460,7 +460,7 @@ fn def_body_if_output_matches_return_type() -> Result {
 #[case::if_with_else(
     r#"def pick [k]: nothing -> nothing { if $k == a { error make {msg: a} } else { error make {msg: b} } }"#
 )]
-#[case::match(
+#[case::match_keyword(
     r#"def pick [k]: nothing -> nothing { match $k { a => { error make {msg: a} }, _ => { error make {msg: b} } } }"#
 )]
 fn def_body_error_make_branches_parse(#[case] code: &str) -> Result {
