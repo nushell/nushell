@@ -1,6 +1,6 @@
 use crate::formats::nu_value_to_toml_value;
 use nu_engine::command_prelude::*;
-use nu_protocol::{DataSource, PipelineMetadata};
+use nu_protocol::{DataSource, PipelineMetadata, Range};
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use toml_edit::{DocumentMut, Item, TableLike};
@@ -247,6 +247,20 @@ fn toml_values_equal(original: &Value, current: &Value) -> bool {
 }
 
 fn toml_value_hash(value: &Value) -> u64 {
+    const HASH_ITEM_LIMIT: usize = 8;
+
+    fn hash_list_items(
+        len: usize,
+        h: &mut DefaultHasher,
+        mut hash_item: impl FnMut(usize, &mut DefaultHasher),
+    ) {
+        len.hash(h);
+        let tail_start = len.saturating_sub(HASH_ITEM_LIMIT).max(HASH_ITEM_LIMIT);
+        for index in (0..len.min(HASH_ITEM_LIMIT)).chain(tail_start..len) {
+            hash_item(index, h);
+        }
+    }
+
     fn write_hash(value: &Value, h: &mut DefaultHasher) {
         match value {
             Value::Int { val, .. } => {
@@ -279,9 +293,37 @@ fn toml_value_hash(value: &Value) -> u64 {
             }
             Value::List { vals, .. } => {
                 6u8.hash(h);
-                vals.len().hash(h);
-                for item in vals {
-                    write_hash(item, h);
+                hash_list_items(vals.len(), h, |index, h| write_hash(&vals[index], h));
+            }
+            // `strict_eq` equates a bounded `Value::Range` with the `Value::List` of its items;
+            // sample the head and tail in O(1) via `Range::item` so huge ranges stay fast.
+            Value::Range { val, .. } if val.is_bounded() => {
+                6u8.hash(h);
+                match **val {
+                    Range::IntRange(range) => {
+                        let len = usize::try_from(range.item_count()).unwrap_or(usize::MAX);
+                        hash_list_items(len, h, |index, h| {
+                            if let Some(item) = range.item(index as u128) {
+                                1u8.hash(h);
+                                item.hash(h);
+                            }
+                        });
+                    }
+                    Range::FloatRange(range) => {
+                        let count = range.item_count().unwrap_or(u64::MAX);
+                        let len = usize::try_from(count).unwrap_or(usize::MAX);
+                        hash_list_items(len, h, |index, h| {
+                            if let Some(item) = range.item(index as u64) {
+                                2u8.hash(h);
+                                let bits = if item.is_nan() {
+                                    f64::NAN.to_bits()
+                                } else {
+                                    item.to_bits()
+                                };
+                                bits.hash(h);
+                            }
+                        });
+                    }
                 }
             }
             Value::Record { val, .. } => {
@@ -2026,5 +2068,41 @@ values = [
         assert!(rew_out.contains("  1000000, # item-0\n"));
         assert!(rew_out.contains("  1000299, # item-299\n"));
         assert_valid_toml(&rew_out);
+
+        // A moved bounded `Value::Range` shares a hash bucket with the `Value::List` it equals.
+        let range_source = "x = [\n  [1, 2], # a\n  [3, 4], # b\n  [5], # c\n]\n";
+        let r12 = Value::test_range(Range::from(
+            nu_protocol::IntRange::new(
+                Value::test_int(1),
+                Value::test_int(2),
+                Value::test_int(2),
+                nu_protocol::ast::RangeInclusion::Inclusive,
+                span,
+            )
+            .unwrap(),
+        ));
+        let r34 = Value::test_range(Range::from(
+            nu_protocol::IntRange::new(
+                Value::test_int(3),
+                Value::test_int(4),
+                Value::test_int(4),
+                nu_protocol::ast::RangeInclusion::Inclusive,
+                span,
+            )
+            .unwrap(),
+        ));
+        let moved_ranges = Value::test_record(record! {
+            "x" => Value::test_list(vec![
+                Value::test_list(vec![Value::test_int(5)]),
+                r34,
+                r12,
+            ]),
+        });
+        let moved_out =
+            preserve_toml_document(&engine_state, &moved_ranges, range_source, span).unwrap();
+        assert_eq!(
+            moved_out,
+            "x = [\n  [5], # c\n  [3, 4], # b\n  [1, 2], # a\n]\n"
+        );
     }
 }
