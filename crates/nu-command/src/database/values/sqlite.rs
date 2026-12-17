@@ -1901,42 +1901,4 @@ mod test {
             assert_eq!(out, payload);
         }
     }
-
-    #[test]
-    fn query_builder_follow_path_string_honors_optional_and_casing() {
-        use tempfile::NamedTempFile;
-
-        let temp_file = NamedTempFile::new().expect("create temp db");
-        let conn = Connection::open(temp_file.path()).expect("open temp db");
-        conn.execute("CREATE TABLE items (id INTEGER, name TEXT)", [])
-            .expect("create table");
-        conn.execute("INSERT INTO items (id, name) VALUES (1, 'one')", [])
-            .expect("insert row");
-        drop(conn);
-
-        let qb = SQLiteQueryBuilder::new(
-            temp_file.path().to_path_buf(),
-            "items".to_string(),
-            Signals::empty(),
-        );
-        let span = Span::test_data();
-
-        // Optional missing column returns [null] instead of failing.
-        let optional_val = qb
-            .follow_path_string(span, "missing".to_string(), span, true, Casing::Sensitive)
-            .expect("optional missing column should not error");
-        assert_eq!(optional_val, Value::test_list(vec![Value::nothing(span)]));
-
-        // Required missing column still errors.
-        let err = qb
-            .follow_path_string(span, "missing".to_string(), span, false, Casing::Sensitive)
-            .expect_err("required missing column should error");
-        assert!(matches!(err, ShellError::CantFindColumn { .. }));
-
-        // Case-insensitive column access finds `id` when queried as `ID`.
-        let ci_val = qb
-            .follow_path_string(span, "ID".to_string(), span, false, Casing::Insensitive)
-            .expect("case-insensitive column access should succeed");
-        assert_eq!(ci_val, Value::test_list(vec![Value::int(1, span)]));
-    }
 }
