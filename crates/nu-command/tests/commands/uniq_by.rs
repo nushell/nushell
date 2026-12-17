@@ -274,8 +274,8 @@ fn uniq_by_closure_with_param() -> Result {
 
 #[test]
 fn uniq_by_mixed_cell_path_and_closure() -> Result {
-    let code = "[{a: 1, b: 2}, {a: 1, b: -2}, {a: 2, b: 2}] | uniq-by a { $in.b * $in.b } | length";
-    test().run(code).expect_value_eq(2)
+    let code = "[{a: 1, b: 2}, {a: 1, b: -2}, {a: 1, b: 3}, {a: 2, b: 2}] | uniq-by a { $in.b * $in.b } | length";
+    test().run(code).expect_value_eq(3)
 }
 
 #[test]
