@@ -166,14 +166,7 @@ pub fn parse_alias(
         }
 
         let Some(alias_name_expr) = alias_call.positional_iter().next() else {
-            if call_errors.is_empty() {
-                working_set.error(ParseError::UnknownState(
-                    "Missing positional after call check".to_string(),
-                    Span::concat(spans),
-                ));
-            } else {
-                working_set.parse_errors.extend(call_errors);
-            }
+            working_set.parse_errors.extend(call_errors);
             return alias_pipeline;
         };
 
