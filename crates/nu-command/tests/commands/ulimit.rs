@@ -215,3 +215,39 @@ fn limit_set_filesize2() -> Result {
     );
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn limit_set_default_resource_honors_soft_flag() -> Result {
+    let actual = run_ulimit(
+        "
+        ulimit -S 0;
+        (ulimit -f | first | get soft) == 0
+    ",
+    )?;
+
+    assert!(actual.stdout.contains("true"), "{}", actual.stdout);
+    assert!(
+        !actual.stdout.contains("Invalid argument"),
+        "{}",
+        actual.stdout
+    );
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn limit_set_soft_keyword_keeps_current_soft_limit() -> Result {
+    let actual = run_ulimit(
+        "
+        ulimit -s -S 512;
+        ulimit -s -H 1024;
+        let before = (ulimit -s | first | get soft);
+        ulimit -s -S soft;
+        (ulimit -s | first | get soft) == $before
+    ",
+    )?;
+
+    assert!(actual.stdout.contains("true"), "{}", actual.stdout);
+    Ok(())
+}
