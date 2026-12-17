@@ -373,14 +373,16 @@ impl<'a> StateWorkingSet<'a> {
     /// enclosing block.
     ///
     /// Returns the declaration that was hidden, or `None` if no declaration `name` was visible.
-    /// Match `find_decl` on predeclarations: merging them later preserves the hidden ID.
+    /// Consider outer predeclarations, but skip those in the current block so that
+    /// `hide foo; def foo [] { ... }` doesn't hide the following definition.
     pub fn hide_decl(&mut self, name: &[u8]) -> Option<DeclId> {
         let mut removed_overlays = vec![];
         let mut visibility: Visibility = Visibility::new();
 
         let mut found = None;
-        'frames: for scope_frame in self.delta.scope.iter().rev() {
-            if self.search_predecls
+        'frames: for (depth, scope_frame) in self.delta.scope.iter().rev().enumerate() {
+            let search_predecls = depth > 0 && self.search_predecls;
+            if search_predecls
                 && let Some(id) = scope_frame.predecls.get(name)
                 && visibility.is_decl_id_visible(id)
             {
@@ -396,7 +398,7 @@ impl<'a> StateWorkingSet<'a> {
 
                 visibility.append(&overlay_frame.visibility);
 
-                if self.search_predecls
+                if search_predecls
                     && let Some(id) = overlay_frame.predecls.get(name)
                     && visibility.is_decl_id_visible(id)
                 {
