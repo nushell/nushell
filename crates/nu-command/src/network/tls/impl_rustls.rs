@@ -34,7 +34,7 @@ use ureq::tls::{RootCerts, TlsConfig};
 ///   use nu_command::tls::CRYPTO_PROVIDER;
 ///
 ///   // Call once at startup
-///   CRYPTO_PROVIDER.set(|| Ok(rustls::crypto::ring::default_provider()));
+///   CRYPTO_PROVIDER.set(|| Ok(rustls::crypto::aws_lc_rs::default_provider()));
 ///   ```
 ///
 /// Only the first successful call takes effect. Later calls do nothing and return `false`.
@@ -90,13 +90,8 @@ impl NuCryptoProvider {
     /// Should work on most systems, but may not work in every setup.  
     /// If it fails, use [`set`](Self::set) to install a custom one.  
     /// Returns whether the provider was stored successfully.
-    #[allow(
-        deprecated,
-        reason = "rustls 0.23.48 deprecated the ring provider since ring has no post-quantum \
-                  key exchange; moving to aws-lc-rs is a separate change"
-    )]
     pub fn default(&self) -> bool {
-        self.set(|| Ok(rustls::crypto::ring::default_provider()))
+        self.set(|| Ok(rustls::crypto::aws_lc_rs::default_provider()))
     }
 }
 
