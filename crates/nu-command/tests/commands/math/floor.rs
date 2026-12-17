@@ -38,6 +38,7 @@ fn floor_rejects_non_finite_and_out_of_range_floats() -> Result {
         "'-inf' | into float",
         "1e19",
         "-1e19",
+        "9223372036854775808.0",
     ] {
         let err = test()
             .run(format!("{input} | math floor"))

@@ -1,4 +1,4 @@
-use crate::math::utils::run_with_elementwise;
+use crate::math::utils::{rounded_float_to_int, run_with_elementwise};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -148,33 +148,7 @@ fn operate(value: Value, head: Span) -> Value {
     match value {
         // Duration and filesize are already integer units (ns / bytes).
         Value::Int { .. } | Value::Duration { .. } | Value::Filesize { .. } => value,
-        Value::Float { val, .. } => {
-            let rounded = val.ceil();
-            if !rounded.is_finite() {
-                return Value::error(
-                    ShellError::UnsupportedInput {
-                        msg: "cannot take the ceiling of a non-finite number".into(),
-                        input: "value originates from here".into(),
-                        msg_span: head,
-                        input_span: span,
-                    },
-                    head,
-                );
-            }
-            // `i64::MAX as f64` rounds up to 2^63, which is not representable as an i64.
-            if !(i64::MIN as f64..i64::MAX as f64).contains(&rounded) {
-                return Value::error(
-                    ShellError::UnsupportedInput {
-                        msg: "number out of range for an integer".into(),
-                        input: "value originates from here".into(),
-                        msg_span: head,
-                        input_span: span,
-                    },
-                    head,
-                );
-            }
-            Value::int(rounded as i64, span)
-        }
+        Value::Float { val, .. } => rounded_float_to_int(val.ceil(), "ceiling", head, span),
         Value::Error { .. } => value,
         other => Value::error(
             ShellError::OnlySupportsThisInputType {
