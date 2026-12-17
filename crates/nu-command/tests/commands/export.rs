@@ -23,4 +23,3 @@ fn export_command_unexpected() -> Result {
         err => Err(err.into()),
     }
 }
-
