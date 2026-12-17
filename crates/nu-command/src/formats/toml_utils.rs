@@ -1,6 +1,8 @@
 use crate::formats::nu_value_to_toml_value;
 use nu_engine::command_prelude::*;
 use nu_protocol::{DataSource, PipelineMetadata};
+use std::collections::{HashMap, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 #[derive(Clone, Copy)]
@@ -242,6 +244,79 @@ fn toml_values_equal(original: &Value, current: &Value) -> bool {
         }
         _ => original.strict_eq(current),
     }
+}
+
+fn toml_value_hash(value: &Value) -> u64 {
+    fn write_hash(value: &Value, h: &mut DefaultHasher) {
+        match value {
+            Value::Int { val, .. } => {
+                1u8.hash(h);
+                val.hash(h);
+            }
+            Value::Float { val, .. } => {
+                2u8.hash(h);
+                let bits = if val.is_nan() {
+                    f64::NAN.to_bits()
+                } else {
+                    val.to_bits()
+                };
+                bits.hash(h);
+            }
+            Value::Bool { val, .. } => {
+                3u8.hash(h);
+                val.hash(h);
+            }
+            // `toml_values_equal` equates `Value::String` and `Value::Glob` with identical text.
+            Value::String { val, .. } | Value::Glob { val, .. } => {
+                4u8.hash(h);
+                val.hash(h);
+            }
+            Value::Date { val, .. } => {
+                5u8.hash(h);
+                val.unix_seconds().hash(h);
+                val.subsec_nanos().hash(h);
+                val.to_minute_offset().offset().hash(h);
+            }
+            Value::List { vals, .. } => {
+                6u8.hash(h);
+                vals.len().hash(h);
+                for item in vals {
+                    write_hash(item, h);
+                }
+            }
+            Value::Record { val, .. } => {
+                7u8.hash(h);
+                val.len().hash(h);
+                let mut acc = 0u64;
+                for (k, v) in val.iter() {
+                    let mut entry_hasher = DefaultHasher::new();
+                    k.hash(&mut entry_hasher);
+                    write_hash(v, &mut entry_hasher);
+                    acc = acc.wrapping_add(entry_hasher.finish());
+                }
+                acc.hash(h);
+            }
+            Value::Filesize { val, .. } => {
+                8u8.hash(h);
+                val.get().hash(h);
+            }
+            Value::Duration { val, .. } => {
+                9u8.hash(h);
+                val.hash(h);
+            }
+            Value::Binary { val, .. } => {
+                10u8.hash(h);
+                val.hash(h);
+            }
+            other => {
+                std::mem::discriminant(other).hash(h);
+            }
+        }
+    }
+
+    let mut hasher = DefaultHasher::new();
+    write_hash(value, &mut hasher);
+    hasher.finish()
 }
 
 fn apply_value_diff(
@@ -601,41 +676,61 @@ fn match_array_elements(original: &[Value], current: &[Value]) -> Vec<Option<usi
     let n_mid = mid_orig.len();
     let m_mid = mid_curr.len();
 
-    if n_mid > 0 && m_mid > 0 {
-        if n_mid.saturating_mul(m_mid) <= 65_536 {
-            let cols = m_mid + 1;
-            let mut dp = vec![0u32; (n_mid + 1) * cols];
-            for i in (0..n_mid).rev() {
-                for j in (0..m_mid).rev() {
-                    dp[i * cols + j] = if toml_values_equal(&mid_orig[i], &mid_curr[j]) {
-                        dp[(i + 1) * cols + (j + 1)] + 1
-                    } else {
-                        dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
-                    };
-                }
-            }
-            let (mut i, mut j) = (0, 0);
-            while i < n_mid && j < m_mid {
-                if toml_values_equal(&mid_orig[i], &mid_curr[j]) {
-                    sources[prefix + j] = Some(prefix + i);
-                    orig_used[prefix + i] = true;
-                    i += 1;
-                    j += 1;
-                } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
-                    i += 1;
+    if n_mid > 0 && m_mid > 0 && n_mid.saturating_mul(m_mid) <= 65_536 {
+        let cols = m_mid + 1;
+        let mut dp = vec![0u32; (n_mid + 1) * cols];
+        for i in (0..n_mid).rev() {
+            for j in (0..m_mid).rev() {
+                dp[i * cols + j] = if toml_values_equal(&mid_orig[i], &mid_curr[j]) {
+                    dp[(i + 1) * cols + (j + 1)] + 1
                 } else {
-                    j += 1;
-                }
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
             }
-        } else {
-            let mut next_orig = 0;
-            for j in 0..m_mid {
-                if let Some(rel) =
-                    (next_orig..n_mid).find(|&i| toml_values_equal(&mid_orig[i], &mid_curr[j]))
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n_mid && j < m_mid {
+            if toml_values_equal(&mid_orig[i], &mid_curr[j]) {
+                sources[prefix + j] = Some(prefix + i);
+                orig_used[prefix + i] = true;
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+
+    // Index remaining unmatched `original` elements by hash so both the ordered pass above the
+    // LCS cap and the out-of-order pass (`sort` / `reverse`) stay near-linear instead of O(n * m).
+    let mut buckets: HashMap<u64, (usize, Vec<usize>)> = HashMap::new();
+    if (prefix..m - suffix).any(|j| sources[j].is_none()) {
+        for i in prefix..n - suffix {
+            if !orig_used[i] {
+                buckets
+                    .entry(toml_value_hash(&original[i]))
+                    .or_insert_with(|| (0, Vec::new()))
+                    .1
+                    .push(i);
+            }
+        }
+    }
+
+    if n_mid.saturating_mul(m_mid) > 65_536 {
+        let mut next_orig = prefix;
+        for j in prefix..m - suffix {
+            let h = toml_value_hash(&current[j]);
+            if let Some((_, indices)) = buckets.get(&h) {
+                let start = indices.partition_point(|&i| i < next_orig);
+                if let Some(&i) = indices[start..]
+                    .iter()
+                    .find(|&&i| !orig_used[i] && toml_values_equal(&original[i], &current[j]))
                 {
-                    sources[prefix + j] = Some(prefix + rel);
-                    orig_used[prefix + rel] = true;
-                    next_orig = rel + 1;
+                    sources[j] = Some(i);
+                    orig_used[i] = true;
+                    next_orig = i + 1;
                 }
             }
         }
@@ -643,14 +738,24 @@ fn match_array_elements(original: &[Value], current: &[Value]) -> Vec<Option<usi
 
     // Match any remaining equal elements that moved out of order (e.g. `sort` / `reverse`).
     let mut is_monotonic = true;
-    for j in 0..m {
-        if sources[j].is_none()
-            && let Some(i) =
-                (0..n).find(|&i| !orig_used[i] && toml_values_equal(&original[i], &current[j]))
-        {
-            sources[j] = Some(i);
-            orig_used[i] = true;
-            is_monotonic = false;
+    if !buckets.is_empty() {
+        for j in prefix..m - suffix {
+            if sources[j].is_none() {
+                let h = toml_value_hash(&current[j]);
+                if let Some((cursor, indices)) = buckets.get_mut(&h) {
+                    while *cursor < indices.len() && orig_used[indices[*cursor]] {
+                        *cursor += 1;
+                    }
+                    if let Some(&i) = indices[*cursor..]
+                        .iter()
+                        .find(|&&i| !orig_used[i] && toml_values_equal(&original[i], &current[j]))
+                    {
+                        sources[j] = Some(i);
+                        orig_used[i] = true;
+                        is_monotonic = false;
+                    }
+                }
+            }
         }
     }
 
@@ -702,39 +807,28 @@ fn apply_moved_array_diff(
         .unwrap_or("")
         .to_owned();
 
-    let (array_open_inline, first_lead) = match first_prefix.find('\n') {
-        Some(idx) if multiline => {
-            let before_nl = &first_prefix[..idx];
-            let from_nl = &first_prefix[idx..];
-            let open_inline = if before_nl.contains('#') {
-                before_nl.to_owned()
-            } else {
-                String::new()
-            };
-            let lead = from_nl.contains('#').then(|| from_nl.to_owned());
-            (open_inline, lead)
-        }
-        _ => (String::new(), None),
-    };
+    // A `# comment` right after `[` stays on the opening line.
+    let array_open_inline = first_prefix
+        .split('\n')
+        .next()
+        .filter(|line| line.contains('#'))
+        .unwrap_or("")
+        .to_owned();
 
     let mut orig_vals = Vec::with_capacity(orig_len);
     let mut orig_leads = Vec::with_capacity(orig_len);
     let mut orig_inlines = Vec::with_capacity(orig_len);
 
-    for i in 0..orig_len {
-        let elem = arr.get(i).expect("i < orig_len <= arr.len()");
+    for (i, elem) in arr.iter().take(orig_len).enumerate() {
         orig_vals.push(elem.clone());
 
-        let lead = if i == 0 {
-            first_lead.clone()
-        } else {
-            elem.decor()
-                .prefix()
-                .and_then(|p| p.as_str())
-                .and_then(|p| p.find('\n').map(|idx| &p[idx..]))
-                .filter(|from_nl| from_nl.contains('#'))
-                .map(str::to_owned)
-        };
+        let lead = elem
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .and_then(|p| p.find('\n').map(|idx| &p[idx..]))
+            .filter(|from_nl| from_nl.contains('#'))
+            .map(str::to_owned);
         orig_leads.push(lead);
 
         let inline_line = if i + 1 < orig_len {
@@ -1904,5 +1998,33 @@ values = [
         let nested_result =
             preserve_toml_document(&engine_state, &nested_current, nested_source, span).unwrap();
         assert_eq!(nested_result, "t = { a.b = {} }\n");
+    }
+
+    #[test]
+    fn large_array_rewrite_and_reverse_above_lcs_cap_stay_accurate() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
+
+        // 300 elements exceeds the 256x256 (65,536) LCS DP cap: reversing still moves comments
+        // with their values, and rewriting all values in place keeps inline comments aligned.
+        let n = 300i64;
+        let body: String = (0..n).map(|i| format!("  {i}, # item-{i}\n")).collect();
+        let source = format!("x = [\n{body}]\n");
+
+        let reversed = Value::test_record(record! {
+            "x" => Value::test_list((0..n).rev().map(Value::test_int).collect()),
+        });
+        let rev_out = preserve_toml_document(&engine_state, &reversed, &source, span).unwrap();
+        assert!(rev_out.contains("  299, # item-299\n"));
+        assert!(rev_out.contains("  0, # item-0\n"));
+        assert_valid_toml(&rev_out);
+
+        let rewritten = Value::test_record(record! {
+            "x" => Value::test_list((0..n).map(|i| Value::test_int(i + 1_000_000)).collect()),
+        });
+        let rew_out = preserve_toml_document(&engine_state, &rewritten, &source, span).unwrap();
+        assert!(rew_out.contains("  1000000, # item-0\n"));
+        assert!(rew_out.contains("  1000299, # item-299\n"));
+        assert_valid_toml(&rew_out);
     }
 }
