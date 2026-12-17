@@ -53,11 +53,13 @@ pub(crate) fn compile_call(
 
     let decl = working_set.get_decl(call.decl_id);
 
-    // Check if this call has --help - if so, just redirect to `help`
+    // Check if this call has --help - if so, just redirect to `help`.
+    // Known externs are wrappers around another program, so a matching flag belongs to that
+    // program; their own documentation is available through `help <name>`.
     // FIXME: This `<cmd> --help` -> `help <name>` rewrite is a historical detour that
     // resolves by name again. A future cleanup could theoretically render docs directly from
     // `call.decl_id` while still preserving custom `help` overrides.
-    if call.named_iter().any(|(name, _, _)| name.item == "help") {
+    if !decl.is_known_external() && call.named_iter().any(|(name, _, _)| name.item == "help") {
         let resolved_help_decl = Some(call.decl_id);
 
         let decl_name = decl.name();
