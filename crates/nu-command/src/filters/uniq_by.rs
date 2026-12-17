@@ -1,5 +1,6 @@
 pub use super::uniq;
 use nu_engine::{ClosureEval, command_prelude::*};
+use nu_protocol::{ast::PathMember, casing::Casing};
 
 #[derive(Clone)]
 pub struct UniqBy;
@@ -85,12 +86,23 @@ impl Command for UniqBy {
             .into_iter()
             .map(|val| match val {
                 Value::CellPath { val, .. } => Ok(UniqKey::CellPath(val)),
-                Value::Closure { val, .. } => Ok(UniqKey::Closure(ClosureEval::try_new(
+                Value::Closure { val, .. } => Ok(UniqKey::Closure(Box::new(ClosureEval::try_new(
                     engine_state,
                     stack,
                     *val,
                     head,
-                )?)),
+                )?))),
+                // A string names one column literally, even if it contains a dot.
+                Value::String {
+                    val, internal_span, ..
+                } => Ok(UniqKey::CellPath(CellPath {
+                    members: vec![PathMember::string(
+                        val,
+                        false,
+                        Casing::Sensitive,
+                        internal_span,
+                    )],
+                })),
                 _ => Err(ShellError::TypeMismatch {
                     err_message: "Cannot filter using a value which is not a cell path or closure"
                         .into(),
@@ -172,7 +184,7 @@ impl Command for UniqBy {
 
 enum UniqKey {
     CellPath(CellPath),
-    Closure(ClosureEval),
+    Closure(Box<ClosureEval>),
 }
 
 fn item_mapper_by_key(
