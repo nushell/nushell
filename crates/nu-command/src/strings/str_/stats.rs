@@ -1,4 +1,4 @@
-use super::{LineBuffer, Utf8StreamOutcome, binary_type_error, stream_utf8_chunks};
+use super::{LineBuffer, finish_utf8_stream, stream_utf8_chunks};
 use nu_engine::command_prelude::*;
 use nu_protocol::{ByteStream, PipelineMetadata};
 use unicode_segmentation::UnicodeSegmentation;
@@ -244,16 +244,10 @@ fn stream_stats(
         buf.push(chunk, |lines| acc.push_piece(lines));
     })?;
 
-    match outcome {
-        Utf8StreamOutcome::Valid => {
-            buf.finish(|rest| acc.push_piece(rest));
-            Ok(acc.finish(span).into_pipeline_data_with_metadata(metadata))
-        }
-        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(span, stream_span, metadata)),
-        Utf8StreamOutcome::InvalidTaggedString(failure) => {
-            Err(failure.into_shell_error(stream_span))
-        }
-    }
+    finish_utf8_stream(outcome, span, stream_span, metadata, || {
+        buf.finish(|rest| acc.push_piece(rest));
+        acc.finish(span)
+    })
 }
 
 #[cfg(test)]
