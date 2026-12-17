@@ -247,7 +247,9 @@ fn toml_values_equal(original: &Value, current: &Value) -> bool {
 }
 
 fn toml_value_hash(value: &Value) -> u64 {
-    const HASH_ITEM_LIMIT: usize = 8;
+    // Lists of up to 1024 items hash in full, so rows that differ only in the middle stay in
+    // separate buckets. A longer list or a huge range hashes only its two ends.
+    const HASH_ITEM_LIMIT: usize = 512;
 
     fn hash_list_items(
         len: usize,
@@ -263,34 +265,8 @@ fn toml_value_hash(value: &Value) -> u64 {
 
     fn write_hash(value: &Value, h: &mut DefaultHasher) {
         match value {
-            Value::Int { val, .. } => {
-                1u8.hash(h);
-                val.hash(h);
-            }
-            Value::Float { val, .. } => {
-                2u8.hash(h);
-                let bits = if val.is_nan() {
-                    f64::NAN.to_bits()
-                } else {
-                    val.to_bits()
-                };
-                bits.hash(h);
-            }
-            Value::Bool { val, .. } => {
-                3u8.hash(h);
-                val.hash(h);
-            }
-            // `toml_values_equal` equates `Value::String` and `Value::Glob` with identical text.
-            Value::String { val, .. } | Value::Glob { val, .. } => {
-                4u8.hash(h);
-                val.hash(h);
-            }
-            Value::Date { val, .. } => {
-                5u8.hash(h);
-                val.unix_seconds().hash(h);
-                val.subsec_nanos().hash(h);
-                val.to_minute_offset().offset().hash(h);
-            }
+            // Match toml_values_equal even for globs nested in lists or records.
+            Value::Glob { val, .. } => Value::string(val, Span::unknown()).hash(h),
             Value::List { vals, .. } => {
                 6u8.hash(h);
                 hash_list_items(vals.len(), h, |index, h| write_hash(&vals[index], h));
@@ -304,8 +280,7 @@ fn toml_value_hash(value: &Value) -> u64 {
                         let len = usize::try_from(range.item_count()).unwrap_or(usize::MAX);
                         hash_list_items(len, h, |index, h| {
                             if let Some(item) = range.item(index as u128) {
-                                1u8.hash(h);
-                                item.hash(h);
+                                write_hash(&Value::int(item, Span::unknown()), h);
                             }
                         });
                     }
@@ -314,13 +289,7 @@ fn toml_value_hash(value: &Value) -> u64 {
                         let len = usize::try_from(count).unwrap_or(usize::MAX);
                         hash_list_items(len, h, |index, h| {
                             if let Some(item) = range.item(index as u64) {
-                                2u8.hash(h);
-                                let bits = if item.is_nan() {
-                                    f64::NAN.to_bits()
-                                } else {
-                                    item.to_bits()
-                                };
-                                bits.hash(h);
+                                write_hash(&Value::float(item, Span::unknown()), h);
                             }
                         });
                     }
@@ -338,21 +307,7 @@ fn toml_value_hash(value: &Value) -> u64 {
                 }
                 acc.hash(h);
             }
-            Value::Filesize { val, .. } => {
-                8u8.hash(h);
-                val.get().hash(h);
-            }
-            Value::Duration { val, .. } => {
-                9u8.hash(h);
-                val.hash(h);
-            }
-            Value::Binary { val, .. } => {
-                10u8.hash(h);
-                val.hash(h);
-            }
-            other => {
-                std::mem::discriminant(other).hash(h);
-            }
+            other => other.hash(h),
         }
     }
 
@@ -814,8 +769,8 @@ fn match_array_elements(original: &[Value], current: &[Value]) -> Vec<Option<usi
         {
             let orig_gap = orig_anchor - prev_orig;
             let curr_gap = curr_anchor - prev_curr;
-            if orig_gap > 0 && (orig_gap == curr_gap || (orig_anchor == n && curr_anchor == m)) {
-                for offset in 0..orig_gap.min(curr_gap) {
+            if orig_gap > 0 && orig_gap == curr_gap {
+                for offset in 0..orig_gap {
                     sources[prev_curr + offset] = Some(prev_orig + offset);
                 }
             }
@@ -2068,34 +2023,76 @@ values = [
         assert!(rew_out.contains("  1000000, # item-0\n"));
         assert!(rew_out.contains("  1000299, # item-299\n"));
         assert_valid_toml(&rew_out);
+    }
 
-        // A moved bounded `Value::Range` shares a hash bucket with the `Value::List` it equals.
+    #[test]
+    fn unequal_trailing_gaps_do_not_assign_comments_to_insertions() {
+        let values = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| Value::test_string(*item))
+                .collect::<Vec<_>>()
+        };
+        let old = values(&["a", "b", "c"]);
+        for new in [["a", "b", "N", "C"], ["a", "b", "C", "N"]] {
+            assert_eq!(
+                match_array_elements(&old, &values(&new)),
+                [Some(0), Some(1), None, None]
+            );
+        }
+        assert_eq!(
+            match_array_elements(&old, &values(&["a", "N", "b2", "c2"])),
+            [Some(0), None, None, None]
+        );
+        assert_eq!(
+            match_array_elements(&old, &values(&["a", "B"])),
+            [Some(0), None]
+        );
+        assert_eq!(
+            match_array_elements(&old, &values(&["a", "b", "C"])),
+            [Some(0), Some(1), Some(2)]
+        );
+    }
+
+    #[test]
+    fn row_hash_includes_middle_items_and_normalizes_nested_globs() {
+        let row = |middle| {
+            let mut items = vec![Value::test_int(0); 20];
+            items[9] = middle;
+            Value::test_list(items)
+        };
+        assert_ne!(
+            toml_value_hash(&row(Value::test_int(1))),
+            toml_value_hash(&row(Value::test_int(2)))
+        );
+        let text = row(Value::test_string("a"));
+        let glob = row(Value::test_glob("a"));
+        assert!(toml_values_equal(&text, &glob));
+        assert_eq!(toml_value_hash(&text), toml_value_hash(&glob));
+    }
+
+    #[test]
+    fn moved_bounded_ranges_keep_their_list_comments() {
+        let engine_state = EngineState::new();
+        let span = Span::test_data();
         let range_source = "x = [\n  [1, 2], # a\n  [3, 4], # b\n  [5], # c\n]\n";
-        let r12 = Value::test_range(Range::from(
-            nu_protocol::IntRange::new(
-                Value::test_int(1),
-                Value::test_int(2),
-                Value::test_int(2),
-                nu_protocol::ast::RangeInclusion::Inclusive,
-                span,
-            )
-            .unwrap(),
-        ));
-        let r34 = Value::test_range(Range::from(
-            nu_protocol::IntRange::new(
-                Value::test_int(3),
-                Value::test_int(4),
-                Value::test_int(4),
-                nu_protocol::ast::RangeInclusion::Inclusive,
-                span,
-            )
-            .unwrap(),
-        ));
+        let range = |start: i64, end: i64| {
+            Value::test_range(Range::from(
+                nu_protocol::IntRange::new(
+                    Value::test_int(start),
+                    Value::test_int(start + 1),
+                    Value::test_int(end),
+                    nu_protocol::ast::RangeInclusion::Inclusive,
+                    span,
+                )
+                .unwrap(),
+            ))
+        };
         let moved_ranges = Value::test_record(record! {
             "x" => Value::test_list(vec![
                 Value::test_list(vec![Value::test_int(5)]),
-                r34,
-                r12,
+                range(3, 4),
+                range(1, 2),
             ]),
         });
         let moved_out =
