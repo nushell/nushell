@@ -274,6 +274,11 @@ pub fn transpose(
         .map(|(column, desc)| {
             let mut column_num: usize = 0;
             let mut record = Record::with_capacity(seen.len());
+            let mut merged = if args.keep_all {
+                vec![false; seen.len()]
+            } else {
+                Vec::new()
+            };
 
             if !args.ignore_titles && !args.header_row {
                 record.push(
@@ -293,15 +298,16 @@ pub fn transpose(
                         .get_index_mut(slot)
                         .expect("slot refers to an existing field");
                     if args.keep_all {
-                        let current_span = val.span();
-                        match val {
-                            Value::List { vals, .. } => {
-                                vals.to_mut().push(x);
-                            }
-                            v => {
-                                *v = Value::list(vec![std::mem::take(v), x], current_span);
-                            }
-                        };
+                        if merged[slot] {
+                            let Value::List { vals, .. } = val else {
+                                unreachable!("merged slot always holds a list");
+                            };
+                            vals.to_mut().push(x);
+                        } else {
+                            let current_span = val.span();
+                            *val = Value::list(vec![std::mem::take(val), x], current_span);
+                            merged[slot] = true;
+                        }
                     } else if args.keep_last {
                         *val = x;
                     }
