@@ -35,6 +35,21 @@ fn cant_alias_keyword() -> Result {
         .expect_error_code_eq("nu::parser::cant_alias_keyword")
 }
 
+#[rstest]
+#[case("alias")]
+#[case("export alias")]
+fn incomplete_alias_is_an_internal_call_with_missing_name(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(
+        err,
+        ParseError::MissingPositional(ref name, ..) if name == "name"
+    );
+
+    let shape: String = test().run(format!("ast -f '{code}' | get shape.0"))?;
+    assert_eq!(shape, "shape_internalcall");
+    Ok(())
+}
+
 #[test]
 fn alias_wont_recurse() -> Result {
     let code = "
