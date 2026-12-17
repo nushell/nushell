@@ -452,7 +452,7 @@ fn def_body_if_output_type_is_checked(#[case] code: &str) -> Result {
 #[test]
 fn def_body_if_output_matches_return_type() -> Result {
     test()
-        .run(r#"def f []: nothing -> int { if true { 1 } else { 2 } }; f"#)
+        .run("def f []: nothing -> int { if true { 1 } else { 2 } }; f")
         .expect_value_eq(1)
 }
 
