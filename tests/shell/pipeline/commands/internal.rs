@@ -378,17 +378,15 @@ fn load_env_makes_path_a_list() -> Result {
 }
 
 #[test]
-fn load_env_leaves_other_variables_alone() -> Result {
+fn load_env_converts_only_what_it_loads() -> Result {
     let code = r#"
-        $env.ENV_CONVERSIONS = { TESTENVVAR: { from_string: { split row "," } } }
-        $env.OTHER = "a,b"
+        $env.ENV_CONVERSIONS = { OTHER: { from_string: { split row "," } } }
+        load-env --no-convert { OTHER: "a,b" }
         load-env { TESTENVVAR: "x,y" }
-        [$env.OTHER $env.TESTENVVAR]
+        $env.OTHER
     "#;
 
-    test()
-        .run(code)
-        .expect_value_eq(test_value!(["a,b", ["x", "y"]]))
+    test().run(code).expect_value_eq("a,b")
 }
 
 #[test]
