@@ -290,6 +290,7 @@ kdl = { version = "6.7.1", features = ["v1"] }
 trash = "=5.4.0"
 typetag = "0.2.21"
 umask = "2.1"
+unicode-normalization = "0.1.25"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 ureq = { version = "~3.6.0", default-features = false, features = ["socks-proxy"] }

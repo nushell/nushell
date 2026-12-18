@@ -5001,6 +5001,7 @@ dependencies = [
  "trash",
  "typetag",
  "umask",
+ "unicode-normalization",
  "unicode-segmentation",
  "unicode-width 0.2.2",
  "ureq",
