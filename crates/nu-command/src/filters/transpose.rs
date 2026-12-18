@@ -298,16 +298,16 @@ pub fn transpose(
                         .get_index_mut(slot)
                         .expect("slot refers to an existing field");
                     if args.keep_all {
-                        if merged[slot] {
-                            let Value::List { vals, .. } = val else {
-                                unreachable!("merged slot always holds a list");
-                            };
-                            vals.to_mut().push(x);
-                        } else {
-                            let current_span = val.span();
-                            *val = Value::list(vec![std::mem::take(val), x], current_span);
-                            merged[slot] = true;
-                        }
+                        let current_span = val.span();
+                        match val {
+                            Value::List { vals, .. } if merged[slot] => {
+                                vals.to_mut().push(x);
+                            }
+                            v => {
+                                *v = Value::list(vec![std::mem::take(v), x], current_span);
+                                merged[slot] = true;
+                            }
+                        };
                     } else if args.keep_last {
                         *val = x;
                     }
