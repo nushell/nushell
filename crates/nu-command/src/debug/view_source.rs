@@ -348,8 +348,32 @@ fn render_def(engine_state: &EngineState, name: &str, decl_id: DeclId) -> Option
     }
     for n in vec_of_optional {
         if let Some(s) = n.default_value.clone() {
-            let default = to_nuon(engine_state, &s, ToNuonConfig::default())
-                .unwrap_or_else(|_| s.to_expanded_string(" ", &Config::default()));
+            let default = match &s {
+                // `to_nuon` quotes globs, which stops a bare default like `*.rs` from expanding.
+                Value::Glob {
+                    val,
+                    no_expand: false,
+                    ..
+                } => format!("`{val}`"),
+                // A bare datetime contains `:`, which would split the default while parsing the header.
+                Value::Date { .. } => {
+                    let nuon = to_nuon(engine_state, &s, ToNuonConfig::default())
+                        .unwrap_or_else(|_| s.to_expanded_string(" ", &Config::default()));
+                    format!("({nuon})")
+                }
+                // Keep simple durations readable; compound ones need `to_nuon`'s space-free form.
+                Value::Duration { .. } => {
+                    let expanded = s.to_expanded_string(" ", &Config::default());
+                    if expanded.contains(' ') {
+                        to_nuon(engine_state, &s, ToNuonConfig::default())
+                            .unwrap_or_else(|_| expanded)
+                    } else {
+                        expanded
+                    }
+                }
+                _ => to_nuon(engine_state, &s, ToNuonConfig::default())
+                    .unwrap_or_else(|_| s.to_expanded_string(" ", &Config::default())),
+            };
             let _ = write!(
                 &mut final_contents,
                 "{}: {} = {} ",
