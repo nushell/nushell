@@ -215,7 +215,19 @@ fn insert_recursive(
                     }
                     pre_elems.push(value)
                 } else if pre_elems.is_empty() {
-                    return Err(ShellError::AccessEmptyContent { span: path_span });
+                    let mut value = new_container_for_path(path, head_span);
+                    if let Value::Closure { val, .. } = replacement {
+                        insert_single_value_by_closure(
+                            &mut value,
+                            ClosureEvalOnce::try_new(engine_state, stack, *val, head_span)?,
+                            head_span,
+                            path,
+                            true,
+                        )?;
+                    } else {
+                        value.insert_data_at_cell_path(path, replacement, head_span)?;
+                    }
+                    pre_elems.push(value);
                 } else {
                     return Err(ShellError::AccessBeyondEnd {
                         max_idx: pre_elems.len() - 1,
@@ -299,6 +311,14 @@ fn insert(
         input,
         &cell_path.members,
     )
+}
+
+fn new_container_for_path(path: &[PathMember], span: Span) -> Value {
+    match path.first() {
+        Some(PathMember::String { .. }) => Value::record(Record::new(), span),
+        Some(PathMember::Int { .. }) => Value::list(vec![], span),
+        None => Value::nothing(span),
+    }
 }
 
 fn insert_value_by_closure(
