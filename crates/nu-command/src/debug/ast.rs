@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_parser::{FlatShape, flatten_block, parse};
+use nu_parser::{flatten_block, parse};
 use nu_protocol::{engine::StateWorkingSet, record};
 use serde_json::{Value as JsonValue, json};
 
@@ -162,12 +162,8 @@ impl Command for Ast {
             let input = Span::new(offset, offset + pipeline.item.len());
             let flat = flatten_block(&working_set, &parsed_block);
             let tokens = flat.into_iter().map(|(span, shape)| {
-                // An external call through an alias carries the span of the alias name
-                // in its shape: that is where the call sits in the input.
-                let span = match &shape {
-                    FlatShape::External(alias_span) => **alias_span,
-                    _ => span,
-                };
+                // An external call through an alias sits at the alias name in the input.
+                let span = shape.source_span(span);
                 let content =
                     String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned();
                 // The tokens an alias expands to keep the spans of the alias definition,

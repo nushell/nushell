@@ -38,6 +38,46 @@ fn flatten_nested_internal_alias_has_no_position_for_its_body(#[case] code: &str
     ]))
 }
 
+// The delimiters of a subexpression or closure lie between it and the tokens written inside
+// it, wherever the tokens an alias expands to come from. Rows with a position stay in order.
+#[rstest]
+#[case::external_head_sorts_at_alias_name("echo 1 (s -x)", test_value!([
+    {content: "echo", shape: "shape_internalcall", span: {start: 0, end: 4}},
+    {content: "1", shape: "shape_int", span: {start: 5, end: 6}},
+    {content: "(", shape: "shape_block", span: {start: 7, end: 8}},
+    {content: "s", shape: "shape_external", span: {start: 8, end: 9}},
+    {content: "-x", shape: "shape_externalarg", span: {start: 10, end: 12}},
+    {content: ")", shape: "shape_block", span: {start: 12, end: 13}},
+]))]
+#[case::external_head_alone("echo (s)", test_value!([
+    {content: "echo", shape: "shape_internalcall", span: {start: 0, end: 4}},
+    {content: "(", shape: "shape_block", span: {start: 5, end: 6}},
+    {content: "s", shape: "shape_external", span: {start: 6, end: 7}},
+    {content: ")", shape: "shape_block", span: {start: 7, end: 8}},
+]))]
+#[case::internal_body_last("echo (l)", test_value!([
+    {content: "echo", shape: "shape_internalcall", span: {start: 0, end: 4}},
+    {content: "-l", shape: "shape_flag", span: {start: (), end: ()}},
+    {content: "(", shape: "shape_block", span: {start: 5, end: 6}},
+    {content: "l", shape: "shape_internalcall", span: {start: 6, end: 7}},
+    {content: ")", shape: "shape_block", span: {start: 7, end: 8}},
+]))]
+#[case::closure("do { l }", test_value!([
+    {content: "do", shape: "shape_internalcall", span: {start: 0, end: 2}},
+    {content: "-l", shape: "shape_flag", span: {start: (), end: ()}},
+    {content: "{ ", shape: "shape_closure", span: {start: 3, end: 5}},
+    {content: "l", shape: "shape_internalcall", span: {start: 5, end: 6}},
+    {content: " }", shape: "shape_closure", span: {start: 6, end: 8}},
+]))]
+fn flatten_alias_keeps_delimiters_and_order(#[case] code: &str, #[case] expected: Value) -> Result {
+    let mut tester = test();
+    let () = tester.run("alias s = ^myserver; alias l = ls -l")?;
+
+    tester
+        .run(format!("ast '{code}' --flatten"))
+        .expect_value_eq(expected)
+}
+
 // A file the input sources is parsed after the input, so an alias defined there has body
 // spans past its end.
 #[test]
