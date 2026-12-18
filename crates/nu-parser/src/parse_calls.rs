@@ -400,11 +400,12 @@ pub(crate) fn parse_regular_external_arg(
             // `parse_paren_expr` falls back to string interpolation when a bare word starts
             // with a subexpression but has trailing text, e.g. `($dir)/*.txt`. In an external
             // argument that bare word is a glob, so keep it expandable like other bare args.
-            if let Expr::StringInterpolation(exprs) =
-                std::mem::replace(&mut expr.expr, Expr::Nothing)
-            {
-                expr.expr = Expr::GlobInterpolation(exprs, false);
-                expr.ty = Type::Glob;
+            match std::mem::replace(&mut expr.expr, Expr::Nothing) {
+                Expr::StringInterpolation(exprs) => {
+                    expr.expr = Expr::GlobInterpolation(exprs, false);
+                    expr.ty = Type::Glob;
+                }
+                other => expr.expr = other,
             }
             expr
         }
