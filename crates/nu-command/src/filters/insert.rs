@@ -300,7 +300,6 @@ fn insert(
     )
 }
 
-
 fn insert_value_by_closure(
     value: &mut Value,
     closure: &mut ClosureEval,
