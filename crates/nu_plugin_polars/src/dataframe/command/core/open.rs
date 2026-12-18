@@ -751,39 +751,24 @@ mod test {
     }
 
     #[test]
-    fn test_open_parquet_columns_lazy() -> Result<(), Box<dyn std::error::Error>> {
+    fn test_open_parquet_and_arrow_columns_lazy() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let file = dir.path().join("data.parquet");
-
         let mut test = plugin_test(&dir)?;
-        test.eval(&format!(
-            "[[a b]; [1 2] [3 4]] | polars into-df | polars save '{}'",
-            file.display()
-        ))?;
-
-        assert_eq!(
-            columns_after_open(&mut test, &file, "[a]")?,
-            Value::list(vec![Value::test_string("a")], Span::test_data())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn test_open_arrow_columns_lazy() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("data.arrow");
-        let mut test = plugin_test(&dir)?;
-        test.eval(&format!(
-            "[[a b c]; [1 2 3]] | polars into-df | polars save '{}'",
-            file.display()
-        ))?;
-        assert_eq!(
-            columns_after_open(&mut test, &file, "[c a]")?,
-            Value::list(
-                vec![Value::test_string("c"), Value::test_string("a")],
-                Span::test_data()
-            )
-        );
+        for ext in ["parquet", "arrow"] {
+            let file = dir.path().join(format!("data.{ext}"));
+            test.eval(&format!(
+                "[[a b c]; [1 2 3]] | polars into-df | polars save '{}'",
+                file.display()
+            ))?;
+            assert_eq!(
+                columns_after_open(&mut test, &file, "[c a]")?,
+                Value::list(
+                    vec![Value::test_string("c"), Value::test_string("a")],
+                    Span::test_data()
+                ),
+                "{ext}"
+            );
+        }
         Ok(())
     }
 }
