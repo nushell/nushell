@@ -17,7 +17,7 @@ fn quotes_default_values_with_spaces() -> Result {
 
 #[test]
 fn keeps_bare_glob_defaults_unquoted() -> Result {
-    let code = r#"def f [p: glob = *.rs] { $p }; view source f"#;
+    let code = "def f [p: glob = *.rs] { $p }; view source f";
     test()
         .run(code)
         .expect_value_eq("def f [ p: glob = `*.rs` ] { $p }")
@@ -25,7 +25,7 @@ fn keeps_bare_glob_defaults_unquoted() -> Result {
 
 #[test]
 fn parenthesizes_datetime_defaults() -> Result {
-    let code = r#"def f [d: datetime = (2020-01-01T10:00:00+02:00)] { $d }; view source f"#;
+    let code = "def f [d: datetime = (2020-01-01T10:00:00+02:00)] { $d }; view source f";
     test()
         .run(code)
         .expect_value_eq("def f [ d: datetime = (2020-01-01T10:00:00+02:00) ] { $d }")
@@ -33,7 +33,7 @@ fn parenthesizes_datetime_defaults() -> Result {
 
 #[test]
 fn keeps_simple_duration_defaults_readable() -> Result {
-    let code = r#"def f [d: duration = 1sec] { $d }; view source f"#;
+    let code = "def f [d: duration = 1sec] { $d }; view source f";
     test()
         .run(code)
         .expect_value_eq("def f [ d: duration = 1sec ] { $d }")
