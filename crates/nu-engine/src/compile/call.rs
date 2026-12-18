@@ -59,7 +59,21 @@ pub(crate) fn compile_call(
     // FIXME: This `<cmd> --help` -> `help <name>` rewrite is a historical detour that
     // resolves by name again. A future cleanup could theoretically render docs directly from
     // `call.decl_id` while still preserving custom `help` overrides.
-    if !decl.is_known_external() && call.named_iter().any(|(name, _, _)| name.item == "help") {
+    // An alias that ends in a value flag leaves that value empty when `--help` follows
+    // (`fill_alias_flag_value`), so that call shows nushell's help even for a known extern.
+    let flag_without_value = || {
+        let signature = decl.signature();
+        call.named_iter().any(|(long, short, value)| {
+            let flag = match short.as_ref().and_then(|short| short.item.chars().next()) {
+                Some(short) if long.item.is_empty() => signature.get_short_flag(short),
+                _ => signature.get_long_flag(&long.item),
+            };
+            value.is_none() && flag.is_some_and(|flag| flag.arg.is_some())
+        })
+    };
+    if call.named_iter().any(|(name, _, _)| name.item == "help")
+        && (!decl.is_known_external() || flag_without_value())
+    {
         let resolved_help_decl = Some(call.decl_id);
 
         let decl_name = decl.name();
