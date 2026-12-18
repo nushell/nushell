@@ -74,6 +74,26 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     Ok(())
 }
 
+#[apply(direct_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn bare_word_starting_with_subexpression_expands_path_glob(
+    prefix: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("D&D_volume_1.txt")?;
+    playground.empty_file("D&D_volume_2.txt")?;
+    playground.empty_file("foo.sh")?;
+
+    let actual: String = test()
+        .cwd(playground.path())
+        .run(format!("{prefix}cococo (pwd)/*.txt"))?;
+
+    assert_contains("D&D_volume_1.txt", &actual);
+    assert_contains("D&D_volume_2.txt", actual);
+    Ok(())
+}
+
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
 /// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
 /// filesystem order, so the arguments are sorted before comparing.

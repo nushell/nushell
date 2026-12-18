@@ -1886,6 +1886,18 @@ pub fn test_external_call_arg_string(
 #[rstest]
 #[case("^foo ~/.foo/(1)", 2, false, "unquoted interpolated string")]
 #[case(r#"^foo $"~/.foo/(1)""#, 2, true, "quoted interpolated string")]
+#[case(
+    "^foo ($nu.home-dir)/*.txt",
+    2,
+    false,
+    "bare word starting with a parenthesized subexpression"
+)]
+#[case(
+    r#"^foo ("t")*.txt"#,
+    2,
+    false,
+    "bare word starting with a quoted parenthesized subexpression"
+)]
 pub fn test_external_call_arg_interpolated_string(
     #[case] input: &str,
     #[case] subexpr_count: usize,
@@ -2361,7 +2373,7 @@ mod string {
         }
 
         #[test]
-        pub fn parse_string_interpolation_bare_starting_subexpr_external_arg() {
+        pub fn parse_glob_interpolation_bare_starting_subexpr_external_arg() {
             let engine_state = EngineState::new();
             let mut working_set = StateWorkingSet::new(&engine_state);
 
@@ -2378,12 +2390,13 @@ mod string {
             let subexprs: Vec<&Expr> = match &element.expr.expr {
                 Expr::ExternalCall(_, args) => match &args[0] {
                     ExternalArgument::Regular(expression) => match &expression.expr {
-                        Expr::StringInterpolation(expressions) => {
+                        Expr::GlobInterpolation(expressions, is_quoted) => {
+                            assert!(!is_quoted);
                             expressions.iter().map(|e| &e.expr).collect()
                         }
                         _ => panic!("Expected an `ExternalArgument::Regular`"),
                     },
-                    _ => panic!("Expected an `Expr::StringInterpolation`"),
+                    _ => panic!("Expected an `Expr::GlobInterpolation`"),
                 },
                 _ => panic!("Expected an `Expr::BinaryOp`"),
             };
