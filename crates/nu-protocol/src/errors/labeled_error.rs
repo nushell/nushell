@@ -568,20 +568,14 @@ pub fn truncated_source_window(input: &str, byte_span: Span, context: usize) -> 
         };
     }
 
+    // If the span doesn't fit, show where it starts instead of highlighting the whole window.
+    if byte_span.start < window_start || byte_span.end > window_end {
+        let start = byte_span.start.min(input.len());
+        return truncated_source_window(input, Span::new(start, start), context);
+    }
+
     let truncated = input[window_start..window_end].to_string();
-    // The error span can be much wider than the truncated window; clamp the
-    // adjusted offsets to the returned string so slicing it by the span and
-    // miette's source-span lookup cannot go out of bounds.
-    let adjusted_span = Span::new(
-        byte_span
-            .start
-            .saturating_sub(window_start)
-            .min(truncated.len()),
-        byte_span
-            .end
-            .saturating_sub(window_start)
-            .min(truncated.len()),
-    );
+    let adjusted_span = Span::new(byte_span.start - window_start, byte_span.end - window_start);
     (truncated, adjusted_span)
 }
 
@@ -770,18 +764,17 @@ mod tests {
     }
 
     #[test]
-    fn truncated_source_window_wide_span_stays_in_window() {
-        // A span much wider than the truncated window must not produce offsets
-        // beyond the returned string: callers slice `&src[span.start..span.end]`.
-        let input = "x".repeat(20_000);
+    fn truncated_source_window_wide_span_points_to_start() {
+        let input = format!("[{}", "x".repeat(20_000));
         let (src, span) =
             truncated_source_window(&input, Span::new(0, 10_000), DEFAULT_ERROR_CONTEXT);
-        assert!(
-            span.end <= src.len(),
-            "adjusted span end {} exceeds truncated source length {}",
-            span.end,
-            src.len()
-        );
-        let _ = &src[span.start..span.end];
+        assert_eq!(span, Span::new(0, 0));
+        assert!(src.starts_with('['));
+
+        let input = format!("prefix\n[{}", "x\n".repeat(10_000));
+        let (src, span) =
+            truncated_source_window(&input, Span::new(7, input.len()), DEFAULT_ERROR_CONTEXT);
+        assert_eq!(span, Span::new(7, 7));
+        assert!(src[span.start..].starts_with('['));
     }
 }
