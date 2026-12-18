@@ -365,8 +365,7 @@ fn render_def(engine_state: &EngineState, name: &str, decl_id: DeclId) -> Option
                 Value::Duration { .. } => {
                     let expanded = s.to_expanded_string(" ", &Config::default());
                     if expanded.contains(' ') {
-                        to_nuon(engine_state, &s, ToNuonConfig::default())
-                            .unwrap_or_else(|_| expanded)
+                        to_nuon(engine_state, &s, ToNuonConfig::default()).unwrap_or(expanded)
                     } else {
                         expanded
                     }
