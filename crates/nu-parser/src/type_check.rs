@@ -771,7 +771,16 @@ pub fn check_pipeline_type(
         let output_type = working_set.decl_output_type(call.decl_id, Some(&input_type));
 
         if let Some(output_type) = output_type {
-            input_type = output_type;
+            // Keywords such as `if` have `any` in their signature, but parsing computes a more
+            // precise output type from their blocks (e.g. the union of the branch types).
+            input_type = if output_type == Type::Any
+                && elem.expr.ty != Type::Error
+                && working_set.get_decl(call.decl_id).is_keyword()
+            {
+                elem.expr.ty.clone()
+            } else {
+                output_type
+            };
             continue;
         }
 
