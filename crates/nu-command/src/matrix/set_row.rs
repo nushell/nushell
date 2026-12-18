@@ -49,6 +49,19 @@ impl Command for MatrixSetRow {
         let replacement: Value = call.req(engine_state, stack, 1)?;
         let matrix = MatrixValue::from_value(&input.into_value(head)?)?;
 
+        if matrix.array.ndim() == 0 || matrix.array.ndim() > 2 {
+            return Err(ShellError::Generic(
+                nu_protocol::shell_error::generic::GenericError::new(
+                    "Invalid dimensions",
+                    format!(
+                        "set-row requires a 1D or 2D matrix, got {} dimensions",
+                        matrix.array.ndim()
+                    ),
+                    head,
+                ),
+            ));
+        }
+
         let replacement_vals = match replacement {
             Value::List { vals, .. } => vals,
             _ => {
@@ -130,9 +143,26 @@ impl Command for MatrixSetRow {
 #[cfg(test)]
 mod test {
     use super::*;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(MatrixSetRow)
+    }
+
+    #[test]
+    fn rejects_3d_and_0d_matrices() -> nu_test_support::Result {
+        let err = nu_test_support::test()
+            .run("matrix zeros 2 2 2 | matrix set-row 0 [1 2]")
+            .expect_shell_error()?;
+        assert!(matches!(err, ShellError::Generic(_)));
+        assert!(err.to_string().contains("Invalid dimensions"));
+
+        let err = nu_test_support::test()
+            .run("[[1 2]] | into matrix | matrix reshape --flatten | matrix sum --axis 0 | matrix set-row 0 [1]")
+            .expect_shell_error()?;
+        assert!(matches!(err, ShellError::Generic(_)));
+        assert!(err.to_string().contains("Invalid dimensions"));
+        Ok(())
     }
 }

@@ -1,8 +1,32 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::shell_error::generic::GenericError;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use url::Url;
 
 use super::query::{record_to_query_string, table_to_query_string};
+
+// https://url.spec.whatwg.org/#userinfo-percent-encode-set (matches `url::Url::set_password`,
+// leaving `%` intact so already-encoded userinfo from `url parse` round-trips).
+const USERINFO_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'/')
+    .add(b':')
+    .add(b';')
+    .add(b'=')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'|');
 
 #[derive(Clone)]
 pub struct UrlJoin;
@@ -20,6 +44,13 @@ impl Command for UrlJoin {
 
     fn description(&self) -> &str {
         "Convert a record to a URL string."
+    }
+
+    fn extra_description(&self) -> &str {
+        "A leading '#' in `fragment` is the delimiter. Both 'intro' and '#intro' produce '#intro'.
+Use '##intro' for a fragment whose data starts with '#'.
+
+`url parse` removes the delimiter, so `url parse | url join` drops one '#' when the fragment data starts with '#'."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -91,6 +122,11 @@ impl Command for UrlJoin {
         "fragment": "frag"
     } | url join"#,
                 result: Some(Value::test_string("http://www.pixiv.net:1234/user#frag")),
+            },
+            Example {
+                description: "Use the first '#' as the delimiter and the second as part of the fragment.",
+                example: "{scheme: 'https', host: 'example.org', path: '/docs', fragment: '##intro'} | url join",
+                result: Some(Value::test_string("https://example.org/docs##intro")),
             },
         ]
     }
@@ -347,10 +383,14 @@ impl UrlComponents {
     }
 
     pub fn to_url(&self, span: Span) -> Result<String, ShellError> {
+        fn encode_userinfo(s: &str) -> percent_encoding::PercentEncode<'_> {
+            utf8_percent_encode(s, USERINFO_ENCODE_SET)
+        }
         let user_and_pwd = match (&self.username, &self.password) {
-            (Some(usr), Some(pwd)) => format!("{usr}:{pwd}@"),
-            (Some(usr), None) => format!("{usr}@"),
-            _ => String::from(""),
+            (Some(usr), Some(pwd)) => format!("{}:{}@", encode_userinfo(usr), encode_userinfo(pwd)),
+            (Some(usr), None) => format!("{}@", encode_userinfo(usr)),
+            (None, Some(pwd)) => format!(":{}@", encode_userinfo(pwd)),
+            (None, None) => String::from(""),
         };
 
         let scheme_result = match &self.scheme {

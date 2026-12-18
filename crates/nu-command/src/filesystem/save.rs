@@ -409,11 +409,10 @@ fn value_to_bytes(value: Value, span: Span) -> Result<Vec<u8>, ShellError> {
                 .map(|val| {
                     let (ty, val_span) = (val.get_type(), val.span());
                     val.coerce_into_string()
+                        .map(|line| line + "\n")
                         .map_err(|_| cant_serialize_to_file(ty, val_span, span))
                 })
-                .collect::<Result<Vec<String>, ShellError>>()?
-                .join("\n")
-                + "\n";
+                .collect::<Result<String, ShellError>>()?;
 
             Ok(val.into_bytes())
         }
@@ -530,6 +529,21 @@ fn get_files(
         .map(|stderr_path| prepare_path(stderr_path, append, force))
         .transpose()?;
 
+    // Reject the same destination before opening either file, so an existing
+    // file is not truncated by open_file before the error is reported.
+    if let Some((stderr_path, stderr_path_span)) = &stderr_path_and_span
+        && path == *stderr_path
+    {
+        return Err(ShellError::Generic(
+            GenericError::new(
+                "input and stderr input to same file",
+                "can't save both input and stderr input to the same file",
+                *stderr_path_span,
+            )
+            .with_help("you should use `o+e> file` instead"),
+        ));
+    }
+
     // With --force, create missing parent directories for both destinations
     if force {
         let mut destinations = vec![(path, path_span)];
@@ -549,18 +563,7 @@ fn get_files(
 
     let stderr_file = stderr_path_and_span
         .map(|(stderr_path, stderr_path_span)| {
-            if path == stderr_path {
-                Err(ShellError::Generic(
-                    GenericError::new(
-                        "input and stderr input to same file",
-                        "can't save both input and stderr input to the same file",
-                        stderr_path_span,
-                    )
-                    .with_help("you should use `o+e> file` instead"),
-                ))
-            } else {
-                open_file(engine_state, stderr_path, stderr_path_span, append)
-            }
+            open_file(engine_state, stderr_path, stderr_path_span, append)
         })
         .transpose()?;
 

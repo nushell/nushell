@@ -602,13 +602,19 @@ pub(crate) fn add_description_menu(
     Ok(line_editor.with_menu(completer))
 }
 
+/// The keybinding tables for one `edit_mode`, as [`create_keybindings`] builds them: one table
+/// for emacs, and one per mode for vi and helix.
+#[derive(Debug, Clone)]
 pub enum KeybindingsMode {
+    /// `edit_mode: emacs`.
     Emacs(Keybindings),
+    /// `edit_mode: vi`.
     Vi {
         insert_keybindings: Keybindings,
         normal_keybindings: Keybindings,
         visual_keybindings: Keybindings,
     },
+    /// `edit_mode: helix`.
     Helix {
         insert_keybindings: Keybindings,
         normal_keybindings: Keybindings,
@@ -717,7 +723,15 @@ fn add_keybinding(
     Ok(())
 }
 
-pub(crate) fn create_keybindings(config: &Config) -> Result<KeybindingsMode, ShellError> {
+/// Builds the keybinding tables for `config.edit_mode`: reedline's defaults for that mode, with
+/// each `config.keybindings` entry added on top, or removing its key when its event is `null`.
+/// These are the tables `nu`'s line editor uses, so a host that edits the command line itself can
+/// honor the same keybindings.
+///
+/// # Errors
+///
+/// Returns an error when a keybinding's mode, modifier, key or event can't be read.
+pub fn create_keybindings(config: &Config) -> Result<KeybindingsMode, ShellError> {
     let parsed_keybindings = &config.keybindings;
 
     // Reedline base maps stay library-owned; Nushell menu bindings live on
@@ -894,6 +908,7 @@ fn event_from_record(
             ReedlineEvent::Menu(menu.to_expanded_string("", config))
         }
         Ok(RED::MenuAccept) => ReedlineEvent::MenuAccept,
+        Ok(RED::MenuCancel) => ReedlineEvent::MenuCancel,
         Ok(RED::MenuNext) => ReedlineEvent::MenuNext,
         Ok(RED::MenuPrevious) => ReedlineEvent::MenuPrevious,
         Ok(RED::MenuUp) => ReedlineEvent::MenuUp,
@@ -1031,6 +1046,7 @@ pub(crate) fn display_reedline_event(event: ReedlineEventDiscriminants) -> Optio
         RED::UntilFound => "event: { until: list<event> }",
         RED::Menu => "Menu name: <string>",
         RED::MenuAccept => "MenuAccept",
+        RED::MenuCancel => "MenuCancel",
         RED::MenuNext => "MenuNext",
         RED::MenuPrevious => "MenuPrevious",
         RED::MenuUp => "MenuUp",

@@ -164,7 +164,7 @@ fn run(
 ) -> Result<PipelineData, ShellError> {
     let to_trim = match character.as_ref() {
         Some(v) => {
-            if v.item.chars().count() > 1 {
+            if v.item.chars().count() != 1 {
                 return Err(ShellError::Generic(GenericError::new(
                     "Trim only works with single character",
                     "needs single character",

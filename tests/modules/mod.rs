@@ -2,6 +2,37 @@ use nu_test_support::prelude::*;
 use rstest::rstest;
 
 #[test]
+fn module_hide_private_decl(playground: Playground) -> Result {
+    for private_first in [true, false] {
+        for (body, expected) in [
+            // #5985: hide the private command directly or in a nested block.
+            ("hide length; [1 2] | length", 2),
+            ("do { hide length; [1 2] | length }", 2),
+            // #5985: without hide, the private command shadows the builtin.
+            ("[1 2] | length", 99),
+        ] {
+            let private = "def length [] { 99 }";
+            let caller = format!("export def caller [] {{ {body} }}");
+            let defs = if private_first {
+                format!("{private}\n{caller}")
+            } else {
+                format!("{caller}\n{private}")
+            };
+            playground.file(
+                "top.nu",
+                format!("{defs}\nexport def other [] {{ [1 2] | length }}"),
+            )?;
+            let mut tester = test().cwd(playground.path());
+            let () = tester.run("use top.nu")?;
+            tester.run("top caller").expect_value_eq(expected)?;
+            // #5985: hiding in caller must not affect another exported command.
+            tester.run("top other").expect_value_eq(99)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn module_private_import_decl(playground: Playground) -> Result {
     playground.file(
         "main.nu",
@@ -1898,4 +1929,127 @@ fn use_main_without_submodule_trailing_member_errors() -> Result {
     tester
         .run("use a main zzz")
         .expect_error_code_eq("nu::parser::wrong_import_pattern")
+}
+
+// Importing a module by its file and by its directory reached the same file under two spellings:
+// the first import recorded the path as written and the second recorded it with forward slashes,
+// so on Windows `view files` and `scope modules` showed two names for one module. The directory
+// branch now keeps a real `mod.nu` path native, so both imports record the same name. The test
+// runs on every platform, but only Windows can fail it: on macOS and Linux both imports already
+// record the same path.
+#[test]
+#[deps(NU)]
+fn use_records_one_spelling_of_a_module_file(playground: Playground) -> Result {
+    playground.file("mymod/mod.nu", "export def sub [] { 'sub' }\n")?;
+
+    let names = |script: &str| -> Result<Vec<String>> {
+        let out: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu -n -c '{script}' | complete"))?;
+        Ok(out
+            .stdout
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| line.contains("mymod"))
+            .collect())
+    };
+
+    let both = names("use mymod/mod.nu; use mymod; view files | get filename | to text")?;
+    assert_eq!(
+        both.len(),
+        1,
+        "one module file must be shown once: {both:?}"
+    );
+
+    let by_file = names("use mymod/mod.nu; view files | get filename | to text")?;
+    let by_dir = names("use mymod; view files | get filename | to text")?;
+    assert_eq!(by_file.len(), 1, "expected one mymod entry: {by_file:?}");
+    assert_eq!(by_dir.len(), 1, "expected one mymod entry: {by_dir:?}");
+    assert_eq!(
+        by_file, by_dir,
+        "a module must not change spelling with the way it was imported"
+    );
+    Ok(())
+}
+
+// #7291: later blocks see earlier assignments.
+#[test]
+fn multiple_export_env_read() -> Result {
+    let mut tester = test();
+    let () = tester.run(indoc::indoc! {"
+        module m {
+            export-env { $env.FOO = 'foo' }
+            export-env { $env.BAR = $env.FOO + 'bar' }
+        }
+    "})?;
+    let () = tester.run("use m")?;
+    tester.run("$env.BAR").expect_value_eq("foobar")
+}
+
+// #7291: an error stops import without leaking any changes.
+#[test]
+fn multiple_export_env_error() -> Result {
+    let mut tester = test();
+    let () = tester.run(indoc::indoc! {"
+        module m {
+            export-env { $env.FOO = 'partial'; error make {msg: 'first'} }
+            export-env { $env.BAR = 'bar' }
+        }
+    "})?;
+    tester
+        .run("try { use m } catch {|e| $e.msg }")
+        .expect_value_eq("first")?;
+    tester.run("$env.FOO?").expect_value_eq(())?;
+    tester.run("$env.BAR?").expect_value_eq(())
+}
+
+// #7291: both blocks see module paths and the caller gets its paths back.
+#[test]
+fn multiple_export_env_paths(playground: Playground) -> Result {
+    playground.file(
+        "multi.nu",
+        indoc::indoc! {"
+        export-env { $env.FIRST_DIR = $env.FILE_PWD; $env.FIRST_FILE = $env.CURRENT_FILE }
+        export-env { $env.SECOND_DIR = $env.FILE_PWD; $env.SECOND_FILE = $env.CURRENT_FILE }
+    "},
+    )?;
+    let mut tester = test().cwd(playground.path());
+    let dir: Value = tester.run("$env.PWD | path expand")?;
+    let file: Value = tester.run("'multi.nu' | path expand")?;
+    let before: Value = tester.run("[$env.FILE_PWD? $env.CURRENT_FILE?]")?;
+    let () = tester.run("use multi.nu")?;
+    tester
+        .run("$env.FIRST_DIR | path expand")
+        .expect_value_eq(dir.clone())?;
+    tester
+        .run("$env.FIRST_FILE | path expand")
+        .expect_value_eq(file.clone())?;
+    tester
+        .run("$env.SECOND_DIR | path expand")
+        .expect_value_eq(dir)?;
+    tester
+        .run("$env.SECOND_FILE | path expand")
+        .expect_value_eq(file)?;
+    tester
+        .run("[$env.FILE_PWD? $env.CURRENT_FILE?]")
+        .expect_value_eq(before)
+}
+
+// #7291: has_env_block distinguishes multiple blocks from none.
+#[test]
+fn multiple_export_env_scope() -> Result {
+    let mut tester = test();
+    let () = tester.run(indoc::indoc! {"
+        module m {
+            export-env { $env.FOO = 'foo' }
+            export-env { $env.BAR = 'bar' }
+        }
+    "})?;
+    let () = tester.run("module blank {}")?;
+    tester
+        .run("scope modules | where name == m | first | get has_env_block")
+        .expect_value_eq(true)?;
+    tester
+        .run("scope modules | where name == blank | first | get has_env_block")
+        .expect_value_eq(false)
 }

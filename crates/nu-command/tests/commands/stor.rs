@@ -87,3 +87,15 @@ fn stor_import_missing_file_keeps_existing_data(playground: Playground) -> Resul
         .run(code)
         .expect_value_eq(1i64)
 }
+
+#[test]
+fn stor_open_table_cell_path_optional_and_casing() -> Result {
+    let code = "
+        stor create --table-name stor_cell_path_table --columns { id: int };
+        stor insert -t stor_cell_path_table -d { id: 1 };
+        let t = (stor open).stor_cell_path_table;
+        [$t.missing? $t.ID!] | to nuon
+    ";
+
+    test().run(code).expect_value_eq("[[null], [1]]")
+}

@@ -265,7 +265,7 @@ fn from_tsv_text_with_multiple_char_comment(playground: Playground) -> Result {
         .cwd(playground.path())
         .run(code)
         .expect_shell_error()?;
-    assert_contains("single character separator", err.to_string());
+    assert_contains("single character comment", err.to_string());
     Ok(())
 }
 
@@ -317,4 +317,10 @@ fn streaming_heterogeneous_table_reports_tsv_specific_error() -> Result {
     assert_contains("streamed tsv schema changed", message.as_str());
     assert!(!message.contains("csv"));
     Ok(())
+}
+
+#[test]
+fn uses_runtime_filesize_precision() -> Result {
+    let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to tsv";
+    test().run(code).expect_value_eq("size\n10.123 MB\n")
 }

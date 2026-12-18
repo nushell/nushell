@@ -126,10 +126,12 @@ impl Command for KnownExternal {
             });
         }
 
+        // `--help` asks for the program's own help, which is text to show, not data to decode.
+        let asks_for_help = call.has_flag(engine_state, stack, "help")?;
         let structured = self
             .structured
             .as_ref()
-            .filter(|structured| structured.applies_to(stack));
+            .filter(|structured| !asks_for_help && structured.applies_to(stack));
         // The structured-output arguments follow the name words, before the user's arguments.
         if let Some(structured) = structured {
             extern_name.extend(structured.args.iter().map(String::as_str));
