@@ -922,6 +922,9 @@ pub fn request_add_custom_headers<B>(
         };
 
         for (k, v) in custom_headers {
+            if v.is_nothing() {
+                continue;
+            }
             let s = v.coerce_into_string()?;
             // ureq refuses a request with two Host or Content-Length headers,
             // so for those the last value given replaces the earlier one.
@@ -1974,33 +1977,6 @@ mod test {
             Value::test_string("x-one"),
             Value::test_string("1"),
             Value::test_string("x-two"),
-        ]);
-
-        assert!(request_add_custom_headers(Some(headers), request).is_err());
-    }
-
-    #[test]
-    fn test_request_add_custom_headers_rejects_unconvertible_record_value() {
-        let request = ureq::Agent::config_builder()
-            .build()
-            .new_agent()
-            .get("http://example.com");
-        let headers = Value::test_record(record! {
-            "X-Token" => Value::nothing(Span::test_data()),
-        });
-
-        assert!(request_add_custom_headers(Some(headers), request).is_err());
-    }
-
-    #[test]
-    fn test_request_add_custom_headers_rejects_unconvertible_list_value() {
-        let request = ureq::Agent::config_builder()
-            .build()
-            .new_agent()
-            .get("http://example.com");
-        let headers = Value::test_list(vec![
-            Value::test_string("X-A"),
-            Value::nothing(Span::test_data()),
         ]);
 
         assert!(request_add_custom_headers(Some(headers), request).is_err());
