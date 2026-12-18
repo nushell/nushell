@@ -207,6 +207,48 @@ fn job_send_background_job_works() -> Result {
 
 #[test]
 #[cfg_attr(ci, serial)]
+fn job_send_to_dead_mailbox_reports_error() -> Result {
+    use nu_protocol::{
+        Signals,
+        engine::{Job, ThreadJob},
+    };
+    use std::sync::mpsc::channel;
+
+    let mut tester = test();
+
+    // A job can stay in the jobs table after its mailbox receiver is gone: MCP promotes
+    // long-running evaluations to background jobs this way. `job list` still advertises
+    // the id, but nobody can receive messages sent to it.
+    let (sender, receiver) = channel();
+    drop(receiver);
+    let id = tester
+        .engine_state
+        .jobs
+        .lock()
+        .expect("jobs lock is poisoned")
+        .add_job(Job::Thread(ThreadJob::new(
+            Signals::EMPTY,
+            None,
+            false,
+            sender,
+        )));
+
+    tester
+        .run("job list | get id")
+        .expect_value_eq([id.get() as i64])?;
+
+    tester
+        .run(format!("'hello' | job send {id}"))
+        .expect_error_code_eq("nu::shell::job::mailbox_closed")?;
+
+    // A send to an id that is not in the jobs table still reports a missing job.
+    tester
+        .run(format!("'hello' | job send {}", id.get() + 1))
+        .expect_error_code_eq("nu::shell::job::not_found")
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
 fn job_send_closure_parsed_after_spawn_returns_an_error() -> Result {
     let mut tester = test();
 
