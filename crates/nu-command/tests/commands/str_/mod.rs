@@ -857,3 +857,29 @@ fn str_predicates_external_stream_trim_and_exit() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn normalize_equivalent_names() -> Result {
+    test()
+        .run(r#"["José.García" "Jose\u{301}.Garci\u{301}a" "Jane.Doe" "Søren"] | str normalize NFD | str replace -ar '\p{M}' '' | str join ','"#)
+        .expect_value_eq("Jose.Garcia,Jose.Garcia,Jane.Doe,Søren")
+}
+
+#[test]
+fn normalize_selected_cells_in_const() -> Result {
+    test()
+        .run(
+            r#"const names = {first: "Jose\u{301}", last: "Garci\u{301}a"} | str normalize NFC first
+            $names.first + '.' + $names.last"#,
+        )
+        .expect_value_eq("José.Garci\u{301}a")
+}
+
+#[test]
+fn normalize_rejects_unsupported_form_even_on_empty_input() -> Result {
+    let err = test().run("[] | str normalize nfkc").expect_shell_error()?;
+    assert!(
+        matches!(err, ShellError::InvalidValue { valid, actual, .. } if valid == "NFC or NFD" && actual == "nfkc")
+    );
+    Ok(())
+}
