@@ -137,13 +137,6 @@ pub enum ToStyle {
 ///     .raw_strings(true);
 /// let result = to_nuon(&engine_state, &value, config)?;
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FormatStyle<'a> {
-    Default,
-    Raw,
-    Indented(&'a str),
-}
-
 pub fn to_nuon(
     engine_state: &EngineState,
     input: &Value,
@@ -151,27 +144,27 @@ pub fn to_nuon(
 ) -> Result<String, ShellError> {
     let span = config.span.unwrap_or(Span::unknown());
 
-    if matches!(config.style, ToStyle::Raw) && !config.use_commas {
+    if !config.use_commas
+        && matches!(
+            config.style,
+            ToStyle::Raw | ToStyle::Tabs(0) | ToStyle::Spaces(0)
+        )
+    {
         return Err(ShellError::IncompatibleParameters {
             left_message: "raw style with".into(),
             left_span: span,
-            right_message: "`use_commas(false)` drops the separator `ToStyle::Raw` keeps, so the pair writes no separator at all".into(),
+            right_message:
+                "`use_commas(false)` drops the separator raw output keeps, so the pair writes no separator at all"
+                    .into(),
             right_span: span,
         });
     }
 
-    let indent_buf;
-    let style = match config.style {
-        ToStyle::Default => FormatStyle::Default,
-        ToStyle::Raw => FormatStyle::Raw,
-        ToStyle::Tabs(t) => {
-            indent_buf = "\t".repeat(t);
-            FormatStyle::Indented(&indent_buf)
-        }
-        ToStyle::Spaces(s) => {
-            indent_buf = " ".repeat(s);
-            FormatStyle::Indented(&indent_buf)
-        }
+    let indentation = match config.style {
+        ToStyle::Default => None,
+        ToStyle::Raw => Some("".to_string()),
+        ToStyle::Tabs(t) => Some("\t".repeat(t)),
+        ToStyle::Spaces(s) => Some(" ".repeat(s)),
     };
 
     let res = value_to_string(
@@ -179,7 +172,7 @@ pub fn to_nuon(
         input,
         span,
         0,
-        style,
+        indentation.as_deref(),
         StringifyOptions {
             serialize_types: config.serialize_types,
             raw_strings: config.raw_strings,
@@ -210,13 +203,13 @@ fn value_to_string(
     v: &Value,
     span: Span,
     depth: usize,
-    style: FormatStyle<'_>,
+    indent: Option<&str>,
     options: StringifyOptions,
 ) -> Result<String, ShellError> {
-    let (nl, sep, kv_sep) = get_true_separators(style);
-    let idt = get_true_indentation(depth, style);
-    let idt_po = get_true_indentation(depth + 1, style);
-    let idt_pt = get_true_indentation(depth + 2, style);
+    let (nl, sep, kv_sep) = get_true_separators(indent);
+    let idt = get_true_indentation(depth, indent);
+    let idt_po = get_true_indentation(depth + 1, indent);
+    let idt_pt = get_true_indentation(depth + 2, indent);
     // Comma separator: either "," or "" (empty) based on use_commas option.
     // Using a single variable ensures consistent comma handling across all formatting paths.
     let c = if options.use_commas { "," } else { "" };
@@ -312,7 +305,7 @@ fn value_to_string(
                                             v,
                                             span,
                                             depth + 2,
-                                            style,
+                                            indent,
                                             options,
                                         )
                                     })
@@ -323,7 +316,7 @@ fn value_to_string(
                         .collect::<Result<Vec<_>, _>>()
                 };
 
-                if matches!(style, FormatStyle::Indented(_)) {
+                if indent.is_some_and(|i| !i.is_empty()) {
                     // Recompute headers without idt prefix for proper alignment
                     let col_names: Vec<String> = get_columns(vals)
                         .iter()
@@ -351,7 +344,7 @@ fn value_to_string(
                                     v,
                                     span,
                                     depth + 2,
-                                    style,
+                                    indent,
                                     options,
                                 )
                             })
@@ -424,11 +417,7 @@ fn value_to_string(
                 }
             } else if is_table && options.list_of_records {
                 let mut collection = vec![];
-                let row_style = if style == FormatStyle::Raw {
-                    FormatStyle::Raw
-                } else {
-                    FormatStyle::Default
-                };
+                let row_indent = if indent == Some("") { Some("") } else { None };
 
                 for val in vals {
                     collection.push(format!(
@@ -438,7 +427,7 @@ fn value_to_string(
                             val,
                             span,
                             depth + 1,
-                            row_style,
+                            row_indent,
                             options,
                         )?
                     ));
@@ -458,7 +447,7 @@ fn value_to_string(
                             val,
                             span,
                             depth + 1,
-                            style,
+                            indent,
                             options,
                         )?
                     ));
@@ -490,7 +479,7 @@ fn value_to_string(
                         val,
                         span,
                         depth + 1,
-                        style,
+                        indent,
                         options,
                     )?
                 ));
@@ -507,10 +496,10 @@ fn value_to_string(
     }
 }
 
-fn get_true_indentation(depth: usize, style: FormatStyle<'_>) -> String {
-    match style {
-        FormatStyle::Indented(i) => i.repeat(depth),
-        FormatStyle::Default | FormatStyle::Raw => "".to_string(),
+fn get_true_indentation(depth: usize, indent: Option<&str>) -> String {
+    match indent {
+        Some(i) => i.repeat(depth),
+        None => "".to_string(),
     }
 }
 
@@ -523,15 +512,15 @@ fn quote_string(s: &str, raw_strings: bool) -> String {
     escape_quote_string(s)
 }
 
-/// Converts the provided style into three types of separator:
+/// Converts the provided indent into three types of separator:
 /// - New line separators
 /// - Inline separator
 /// - Key-value separators inside Records
-fn get_true_separators(style: FormatStyle<'_>) -> (String, String, String) {
-    match style {
-        FormatStyle::Raw => ("".to_string(), "".to_string(), "".to_string()),
-        FormatStyle::Indented(_) => ("\n".to_string(), "".to_string(), " ".to_string()),
-        FormatStyle::Default => ("".to_string(), " ".to_string(), " ".to_string()),
+fn get_true_separators(indent: Option<&str>) -> (String, String, String) {
+    match indent {
+        Some("") => ("".to_string(), "".to_string(), "".to_string()),
+        Some(_) => ("\n".to_string(), "".to_string(), " ".to_string()),
+        None => ("".to_string(), " ".to_string(), " ".to_string()),
     }
 }
 
@@ -540,7 +529,7 @@ fn value_to_string_without_quotes(
     v: &Value,
     span: Span,
     depth: usize,
-    style: FormatStyle<'_>,
+    indent: Option<&str>,
     options: StringifyOptions,
 ) -> Result<String, ShellError> {
     match v {
@@ -551,6 +540,6 @@ fn value_to_string_without_quotes(
                 val.clone()
             }
         }),
-        _ => value_to_string(engine_state, v, span, depth, style, options),
+        _ => value_to_string(engine_state, v, span, depth, indent, options),
     }
 }

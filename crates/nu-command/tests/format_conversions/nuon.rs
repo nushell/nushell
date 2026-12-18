@@ -652,3 +652,24 @@ fn to_nuon_control_characters_round_trip() -> Result {
 
     test().run(code).expect_value_eq(true)
 }
+
+#[test]
+fn to_nuon_zero_indent_and_tabs_reject_no_commas() -> Result {
+    for code in [
+        "[1 2 3] | to nuon --indent 0 --no-commas",
+        "[1 2 3] | to nuon --tabs 0 --no-commas",
+    ] {
+        let err = test().run(code).expect_shell_error()?;
+        assert!(
+            matches!(err, ShellError::IncompatibleParameters { .. }),
+            "expected IncompatibleParameters for `{code}`, got {err:?}"
+        );
+    }
+
+    test()
+        .run("[[a b]; [1 2]] | to nuon --indent 0")
+        .expect_value_eq("[[a,b];[1,2]]")?;
+    test()
+        .run("[[a b]; [1 2]] | to nuon --tabs 0")
+        .expect_value_eq("[[a,b];[1,2]]")
+}
