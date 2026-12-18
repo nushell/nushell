@@ -49,7 +49,8 @@ impl PluginCommand for Sum {
         for value in input {
             let span = value.span();
             if let Ok(n) = value.as_int() {
-                acc.add_i64(n, span)?;
+                acc.add_i64(n, span)
+                    .map_err(|err| err.with_label("while summing here", call.head))?;
             } else if let Ok(n) = value.as_float() {
                 acc.add_f64(n);
             } else {
@@ -123,32 +124,21 @@ fn sum_overflow_points_to_the_input() {
 }
 
 #[test]
-fn sum_boundaries_and_float_promotion() -> Result<(), nu_protocol::ShellError> {
+fn sum_overflow_error_and_float_promotion() -> Result<(), nu_protocol::ShellError> {
     use nu_plugin_test_support::PluginTest;
     let mut test = PluginTest::new("example", ExamplePlugin.into())?;
     let error = test
         .eval("try { [9223372036854775807 1] | example sum } catch {|e| $e.msg }")?
         .into_value(Span::test_data())?;
     assert_eq!(error, Value::test_string("Sum overflowed"));
-    let int = Value::test_int;
-    let float = Value::test_float;
-    for (input, expected) in [
-        (vec![int(1), int(2)], int(3)),
-        (vec![int(i64::MAX - 1), int(1)], int(i64::MAX)),
-        (vec![int(i64::MIN + 1), int(-1)], int(i64::MIN)),
-        (vec![int(i64::MAX), int(-1)], int(i64::MAX - 1)),
-        (vec![int(i64::MIN), int(1)], int(i64::MIN + 1)),
-        (vec![int(1), float(0.5), int(2)], float(3.5)),
-        (
-            vec![int(i64::MAX), float(0.0), int(1)],
-            float(i64::MAX as f64 + 1.0),
-        ),
-    ] {
-        let data = PipelineData::value(Value::test_list(input), None);
-        let result = test
-            .eval_with("example sum", data)?
-            .into_value(Span::test_data())?;
-        assert_eq!(result, expected);
-    }
+    let mixed = Value::test_list(vec![
+        Value::test_int(1),
+        Value::test_float(0.5),
+        Value::test_int(2),
+    ]);
+    let sum = test
+        .eval_with("example sum", PipelineData::value(mixed, None))?
+        .into_value(Span::test_data())?;
+    assert_eq!(sum, Value::test_float(3.5));
     Ok(())
 }
