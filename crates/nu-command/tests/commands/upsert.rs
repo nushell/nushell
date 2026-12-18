@@ -325,15 +325,17 @@ fn list_stream_replacement_closure() -> Result {
 }
 
 #[test]
-fn upsert_nested_path_into_empty_list_errors_without_underflow() -> Result {
-    // Regression test for #18426: upserting into a nested path of an empty list
-    // used to underflow `pre_elems.len() - 1` to usize::MAX and print a garbage
-    // error containing 18446744073709551615.
-    let err = test().run("[] | upsert 0.0 1").expect_shell_error()?;
-    let err_str = err.to_string();
-
-    assert!(!err_str.contains("18446744073709551615"));
-    assert!(err_str.contains("empty content"));
-
-    Ok(())
+fn upsert_nested_path_into_empty_list_creates_containers() -> Result {
+    test()
+        .run("[] | upsert 0.0 1 | to nuon")
+        .expect_value_eq("[[1]]")?;
+    test()
+        .run("[] | upsert 0.a 1 | to nuon")
+        .expect_value_eq("[{a: 1}]")?;
+    test()
+        .run("[] | every 1 | upsert 0.0.0 1 | to nuon")
+        .expect_value_eq("[[[1]]]")?;
+    test()
+        .run("[] | upsert 0.a {|x| if $x == null { 1 } else { $x + 1 } } | to nuon")
+        .expect_value_eq("[{a: 1}]")
 }

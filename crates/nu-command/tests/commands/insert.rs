@@ -167,11 +167,17 @@ fn insert_new_to_table_cell_mixed_rows() -> Result {
 }
 
 #[test]
-fn insert_nested_path_into_empty_list_errors_without_underflow() -> Result {
-    // Regression test for #18426: inserting into a nested path of an empty list
-    // used to underflow `pre_elems.len() - 1` to usize::MAX and print a garbage
-    // error containing 18446744073709551615.
-    let err = test().run("[] | insert 0.0 1").expect_shell_error()?;
-    assert_matches!(err, ShellError::AccessEmptyContent { .. });
-    Ok(())
+fn insert_nested_path_into_empty_list_creates_containers() -> Result {
+    test()
+        .run("[] | insert 0.0 1 | to nuon")
+        .expect_value_eq("[[1]]")?;
+    test()
+        .run("[] | insert 0.a 1 | to nuon")
+        .expect_value_eq("[{a: 1}]")?;
+    test()
+        .run("[] | every 1 | insert 0.0.0 1 | to nuon")
+        .expect_value_eq("[[[1]]]")?;
+    test()
+        .run("[] | insert 0.a {|x| if $x == null { 1 } else { $x + 1 } } | to nuon")
+        .expect_value_eq("[{a: 1}]")
 }
