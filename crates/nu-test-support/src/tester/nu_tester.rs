@@ -409,8 +409,8 @@ impl NuTester {
     ///
     /// Panics if `PATH` is not set in the current process environment.
     pub fn inherit_path(self) -> Self {
-        let path = env::var("PATH").expect("PATH not available in env");
-        self.append_path(path.split(ENV_PATH_SEPARATOR_CHAR))
+        let path = env::var_os("PATH").expect("PATH not available in env");
+        self.append_path(env::split_paths(&path))
     }
 
     /// Inherit an environment variable from the running process, but only if it is set.
@@ -631,39 +631,23 @@ mod tests {
     use std::env;
 
     use nu_protocol::Value;
-    use nu_utils::consts::ENV_PATH_SEPARATOR_CHAR;
 
     use super::test;
 
     #[test]
     fn inherit_rust_toolchain_env_preserves_path() {
-        // Read the process PATH without changing it: this test shares the environment with other
-        // tests, and `inherit_path()` inherits the real process PATH.
-        let inherited: Vec<Value> = env::var("PATH")
-            .expect("PATH not available in env")
-            .split(ENV_PATH_SEPARATOR_CHAR)
-            .map(Value::test_string)
-            .collect();
+        let inherited: Vec<Value> =
+            env::split_paths(&env::var_os("PATH").expect("PATH not available in env"))
+                .map(|entry| Value::test_string(entry.to_string_lossy()))
+                .collect();
         let marker = "/nu/test/support/deps";
-        let marker_value = Value::test_string(marker);
-
-        assert!(
-            !inherited.contains(&marker_value),
-            "marker must not already be part of the process PATH"
-        );
 
         let path = test()
             .prepend_path([marker])
             .inherit_rust_toolchain_env()
             .path();
 
-        assert!(
-            path.first() == Some(&marker_value),
-            "tester PATH must keep the prepended entry first"
-        );
-        assert!(
-            inherited.iter().all(|entry| path.contains(entry)),
-            "tester PATH lost entries inherited from the process"
-        );
+        assert_eq!(path.first(), Some(&Value::test_string(marker)));
+        assert!(path.ends_with(&inherited));
     }
 }
