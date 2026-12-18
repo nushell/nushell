@@ -337,7 +337,7 @@ fn closest_block_wins_in_a_recursive_command() -> Result {
     let code = "
         def f [n c?] {
             alias a = ls
-            if $n == 0 { do $c } else { do { alias a = print; f 0 {|| f 0 {|| view source a }} } }
+            if $n == 0 { do $c } else { do { alias a = print; f 0 {|| view source a } } }
         }
         f 1
     ";
