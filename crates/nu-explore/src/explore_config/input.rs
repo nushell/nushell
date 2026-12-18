@@ -287,35 +287,18 @@ pub fn handle_editor_editing_input(
         KeyCode::Down if modifiers.contains(KeyModifiers::CONTROL) => {
             app.scroll_editor(1);
         }
-        KeyCode::Up => {
-            // Move cursor up one line
+        KeyCode::Up | KeyCode::Down => {
+            // Move cursor one line up or down, keeping its character column
             let lines: Vec<&str> = app.editor_content.lines().collect();
             let cursor_pos = calculate_cursor_position(&app.editor_content, app.editor_cursor);
-
-            if cursor_pos.line > 0
-                && let Some(new_cursor) = cursor_offset_on_line(
-                    &lines,
-                    cursor_pos.line,
-                    cursor_pos.col,
-                    cursor_pos.line - 1,
-                )
-            {
-                app.editor_cursor = new_cursor;
-            }
-        }
-        KeyCode::Down => {
-            // Move cursor down one line
-            let lines: Vec<&str> = app.editor_content.lines().collect();
-            let cursor_pos = calculate_cursor_position(&app.editor_content, app.editor_cursor);
-
-            if cursor_pos.line < lines.len().saturating_sub(1)
-                && let Some(new_cursor) = cursor_offset_on_line(
-                    &lines,
-                    cursor_pos.line,
-                    cursor_pos.col,
-                    cursor_pos.line + 1,
-                )
-            {
+            let target_line = if key == KeyCode::Up {
+                cursor_pos.line.checked_sub(1)
+            } else {
+                Some(cursor_pos.line + 1)
+            };
+            if let Some(new_cursor) = target_line.and_then(|target| {
+                cursor_offset_on_line(&lines, cursor_pos.line, cursor_pos.col, target)
+            }) {
                 app.editor_cursor = new_cursor;
             }
         }
@@ -432,6 +415,9 @@ mod tests {
     fn up_and_down_preserve_char_column_on_multibyte_lines() {
         let mut app = test_app_with_content("ab\n❎", 1);
         handle_editor_editing_input(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "ab\n❎".len());
+        handle_editor_editing_input(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.editor_cursor, "ab\n❎".len());
         handle_editor_editing_input(&mut app, KeyCode::Char('!'), KeyModifiers::NONE);
         assert_eq!(app.editor_content, "ab\n❎!");
 
