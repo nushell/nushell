@@ -658,8 +658,8 @@ mod tests {
             .path();
 
         assert!(
-            path.contains(&marker_value),
-            "tester PATH lost entries added before inherit_rust_toolchain_env"
+            path.first() == Some(&marker_value),
+            "tester PATH must keep the prepended entry first"
         );
         assert!(
             inherited.iter().all(|entry| path.contains(entry)),
