@@ -12,7 +12,7 @@
 //!    `Variable.name` still appear via overlays.
 //!
 //! 2. **Commands / aliases / externs / modules** — parse snapshots
-//!    [`ScopeBindings`](nu_protocol::engine::ScopeBindings) onto [`Block`](nu_protocol::ast::Block).
+//!    [`ScopeBindings`] onto [`Block`](nu_protocol::ast::Block).
 //!    At runtime:
 //!    - Whole blocks (closures, custom commands) push bindings on
 //!      [`Stack::active_scope_bindings`] in `eval_ir_block`.
@@ -161,7 +161,7 @@ impl<'e, 's> ScopeData<'e, 's> {
     /// List variables currently nameable at this stack depth (local ∪ global).
     ///
     /// Permanent overlay names are the baseline (global scope). Stack VarIds with
-    /// [`Variable::name`] overwrite so locals and shadowed `let` bindings report the live
+    /// [`Variable::name`](nu_protocol::engine::Variable::name) overwrite so locals and shadowed `let` bindings report the live
     /// binding. Values are read through the stack parent chain (capture stacks keep the caller
     /// as parent) so outer/`let` globals remain visible inside `do`/closures. Entries removed
     /// with `unlet` are omitted.

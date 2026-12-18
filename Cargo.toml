@@ -123,17 +123,8 @@ nu-system = { path = "crates/nu-system", version = "0.117.1", default-features =
 nu-table = { path = "crates/nu-table", version = "0.117.1", default-features = false }
 nu-term-grid = { path = "crates/nu-term-grid", version = "0.117.1", default-features = false }
 nu-tui = { path = "crates/nu-tui", version = "0.117.1", default-features = false }
-nu-test-support = { path = "crates/nu-test-support", version = "0.117.1", default-features = false }
 nu-test-support-macros = { path = "crates/nu-test-support-macros", version = "0.117.1", default-features = false }
 nu-utils = { path = "crates/nu-utils", version = "0.117.1", default-features = false }
-nu_plugin_custom_values = { path = "crates/nu_plugin_custom_values", version = "0.117.1", default-features = false }
-nu_plugin_example = { path = "crates/nu_plugin_example", version = "0.117.1", default-features = false }
-nu_plugin_formats = { path = "crates/nu_plugin_formats", version = "0.117.1", default-features = false }
-nu_plugin_gstat = { path = "crates/nu_plugin_gstat", version = "0.117.1", default-features = false }
-nu_plugin_inc = { path = "crates/nu_plugin_inc", version = "0.117.1", default-features = false }
-nu_plugin_polars = { path = "crates/nu_plugin_polars", version = "0.117.1", default-features = false }
-nu_plugin_query = { path = "crates/nu_plugin_query", version = "0.117.1", default-features = false }
-nu_plugin_stress_internals = { path = "crates/nu_plugin_stress_internals", version = "0.117.1", default-features = false }
 nuon = { path = "crates/nuon", version = "0.117.1", default-features = false }
 
 alphanumeric-sort = "1.5.8"

@@ -48,10 +48,10 @@ impl PluginCommand for DropNulls {
         vec![
             Example {
                 description: "drop null values in dataframe",
-                example: r#"let df = ([[a b]; [1 2] [3 0] [1 2]] | polars into-df);
+                example: "let df = ([[a b]; [1 2] [3 0] [1 2]] | polars into-df);
     let res = ($df.b / $df.b);
     let a = ($df | polars with-column $res --name res);
-    $a | polars drop-nulls"#,
+    $a | polars drop-nulls",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![
@@ -77,8 +77,8 @@ impl PluginCommand for DropNulls {
             },
             Example {
                 description: "drop null values in dataframe",
-                example: r#"let s = ([1 2 0 0 3 4] | polars into-df);
-    ($s / $s) | polars drop-nulls"#,
+                example: "let s = ([1 2 0 0 3 4] | polars into-df);
+    ($s / $s) | polars drop-nulls",
                 result: Some(
                     NuDataFrame::try_from_columns(
                         vec![Column::new(

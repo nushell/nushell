@@ -240,8 +240,8 @@ pub type RowStripes = [Option<Style>; 2];
 
 /// The backgrounds of the rows of a table: none when tables are not striped.
 ///
-/// Without `row_stripe_alt` (see [`stripe_colors`]), it is made from
-/// `row_stripe_bg` and `table.stripe_blend` (see [`stripe_over`]), which takes
+/// Without `row_stripe_alt` (see `stripe_colors`), it is made from
+/// `row_stripe_bg` and `table.stripe_blend` (see `stripe_over`), which takes
 /// a `row_stripe_bg` given as "#rrggbb": the rows between have no background of
 /// their own otherwise.
 pub fn row_stripes(config: &Config) -> RowStripes {

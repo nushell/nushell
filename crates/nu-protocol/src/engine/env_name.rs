@@ -21,7 +21,7 @@ use std::{
 };
 
 /// The name of an environment variable. It compares and hashes as the platform compares names:
-/// ignoring case on Windows and for `PATH`, exactly otherwise (see the [module docs](self)).
+/// ignoring case on Windows and for `PATH`, exactly otherwise (see the `module docs`).
 #[derive(Clone, derive_more::Debug, Serialize, Deserialize)]
 #[debug("{_0:?}")]
 pub struct EnvName(pub(crate) String);

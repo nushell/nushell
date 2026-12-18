@@ -89,7 +89,7 @@ impl PluginCommand for OpenDataFrame {
             .named(
                 "schema",
                 SyntaxShape::Any,
-                r#"Polars Schema in format [{name: str}]. CSV, JSON, and JSONL files."#,
+                "Polars Schema in format [{name: str}]. CSV, JSON, and JSONL files.",
                 Some('s')
             )
             .switch(
@@ -106,7 +106,7 @@ impl PluginCommand for OpenDataFrame {
             .named(
                 "hive-schema",
                 SyntaxShape::Any,
-                r#"Hive schema in format [{name: str}]. Parquet and Arrow files."#,
+                "Hive schema in format [{name: str}]. Parquet and Arrow files.",
                 None,
             )
             .switch(
