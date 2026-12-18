@@ -162,19 +162,14 @@ fn named_fields_struct_missing_value() {
     let input_span = Span::new(10, 20);
     let value = Value::record(Record::new(), input_span);
     let err = NamedFieldsStruct::<u32>::from_value(value).unwrap_err();
-    match err {
+    assert_eq!(
+        err,
         ShellError::CantFindColumn {
-            col_name,
-            span,
-            src_span,
-        } => {
-            assert_eq!(col_name, "array");
-            assert_eq!(span, input_span);
-            assert_ne!(span, Span::unknown());
-            assert_eq!(src_span, input_span);
+            col_name: "array".into(),
+            span: input_span,
+            src_span: input_span,
         }
-        err => panic!("expected CantFindColumn, got {err:?}"),
-    }
+    );
 }
 
 #[test]
@@ -294,19 +289,14 @@ fn unnamed_fields_struct_missing_value() {
     let input_span = Span::new(10, 20);
     let value = Value::list(vec![], input_span);
     let err = UnnamedFieldsStruct::<f64>::from_value(value).unwrap_err();
-    match err {
+    assert_eq!(
+        err,
         ShellError::CantFindColumn {
-            col_name,
-            span,
-            src_span,
-        } => {
-            assert_eq!(col_name, "0");
-            assert_eq!(span, input_span);
-            assert_ne!(span, Span::unknown());
-            assert_eq!(src_span, input_span);
+            col_name: "0".into(),
+            span: input_span,
+            src_span: input_span,
         }
-        err => panic!("expected CantFindColumn, got {err:?}"),
-    }
+    );
 }
 
 #[test]

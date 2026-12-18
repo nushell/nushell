@@ -966,19 +966,14 @@ mod tests {
         let input_span = Span::new(10, 20);
         let value = Value::list(vec![Value::int(1, input_span)], input_span);
         let err = <(i64, bool)>::from_value(value).unwrap_err();
-        match err {
+        assert_eq!(
+            err,
             ShellError::CantFindColumn {
-                col_name,
-                span,
-                src_span,
-            } => {
-                assert_eq!(col_name, "1");
-                assert_eq!(span, input_span);
-                assert_ne!(span, Span::unknown());
-                assert_eq!(src_span, input_span);
+                col_name: "1".into(),
+                span: input_span,
+                src_span: input_span,
             }
-            err => panic!("expected CantFindColumn, got {err:?}"),
-        }
+        );
     }
 
     #[test]
