@@ -218,6 +218,15 @@ fn alias_ending_with_flag_still_shows_help(#[case] code: &str) -> Result {
     assert_contains("Search for terms in the input data.", help);
     Ok(())
 }
+/// That holds for a known extern too, instead of running the program with the flag's value empty.
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn alias_ending_with_flag_shows_extern_help() -> Result {
+    let code = "# Echo for tests.\nextern cococo [--message(-m): string --help ...rest]\nalias cm = cococo -m; cm --help";
+    let help: String = test().run(code)?;
+    assert_contains("Echo for tests.", help);
+    Ok(())
+}
 
 /// Without a word to fill it, the flag's missing value is reported at the alias's name where it
 /// is used, not where it is defined.
