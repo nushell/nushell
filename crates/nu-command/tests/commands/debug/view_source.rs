@@ -8,6 +8,14 @@ fn view_source_returns_string() -> Result {
 }
 
 #[test]
+fn quotes_default_values_with_spaces() -> Result {
+    let code = r#"def f [s: string = "a b" r: record = {msg: "c d"}] { [$s $r] }; view source f"#;
+    test()
+        .run(code)
+        .expect_value_eq(r#"def f [ s: string = "a b" r: record = {msg: "c d"} ] { [$s $r] }"#)
+}
+
+#[test]
 fn appends_called_commands() -> Result {
     let code = "def helper [] { 42 }; def caller [] { helper }; view source caller --dependencies";
     test()
@@ -329,7 +337,7 @@ fn closest_block_wins_in_a_recursive_command() -> Result {
     let code = "
         def f [n c?] {
             alias a = ls
-            if $n == 0 { do $c } else { do { alias a = print; f 0 {|| view source a } } }
+            if $n == 0 { do $c } else { do { alias a = print; f 0 {|| f 0 {|| view source a }} } }
         }
         f 1
     ";
