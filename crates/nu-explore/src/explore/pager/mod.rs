@@ -1064,57 +1064,6 @@ fn cmd_input_key_event(buf: &mut CommandBuf, key: &KeyEvent) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{CommandBuf, cmd_input_key_event};
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    fn press(buf: &mut CommandBuf, code: KeyCode) {
-        cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE));
-    }
-
-    #[test]
-    fn cmd_input_edits_multibyte_text() {
-        let mut buf = CommandBuf {
-            is_cmd_input: true,
-            ..Default::default()
-        };
-        press(&mut buf, KeyCode::Char('é'));
-        press(&mut buf, KeyCode::Char('x'));
-        assert_eq!(buf.buf_cmd2, "éx");
-        press(&mut buf, KeyCode::Left);
-        press(&mut buf, KeyCode::Char('界'));
-        assert_eq!(buf.buf_cmd2, "é界x");
-        press(&mut buf, KeyCode::Left);
-        press(&mut buf, KeyCode::Delete);
-        assert_eq!(buf.buf_cmd2, "éx");
-        press(&mut buf, KeyCode::Right);
-        press(&mut buf, KeyCode::Right);
-        assert_eq!(buf.cursor_pos, 2);
-        press(&mut buf, KeyCode::Delete);
-        assert_eq!(buf.buf_cmd2, "éx");
-    }
-
-    #[test]
-    fn cmd_input_edits_multibyte_history() {
-        let mut buf = CommandBuf {
-            is_cmd_input: true,
-            cmd_history: vec!["界".to_string(), "é".to_string()],
-            cmd_history_pos: 2,
-            ..Default::default()
-        };
-        press(&mut buf, KeyCode::Up);
-        press(&mut buf, KeyCode::Backspace);
-        assert!(buf.buf_cmd2.is_empty());
-        press(&mut buf, KeyCode::Up);
-        assert_eq!(buf.buf_cmd2, "界");
-        assert_eq!(buf.cursor_pos, 1);
-        press(&mut buf, KeyCode::Down);
-        assert_eq!(buf.buf_cmd2, "é");
-        assert_eq!(buf.cursor_pos, 1);
-    }
-}
-
 fn report_level_style(level: Severity, config: &ExploreConfig) -> NuStyle {
     match level {
         Severity::Info => config.status_info,
@@ -1190,5 +1139,56 @@ impl CmdResult {
             view_change,
             cmd_name,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommandBuf, cmd_input_key_event};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn press(buf: &mut CommandBuf, code: KeyCode) {
+        cmd_input_key_event(buf, &KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn cmd_input_edits_multibyte_text() {
+        let mut buf = CommandBuf {
+            is_cmd_input: true,
+            ..Default::default()
+        };
+        press(&mut buf, KeyCode::Char('é'));
+        press(&mut buf, KeyCode::Char('x'));
+        assert_eq!(buf.buf_cmd2, "éx");
+        press(&mut buf, KeyCode::Left);
+        press(&mut buf, KeyCode::Char('界'));
+        assert_eq!(buf.buf_cmd2, "é界x");
+        press(&mut buf, KeyCode::Left);
+        press(&mut buf, KeyCode::Delete);
+        assert_eq!(buf.buf_cmd2, "éx");
+        press(&mut buf, KeyCode::Right);
+        press(&mut buf, KeyCode::Right);
+        assert_eq!(buf.cursor_pos, 2);
+        press(&mut buf, KeyCode::Delete);
+        assert_eq!(buf.buf_cmd2, "éx");
+    }
+
+    #[test]
+    fn cmd_input_edits_multibyte_history() {
+        let mut buf = CommandBuf {
+            is_cmd_input: true,
+            cmd_history: vec!["界".to_string(), "é".to_string()],
+            cmd_history_pos: 2,
+            ..Default::default()
+        };
+        press(&mut buf, KeyCode::Up);
+        press(&mut buf, KeyCode::Backspace);
+        assert!(buf.buf_cmd2.is_empty());
+        press(&mut buf, KeyCode::Up);
+        assert_eq!(buf.buf_cmd2, "界");
+        assert_eq!(buf.cursor_pos, 1);
+        press(&mut buf, KeyCode::Down);
+        assert_eq!(buf.buf_cmd2, "é");
+        assert_eq!(buf.cursor_pos, 1);
     }
 }
