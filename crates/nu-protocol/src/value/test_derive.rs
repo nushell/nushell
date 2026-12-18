@@ -159,13 +159,6 @@ fn named_fields_struct_roundtrip() {
 
 #[test]
 fn named_fields_struct_missing_value() {
-    let value = Value::test_record(Record::new());
-    let res: Result<NamedFieldsStruct<u32>, _> = NamedFieldsStruct::from_value(value);
-    assert!(res.is_err());
-}
-
-#[test]
-fn named_fields_struct_missing_field_error_has_input_span() {
     let input_span = Span::new(10, 20);
     let value = Value::record(Record::new(), input_span);
     let err = NamedFieldsStruct::<u32>::from_value(value).unwrap_err();
@@ -298,13 +291,6 @@ fn unnamed_fields_struct_roundtrip() {
 
 #[test]
 fn unnamed_fields_struct_missing_value() {
-    let value = Value::test_list(vec![]);
-    let res: Result<UnnamedFieldsStruct<f64>, _> = UnnamedFieldsStruct::from_value(value);
-    assert!(res.is_err());
-}
-
-#[test]
-fn unnamed_fields_struct_missing_element_error_has_input_span() {
     let input_span = Span::new(10, 20);
     let value = Value::list(vec![], input_span);
     let err = UnnamedFieldsStruct::<f64>::from_value(value).unwrap_err();
