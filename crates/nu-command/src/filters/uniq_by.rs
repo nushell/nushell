@@ -1,5 +1,5 @@
 pub use super::uniq;
-use nu_engine::command_prelude::*;
+use nu_engine::{ClosureEval, command_prelude::*};
 use nu_protocol::{ast::PathMember, casing::Casing};
 
 #[derive(Clone)]
@@ -19,7 +19,15 @@ impl Command for UniqBy {
                     Type::List(Box::new(Type::Any)),
                 ),
             ])
-            .rest("columns", SyntaxShape::Any, "The column(s) to filter by.")
+            .rest(
+                "columns",
+                SyntaxShape::OneOf(vec![
+                    SyntaxShape::CellPath,
+                    SyntaxShape::Closure(None),
+                    SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
+                ]),
+                "The cell path(s) or closure(s) to filter by.",
+            )
             .switch(
                 "count",
                 "Return a table containing the distinct input values together with their counts.",
@@ -50,7 +58,7 @@ impl Command for UniqBy {
     }
 
     fn description(&self) -> &str {
-        "Return the distinct values in the input by the given column(s)."
+        "Return the distinct values in the input by the given cell path(s) or closure(s)."
     }
 
     fn search_terms(&self) -> Vec<&str> {
@@ -64,22 +72,47 @@ impl Command for UniqBy {
         call: &Call,
         mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
-        let columns: Vec<String> = call.rest(engine_state, stack, 0)?;
+        let head = call.head;
+        let key_vals: Vec<Value> = call.rest(engine_state, stack, 0)?;
 
-        if columns.is_empty() {
+        if key_vals.is_empty() {
             return Err(ShellError::MissingParameter {
                 param_name: "columns".into(),
-                span: call.head,
+                span: head,
             });
         }
 
-        let metadata = input.take_metadata();
-
-        let columns = columns
+        let keys = key_vals
             .into_iter()
-            .map(|col| PathMember::string(col, false, Casing::Sensitive, call.head))
-            .collect();
-        let mapper = Box::new(item_mapper_by_col(columns));
+            .map(|val| match val {
+                Value::CellPath { val, .. } => Ok(UniqKey::CellPath(val)),
+                Value::Closure { val, .. } => Ok(UniqKey::Closure(Box::new(ClosureEval::try_new(
+                    engine_state,
+                    stack,
+                    *val,
+                    head,
+                )?))),
+                // A string names one column literally, even if it contains a dot.
+                Value::String {
+                    val, internal_span, ..
+                } => Ok(UniqKey::CellPath(CellPath {
+                    members: vec![PathMember::string(
+                        val,
+                        false,
+                        Casing::Sensitive,
+                        internal_span,
+                    )],
+                })),
+                _ => Err(ShellError::TypeMismatch {
+                    err_message: "Cannot filter using a value which is not a cell path or closure"
+                        .into(),
+                    span: val.span(),
+                }),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let metadata = input.take_metadata();
+        let mapper = Box::new(item_mapper_by_key(keys));
 
         let vec: Vec<_> = input.into_iter().collect();
         uniq(engine_state, stack, call, vec, mapper, metadata)
@@ -123,22 +156,51 @@ impl Command for UniqBy {
                     }),
                 ])),
             },
+            Example {
+                description: "Get rows from table filtered by a nested cell path.",
+                example: "[{a: 1, b: {c: 10}}, {a: 2, b: {c: 10}}, {a: 3, b: {c: 20}}] | uniq-by b.c",
+                result: Some(Value::test_list(vec![
+                    Value::test_record(record! {
+                        "a" => Value::test_int(1),
+                        "b" => Value::test_record(record! { "c" => Value::test_int(10) }),
+                    }),
+                    Value::test_record(record! {
+                        "a" => Value::test_int(3),
+                        "b" => Value::test_record(record! { "c" => Value::test_int(20) }),
+                    }),
+                ])),
+            },
+            Example {
+                description: "Get items filtered by uniqueness using a closure.",
+                example: "[[2 50] [10 1] [3 50]] | uniq-by { last }",
+                result: Some(Value::test_list(vec![
+                    Value::test_list(vec![Value::test_int(2), Value::test_int(50)]),
+                    Value::test_list(vec![Value::test_int(10), Value::test_int(1)]),
+                ])),
+            },
         ]
     }
 }
 
-fn item_mapper_by_col(
-    columns: Vec<PathMember>,
-) -> impl Fn(crate::ItemMapperState) -> Result<crate::ValueCounter, ShellError> {
+enum UniqKey {
+    CellPath(CellPath),
+    Closure(Box<ClosureEval>),
+}
+
+fn item_mapper_by_key(
+    mut keys: Vec<UniqKey>,
+) -> impl FnMut(crate::ItemMapperState) -> Result<crate::ValueCounter, ShellError> {
     move |ms: crate::ItemMapperState| -> Result<crate::ValueCounter, ShellError> {
-        // Resolve each requested column while building the comparison value.
-        // Validation and extraction share the same access semantics.
-        let item_column_values = columns
-            .iter()
-            .map(|column| {
-                ms.item
-                    .follow_cell_path(std::slice::from_ref(column))
-                    .map(|value| value.into_owned())
+        let item_column_values = keys
+            .iter_mut()
+            .map(|key| match key {
+                UniqKey::CellPath(cell_path) => ms
+                    .item
+                    .follow_cell_path(&cell_path.members)
+                    .map(|value| value.into_owned()),
+                UniqKey::Closure(closure_eval) => closure_eval
+                    .run_with_value(ms.item.clone())?
+                    .into_value(ms.head),
             })
             .collect::<Result<Vec<_>, _>>()?;
 
