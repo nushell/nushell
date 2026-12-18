@@ -181,4 +181,15 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn default_provider_prefers_x25519mlkem768() -> Result<(), ShellError> {
+        CRYPTO_PROVIDER.default();
+        let provider = CRYPTO_PROVIDER.get()?;
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        Ok(())
+    }
 }
