@@ -200,7 +200,8 @@ fn run_histogram(
                     // parse record, and fill valid value to actual input.
                     Value::Record { val, .. } => {
                         if let Some(v) = val.get(col_name)
-                            && let Ok(v) = HashableValue::from_value(v.clone(), head_span)
+                            && let Ok(v) =
+                                HashableValue::from_value(v.clone().unwrap_error()?, head_span)
                         {
                             inputs.push(v);
                         }
