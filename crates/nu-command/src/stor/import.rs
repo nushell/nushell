@@ -60,16 +60,24 @@ impl Command for StorImport {
         };
 
         // `Connection::restore` opens the source with `OpenFlags::default()`, which includes
-        // `SQLITE_OPEN_CREATE`, so a missing path is created as an empty database and then
-        // restored over the in-memory one, discarding its contents without reporting an
-        // error. Reject the path up front so that cannot happen.
+        // `SQLITE_OPEN_CREATE`, so an existing empty file is treated as an empty database and
+        // restored over the in-memory one, discarding its contents without reporting an error.
+        // Check the metadata before opening anything so that cannot happen, and so a non-regular
+        // file such as a FIFO cannot block the open.
         let path = std::path::PathBuf::from(&file_name.item);
-        match path.try_exists() {
-            Ok(true) => {}
-            Ok(false) => {
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Err(IoError::new(ErrorKind::FileNotFound, file_name.span, path).into());
             }
             Err(err) => return Err(IoError::new(err, file_name.span, path).into()),
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(ShellError::Generic(GenericError::new(
+                "Not a SQLite file",
+                format!("'{}' is empty or is not a regular file", file_name.item),
+                file_name.span,
+            )));
         }
 
         let mut conn = get_shared_mem_conn()?;
