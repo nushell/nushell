@@ -160,6 +160,35 @@ fn plugin_rm_then_restart_nu(playground: Playground) -> Result {
         .expect_value_eq(r#"["inc"]"#)
 }
 
+/// An existing but empty `--plugin-config` file should be treated as an empty registry.
+#[test]
+#[deps(NU)]
+fn plugin_list_with_empty_custom_registry_file(playground: Playground) -> Result {
+    let plugin_config = playground.path().join("empty.msgpackz");
+    File::create(&plugin_config).unwrap();
+
+    let code = format!(
+        "plugin list --plugin-config '{}' | is-empty",
+        plugin_config.display()
+    );
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+#[deps(NU)]
+fn plugin_list_rejects_missing_and_corrupt_custom_registries(playground: Playground) -> Result {
+    let path = playground.path().join("custom.msgpackz");
+    let code = format!("plugin list --plugin-config '{}'", path.display());
+    test()
+        .run::<nu_protocol::Value>(&code)
+        .expect_error_code_eq("nu::shell::io::file_not_found")?;
+
+    std::fs::write(&path, b"not a plugin registry").unwrap();
+    let err = test().run::<nu_protocol::Value>(&code).expect_error()?;
+    assert_contains("Failed to load plugin file", &err.to_string());
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn plugin_rm_not_found(playground: Playground) -> Result {
