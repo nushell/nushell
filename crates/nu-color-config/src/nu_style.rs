@@ -117,7 +117,7 @@ fn color_to_string(color: Color) -> String {
         Color::White => String::from("white"),
         Color::LightGray => String::from("light_gray"),
         Color::Default => String::from("default"),
-        Color::Rgb(r, g, b) => format!("#{r:X}{g:X}{b:X}"),
+        Color::Rgb(r, g, b) => format!("#{r:02X}{g:02X}{b:02X}"),
 
         // Fixed colors generated via `ansi --list`. Might be nice to somehow
         // define a single source of truth to share with `lookup_color` and
@@ -427,15 +427,22 @@ pub fn color_from_hex(
     // right now we only allow hex colors with hashtag and 6 characters
     let trimmed = hex_color.trim_matches('#');
     if trimmed.len() != 6 {
-        Ok(None)
-    } else {
-        // make a nu_ansi_term::Color::Rgb color by converting hex to decimal
-        Ok(Some(Color::Rgb(
-            u8::from_str_radix(&trimmed[..2], 16)?,
-            u8::from_str_radix(&trimmed[2..4], 16)?,
-            u8::from_str_radix(&trimmed[4..6], 16)?,
-        )))
+        return Ok(None);
     }
+
+    // Six bytes can still contain a UTF-8 character spanning a channel boundary.
+    let Some((red, rest)) = trimmed.split_at_checked(2) else {
+        return Ok(None);
+    };
+    let red = u8::from_str_radix(red, 16)?;
+    let Some((green, blue)) = rest.split_at_checked(2) else {
+        return Ok(None);
+    };
+    Ok(Some(Color::Rgb(
+        red,
+        u8::from_str_radix(green, 16)?,
+        u8::from_str_radix(blue, 16)?,
+    )))
 }
 
 pub fn lookup_style(s: &str) -> Style {
@@ -1013,8 +1020,31 @@ mod tests {
         );
 
         assert_eq!(
+            NuStyle::from(Style::default().fg(Color::Rgb(0x00, 0x0A, 0x0F))).into_value(span),
+            json!("#000A0F").into_value(span)
+        );
+        assert_eq!(lookup_color_str("#000A0F"), Some(Color::Rgb(0, 10, 15)));
+
+        assert_eq!(
             NuStyle::from(Style::default().fg(Color::Fixed(123))).into_value(span),
             json!("xterm_darkslategray1").into_value(span)
         );
+    }
+
+    #[test]
+    fn color_from_hex_rejects_non_ascii() {
+        assert_eq!(color_from_hex("#€abc").unwrap(), None);
+        assert_eq!(color_from_hex("#00€a").unwrap(), None);
+        // A complete but invalid pair should still be reported as a parse error.
+        assert!(color_from_hex("#éabcd").is_err());
+        assert!(color_from_hex("#GG0000").is_err());
+        let style = parse_nustyle(NuStyle {
+            fg: Some("#€abc".into()),
+            bg: Some("#000A0F".into()),
+            attr: None,
+        })
+        .unwrap();
+        assert_eq!(style.foreground, None);
+        assert_eq!(style.background, Some(Color::Rgb(0, 10, 15)));
     }
 }
