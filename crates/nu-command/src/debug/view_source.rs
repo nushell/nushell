@@ -348,12 +348,12 @@ fn render_def(engine_state: &EngineState, name: &str, decl_id: DeclId) -> Option
     }
     for n in vec_of_optional {
         if let Some(s) = n.default_value.clone() {
+            let default = to_nuon(engine_state, &s, ToNuonConfig::default())
+                .unwrap_or_else(|_| s.to_expanded_string(" ", &Config::default()));
             let _ = write!(
                 &mut final_contents,
                 "{}: {} = {} ",
-                n.name,
-                n.shape,
-                s.to_expanded_string(" ", &Config::default())
+                n.name, n.shape, default
             );
         } else {
             let _ = write!(&mut final_contents, "{}?: {} ", n.name, n.shape);
