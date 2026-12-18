@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_parser::{flatten_block, parse};
+use nu_parser::{FlatShape, flatten_block, parse};
 use nu_protocol::{engine::StateWorkingSet, record};
 use serde_json::{Value as JsonValue, json};
 
@@ -159,7 +159,17 @@ impl Command for Ast {
 
         // Handle flattened output (shows tokens with their shapes and spans)
         if flatten {
-            let flat = flatten_block(&working_set, &parsed_block);
+            // Aliases are expanded while flattening: an aliased external carries its usage span
+            // in the shape, and the other expanded tokens point into the alias definition.
+            let flat = flatten_block(&working_set, &parsed_block)
+                .into_iter()
+                .filter_map(|(span, shape)| {
+                    let span = match &shape {
+                        FlatShape::External(alias_span) => **alias_span,
+                        _ => span,
+                    };
+                    (span.start >= offset).then_some((span, shape))
+                });
             if to_json {
                 let mut json_val: JsonValue = json!([]);
                 for (span, shape) in flat {

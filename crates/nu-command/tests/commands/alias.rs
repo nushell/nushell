@@ -269,3 +269,30 @@ fn alias_ending_with_flag_used_in_later_entry() -> Result {
     assert_matches!(err, ParseError::MissingFlagParam(..));
     Ok(())
 }
+
+/// `ast --flatten` reports spans into the string it parses, not into the alias definition.
+#[rstest]
+#[case::external(
+    "alias foo = bar --baz; ast -f 'foo qux'",
+    test_value!([
+        {content: "foo", shape: "shape_external", span: {start: 0, end: 3}},
+        {content: "qux", shape: "shape_externalarg", span: {start: 4, end: 7}},
+    ])
+)]
+#[case::internal(
+    "alias ll = ls -la; ast -f 'll -a'",
+    test_value!([
+        {content: "ll", shape: "shape_internalcall", span: {start: 0, end: 2}},
+        {content: "-a", shape: "shape_flag", span: {start: 3, end: 5}},
+    ])
+)]
+#[case::json(
+    "alias foo = bar --baz; ast -f --json 'foo qux' | from json",
+    test_value!([
+        {content: "foo", shape: "shape_external", span: {start: 0, end: 3}},
+        {content: "qux", shape: "shape_externalarg", span: {start: 4, end: 7}},
+    ])
+)]
+fn ast_flatten_reports_spans_in_the_input(#[case] code: &str, #[case] expected: Value) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
