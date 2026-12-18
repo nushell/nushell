@@ -396,6 +396,38 @@ fn http_get_with_custom_converter() -> Result {
 }
 
 #[test]
+fn http_get_with_tab_separated_values_content_type() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/foo")
+        .with_status(200)
+        .with_header("content-type", "text/tab-separated-values")
+        .with_body("zip\tqty\n01234\t5")
+        .create();
+
+    let code = format!("http get {url}/foo | to nuon", url = server.url());
+
+    test()
+        .run(code)
+        .expect_value_eq("[{zip: \"01234\", qty: \"5\"}]")
+}
+
+#[test]
+fn http_get_with_structured_syntax_suffix_content_type() -> Result {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/foo")
+        .with_status(200)
+        .with_header("content-type", "application/ld+json")
+        .with_body("{\"a\": 1}")
+        .create();
+
+    let code = format!("http get {url}/foo | to nuon", url = server.url());
+
+    test().run(code).expect_value_eq("{a: 1}")
+}
+
+#[test]
 fn http_get_binary_converter_on_utf8_response() -> Result {
     let mut server = Server::new();
     let _mock = server
