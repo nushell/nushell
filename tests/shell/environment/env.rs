@@ -138,6 +138,52 @@ fn protected_env_names_are_checked_before_mutation(#[case] command: &str) -> Res
 }
 
 #[rstest]
+#[case::path("load-env { FOO: 'after', PATH: 123 }")]
+#[case::path_with_conversions("load-env { FOO: 'after', ENV_CONVERSIONS: {}, PATH: 123 }")]
+#[case::mixed_list("load-env { FOO: 'after', path: ['/bin' 123] }")]
+fn load_env_rejects_invalid_path_before_setting_vars(#[case] command: &str) -> Result {
+    let code = format!(
+        "$env.FOO = 'before'; $env.PATH = ['/bin']; let failed = try {{ {command}; false }} catch {{ true }}; [$failed ($env.FOO == 'before') ($env.PATH == ['/bin'])] | to nuon"
+    );
+    test().run(code).expect_value_eq("[true, true, true]")
+}
+
+/// A record that sets ENV_CONVERSIONS converts every variable once it's loaded, as assigning it
+/// does: when a conversion fails, the loaded variables and the conversions remain.
+#[test]
+fn load_env_failed_conversion_keeps_env_conversions_loaded() -> Result {
+    let code = "
+        $env.FOO = 'before'
+        let err = try {
+            load-env {
+                ENV_CONVERSIONS: { FOO: { from_string: {|| error make {msg: bad} } } }
+                CR_KEEP: 'after'
+            }
+            ''
+        } catch {|e| $e.msg }
+        [
+            ($err | str contains 'bad')
+            ($env.CR_KEEP == 'after')
+            ('CR_KEEP' in ($env | columns))
+            ('FOO' in ($env.ENV_CONVERSIONS | columns))
+        ] | to nuon
+    ";
+
+    test().run(code).expect_value_eq("[true, true, true, true]")
+}
+
+#[test]
+fn load_env_keeps_valid_config_fields_on_error() -> Result {
+    let code = "
+        $env.config.show_banner = true
+        $env.FOO = 'before'
+        try { load-env { FOO: 'after', config: {show_banner: false, no_such_key: 1} } }
+        [($env.FOO == 'after') $env.config.show_banner] | to nuon
+    ";
+    test().run(code).expect_value_eq("[true, false]")
+}
+
+#[rstest]
 #[case::hide_env("hide-env config", "nu::shell::cannot_hide_config_env_var")]
 #[case::load_env("load-env { config: 'bad' }", "nu::shell::invalid_config")]
 #[cfg_attr(
