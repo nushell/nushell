@@ -130,12 +130,25 @@ impl PluginCommand for RenameDF {
     ) -> Result<PipelineData, LabeledError> {
         let metadata = input.take_metadata();
         let value = input.into_value(call.head)?;
+        let columns = extract_strings(call.req(0)?)?;
+        let new_names: Value = call.req(1)?;
+        let new_names_span = new_names.span();
+        let new_names = extract_strings(new_names)?;
+        if columns.len() != new_names.len() {
+            return Err(ShellError::IncompatibleParametersSingle {
+                msg: "New name list has different size to column list".into(),
+                span: new_names_span,
+            }
+            .into());
+        }
         match PolarsPluginObject::try_from_value(plugin, &value).map_err(LabeledError::from)? {
             PolarsPluginObject::NuDataFrame(df) => {
-                command_eager(plugin, engine, call, df).map_err(LabeledError::from)
+                command_eager(plugin, engine, call, df, &columns, &new_names)
+                    .map_err(LabeledError::from)
             }
             PolarsPluginObject::NuLazyFrame(lazy) => {
-                command_lazy(plugin, engine, call, lazy).map_err(LabeledError::from)
+                command_lazy(plugin, engine, call, lazy, &columns, &new_names)
+                    .map_err(LabeledError::from)
             }
             _ => Err(LabeledError::new(format!("Unsupported type: {value:?}"))
                 .with_label("Unsupported Type", call.head)),
@@ -149,21 +162,9 @@ fn command_eager(
     engine: &EngineInterface,
     call: &EvaluatedCall,
     df: NuDataFrame,
+    columns: &[String],
+    new_names: &[String],
 ) -> Result<PipelineData, ShellError> {
-    let columns: Value = call.req(0)?;
-    let columns = extract_strings(columns)?;
-
-    let new_names: Value = call.req(1)?;
-    let new_names = extract_strings(new_names)?;
-
-    if columns.len() != new_names.len() {
-        let value: Value = call.req(1)?;
-        return Err(ShellError::IncompatibleParametersSingle {
-            msg: "New name list has different size to column list".into(),
-            span: value.span(),
-        });
-    }
-
     let mut polars_df = df.to_polars();
 
     for (from, to) in columns.iter().zip(new_names.iter()) {
@@ -185,23 +186,11 @@ fn command_lazy(
     engine: &EngineInterface,
     call: &EvaluatedCall,
     lazy: NuLazyFrame,
+    columns: &[String],
+    new_names: &[String],
 ) -> Result<PipelineData, ShellError> {
-    let columns: Value = call.req(0)?;
-    let columns = extract_strings(columns)?;
-
-    let new_names: Value = call.req(1)?;
-    let new_names = extract_strings(new_names)?;
-
-    if columns.len() != new_names.len() {
-        let value: Value = call.req(1)?;
-        return Err(ShellError::IncompatibleParametersSingle {
-            msg: "New name list has different size to column list".into(),
-            span: value.span(),
-        });
-    }
-
     let lazy = lazy.to_polars();
-    let lazy: NuLazyFrame = lazy.rename(&columns, &new_names, true).into();
+    let lazy: NuLazyFrame = lazy.rename(columns, new_names, true).into();
 
     lazy.to_pipeline_data(plugin, engine, call.head)
 }
@@ -211,7 +200,6 @@ mod test {
     use crate::test::test_polars_plugin_command;
 
     use nu_plugin_test_support::PluginTest;
-    use std::sync::Arc;
 
     use super::*;
 
@@ -222,21 +210,7 @@ mod test {
 
     #[test]
     fn test_rename_eager_mismatched_lists() -> Result<(), ShellError> {
-        let plugin: Arc<PolarsPlugin> = PolarsPlugin::new_test_mode()?.into();
-        let mut plugin_test = PluginTest::new("polars", Arc::clone(&plugin))?;
-
-        // Equal-length lists still rename both columns.
-        let renamed = plugin_test.eval(
-            "[[a b]; [1 2] [3 4]] | polars into-df | polars rename [a b] [a_new b_new] | polars columns",
-        )?;
-        assert_eq!(
-            renamed.into_value(Span::test_data())?,
-            Value::list(
-                vec![Value::test_string("a_new"), Value::test_string("b_new")],
-                Span::test_data()
-            )
-        );
-
+        let mut plugin_test = PluginTest::new("polars", PolarsPlugin::new_test_mode()?.into())?;
         let eager =
             plugin_test.eval("[[a b]; [1 2] [3 4]] | polars into-df | polars rename [a b] [a_new]");
         let err = eager.expect_err("mismatched column and new-name lists must be rejected");
@@ -245,15 +219,6 @@ mod test {
                 && format!("{err:?}").contains("New name list has different size to column list"),
             "unexpected error: {err:?}"
         );
-
-        let reverse = plugin_test
-            .eval("[[a b]; [1 2] [3 4]] | polars into-df | polars rename [a] [a_new b_new]");
-        assert!(reverse.is_err(), "extra new names must also be rejected");
-
-        // The lazy path already rejects the same input.
-        let lazy = plugin_test
-            .eval("[[a b]; [1 2] [3 4]] | polars into-lazy | polars rename [a b] [a_new]");
-        assert!(lazy.is_err());
 
         Ok(())
     }

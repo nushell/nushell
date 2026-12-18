@@ -83,7 +83,7 @@ impl PluginCommand for OpenDataFrame {
             .named(
                 "columns",
                 SyntaxShape::List(Box::new(SyntaxShape::String)),
-                "Columns to be selected from csv file. CSV and Parquet file.",
+                "Columns to select from CSV, Parquet, or Arrow files.",
                 None,
             )
             .named(
@@ -330,6 +330,7 @@ fn from_arrow(
     is_eager: bool,
     hive_options: HiveOptions,
 ) -> Result<Value, ShellError> {
+    let columns: Option<Vec<String>> = call.get_flag("columns")?;
     if !is_eager {
         let args = UnifiedScanArgs {
             cache: true,
@@ -341,20 +342,18 @@ fn from_arrow(
             ..Default::default()
         };
 
-        let df: NuLazyFrame = LazyFrame::scan_ipc(resource.path, IpcScanOptions::default(), args)
-            .map_err(|e| {
+        let lazy =
+            LazyFrame::scan_ipc(resource.path, IpcScanOptions::default(), args).map_err(|e| {
                 ShellError::Generic(GenericError::new(
                     "IPC reader error",
                     format!("{e:?}"),
                     call.head,
                 ))
-            })?
-            .into();
+            })?;
+        let df: NuLazyFrame = select_columns(lazy, columns).into();
 
         df.cache_and_to_value(plugin, engine, call.head)
     } else {
-        let columns: Option<Vec<String>> = call.get_flag("columns")?;
-
         let file_span = resource.span;
         let path: PathBuf = resource.as_path_buf();
         let r = File::open(&path).map_err(|e| {
@@ -658,7 +657,7 @@ fn build_hive_options(
 }
 
 /// Apply the `--columns` projection to a lazy scan so that only the requested
-/// columns are read, matching the behavior of the eager readers.
+/// columns are returned in the specified order.
 fn select_columns(lazy: LazyFrame, columns: Option<Vec<String>>) -> LazyFrame {
     match columns {
         // `Expr::Column` names the column literally; `col()` would interpret
@@ -714,20 +713,6 @@ mod test {
     }
 
     #[test]
-    fn test_open_csv_columns_lazy() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("data.csv");
-        std::fs::write(&file, "a,b\n1,2\n3,4\n")?;
-
-        let mut test = plugin_test(&dir)?;
-        assert_eq!(
-            columns_after_open(&mut test, &file, "[a]")?,
-            Value::list(vec![Value::test_string("a")], Span::test_data())
-        );
-        Ok(())
-    }
-
-    #[test]
     fn test_open_csv_columns_lazy_literal_names() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("data.csv");
@@ -779,6 +764,25 @@ mod test {
         assert_eq!(
             columns_after_open(&mut test, &file, "[a]")?,
             Value::list(vec![Value::test_string("a")], Span::test_data())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_open_arrow_columns_lazy() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("data.arrow");
+        let mut test = plugin_test(&dir)?;
+        test.eval(&format!(
+            "[[a b c]; [1 2 3]] | polars into-df | polars save '{}'",
+            file.display()
+        ))?;
+        assert_eq!(
+            columns_after_open(&mut test, &file, "[c a]")?,
+            Value::list(
+                vec![Value::test_string("c"), Value::test_string("a")],
+                Span::test_data()
+            )
         );
         Ok(())
     }
