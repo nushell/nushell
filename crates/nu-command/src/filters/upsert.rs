@@ -239,7 +239,19 @@ fn upsert_recursive(
                     }
                     value
                 } else if pre_elems.is_empty() {
-                    return Err(ShellError::AccessEmptyContent { span: path_span });
+                    let mut value = new_container_for_path(path, head_span);
+                    if let Value::Closure { val, .. } = replacement {
+                        upsert_single_value_by_closure(
+                            &mut value,
+                            ClosureEvalOnce::try_new(engine_state, stack, *val, head_span)?,
+                            head_span,
+                            path,
+                            true,
+                        )?;
+                    } else {
+                        value.upsert_data_at_cell_path(path, replacement)?;
+                    }
+                    value
                 } else {
                     return Err(ShellError::AccessBeyondEnd {
                         max_idx: pre_elems.len() - 1,
@@ -325,6 +337,14 @@ fn upsert(
         input,
         &cell_path.members,
     )
+}
+
+fn new_container_for_path(path: &[PathMember], span: Span) -> Value {
+    match path.first() {
+        Some(PathMember::String { .. }) => Value::record(Record::new(), span),
+        Some(PathMember::Int { .. }) => Value::list(vec![], span),
+        None => Value::nothing(span),
+    }
 }
 
 fn upsert_value_by_closure(
