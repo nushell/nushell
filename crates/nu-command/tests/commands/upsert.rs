@@ -331,11 +331,11 @@ fn upsert_nested_path_into_empty_list_creates_containers() -> Result {
         .expect_value_eq("[[1]]")?;
     test()
         .run("[] | upsert 0.a 1 | to nuon")
-        .expect_value_eq("[{a: 1}]")?;
+        .expect_value_eq("[[a]; [1]]")?;
     test()
         .run("[] | every 1 | upsert 0.0.0 1 | to nuon")
         .expect_value_eq("[[[1]]]")?;
     test()
         .run("[] | upsert 0.a {|x| if $x == null { 1 } else { $x + 1 } } | to nuon")
-        .expect_value_eq("[{a: 1}]")
+        .expect_value_eq("[[a]; [1]]")
 }
