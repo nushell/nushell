@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_parser::{flatten_block, parse};
+use nu_parser::{FlatShape, flatten_block, parse};
 use nu_protocol::{engine::StateWorkingSet, record};
 use serde_json::{Value as JsonValue, json};
 
@@ -159,25 +159,37 @@ impl Command for Ast {
 
         // Handle flattened output (shows tokens with their shapes and spans)
         if flatten {
+            let input = Span::new(offset, offset + pipeline.item.len());
             let flat = flatten_block(&working_set, &parsed_block);
+            let tokens = flat.into_iter().map(|(span, shape)| {
+                // An external call through an alias carries the span of the alias name
+                // in its shape: that is where the call sits in the input.
+                let span = match &shape {
+                    FlatShape::External(alias_span) => **alias_span,
+                    _ => span,
+                };
+                let content =
+                    String::from_utf8_lossy(working_set.get_span_contents(span)).into_owned();
+                // The tokens an alias expands to keep the spans of the alias definition,
+                // which lie outside this input: they have no position in it.
+                let (start, end) = input
+                    .contains_span(span)
+                    .then(|| (span.start - offset, span.end - offset))
+                    .unzip();
+                (content, shape.to_string(), start, end)
+            });
             if to_json {
-                let mut json_val: JsonValue = json!([]);
-                for (span, shape) in flat {
-                    let content =
-                        String::from_utf8_lossy(working_set.get_span_contents(span)).to_string();
-
-                    let json = json!(
-                        {
-                            "content": content,
-                            "shape": shape.to_string(),
-                            "span": {
-                                "start": span.start.checked_sub(offset),
-                                "end": span.end.checked_sub(offset),
-                            },
-                        }
-                    );
-                    json_merge(&mut json_val, &json);
-                }
+                let json_val = JsonValue::Array(
+                    tokens
+                        .map(|(content, shape, start, end)| {
+                            json!({
+                                "content": content,
+                                "shape": shape,
+                                "span": { "start": start, "end": end },
+                            })
+                        })
+                        .collect(),
+                );
                 let json_string = if minify {
                     if let Ok(json_str) = serde_json::to_string(&json_val) {
                         json_str
@@ -192,28 +204,29 @@ impl Command for Ast {
 
                 Ok(Value::string(json_string, pipeline.span).into_pipeline_data())
             } else {
-                // let mut rec: Record = Record::new();
-                let mut rec = vec![];
-                for (span, shape) in flat {
-                    let content =
-                        String::from_utf8_lossy(working_set.get_span_contents(span)).to_string();
-                    let each_rec = record! {
-                        "content" => Value::test_string(content),
-                        "shape" => Value::test_string(shape.to_string()),
-                        "span" => Value::test_record(record!{
-                            "start" => Value::test_int(match span.start.checked_sub(offset) {
-                                Some(start) => start as i64,
-                                None => 0
-                            }),
-                            "end" => Value::test_int(match span.end.checked_sub(offset) {
-                                Some(end) => end as i64,
-                                None => 0
-                            }),
-                        }),
-                    };
-                    rec.push(Value::test_record(each_rec));
-                }
-                Ok(Value::list(rec, pipeline.span).into_pipeline_data())
+                let span = pipeline.span;
+                let int_or_null = |n: Option<usize>| {
+                    n.map_or(Value::nothing(span), |n| Value::int(n as i64, span))
+                };
+                let rows = tokens
+                    .map(|(content, shape, start, end)| {
+                        Value::record(
+                            record! {
+                                "content" => Value::string(content, span),
+                                "shape" => Value::string(shape, span),
+                                "span" => Value::record(
+                                    record! {
+                                        "start" => int_or_null(start),
+                                        "end" => int_or_null(end),
+                                    },
+                                    span,
+                                ),
+                            },
+                            span,
+                        )
+                    })
+                    .collect();
+                Ok(Value::list(rows, span).into_pipeline_data())
             }
         } else {
             let error_output = working_set.parse_errors.first();
@@ -307,25 +320,6 @@ impl Command for Ast {
                 );
                 Ok(output_record.into_pipeline_data())
             }
-        }
-    }
-}
-
-fn json_merge(a: &mut JsonValue, b: &JsonValue) {
-    match (a, b) {
-        (JsonValue::Object(a), JsonValue::Object(b)) => {
-            for (k, v) in b {
-                json_merge(a.entry(k).or_insert(JsonValue::Null), v);
-            }
-        }
-        (JsonValue::Array(a), JsonValue::Array(b)) => {
-            a.extend(b.clone());
-        }
-        (JsonValue::Array(a), JsonValue::Object(b)) => {
-            a.extend([JsonValue::Object(b.clone())]);
-        }
-        (a, b) => {
-            *a = b.clone();
         }
     }
 }
