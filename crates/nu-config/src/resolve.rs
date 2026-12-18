@@ -199,10 +199,11 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
 
     let mut dirs = Vec::new();
 
+    // Later entries have higher precedence, so a duplicate keeps its last
+    // position: remove any earlier occurrence and push it at the end.
     let mut append = |path: PathBuf| {
-        if !dirs.contains(&path) {
-            dirs.push(path);
-        }
+        dirs.retain(|existing| existing != &path);
+        dirs.push(path);
     };
 
     #[cfg(target_os = "macos")]
@@ -517,6 +518,44 @@ mod tests {
             "expected reverse order, got: {:?}",
             dirs.vendor_autoload_dirs
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_vendor_autoload_duplicate_xdg_data_dirs_keeps_highest_precedence() {
+        let mut vars = HashMap::new();
+        vars.insert(
+            "XDG_DATA_DIRS".into(),
+            "/first/share:/second/share:/first/share".into(),
+        );
+        let env = test_env_with_platform(vars);
+        let (dirs, _) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+
+        let first = PathBuf::from("/first/share/nushell/vendor/autoload");
+        let second = PathBuf::from("/second/share/nushell/vendor/autoload");
+
+        let selected: Vec<_> = dirs
+            .vendor_autoload_dirs
+            .iter()
+            .filter(|path| *path == &first || *path == &second)
+            .collect();
+        assert_eq!(selected, [&second, &first]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_vendor_autoload_runtime_override_wins_over_duplicate_xdg_dir() {
+        let override_dir = PathBuf::from("/first/share/nushell/vendor/autoload");
+        let mut vars = HashMap::new();
+        vars.insert("XDG_DATA_DIRS".into(), "/second/share:/first/share".into());
+        vars.insert(
+            "NU_VENDOR_AUTOLOAD_DIR".into(),
+            override_dir.to_string_lossy().into_owned(),
+        );
+        let env = test_env_with_platform(vars);
+        let (dirs, _) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+
+        assert_eq!(dirs.vendor_autoload_dirs.last(), Some(&override_dir));
     }
 
     #[cfg(unix)]
