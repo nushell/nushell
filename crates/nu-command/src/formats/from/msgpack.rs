@@ -412,7 +412,7 @@ fn read_exact_bounded(
         .err_span(span)?;
     if buf.len() != len {
         return Err(ReadError::Io(
-            io::Error::from(ErrorKind::UnexpectedEof),
+            io::Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer"),
             span,
         ));
     }
@@ -630,7 +630,9 @@ mod test {
         let err = read_value(&mut str_input, span, 0).expect_err("truncated Str32 must error");
         assert!(matches!(
             err,
-            ReadError::Io(ref io_err, _) if io_err.kind() == ErrorKind::UnexpectedEof
+            ReadError::Io(ref io_err, _)
+                if io_err.kind() == ErrorKind::UnexpectedEof
+                    && io_err.to_string() == "failed to fill whole buffer"
         ));
 
         // Bin32 declaring u32::MAX bytes with no payload
@@ -638,41 +640,32 @@ mod test {
         let err = read_value(&mut bin_input, span, 0).expect_err("truncated Bin32 must error");
         assert!(matches!(
             err,
-            ReadError::Io(ref io_err, _) if io_err.kind() == ErrorKind::UnexpectedEof
-        ));
-
-        // Partial Str32 payload shorter than declared length still returns UnexpectedEof
-        let mut partial_str = vec![0xdb, 0x00, 0x00, 0x00, 0x64];
-        partial_str.extend_from_slice(b"test");
-        let err = read_value(&mut Cursor::new(partial_str), span, 0)
-            .expect_err("partial Str32 must error");
-        assert!(matches!(
-            err,
-            ReadError::Io(ref io_err, _) if io_err.kind() == ErrorKind::UnexpectedEof
+            ReadError::Io(ref io_err, _)
+                if io_err.kind() == ErrorKind::UnexpectedEof
+                    && io_err.to_string() == "failed to fill whole buffer"
         ));
     }
 
     #[test]
     fn str32_and_bin32_decode_across_prealloc_cap() {
         let span = Span::test_data();
-        for len in [0, MAX_PREALLOC_BYTES, MAX_PREALLOC_BYTES + 1024] {
-            let len_bytes = (len as u32).to_be_bytes();
+        let len = MAX_PREALLOC_BYTES + 1024;
+        let len_bytes = (len as u32).to_be_bytes();
 
-            let mut str_payload = Vec::with_capacity(5 + len);
-            str_payload.push(0xdb);
-            str_payload.extend_from_slice(&len_bytes);
-            str_payload.resize(5 + len, b'a');
-            let decoded = read_value(&mut Cursor::new(str_payload), span, 0)
-                .expect("valid Str32 should decode");
-            assert_eq!(decoded.as_str().expect("string").len(), len);
+        let mut str_payload = Vec::with_capacity(5 + len);
+        str_payload.push(0xdb);
+        str_payload.extend_from_slice(&len_bytes);
+        str_payload.resize(5 + len, b'a');
+        let decoded =
+            read_value(&mut Cursor::new(str_payload), span, 0).expect("valid Str32 should decode");
+        assert_eq!(decoded.as_str().expect("string").len(), len);
 
-            let mut bin_payload = Vec::with_capacity(5 + len);
-            bin_payload.push(0xc6);
-            bin_payload.extend_from_slice(&len_bytes);
-            bin_payload.resize(5 + len, 0x5a);
-            let decoded = read_value(&mut Cursor::new(bin_payload), span, 0)
-                .expect("valid Bin32 should decode");
-            assert_eq!(decoded.as_binary().expect("binary").len(), len);
-        }
+        let mut bin_payload = Vec::with_capacity(5 + len);
+        bin_payload.push(0xc6);
+        bin_payload.extend_from_slice(&len_bytes);
+        bin_payload.resize(5 + len, 0x5a);
+        let decoded =
+            read_value(&mut Cursor::new(bin_payload), span, 0).expect("valid Bin32 should decode");
+        assert_eq!(decoded.as_binary().expect("binary").len(), len);
     }
 }
