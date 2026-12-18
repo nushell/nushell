@@ -658,6 +658,11 @@ impl NarrowingCache {
         environment: CacheEnv,
         options: &CompletionOptions,
     ) -> Suggestions {
+        // Fallback may discard fuzzy results that a longer query needs, so cached suggestions
+        // cannot safely answer a narrowed query.
+        if options.match_algorithm == MatchAlgorithm::Fallback {
+            return Suggestions::default();
+        }
         let Some((base_suggestions, ref_span, search_token)) =
             self.state.lock().ok().and_then(|mut state| {
                 let cache = CacheState::live(&mut state, environment)?;
@@ -3687,6 +3692,29 @@ mod completer_tests {
             next_prompt.complete("ls | c", 6).is_pending(),
             "a disabled cache must not answer a query it could have answered"
         );
+    }
+
+    #[test]
+    fn narrowing_cache_skips_fallback_matches() {
+        let cache = NarrowingCache::default();
+        let env = CacheEnv::of(&test_engine(), &Stack::new());
+        let span = reedline::Span::new(3, 6);
+        let cached = vec![reedline::Suggestion {
+            value: "foozbar".to_string(),
+            span,
+            ..Default::default()
+        }]
+        .into();
+        let options = CompletionOptions {
+            match_algorithm: MatchAlgorithm::Fallback,
+            ..Default::default()
+        };
+
+        cache.store(CompletionQuery::new("ls foo", 6), env, cached);
+
+        let narrowed = cache.narrowed_fallback(&CompletionQuery::new("ls fooz", 7), env, &options);
+
+        assert!(narrowed.is_empty());
     }
 
     /// Stack-local `cache_size` changes should take effect before the config is merged
