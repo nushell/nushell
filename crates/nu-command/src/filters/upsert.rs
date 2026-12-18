@@ -326,7 +326,6 @@ fn upsert(
     )
 }
 
-
 fn upsert_value_by_closure(
     value: &mut Value,
     closure: &mut ClosureEval,
