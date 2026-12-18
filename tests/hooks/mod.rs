@@ -592,3 +592,17 @@ fn failing_command_not_found_hook_gives_its_own_error(#[case] hook: &str) -> Res
 
     test().run(code).expect_value_eq("boom")
 }
+
+#[rstest::rstest]
+#[case::record("{}")]
+#[case::binary("0x[]")]
+fn non_empty_command_not_found_hooks_are_not_skipped(#[case] hook: &str) -> Result {
+    let code = format!(
+        "
+            $env.config.hooks.command_not_found = ({hook})
+            try {{ ferris_is_not_here }} catch {{ 'caught' }}
+        "
+    );
+
+    test().run(code).expect_value_eq("caught")
+}
