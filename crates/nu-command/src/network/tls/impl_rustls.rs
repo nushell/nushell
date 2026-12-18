@@ -119,8 +119,6 @@ pub fn tls_config(allow_insecure: bool) -> Result<TlsConfig, ShellError> {
                 .root_certs(certs)
                 .build()
         }
-        // Pass the provider here too: ureq has no fallback provider of its own (see the
-        // `rustls-tls` feature in Cargo.toml) and would panic without one.
         true => TlsConfig::builder()
             .unversioned_rustls_crypto_provider(crypto_provider)
             .disable_verification(true)
@@ -167,8 +165,7 @@ pub fn native_certs() -> RootCerts {
 mod tests {
     use super::*;
 
-    /// ureq is built without a fallback provider, so a config without nushell's provider
-    /// panics on its first connection. That includes the `--insecure` config.
+    /// Ensure the `--insecure` TLS config also carries the crypto provider
     #[test]
     fn every_tls_config_carries_the_crypto_provider() -> Result<(), ShellError> {
         CRYPTO_PROVIDER.default();
