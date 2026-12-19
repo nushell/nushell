@@ -934,6 +934,7 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
     let mut delimiter_stack: Vec<(u8, ())> = vec![];
 
     let mut consecutive_backslashes: usize = 0;
+    let mut literal_paren_depth: usize = 0;
 
     let mut b = start;
 
@@ -950,17 +951,25 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
                 0
             };
 
-            if double_quote
-                && current_byte == b')'
-                && b >= token_start
-                && preceding_consecutive_backslashes.is_multiple_of(2)
-            {
-                working_set.error(ParseError::LabeledErrorWithHelp {
-                    error: "Unescaped `)` in interpolated string".into(),
-                    label: "this `)` does not close a subexpression".into(),
-                    help: "To use a literal `)`, escape it as `\\)`.".into(),
-                    span: Span::new(b, b + 1),
-                });
+            if double_quote {
+                if current_byte == b'(' && !preceding_consecutive_backslashes.is_multiple_of(2) {
+                    literal_paren_depth += 1;
+                } else if current_byte == b')' {
+                    if !preceding_consecutive_backslashes.is_multiple_of(2) {
+                        literal_paren_depth = literal_paren_depth.saturating_sub(1);
+                    } else if b >= token_start {
+                        if literal_paren_depth > 0 {
+                            literal_paren_depth -= 1;
+                        } else {
+                            working_set.error(ParseError::LabeledErrorWithHelp {
+                                error: "Unescaped `)` in interpolated string".into(),
+                                label: "this `)` does not close a subexpression".into(),
+                                help: "To use a literal `)`, escape it as `\\)`.".into(),
+                                span: Span::new(b, b + 1),
+                            });
+                        }
+                    }
+                }
             }
 
             if current_byte == b'('

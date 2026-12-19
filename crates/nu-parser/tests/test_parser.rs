@@ -2167,7 +2167,7 @@ mod string {
             let engine_state = EngineState::new();
             let mut working_set = StateWorkingSet::new(&engine_state);
 
-            let block = parse(&mut working_set, None, b"$\"hello \\(39 + 3\\)\"", true);
+            let block = parse(&mut working_set, None, b"$\"hello \\(39 + 3)\"", true);
 
             assert!(working_set.parse_errors.is_empty());
 
@@ -2223,7 +2223,7 @@ mod string {
             let engine_state = EngineState::new();
             let mut working_set = StateWorkingSet::new(&engine_state);
 
-            let block = parse(&mut working_set, None, b"$\"\\(1 + 3\\)\\(7 - 5\\)\"", true);
+            let block = parse(&mut working_set, None, b"$\"\\(1 + 3)\\(7 - 5)\"", true);
 
             assert!(working_set.parse_errors.is_empty());
 
@@ -6238,6 +6238,7 @@ fn invalid_name_error_label_and_help(
 #[rstest::rstest]
 #[case::plain(r#"$"a)""#)]
 #[case::after_subexpression(r#"$"(1 + 1))""#)]
+#[case::extra_after_escaped_pair(r#"$"\(a))""#)]
 fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
@@ -6258,6 +6259,7 @@ fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
 #[rstest::rstest]
 #[case::escaped(r#"$"a\)""#)]
 #[case::escaped_twice(r#"$"a\\)""#)]
+#[case::escaped_open_and_close(r#"$"\(a)""#)]
 fn escaped_closing_parens_in_interpolated_strings(#[case] source: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
@@ -6287,7 +6289,7 @@ fn escaped_closing_parens_in_interpolated_strings(#[case] source: &str) {
 fn single_quoted_interpolation_allows_bare_closing_paren() {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
-    let _ = parse(&mut working_set, None, br#"$'a)'"#, false);
+    let _ = parse(&mut working_set, None, b"$'a)'", false);
     assert!(
         working_set.parse_errors.is_empty(),
         "unexpected parse errors: {:?}",
