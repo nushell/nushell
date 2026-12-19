@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{JobId, engine::FilterTag, shell_error::generic::GenericError};
+use nu_protocol::{JobId, engine::FilterTag};
 
 #[derive(Clone)]
 pub struct JobSend;
@@ -80,14 +80,10 @@ This command never blocks.
                         // it is ok to send this value while holding the lock, because
                         // mail channels are always unbounded, so this send never blocks
                         thread_job.sender.send((tag, input)).map_err(|_| {
-                            ShellError::Generic(
-                                GenericError::new(
-                                    format!("Mailbox for job {} is closed", id.get()),
-                                    "The job is still listed, but its mailbox is gone",
-                                    id_arg.span,
-                                )
-                                .with_code("nu::shell::job::mailbox_closed"),
-                            )
+                            JobError::MailboxClosed {
+                                span: id_arg.span,
+                                id,
+                            }
                         })?;
                     }
                     nu_protocol::engine::Job::Frozen(_) => {
