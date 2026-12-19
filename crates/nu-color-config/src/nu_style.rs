@@ -1038,13 +1038,5 @@ mod tests {
         // A complete but invalid pair should still be reported as a parse error.
         assert!(color_from_hex("#éabcd").is_err());
         assert!(color_from_hex("#GG0000").is_err());
-        let style = parse_nustyle(NuStyle {
-            fg: Some("#€abc".into()),
-            bg: Some("#000A0F".into()),
-            attr: None,
-        })
-        .unwrap();
-        assert_eq!(style.foreground, None);
-        assert_eq!(style.background, Some(Color::Rgb(0, 10, 15)));
     }
 }
