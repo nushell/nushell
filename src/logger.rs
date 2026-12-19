@@ -109,18 +109,13 @@ pub fn configure(
     if is_perf {
         builder.add_filter_allow_str("nu::perf");
     }
-    // An empty include list (e.g. `--log-include=`) means no user filters were
-    // given, so keep the default "nu" restriction instead of leaving the allow
-    // list empty, which would let every crate's logs through.
-    let include = filters.include.unwrap_or_default();
-    if include.is_empty() {
-        if !is_perf {
-            builder.add_filter_allow_str("nu");
-        }
-    } else {
+    // Treat an empty include list as omitted so it cannot allow every crate.
+    if let Some(include) = filters.include.filter(|include| !include.is_empty()) {
         for filter in include {
             builder.add_filter_allow(filter);
         }
+    } else if !is_perf {
+        builder.add_filter_allow_str("nu");
     }
 
     // Add ignored module filter
@@ -185,44 +180,9 @@ fn set_colored_level(builder: &mut ConfigBuilder, level: Level) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use log::{Level, Log, Record};
-    use simplelog::{ConfigBuilder, WriteLogger};
-    use std::io::Write;
-    use std::sync::{Arc, Mutex};
-
-    // A `Write` sink that keeps the emitted log lines so tests can inspect them.
-    #[derive(Clone, Default)]
-    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for LogBuffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .expect("log buffer poisoned")
-                .extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    // Emit `records` as (target, message) pairs and return everything that was logged.
-    fn emitted(level: LevelFilter, config: Config, records: &[(&str, &str)]) -> String {
-        let buffer = LogBuffer::default();
-        let logger = WriteLogger::new(level, config, buffer.clone());
-        for (target, message) in records {
-            logger.log(
-                &Record::builder()
-                    .args(format_args!("{message}"))
-                    .target(target)
-                    .level(Level::Info)
-                    .build(),
-            );
-        }
-        String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
-    }
+    use log::{Log, Record};
+    use rstest::rstest;
+    use simplelog::ConfigBuilder;
 
     #[test]
     fn configure_requires_log_file_when_target_file() {
@@ -263,57 +223,31 @@ mod tests {
         assert!(res.is_ok());
     }
 
-    #[test]
-    fn configure_empty_include_keeps_default_nu_filter() {
+    #[rstest]
+    #[case("info", "nu::command", "some_dependency")]
+    #[case("perf", "nu::perf::main", "nu::command")]
+    fn empty_include_keeps_default_filter(
+        #[case] level: &str,
+        #[case] kept: &str,
+        #[case] dropped: &str,
+    ) {
         let mut builder = ConfigBuilder::new();
         let filters = Filters {
             include: Some(vec![]),
             exclude: None,
         };
-        let (level, _, _) = configure("info", "stderr", None, filters, &mut builder).unwrap();
+        let (level, _, _) = configure(level, "stderr", None, filters, &mut builder).unwrap();
 
-        let output = emitted(
-            level,
-            builder.build(),
-            &[
-                ("some_dependency", "dependency log"),
-                ("nu::command", "nu log"),
-            ],
-        );
-        assert!(
-            !output.contains("dependency log"),
-            "an empty --log-include should not let dependency logs through: {output}"
-        );
-        assert!(
-            output.contains("nu log"),
-            "nu logs were filtered out: {output}"
-        );
-    }
+        let (reader, writer) = std::io::pipe().unwrap();
+        let logger = WriteLogger::new(level, builder.build(), writer);
+        for target in [kept, dropped] {
+            logger.log(&Record::builder().target(target).build());
+        }
+        // Close the write end before reading to EOF.
+        drop(logger);
 
-    #[test]
-    fn configure_empty_include_keeps_perf_filter() {
-        let mut builder = ConfigBuilder::new();
-        let filters = Filters {
-            include: Some(vec![]),
-            exclude: None,
-        };
-        let (level, _, _) = configure("perf", "stderr", None, filters, &mut builder).unwrap();
-
-        let output = emitted(
-            level,
-            builder.build(),
-            &[
-                ("nu::command", "regular nu log"),
-                ("nu::perf::main", "perf log"),
-            ],
-        );
-        assert!(
-            !output.contains("regular nu log"),
-            "perf should only allow nu::perf logs: {output}"
-        );
-        assert!(
-            output.contains("perf log"),
-            "perf logs were filtered out: {output}"
-        );
+        let output = std::io::read_to_string(reader).unwrap();
+        assert!(output.contains(kept), "{kept} was filtered out: {output}");
+        assert!(!output.contains(dropped), "{dropped} got through: {output}");
     }
 }
