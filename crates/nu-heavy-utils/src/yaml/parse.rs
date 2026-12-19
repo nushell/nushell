@@ -1123,9 +1123,11 @@ mod v1_x {
 
         let nano = match caps.name("fraction") {
             None => 0,
+            // The regex allows a trailing dot with no digits, which is not a valid float.
+            Some(fraction) if fraction.as_str() == "." => 0,
             Some(fraction) => {
                 let fraction = f64::from_str(fraction.as_str())
-                    .expect("valid fraction, only 1 dot followed by digits");
+                    .map_err(|_| issue(TimestampIssue::InvalidTime))?;
                 Duration::from_secs_f64(fraction).subsec_nanos() as i32
             }
         };
@@ -2123,6 +2125,18 @@ mod tests {
             "2016-12-31T23:59:59.5Z".parse::<DateTime>().unwrap()
         );
         assert!(parse_yaml_v1_1::<Record>("late: 2016-12-31T23:59:61Z").is_err());
+        Ok(())
+    }
+
+    /// The timestamp grammar allows a trailing dot with no fractional digits.
+    #[test]
+    fn parse_timestamp_empty_fraction() -> Result {
+        let record: Record = parse_yaml_v1_1(
+            "implicit: 2001-12-15T02:59:43.\nexplicit: !!timestamp 2001-12-15T02:59:43.Z",
+        )?;
+        let expected = "2001-12-15T02:59:43Z".parse::<DateTime>().unwrap();
+        assert_eq!(record["implicit"].as_date()?, expected);
+        assert_eq!(record["explicit"].as_date()?, expected);
         Ok(())
     }
 }
