@@ -381,3 +381,21 @@ fn custom_value_keys_group_by_their_own_equality() -> Result {
         .run(r#""1.2.3" | into semver | [$in] | group-by --to-table | get 0.group | describe"#)
         .expect_value_eq("semver")
 }
+
+#[rstest]
+#[case("[{a: 1} {a: 1}]", "group-by a")]
+#[case("[{a: 1} {a: 1}]", "group-by --to-table a")]
+#[case("[]", "group-by a")]
+#[case("[]", "group-by --to-table a")]
+fn preserves_metadata(#[case] input: &str, #[case] command: &str) -> Result {
+    let code = format!(
+        "
+        {input}
+        | metadata set --content-type text/plain
+        | {command}
+        | metadata | get content_type
+        "
+    );
+
+    test().run(&code).expect_value_eq("text/plain")
+}
