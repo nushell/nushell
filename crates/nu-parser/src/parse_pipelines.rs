@@ -6,7 +6,7 @@ use crate::{
     Token,
     lite_parser::{LiteCommand, LitePipeline, LiteRedirection, LiteRedirectionTarget, lite_parse},
     parse_expressions::is_env_variable_name,
-    parse_helpers::PERCENT_FORCED_BUILTIN_PARSER_INFO,
+    parse_helpers::{PERCENT_FORCED_BUILTIN_PARSER_INFO, garbage},
     parse_keywords::parse_def_predecl,
     parser::{
         parse_builtin_commands, parse_expression, parse_value, wrap_element_with_collect,
@@ -25,7 +25,10 @@ fn parse_redirection_target(
             file,
             append,
         } => RedirectionTarget::File {
-            expr: parse_value(working_set, *file, &SyntaxShape::Any, None),
+            expr: match file {
+                Some(file) => parse_value(working_set, *file, &SyntaxShape::Any, None),
+                None => garbage(working_set, *connector),
+            },
             append: *append,
             span: *connector,
         },
