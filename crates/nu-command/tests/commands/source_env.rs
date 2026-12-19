@@ -1,3 +1,4 @@
+use nu_protocol::ParseError;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
 use rstest::rstest;
@@ -269,5 +270,23 @@ fn use_after_source_should_not_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("source spam.nu; use spam.nu")?;
+    Ok(())
+}
+
+// The help of this error points at `run`, which runs a script as part of a pipeline.
+#[rstest]
+#[case::first("source spam.nu | length")]
+#[case::last("[1] | source spam.nu")]
+fn source_in_pipeline_is_a_parse_error(
+    #[ignore] playground: Playground,
+    #[case] code: &str,
+) -> Result {
+    playground.file("spam.nu", "[1 2 3]")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_parse_error()?;
+    assert_matches!(err, ParseError::SourceInPipeline(_));
     Ok(())
 }
