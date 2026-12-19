@@ -296,7 +296,7 @@ fn module_file_scope_completers(playground: Playground) -> Result {
     let defs =
         "export def arg [x: string@comp] { $x }; @complete comp\nexport def probe [] { arg ok }";
     playground.file("child.nu", defs)?;
-    playground.file("local.nu", &format!("def comp [] {{ [] }}; {defs}"))?;
+    playground.file("local.nu", format!("def comp [] {{ [] }}; {defs}"))?;
     for (file, warning) in [("child", Some("comp")), ("local", None)] {
         check_module_scope(
             &playground,
