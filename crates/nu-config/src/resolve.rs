@@ -53,7 +53,8 @@ pub fn resolve_paths(
     let home_dir = env.home_dir().unwrap_or_default();
 
     // ── vendor_autoload_dirs ─────────────────────────────────────────────
-    let vendor_autoload_dirs = resolve_vendor_autoload_dirs(env);
+    let vendor_autoload_dirs =
+        resolve_vendor_autoload_dirs(env, option_env!("NU_VENDOR_AUTOLOAD_DIR"));
 
     // ── user_autoload_dirs ───────────────────────────────────────────────
     let user_autoload_dirs = vec![config_home.join("autoload")];
@@ -189,7 +190,7 @@ fn resolve_xdg_base<E: EnvAccess>(
 ///
 /// This logic was moved from `nu-protocol/src/eval_const.rs` /
 /// `get_vendor_autoload_dirs()` so that all path resolution is in one place.
-fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
+fn resolve_vendor_autoload_dirs(env: &impl EnvAccess, packaged: Option<&str>) -> Vec<PathBuf> {
     let into_autoload_path = |mut path: PathBuf| {
         path.push("nushell");
         path.push("vendor");
@@ -201,7 +202,7 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
 
     // Later entries have higher precedence, so a duplicate keeps its last
     // position: remove any earlier occurrence and push it at the end.
-    let mut append = |path: PathBuf| {
+    let append = |dirs: &mut Vec<PathBuf>, path: PathBuf| {
         dirs.retain(|existing| existing != &path);
         dirs.push(path);
     };
@@ -210,7 +211,7 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
     std::iter::once("/Library/Application Support")
         .map(PathBuf::from)
         .map(&into_autoload_path)
-        .for_each(&mut append);
+        .for_each(|path| append(&mut dirs, path));
 
     #[cfg(unix)]
     {
@@ -244,27 +245,28 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
             .filter(|path| path.is_absolute())
             .map(&into_autoload_path)
             .rev()
-            .for_each(&mut append);
+            .for_each(|path| append(&mut dirs, path));
     }
 
     #[cfg(windows)]
     {
         if let Some(path) = env.program_data_dir() {
-            append(into_autoload_path(path));
+            append(&mut dirs, into_autoload_path(path));
         }
     }
 
     // Compile-time NU_VENDOR_AUTOLOAD_DIR: baked into the binary when `nu` is
     // built (e.g. distro packaging). Inserted before the data-home path so
-    // packaged vendor scripts load early in the autoload order.
-    if let Some(path) = option_env!("NU_VENDOR_AUTOLOAD_DIR").map(PathBuf::from)
+    // packaged vendor scripts load early. Keep any position set by XDG.
+    if let Some(path) = packaged.map(PathBuf::from)
         && path.is_absolute()
+        && !dirs.contains(&path)
     {
-        append(path);
+        dirs.push(path);
     }
 
     if let Some(data_dir) = resolve_xdg_base(env, "XDG_DATA_HOME", |e| e.data_dir()) {
-        append(into_autoload_path(data_dir));
+        append(&mut dirs, into_autoload_path(data_dir));
     }
 
     // Runtime NU_VENDOR_AUTOLOAD_DIR: process environment when `nu` starts.
@@ -274,7 +276,7 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
     if let Some(path) = env.var_os("NU_VENDOR_AUTOLOAD_DIR").map(PathBuf::from)
         && path.is_absolute()
     {
-        append(path);
+        append(&mut dirs, path);
     }
 
     // Cover platform fallbacks (including Windows ProgramData), compile-time
@@ -518,6 +520,23 @@ mod tests {
             "expected reverse order, got: {:?}",
             dirs.vendor_autoload_dirs
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_vendor_autoload_packaged_dir_keeps_xdg_priority() {
+        let mut vars = HashMap::new();
+        vars.insert("XDG_DATA_DIRS".into(), "/admin:/opt/homebrew/share".into());
+        let env = test_env_with_platform(vars);
+        let packaged = "/opt/homebrew/share/nushell/vendor/autoload";
+        let dirs = resolve_vendor_autoload_dirs(&env, Some(packaged));
+        let admin = PathBuf::from("/admin/nushell/vendor/autoload");
+        let packaged = PathBuf::from(packaged);
+        let selected: Vec<_> = dirs
+            .iter()
+            .filter(|p| **p == packaged || **p == admin)
+            .collect();
+        assert_eq!(selected, [&packaged, &admin]);
     }
 
     #[cfg(unix)]
