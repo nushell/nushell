@@ -953,6 +953,11 @@ mod test {
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
 
+        // The program would read a file named `-n` as an option
+        playground.empty_file("-n")?;
+        let actual = expand_glob("-*", cwd, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, [Path::new(".").join("-n").into_os_string()]);
+
         Ok(())
     }
 

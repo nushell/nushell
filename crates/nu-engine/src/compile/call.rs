@@ -2,9 +2,9 @@ use super::{BlockBuilder, CompileError, RedirectModes, compile_expression, keywo
 use crate::{DEFERRED_ARGUMENTS_PARSER_INFO, HELP_DECL_ID_PARSER_INFO};
 use nu_protocol::{
     DeclId, IntoSpanned, RegId, Span, Spanned, Type,
-    ast::{Argument, Call, Expr, Expression, ExternalArgument, FlagRef},
+    ast::{Argument, Call, Comparison, Expr, Expression, ExternalArgument, FlagRef, Operator},
     engine::{ENV_VARIABLE_ID, IN_VARIABLE_ID, NU_VARIABLE_ID, StateWorkingSet},
-    ir::{Instruction, Literal, ParserInfo},
+    ir::{DataSlice, Instruction, Literal, ParserInfo},
 };
 
 pub(crate) fn compile_call(
@@ -273,6 +273,16 @@ pub(crate) fn compile_call(
                     return Ok(arg_reg);
                 }
 
+                // A bare word such as `($d)/*` that goes to an external command
+                if let Expr::GlobInterpolation(exprs, _) = &expr.expr
+                    && let [first, rest @ ..] = exprs.as_slice()
+                    && working_set.get_span_contents(expr.span).starts_with(b"(")
+                    && (decl.name() == "run-external" || decl.signature().allows_unknown_args)
+                {
+                    compile_external_glob(working_set, builder, first, rest, expr.span, arg_reg)?;
+                    return Ok(arg_reg);
+                }
+
                 compile_expression(
                     working_set,
                     builder,
@@ -418,6 +428,61 @@ pub(crate) fn compile_help(
     )?;
 
     Ok(())
+}
+
+/// Compile an external argument that starts with a subexpression, such as `($d)/*`.
+///
+/// With an empty or null `$d` that would be the glob `/*`, which expands from the root directory. So
+/// the word stays a string when the subexpression at its start gives no text.
+fn compile_external_glob(
+    working_set: &StateWorkingSet,
+    builder: &mut BlockBuilder,
+    first: &Expression,
+    rest: &[Expression],
+    span: Span,
+    out_reg: RegId,
+) -> Result<(), CompileError> {
+    let rest_reg = builder.next_register()?;
+    for (exprs, reg) in [(std::slice::from_ref(first), out_reg), (rest, rest_reg)] {
+        let text = Expr::StringInterpolation(exprs.to_vec());
+        compile_expression(
+            working_set,
+            builder,
+            &Expression::new_unknown(text, span, Type::String),
+            RedirectModes::value(span),
+            None,
+            reg,
+        )?;
+    }
+
+    let is_empty = builder.clone_reg(out_reg, span)?;
+    let empty = builder.literal(Literal::String(DataSlice::empty()).into_spanned(span))?;
+    builder.push(
+        Instruction::BinaryOp {
+            lhs_dst: is_empty,
+            op: Operator::Comparison(Comparison::Equal),
+            rhs: empty,
+        }
+        .into_spanned(span),
+    )?;
+    builder.push(
+        Instruction::StringAppend {
+            src_dst: out_reg,
+            val: rest_reg,
+        }
+        .into_spanned(span),
+    )?;
+
+    let end = builder.label(None);
+    builder.branch_if(is_empty, end, span)?;
+    builder.push(
+        Instruction::GlobFrom {
+            src_dst: out_reg,
+            no_expand: false,
+        }
+        .into_spanned(span),
+    )?;
+    builder.set_label(end, builder.here())
 }
 
 pub(crate) fn compile_external_call(

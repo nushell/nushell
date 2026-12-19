@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use nu_test_support::prelude::*;
 use rstest::rstest;
@@ -80,30 +80,27 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
 #[nu_test_support::test]
 #[deps(TESTBIN_COCOCO)]
 fn empty_subexpression_before_slash_stays_literal(prefix: &str) -> Result {
-    for value in ["\"\"", "null"] {
+    for (arg, expected) in [("(\"\")/*", "/*"), ("(null)/*", "/*"), ("('')*", "*")] {
         test()
-            .run(format!("{prefix}cococo ({value})/*"))
-            .expect_value_eq("/*")?;
+            .run(format!("{prefix}cococo {arg}"))
+            .expect_value_eq(expected)?;
     }
     Ok(())
 }
 
-#[apply(direct_external_prefixes)]
 #[nu_test_support::test]
-#[deps(TESTBIN_COCOCO)]
-fn glob_match_starting_with_dash_is_not_an_option(
-    prefix: &str,
-    #[ignore] playground: Playground,
-) -> Result {
-    playground.empty_file("-n")?;
-    playground.empty_file("x.txt")?;
+fn empty_subexpression_does_not_break_internal_glob(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    let path = playground.path().to_string_lossy().replace('\\', "/");
+    let code = format!("ls (''){path}/*.txt | length");
+    test().run(code).expect_value_eq(1)
+}
 
-    let actual: String = test()
-        .cwd(playground.path())
-        .run(format!("{prefix}cococo (pwd)/*"))?;
-
-    assert_contains(Path::new(".").join("-n").to_string_lossy(), &actual);
-    Ok(())
+#[test]
+fn wrapped_command_keeps_empty_subexpression_prefix_as_string() -> Result {
+    test()
+        .run("def --wrapped w [...rest] { $rest | each { describe } }; w ('')/foo ('a')/foo")
+        .expect_value_eq(["string", "string"])
 }
 
 #[test]
