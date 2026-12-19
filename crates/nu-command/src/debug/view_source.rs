@@ -299,6 +299,35 @@ and an explicit type annotation is lost. `$nu` and the record bound by
     }
 }
 
+// Render a signature default value so that it parses back to the same default and keeps its
+// behavior in the rebuilt `def` header.
+fn render_default(engine_state: &EngineState, value: &Value) -> String {
+    let expanded = value.to_expanded_string(" ", &Config::default());
+    let nuon =
+        to_nuon(engine_state, value, ToNuonConfig::default()).unwrap_or_else(|_| expanded.clone());
+    match value {
+        // `to_nuon` quotes globs, which stops a bare default like `*.rs` from expanding.
+        Value::Glob {
+            val,
+            no_expand: false,
+            ..
+        } => format!("`{val}`"),
+        // A bare datetime contains `:`, which would split the default while parsing the header.
+        Value::Date { .. } => format!("({nuon})"),
+        // Keep simple durations readable; compound ones need `to_nuon`'s space-free form.
+        Value::Duration { .. } if !expanded.contains(' ') => expanded,
+        // Render each item, so a glob inside a list keeps expanding too.
+        Value::List { vals, .. } => {
+            let items: Vec<_> = vals
+                .iter()
+                .map(|val| render_default(engine_state, val))
+                .collect();
+            format!("[{}]", items.join(", "))
+        }
+        _ => nuon,
+    }
+}
+
 // Helper function to render a custom command as a `def` header followed by the original text of its
 // body. The header is rebuilt from the signature.
 // Why: a custom command records only the span of its body, so the header cannot be quoted from the
@@ -348,31 +377,7 @@ fn render_def(engine_state: &EngineState, name: &str, decl_id: DeclId) -> Option
     }
     for n in vec_of_optional {
         if let Some(s) = n.default_value.clone() {
-            let default = match &s {
-                // `to_nuon` quotes globs, which stops a bare default like `*.rs` from expanding.
-                Value::Glob {
-                    val,
-                    no_expand: false,
-                    ..
-                } => format!("`{val}`"),
-                // A bare datetime contains `:`, which would split the default while parsing the header.
-                Value::Date { .. } => {
-                    let nuon = to_nuon(engine_state, &s, ToNuonConfig::default())
-                        .unwrap_or_else(|_| s.to_expanded_string(" ", &Config::default()));
-                    format!("({nuon})")
-                }
-                // Keep simple durations readable; compound ones need `to_nuon`'s space-free form.
-                Value::Duration { .. } => {
-                    let expanded = s.to_expanded_string(" ", &Config::default());
-                    if expanded.contains(' ') {
-                        to_nuon(engine_state, &s, ToNuonConfig::default()).unwrap_or(expanded)
-                    } else {
-                        expanded
-                    }
-                }
-                _ => to_nuon(engine_state, &s, ToNuonConfig::default())
-                    .unwrap_or_else(|_| s.to_expanded_string(" ", &Config::default())),
-            };
+            let default = render_default(engine_state, &s);
             let _ = write!(
                 &mut final_contents,
                 "{}: {} = {} ",

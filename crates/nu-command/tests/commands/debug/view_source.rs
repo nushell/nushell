@@ -24,6 +24,14 @@ fn keeps_bare_glob_defaults_unquoted() -> Result {
 }
 
 #[test]
+fn keeps_globs_inside_list_defaults_unquoted() -> Result {
+    let code = r#"def f [p: list<glob> = [*.rs "*.txt"]] { $p }; view source f"#;
+    test()
+        .run(code)
+        .expect_value_eq("def f [ p: list<glob> = [`*.rs`, \"*.txt\"] ] { $p }")
+}
+
+#[test]
 fn parenthesizes_datetime_defaults() -> Result {
     let code = "def f [d: datetime = (2020-01-01T10:00:00+02:00)] { $d }; view source f";
     test()
