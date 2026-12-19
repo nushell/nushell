@@ -6234,3 +6234,65 @@ fn invalid_name_error_label_and_help(
     assert_eq!(actual_label, label);
     assert_eq!(actual_help, help);
 }
+
+#[rstest::rstest]
+#[case::plain(r#"$"a)""#)]
+#[case::after_subexpression(r#"$"(1 + 1))""#)]
+#[case::extra_after_escaped_pair(r#"$"\(a))""#)]
+fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    let Some(ParseError::LabeledErrorWithHelp { error, help, .. }) =
+        working_set.parse_errors.first()
+    else {
+        panic!(
+            "expected an unescaped `)` error, got {:?}",
+            working_set.parse_errors
+        );
+    };
+    assert!(error.contains("Unescaped `)`"), "unexpected error: {error}");
+    assert!(help.contains("\\)"), "expected an escape hint, got: {help}");
+}
+
+#[rstest::rstest]
+#[case::escaped(r#"$"a\)""#)]
+#[case::escaped_twice(r#"$"a\\)""#)]
+#[case::escaped_open_and_close(r#"$"\(a)""#)]
+fn escaped_closing_parens_in_interpolated_strings(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    // `\\)` is an escaped backslash followed by a real unescaped `)`, so it should
+    // still report the error; plain `\)` must not.
+    if source == r#"$"a\\)""# {
+        assert!(
+            matches!(
+                working_set.parse_errors.first(),
+                Some(ParseError::LabeledErrorWithHelp { .. })
+            ),
+            "expected an unescaped `)` error, got {:?}",
+            working_set.parse_errors
+        );
+    } else {
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "unexpected parse errors: {:?}",
+            working_set.parse_errors
+        );
+    }
+}
+
+#[test]
+fn single_quoted_interpolation_allows_bare_closing_paren() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, b"$'a)'", false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        working_set.parse_errors
+    );
+}
