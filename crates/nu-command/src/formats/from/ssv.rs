@@ -80,18 +80,6 @@ enum HeaderOptions<'a> {
     WithoutHeaders,
 }
 
-/// Byte offset of the first grapheme starting at or after display column `col`.
-fn byte_at_column(line: &str, col: usize) -> usize {
-    let mut width = 0;
-    for (i, grapheme) in line.grapheme_indices(true) {
-        if width >= col {
-            return i;
-        }
-        width += grapheme.width();
-    }
-    line.len()
-}
-
 fn parse_aligned_columns<'a>(
     lines: impl Iterator<Item = &'a str>,
     headers: HeaderOptions,
@@ -103,22 +91,27 @@ fn parse_aligned_columns<'a>(
     ) -> Vec<Vec<(String, String)>> {
         lines
             .map(|l| {
+                // Column starts are sorted. Advance once per row and never split a grapheme.
+                let mut graphemes = l.grapheme_indices(true).peekable();
+                let mut width = 0;
+                let mut byte_at_column = |column: usize| {
+                    while width < column {
+                        let Some((_, grapheme)) = graphemes.next() else {
+                            return l.len();
+                        };
+                        width += grapheme.width();
+                    }
+                    graphemes.peek().map_or(l.len(), |(index, _)| *index)
+                };
                 headers
                     .iter()
                     .enumerate()
                     .map(|(i, (header_name, start_position))| {
-                        let byte_index_start = byte_at_column(l, *start_position);
-                        let val = match headers.get(i + 1) {
-                            Some((_, end)) => {
-                                let byte_index_end = byte_at_column(l, *end);
-                                l.get(byte_index_start..byte_index_end.max(byte_index_start))
-                            }
-                            None => l.get(byte_index_start..),
-                        }
-                        .unwrap_or("")
-                        .trim()
-                        .into();
-                        (header_name.clone(), val)
+                        let start = byte_at_column(*start_position);
+                        let end = headers
+                            .get(i + 1)
+                            .map_or(l.len(), |(_, column)| byte_at_column(*column));
+                        (header_name.clone(), l[start..end].trim().to_owned())
                     })
                     .collect()
             })
