@@ -104,6 +104,8 @@ fn stor_import_empty_file_errors_and_keeps_existing_data(playground: Playground)
         stor create --table-name stor_import_empty_table --columns { id: int };
         stor insert -t stor_import_empty_table --data-record { id: 1 };
         try { stor import --file-name $env.EMPTY_DB };
+        char newline | save -f $env.EMPTY_DB;
+        try { stor import --file-name $env.EMPTY_DB };
         stor open | query db 'select id from stor_import_empty_table' | get 0.id
     ";
 

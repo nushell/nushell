@@ -59,23 +59,22 @@ impl Command for StorImport {
             }
         };
 
-        // `Connection::restore` opens the source with `OpenFlags::default()`, which includes
-        // `SQLITE_OPEN_CREATE`, so an existing empty file is treated as an empty database and
-        // restored over the in-memory one, discarding its contents without reporting an error.
-        // Check the metadata before opening anything so that cannot happen, and so a non-regular
-        // file such as a FIFO cannot block the open.
+        // Restore uses SQLITE_OPEN_CREATE, so a missing source would be created.
+        // SQLite also accepts an existing empty file as an empty database. Either
+        // restore would discard the in-memory data. Check before opening the path
+        // so a non-regular file such as a FIFO cannot block the open.
         let path = std::path::PathBuf::from(&file_name.item);
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(IoError::new(ErrorKind::FileNotFound, file_name.span, path).into());
-            }
-            Err(err) => return Err(IoError::new(err, file_name.span, path).into()),
-        };
-        if !metadata.is_file() || metadata.len() == 0 {
+        let metadata = std::fs::metadata(&path)
+            .map_err(|err| IoError::new(err.not_found_as(NotFound::File), file_name.span, path))?;
+        // A database needs at least one 512-byte page. On Unix, SQLite can
+        // report a one-byte file as empty.
+        if !metadata.is_file() || metadata.len() < 512 {
             return Err(ShellError::Generic(GenericError::new(
                 "Not a SQLite file",
-                format!("'{}' is empty or is not a regular file", file_name.item),
+                format!(
+                    "'{}' is not a regular file or is too small to be a database",
+                    file_name.item
+                ),
                 file_name.span,
             )));
         }
