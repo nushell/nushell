@@ -12,14 +12,15 @@ use crate::{
 };
 
 use nu_protocol::{
-    Alias, ParseError, Span,
+    Alias, ParseError, Span, Type,
     ast::{Argument, Expr, Expression, Pipeline},
     engine::StateWorkingSet,
 };
 
 use crate::ALIASABLE_PARSER_KEYWORDS;
 
-pub(crate) const ALIAS_WRAPPED_CALL: &str = "alias_wrapped_call";
+/// Declaration ID of the alias being defined, stored as an `Expr::Int` for highlighting.
+pub(crate) const ALIAS_DECL_ID: &str = "alias_decl_id";
 
 /// Find the first `|` or redirection (`o>`, `e>|`, ...) at the top level of an alias's expansion.
 ///
@@ -322,14 +323,6 @@ pub fn parse_alias(
                 },
             };
 
-            // Completion needs the expression parsed by the signature. Keep the call
-            // the alias actually wraps separately for highlighting.
-            if let Some(element) = alias_pipeline.elements.first_mut()
-                && let Expr::Call(call) = &mut element.expr.expr
-            {
-                call.set_parser_info(ALIAS_WRAPPED_CALL.into(), wrapped_call.clone());
-            }
-
             let decl = Alias {
                 name: alias_name,
                 command,
@@ -339,7 +332,18 @@ pub fn parse_alias(
                 extra_description,
             };
 
-            working_set.add_decl(Box::new(decl));
+            let decl_id = working_set.add_decl(Box::new(decl));
+
+            // Leave the signature's arguments intact for completion. A copy of the
+            // wrapped call would share blocks with the alias, so rewriting `$in`
+            // in the definition would also rewrite the alias's input.
+            if let Some(element) = alias_pipeline.elements.first_mut()
+                && let Expr::Call(call) = &mut element.expr.expr
+            {
+                let id = Expr::Int(decl_id.get() as i64);
+                let info = Expression::new(working_set, id, call.head, Type::Int);
+                call.set_parser_info(ALIAS_DECL_ID.into(), info);
+            }
         }
 
         if spans.len() == 2 && working_set.get_span_contents(spans[1]).contains(&b'=') {
