@@ -93,17 +93,18 @@ impl Columns {
     fn parse_row(&self, l: &str, separator: &str) -> Row {
         match self {
             Self::Aligned(headers) => {
-                // Column starts are sorted. Advance once per row and never split a grapheme.
-                let mut graphemes = l.grapheme_indices(true).peekable();
-                let mut width = 0;
+                // Column starts are sorted. Advance once per row and keep graphemes within each field intact.
+                // Splitting after each space keeps a leading combining mark in its own field.
+                let mut graphemes = l.split_inclusive(' ').flat_map(|s| s.graphemes(true));
+                let (mut width, mut byte) = (0, 0);
                 let mut byte_at_column = |column: usize| {
-                    while width < column {
-                        let Some((_, grapheme)) = graphemes.next() else {
-                            return l.len();
-                        };
+                    while width < column
+                        && let Some(grapheme) = graphemes.next()
+                    {
                         width += grapheme.width();
+                        byte += grapheme.len();
                     }
-                    graphemes.peek().map_or(l.len(), |(index, _)| *index)
+                    byte
                 };
                 headers
                     .iter()
@@ -265,6 +266,12 @@ mod tests {
 
     fn owned(x: &str, y: &str) -> (String, String) {
         (String::from(x), String::from(y))
+    }
+
+    #[test]
+    fn aligned_columns_leading_combining_mark() {
+        let result = string_to_table("a  b\n1  \u{301}", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "1"), owned("b", "\u{301}")]]);
     }
 
     #[test]
