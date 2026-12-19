@@ -2055,6 +2055,38 @@ fn test_redirection_with_letmut(#[case] phase: &[u8]) {
 }
 
 #[rstest]
+#[case::stdout("o>", "")]
+#[case::stderr_append("e>>", "")]
+#[case::combined("o+e>", "")]
+#[case::newline("o>", "\n")]
+#[case::semicolon("o>", ";")]
+#[case::comment("o>", " # no target")]
+fn incomplete_file_redirection_is_not_an_argument(#[case] connector: &str, #[case] suffix: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let sig = Signature::build("ls").optional("pattern", SyntaxShape::GlobPattern, "A glob.");
+    let decl_id = working_set.add_decl(sig.predeclare());
+    let source = format!("ls {connector}{suffix}");
+    let block = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(matches!(
+        working_set.parse_errors.first(),
+        Some(ParseError::Expected("redirection target", _))
+    ));
+    let shapes: Vec<_> = flatten_block(&working_set, &block)
+        .into_iter()
+        .map(|(span, shape)| (working_set.get_span_contents(span), shape))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (b"ls".as_slice(), FlatShape::InternalCall(decl_id)),
+            (connector.as_bytes(), FlatShape::Redirection),
+        ]
+    );
+}
+
+#[rstest]
 #[case(b"o>")]
 #[case(b"o>>")]
 #[case(b"e>")]
