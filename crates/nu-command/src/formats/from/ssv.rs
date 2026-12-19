@@ -151,21 +151,22 @@ fn parse_ssv(
     });
     let separator = " ".repeat(split_at.max(1));
 
+    // Measure each gap and field once, using the same widths as parse_row.
+    let width = |s: &str| s.graphemes(true).map(UnicodeWidthStr::width).sum::<usize>();
     let find_indices = |line: &str| {
-        fields(line, &separator)
-            .fold(
-                (0, vec![]),
-                |(current_pos, mut indices), value| match line[current_pos..].find(value) {
-                    None => (current_pos, indices),
-                    Some(index) => {
-                        let absolute_index = current_pos + index;
-                        let prefix = line[..absolute_index].graphemes(true);
-                        indices.push(prefix.map(UnicodeWidthStr::width).sum());
-                        (absolute_index + value.len(), indices)
-                    }
-                },
-            )
-            .1
+        let mut indices = Vec::new();
+        let mut cursor = 0;
+        let mut column = 0;
+        for value in fields(line, &separator) {
+            if let Some(offset) = line[cursor..].find(value) {
+                let start = cursor + offset;
+                column += width(&line[cursor..start]);
+                indices.push(column);
+                column += width(value);
+                cursor = start + value.len();
+            }
+        }
+        indices
     };
 
     let (lines, columns) = if noheaders && aligned_columns {
