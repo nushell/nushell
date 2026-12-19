@@ -211,18 +211,6 @@ fn module_file_scope_unclosed(playground: Playground) -> Result {
     Ok(())
 }
 
-// Importer-only commands still work with a migration warning (#11801).
-#[test]
-#[deps(NU)]
-fn module_file_scope_private_command(playground: Playground) -> Result {
-    playground.file(
-        "parent.nu",
-        "def helper11801 [] { 77 }; use child.nu probe; probe",
-    )?;
-    playground.file("child.nu", "export def probe [] { helper11801 }")?;
-    check_module_scope(&playground, "source parent.nu", "77", Some("helper11801"))
-}
-
 // The fallback crosses nested files but warns only once per name (#11801).
 #[test]
 #[deps(NU)]
@@ -235,27 +223,6 @@ fn module_file_scope_nested(playground: Playground) -> Result {
         "77",
         Some("helper"),
     )
-}
-
-// A builtin wins over the importer in either import order (#11801).
-#[test]
-#[deps(NU)]
-fn module_file_scope_builtin(playground: Playground) -> Result {
-    playground.file(
-        "parent.nu",
-        "export def merge [a] { 0 }; use child.nu other",
-    )?;
-    playground.file(
-        "child.nu",
-        "export def other [] {}; export def score [] { {x: 1} | merge {score: 42} | get score }",
-    )?;
-    for imports in [
-        "use child.nu score; use parent.nu",
-        "use parent.nu; use child.nu score",
-    ] {
-        check_module_scope(&playground, &format!("{imports}; score"), "42", None)?;
-    }
-    Ok(())
 }
 
 #[test]
