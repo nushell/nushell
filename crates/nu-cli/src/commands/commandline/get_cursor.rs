@@ -33,7 +33,7 @@ impl Command for CommandlineGetCursor {
         _input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let repl = engine_state.repl_state.lock().expect("repl state mutex");
-        // Mid-cluster positions count as past the cluster, matching `snap_to_grapheme_boundary`.
+        // Mid-cluster positions count as past the cluster, matching `flush_engine_state_repl_buffer`.
         let char_pos = repl
             .buffer
             .grapheme_indices(true)
@@ -103,7 +103,7 @@ mod tests {
         run_edit(&engine_state, None, "\r");
         run_edit(&engine_state, Some("append"), "\n");
         assert_eq!(run_get_cursor(&engine_state), 1);
-        assert_eq!(engine_state.repl_state.lock().expect("lock").cursor_pos, 2);
+        assert_eq!(engine_state.repl_state.lock().expect("lock").cursor_pos, 1);
 
         // Base char followed by --append combining mark merges into one grapheme cluster.
         run_edit(&engine_state, None, "e");
@@ -121,19 +121,36 @@ mod tests {
     fn insert_merging_graphemes_keeps_cursor_on_boundary() {
         let engine_state = setup_engine();
 
-        // Inserting CR before LF at byte offset 0 merges into one CRLF grapheme cluster.
+        // Inserting CR before LF at byte offset 0 keeps the exact cursor offset for follow-up inserts.
         run_edit(&engine_state, None, "\n");
         engine_state.repl_state.lock().expect("lock").cursor_pos = 0;
         run_edit(&engine_state, Some("insert"), "\r");
         assert_eq!(run_get_cursor(&engine_state), 1);
-        assert_eq!(engine_state.repl_state.lock().expect("lock").cursor_pos, 2);
+        assert_eq!(engine_state.repl_state.lock().expect("lock").cursor_pos, 1);
+        run_edit(&engine_state, Some("insert"), "x");
+        assert_eq!(
+            engine_state.repl_state.lock().expect("lock").buffer,
+            "\rx\n"
+        );
+        assert_eq!(run_get_cursor(&engine_state), 2);
+
+        // Two sequential flag-codepoint inserts before an existing flag do not jump past it.
+        run_edit(&engine_state, None, "\u{1F1EC}\u{1F1E7}");
+        engine_state.repl_state.lock().expect("lock").cursor_pos = 0;
+        run_edit(&engine_state, Some("insert"), "\u{1F1FA}");
+        run_edit(&engine_state, Some("insert"), "\u{1F1F8}");
+        assert_eq!(
+            engine_state.repl_state.lock().expect("lock").buffer,
+            "\u{1F1FA}\u{1F1F8}\u{1F1EC}\u{1F1E7}"
+        );
+        assert_eq!(run_get_cursor(&engine_state), 1);
 
         // Inserting a combining mark after base char keeps cursor on grapheme boundary.
         run_edit(&engine_state, None, "e");
         run_edit(&engine_state, Some("insert"), "\u{0301}");
         assert_eq!(run_get_cursor(&engine_state), 1);
 
-        // Stale mid-grapheme or out-of-bounds cursor_pos before --insert snaps cleanly.
+        // Mid-cluster cursor_pos stays exact; out-of-bounds cursor_pos clamps to buffer end.
         {
             let mut repl = engine_state.repl_state.lock().expect("lock");
             repl.buffer = "\r\n".to_string();
@@ -142,7 +159,7 @@ mod tests {
         run_edit(&engine_state, Some("insert"), "a");
         assert_eq!(
             engine_state.repl_state.lock().expect("lock").buffer,
-            "\r\na"
+            "\ra\n"
         );
         assert_eq!(run_get_cursor(&engine_state), 2);
 
@@ -150,9 +167,9 @@ mod tests {
         run_edit(&engine_state, Some("insert"), "b");
         assert_eq!(
             engine_state.repl_state.lock().expect("lock").buffer,
-            "\r\nab"
+            "\ra\nb"
         );
-        assert_eq!(run_get_cursor(&engine_state), 3);
+        assert_eq!(run_get_cursor(&engine_state), 4);
     }
 
     #[test]
