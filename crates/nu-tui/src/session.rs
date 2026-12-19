@@ -56,9 +56,9 @@ pub enum Rows<'a> {
 #[derive(Debug)]
 pub struct SharedRows {
     rows: Vec<Value>,
-    /// Where each row sits in the unfiltered list. `None` when the rows do
-    /// not come from filtering a list (a tree's nodes).
-    sources: Option<Vec<usize>>,
+    /// Where each row sits in the unfiltered list, ascending. A tree's
+    /// unfiltered list is its open nodes (see [`TreeRow::source`]).
+    sources: Vec<usize>,
 }
 
 impl Rows<'_> {
@@ -66,7 +66,7 @@ impl Rows<'_> {
     /// when shown row `i` is row `i` of that list.
     fn sources(&self) -> Option<&[usize]> {
         match self {
-            Rows::Shared(shared) => shared.sources.as_deref(),
+            Rows::Shared(shared) => Some(&shared.sources),
             Rows::Borrowed(_) => None,
         }
     }
@@ -554,13 +554,16 @@ impl Session {
             return Rows::Shared(Rc::clone(rows));
         }
         match self.kind(id) {
-            Some(WidgetKind::Tree(_)) => self.share_rows(
-                id,
-                SharedRows {
-                    rows: self.tree_rows(id).iter().map(|r| r.value.clone()).collect(),
-                    sources: None,
-                },
-            ),
+            Some(WidgetKind::Tree(_)) => {
+                let nodes = self.tree_rows(id);
+                self.share_rows(
+                    id,
+                    SharedRows {
+                        rows: nodes.iter().map(|r| r.value.clone()).collect(),
+                        sources: nodes.iter().map(|r| r.source).collect(),
+                    },
+                )
+            }
             Some(_) => self.filtered(id, self.source_rows(id)),
             None => Rows::Borrowed(&[]),
         }
@@ -588,7 +591,7 @@ impl Session {
                 .iter()
                 .filter_map(|&i| rows.get(i).cloned())
                 .collect(),
-            sources: Some(sources),
+            sources,
         };
         self.share_rows(id, shared)
     }
@@ -1083,7 +1086,14 @@ impl Session {
         let Some(mut list) = self.state(id).and_then(WidgetState::as_list).cloned() else {
             return;
         };
-        list.clamp(&self.rows(id), self.source_rows(id).len());
+        // Counting a tree's open nodes takes a second flatten. Its highlight
+        // does without the bound: that only matters while nothing is shown,
+        // and the clamp after it puts the highlight on a node again.
+        let total = match self.kind(id) {
+            Some(WidgetKind::Tree(_)) => usize::MAX,
+            _ => self.source_rows(id).len(),
+        };
+        list.clamp(&self.rows(id), total);
         if let Some(slot) = self.states.get_mut(id).and_then(WidgetState::as_list_mut) {
             *slot = list;
         }
@@ -1296,6 +1306,11 @@ impl Session {
                 "select: row {index} is out of range, `{id}` has {total} rows"
             ));
         }
+        // A tree's `index` counts shown nodes, its highlight open ones.
+        let index = match self.kind(&id) {
+            Some(WidgetKind::Tree(_)) => self.rows(&id).source(index).unwrap_or(index),
+            _ => index,
+        };
         let Some(list) = self.states.get_mut(&id).and_then(WidgetState::as_list_mut) else {
             return Err(format!("select: `{id}` is not a table, tree, or select"));
         };
@@ -3267,6 +3282,43 @@ mod tests {
             let expected = if colored { Color::Cyan } else { Color::Reset };
             assert_eq!(fg, Some(expected), "colored: {colored}");
         }
+    }
+
+    #[test]
+    fn a_filtered_tree_draws_the_highlight_on_its_node() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let fruit = ["apple", "banana", "cherry", "date"];
+        let tree = WidgetKind::Tree(TreeWidget {
+            walk: false,
+            column: "name".into(),
+            multi: false,
+        });
+        let mut session = Session::new(app(
+            vec![search("search-0", None), Widget::new("tree-0", tree)],
+            Value::test_list(fruit.map(Value::test_string).to_vec()),
+        ));
+        session.focused = Some("search-0".into());
+        // `e` hides banana; Down moves from apple to cherry.
+        key(&mut session, 'e');
+        press(&mut session, KeyCode::Down, KeyModifiers::NONE);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("terminal");
+        terminal
+            .draw(|f| crate::render::render(f, &mut session))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let style_of = |name: &str| {
+            let cells = |y| (0..40).filter_map(move |x| buffer.cell((x, y)));
+            let (y, at) = (0..10)
+                .find_map(|y| {
+                    let line: Vec<&str> = cells(y).map(|c| c.symbol()).collect();
+                    let at = (0..line.len()).find(|&x| line[x..].concat().starts_with(name))?;
+                    Some((y, at))
+                })
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            cells(y).nth(at).map(|c| c.style())
+        };
+        assert_eq!(style_of("apple"), style_of("date"));
+        assert_ne!(style_of("cherry"), style_of("apple"));
     }
 
     #[test]

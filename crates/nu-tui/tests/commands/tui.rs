@@ -1594,6 +1594,62 @@ fn a_search_bind_does_not_take_an_arrow_from_a_search_box() -> Result {
 }
 
 #[test]
+fn tree_highlight_stays_on_its_node_when_the_filter_changes() -> Result {
+    let fruit = "[apple berry cherry date elder]";
+    // `fruit` holds two nodes once it is open.
+    let nested = "{fruit: {apple: 1, banana: 2}, veg: 3}";
+    for (data, keys, path) in [
+        // Widen, narrow, and hide every node.
+        ("[apple banana cherry date]", "type:e down backspace", "2"),
+        (fruit, "type:e down down type:r", "2"),
+        (fruit, "down down type:zz backspace backspace", "2"),
+        // The query hides the node: the next one shown, else the last.
+        (fruit, "down type:app backspace backspace backspace", "0"),
+        (fruit, "down down down type:r", "4"),
+        // A node inside an open one, through a query that hides every node.
+        (
+            nested,
+            "tab right down down shift+tab type:zz esc",
+            "fruit/banana",
+        ),
+        // Opening a node while a query hides the ones above it.
+        (nested, "down type:veg tab right shift+tab esc", "veg"),
+        (
+            "{a: {b: 1}, fig: {fog: 2}}",
+            "type:f tab right down shift+tab esc",
+            "fig/fog",
+        ),
+    ] {
+        test()
+            .run(format!(
+                "{data} | tui search --focus | tui tree --id t | tui debug --keys [{keys}] | get values.t.path"
+            ))
+            .expect_value_eq(path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_filtered_tree_acts_on_the_node_it_highlights() -> Result {
+    // `e` shows apple, cherry, and date; cherry is the second.
+    let fruit = "[apple banana cherry date] | tui search --focus";
+    let checked: Vec<String> = test().run(format!(
+        "{fruit} | tui tree --multi | tui debug --keys [type:e down tab space shift+tab backspace enter] | get selected"
+    ))?;
+    assert_eq!(checked, vec!["cherry".to_string()]);
+    // A click, and a hook's `select`, whose `index` counts shown nodes as
+    // `values.<id>.index` does.
+    for keys in [r#"type:e "click:3,5""#, "type:e ctrl+g"] {
+        test()
+            .run(format!(
+                "{fruit} | tui tree --id t | tui bind ctrl+g {{|| {{action: select, id: t, index: 1}} }} | tui debug --keys [{keys}] | [$in.values.t.value ($in.values.t.index | into string)]"
+            ))
+            .expect_value_eq(["cherry", "1"])?;
+    }
+    Ok(())
+}
+
+#[test]
 fn enter_on_a_log_submits_the_checked_rows() -> Result {
     let selected: Vec<String> = test().run(
         "[a b c] | tui split [(tui table --multi) (tui log)] | tui debug --keys [space down space tab enter] | get selected",
