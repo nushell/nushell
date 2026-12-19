@@ -516,7 +516,11 @@ fn expand_glob(
         for m in matches {
             signals.check(&span)?;
             if let Ok(arg) = m {
-                let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
+                let mut arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
+                // The program would read a file named `-rf` as an option
+                if arg.as_os_str().as_encoded_bytes().starts_with(b"-") {
+                    arg = Path::new(".").join(arg);
+                }
                 result.push(arg.into());
             } else {
                 result.push(fallback());

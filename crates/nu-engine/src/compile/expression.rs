@@ -6,8 +6,8 @@ use super::{
 use nu_protocol::{
     ENV_VARIABLE_ID, IN_VARIABLE_ID, IntoSpanned, RegId, Value, VarId,
     ast::{
-        Block, CellPath, Expr, Expression, ListItem, Math, Operator, RecordItem, Traverse,
-        ValueWithUnit,
+        Block, CellPath, Comparison, Expr, Expression, ListItem, Math, Operator, RecordItem,
+        Traverse, ValueWithUnit,
     },
     engine::StateWorkingSet,
     ir::{DataSlice, Instruction, Literal},
@@ -615,8 +615,31 @@ pub(crate) fn compile_expression(
                 lit(builder, Literal::String(DataSlice::empty()))?;
             }
 
+            // `($d)/*` with an empty or null `$d` would expand from the root directory. When only
+            // subexpressions come before a `/`, note whether they produced any text.
+            let is_glob = matches!(expr.expr, Expr::GlobInterpolation(..));
+            let mut only_subexprs = exprs_iter.len() == exprs.len();
+            let mut has_prefix = None;
+
             // Compile each expression and append to out_reg
             for expr in exprs_iter {
+                if let Expr::String(text) = &expr.expr {
+                    if is_glob && only_subexprs && text.starts_with(std::path::is_separator) {
+                        let prefix = builder.clone_reg(out_reg, expr.span)?;
+                        let empty = builder
+                            .literal(Literal::String(DataSlice::empty()).into_spanned(expr.span))?;
+                        builder.push(
+                            Instruction::BinaryOp {
+                                lhs_dst: prefix,
+                                op: Operator::Comparison(Comparison::NotEqual),
+                                rhs: empty,
+                            }
+                            .into_spanned(expr.span),
+                        )?;
+                        has_prefix = Some(prefix);
+                    }
+                    only_subexprs = false;
+                }
                 let scratch_reg = builder.next_register()?;
                 compile_expression(
                     working_set,
@@ -637,6 +660,19 @@ pub(crate) fn compile_expression(
 
             // If it's a glob interpolation, change it to a glob
             if let Expr::GlobInterpolation(_, no_expand) = expr.expr {
+                if let Some(has_prefix) = has_prefix {
+                    // Keep the word literal. The `GlobFrom` below leaves a glob as it is.
+                    let expand = builder.label(None);
+                    builder.branch_if(has_prefix, expand, expr.span)?;
+                    builder.push(
+                        Instruction::GlobFrom {
+                            src_dst: out_reg,
+                            no_expand: true,
+                        }
+                        .into_spanned(expr.span),
+                    )?;
+                    builder.set_label(expand, builder.here())?;
+                }
                 builder.push(
                     Instruction::GlobFrom {
                         src_dst: out_reg,

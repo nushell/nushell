@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use nu_test_support::prelude::*;
 use rstest::rstest;
@@ -65,32 +65,44 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     playground.empty_file("D&D_volume_2.txt")?;
     playground.empty_file("foo.sh")?;
 
-    let actual: String = test()
-        .cwd(playground.path())
-        .run(format!("{prefix}cococo *.txt"))?;
+    for arg in ["*.txt", "(pwd)/*.txt"] {
+        let actual: String = test()
+            .cwd(playground.path())
+            .run(format!("{prefix}cococo {arg}"))?;
 
-    assert_contains("D&D_volume_1.txt", &actual);
-    assert_contains("D&D_volume_2.txt", actual);
+        assert_contains("D&D_volume_1.txt", &actual);
+        assert_contains("D&D_volume_2.txt", actual);
+    }
+    Ok(())
+}
+
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn empty_subexpression_before_slash_stays_literal(prefix: &str) -> Result {
+    for value in ["\"\"", "null"] {
+        test()
+            .run(format!("{prefix}cococo ({value})/*"))
+            .expect_value_eq("/*")?;
+    }
     Ok(())
 }
 
 #[apply(direct_external_prefixes)]
 #[nu_test_support::test]
 #[deps(TESTBIN_COCOCO)]
-fn bare_word_starting_with_subexpression_expands_path_glob(
+fn glob_match_starting_with_dash_is_not_an_option(
     prefix: &str,
     #[ignore] playground: Playground,
 ) -> Result {
-    playground.empty_file("D&D_volume_1.txt")?;
-    playground.empty_file("D&D_volume_2.txt")?;
-    playground.empty_file("foo.sh")?;
+    playground.empty_file("-n")?;
+    playground.empty_file("x.txt")?;
 
     let actual: String = test()
         .cwd(playground.path())
-        .run(format!("{prefix}cococo (pwd)/*.txt"))?;
+        .run(format!("{prefix}cococo (pwd)/*"))?;
 
-    assert_contains("D&D_volume_1.txt", &actual);
-    assert_contains("D&D_volume_2.txt", actual);
+    assert_contains(Path::new(".").join("-n").to_string_lossy(), &actual);
     Ok(())
 }
 
