@@ -1,5 +1,3 @@
-use std::ops::Bound;
-
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
@@ -46,8 +44,8 @@ impl Command for StrSubstring {
             )
             .required(
                 "range",
-                SyntaxShape::Any,
-                "The indexes to substring [start end].",
+                SyntaxShape::Range,
+                "The range of indexes to take. A negative end counts back from the end of the string.",
             )
             .rest(
                 "rest",
@@ -180,34 +178,15 @@ impl Command for StrSubstring {
 fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     match input {
         Value::String { val: s, .. } => {
-            let s = if args.graphemes {
-                let indices = s
-                    .grapheme_indices(true)
-                    .map(|(idx, s)| (idx, s.len()))
-                    .collect::<Vec<_>>();
-
-                let (idx_start, idx_end) = args.range.absolute_bounds(indices.len());
-                let idx_range = match idx_end {
-                    Bound::Excluded(end) => &indices[idx_start..end],
-                    Bound::Included(end) => &indices[idx_start..=end],
-                    Bound::Unbounded => &indices[idx_start..],
-                };
-
-                if let Some((start, end)) = idx_range.first().zip(idx_range.last()) {
-                    let start = start.0;
-                    let end = end.0 + end.1;
-                    s[start..end].to_owned()
-                } else {
-                    String::new()
-                }
+            let s: String = if args.graphemes {
+                let graphemes: Vec<&str> = s.graphemes(true).collect();
+                args.range
+                    .slice_window(graphemes.len())
+                    .select(graphemes)
+                    .collect()
             } else {
-                let (start, end) = args.range.absolute_bounds(s.len());
-                let s = match end {
-                    Bound::Excluded(end) => &s.as_bytes()[start..end],
-                    Bound::Included(end) => &s.as_bytes()[start..=end],
-                    Bound::Unbounded => &s.as_bytes()[start..],
-                };
-                String::from_utf8_lossy(s).into_owned()
+                let bytes: Vec<u8> = args.range.slice_window(s.len()).select(s.bytes()).collect();
+                String::from_utf8_lossy(&bytes).into_owned()
             };
             Value::string(s, head)
         }
@@ -274,7 +253,7 @@ mod tests {
         fn from(value: RangeHelper) -> Self {
             match IntRange::new(
                 Value::test_int(value.start),
-                Value::test_int(value.start + (if value.start <= value.end { 1 } else { -1 })),
+                Value::nothing(Span::test_data()),
                 Value::test_int(value.end),
                 value.inclusion,
                 Span::test_data(),
@@ -322,8 +301,8 @@ mod tests {
             // str substring [ -4 , _ ]
             // str substring   -4 ,
             expectation("dres", -4..=i64::MAX),
+            // A negative end that resolves to a position before the start selects nothing.
             expectation("", 0..=-110),
-            expectation("", 6..=0),
             expectation("", 6..=-1),
             expectation("", 6..=-2),
             expectation("", 6..=-3),

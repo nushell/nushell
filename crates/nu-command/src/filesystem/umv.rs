@@ -60,6 +60,11 @@ impl Command for UMv {
                     .into_value(Span::test_data()),
                 ])),
             },
+            Example {
+                description: "Replace an existing empty directory instead of moving into it.",
+                example: "mv --exact replacement existing-target-dir",
+                result: None,
+            },
         ]
     }
 
@@ -94,6 +99,11 @@ impl Command for UMv {
             )
             .switch("no-clobber", "Do not overwrite an existing file.", Some('n'))
             .switch("all", "Let glob patterns match hidden names (those starting with '.') at any depth.", Some('a'))
+            .switch(
+                "exact",
+                "Treat the destination as a normal file. Replaces an existing empty directory instead of moving into it. Equivalent to --no-target-directory in coreutils.",
+                None,
+            )
             .rest(
                 "paths",
                 SyntaxShape::OneOf(vec![SyntaxShape::GlobPattern, SyntaxShape::String]),
@@ -120,6 +130,7 @@ impl Command for UMv {
             && !stack.is_stderr_suppressed();
         let verbose = call.has_flag(engine_state, stack, "verbose")?;
         let all = call.has_flag(engine_state, stack, "all")?;
+        let exact = call.has_flag(engine_state, stack, "exact")?;
         let overwrite = if no_clobber {
             uu_mv::OverwriteMode::NoClobber
         } else if interactive {
@@ -208,6 +219,17 @@ impl Command for UMv {
         }
         let source_files: Vec<PathBuf> = files.into_iter().flat_map(|x| x.0).collect();
 
+        if exact && source_files.len() > 1 {
+            return Err(ShellError::Generic(
+                GenericError::new(
+                    "--exact takes one source",
+                    format!("{} sources given", source_files.len()),
+                    call.head,
+                )
+                .with_help("Drop --exact to move several files into a directory"),
+            ));
+        }
+
         // Add back the target after globbing
         let abs_target_path = expand_path_with(
             nu_utils::strip_ansi_string_unlikely(spanned_target.item.to_string()),
@@ -216,23 +238,24 @@ impl Command for UMv {
         );
 
         // Collect verbose messages before the move
-        let verbose_msgs: Vec<(PathBuf, PathBuf)> = if verbose {
+        let verbose = verbose.then(|| {
+            let into_dir = !exact && abs_target_path.is_dir();
+
             source_files
                 .iter()
                 .map(|src| {
-                    let dest = if abs_target_path.is_dir() {
+                    let dest = if into_dir {
                         abs_target_path.join(src.file_name().unwrap_or_default())
                     } else {
                         abs_target_path.clone()
                     };
                     (src.clone(), dest)
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                .collect::<Vec<_>>()
+        });
+
         let mut files_for_mv = source_files;
-        files_for_mv.push(abs_target_path.clone());
+        files_for_mv.push(abs_target_path);
         let files_for_mv = files_for_mv
             .into_iter()
             .map(|p| p.into_os_string())
@@ -245,7 +268,7 @@ impl Command for UMv {
             backup: BackupMode::None,
             update,
             target_dir: None,
-            no_target_dir: false,
+            no_target_dir: exact,
             strip_slashes: false,
             debug: false,
             context: None,
@@ -258,25 +281,25 @@ impl Command for UMv {
             )));
         }
 
-        if verbose {
-            let output: Vec<Value> = verbose_msgs
-                .into_iter()
-                .map(|(src, dest)| {
-                    record! {
-                        "source" => Value::string(src.display().to_string(), call.head),
-                        "destination" => Value::string(dest.display().to_string(), call.head),
-                        "message" => Value::string(translate!(
-                            "mv-verbose-renamed",
-                            "from" => src.display().to_string(),
-                            "to" => dest.display().to_string(),
-                        ), call.head)
-                    }
-                    .into_value(call.head)
-                })
-                .collect();
-            Ok(PipelineData::Value(Value::list(output, call.head), None))
-        } else {
-            Ok(PipelineData::empty())
-        }
+        let Some(verbose) = verbose else {
+            return Ok(PipelineData::empty());
+        };
+
+        let output: Vec<Value> = verbose
+            .into_iter()
+            .map(|(src, dest)| {
+                record! {
+                    "source" => Value::string(src.display().to_string(), call.head),
+                    "destination" => Value::string(dest.display().to_string(), call.head),
+                    "message" => Value::string(translate!(
+                        "mv-verbose-renamed",
+                        "from" => src.display().to_string(),
+                        "to" => dest.display().to_string(),
+                    ), call.head)
+                }
+                .into_value(call.head)
+            })
+            .collect();
+        Ok(PipelineData::Value(Value::list(output, call.head), None))
     }
 }

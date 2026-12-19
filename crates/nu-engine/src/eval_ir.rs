@@ -20,7 +20,7 @@ use nu_protocol::{
     },
 };
 
-use crate::env::{is_automatic_env_var, var};
+use crate::env::{convert_env_var, is_automatic_env_var, var};
 use crate::{
     convert_env_vars, eval_block_with_early_return,
     named_flags::{check_switch_value, normalize_engine_arguments},
@@ -842,6 +842,16 @@ fn eval_instruction<D: DebugContext>(
                     ctx.stack.last_exit_code_written = true;
                 }
 
+                let value = if is_config {
+                    value
+                } else if update_conversions {
+                    // Every later conversion would fail on a non-record, so don't store one.
+                    value.as_record()?;
+                    value
+                } else {
+                    convert_env_var(ctx.engine_state, ctx.stack, &key, value)?
+                };
+
                 ctx.stack.add_env_var(key.into_owned(), value.clone());
 
                 if is_config {
@@ -1111,7 +1121,9 @@ fn eval_instruction<D: DebugContext>(
         }
         Instruction::ListSpread { src_dst, items } => {
             let list_value = ctx.collect_reg(*src_dst, *span)?;
-            let items = ctx.collect_reg(*items, *span)?;
+            let items = ctx
+                .collect_reg(*items, *span)?
+                .expand_bounded_range(*span)?;
             let list_span = list_value.span();
             let items_span = items.span();
             let items = match items {
@@ -1565,8 +1577,11 @@ fn literal_value(
             let start = ctx.collect_reg(*start, span)?;
             let step = ctx.collect_reg(*step, span)?;
             let end = ctx.collect_reg(*end, span)?;
-            let range = Range::new(start, step, end, *inclusion, span)?;
-            Value::range(range, span)
+            let mut range = Value::range(Range::new(start, step, end, *inclusion, span)?, span);
+            // Counting through the range later, as a spread, a comparison or a command that takes
+            // a list as input does, then stops on Ctrl-C.
+            range.inject_signals(ctx.engine_state);
+            range
         }
         Literal::List { capacity } => Value::list(Vec::with_capacity(*capacity), span),
         Literal::Record { capacity } => Value::record(Record::with_capacity(*capacity), span),
@@ -1857,6 +1872,7 @@ fn eval_call_frame<D: DebugContext>(
         let block = engine_state.get_block(block_id);
 
         // check types after acquiring block to avoid unnecessarily cloning Signature
+        input = input.prepare_range_input(&block.signature, engine_state);
         check_input_types(&input, &block.signature, head)?;
 
         // Expand record spreads into named flags; drop null named values.
@@ -1913,6 +1929,7 @@ fn eval_call_frame<D: DebugContext>(
                 .find_decl(b"ignore", &[])
                 .is_some_and(|ignore_decl_id| ignore_decl_id == decl_id);
         if !allow_error_input {
+            input = input.prepare_range_input(&signature, engine_state);
             check_input_types(&input, &signature, head)?;
         }
 
@@ -2259,6 +2276,13 @@ fn check_input_types(
     head: Span,
 ) -> Result<(), ShellError> {
     let io_types = &signature.input_output_types;
+    // Whether the command takes a type matching `pred`, directly or inside a `oneof`.
+    let accepts = |pred: fn(&Type) -> bool| {
+        io_types.iter().any(|(ty, _)| match ty {
+            Type::OneOf(oneof) => oneof.iter().any(pred),
+            ty => pred(ty),
+        })
+    };
 
     // If a command doesn't have any input/output types, then treat command input type as any
     if io_types.is_empty() {
@@ -2279,14 +2303,7 @@ fn check_input_types(
         // checked like any other input, so `[nothing -> X, polars_dataframe -> X]` rejects some
         // other plugin's custom value the same way `polars_dataframe -> X` does.
         PipelineData::Value(Value::Custom { .. }, ..)
-            if io_types.iter().any(|(input_type, _)| {
-                let is_collection =
-                    |ty: &Type| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_));
-                match input_type {
-                    Type::OneOf(oneof) => oneof.iter().any(is_collection),
-                    ty => is_collection(ty),
-                }
-            }) =>
+            if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_) | Type::Record(_))) =>
         {
             return Ok(());
         }
@@ -2306,6 +2323,20 @@ fn check_input_types(
 
     match (input, expected_string) {
         (PipelineData::Empty, _) => Err(ShellError::PipelineEmpty { dst_span: head }),
+        // `null` into a command taking lists but no string or number, for which `""` or `0` could
+        // be meant instead: suggest `default []`
+        (PipelineData::Value(Value::Nothing { .. }, ..), Some(expected_string))
+            if accepts(|ty| matches!(ty, Type::List(_) | Type::Table(_)))
+                && !accepts(|ty| {
+                    ty.is_numeric() || matches!(ty, Type::String | Type::Duration | Type::Filesize)
+                }) =>
+        {
+            Err(ShellError::NothingInputNotSupported {
+                exp_input_type: expected_string,
+                dst_span: head,
+                src_span: input.span().unwrap_or(head),
+            })
+        }
         (_, Some(expected_string)) => Err(ShellError::OnlySupportsThisInputType {
             exp_input_type: expected_string,
             wrong_type: input.get_type().to_string(),
@@ -2370,7 +2401,7 @@ fn get_var(ctx: &mut EvalContext<'_>, var_id: VarId, span: Span) -> Result<Value
     }
 }
 
-/// Get an environment variable (case-insensitive lookup is handled by EnvName)
+/// Get an environment variable ([`EnvName`] compares names as the platform does)
 fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value> {
     // Read scopes in order
     for overlays in ctx
@@ -2390,7 +2421,7 @@ fn get_env_var<'a>(ctx: &'a mut EvalContext<'_>, key: &str) -> Option<&'a Value>
             let is_hidden = |key: &EnvName| hidden.is_some_and(|hidden| hidden.contains(key));
 
             if let Some(val) = map
-                // Check for exact match (now case-insensitive due to EnvName)
+                // `EnvName` decides whether case matters
                 .get(&EnvName::from(key))
                 // Skip when encountering an overlay where the key is hidden
                 .filter(|_| !is_hidden(&EnvName::from(key)))

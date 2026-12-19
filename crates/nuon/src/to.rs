@@ -253,6 +253,9 @@ fn value_to_string(
         Value::Filesize { val, .. } => Ok(format!("{}b", val.get())),
         Value::Float { val, .. } => Ok(ObviousFloat(*val).to_string()),
         Value::Int { val, .. } => Ok(val.to_string()),
+        // An empty container is `[]` or `{}` in every style. Under indentation, the newlines
+        // that open and close a container would otherwise leave a blank line inside it.
+        Value::List { vals, .. } if vals.is_empty() => Ok("[]".to_string()),
         Value::List { vals, .. } => {
             let headers = get_columns(vals);
             let is_table =
@@ -444,6 +447,7 @@ fn value_to_string(
             Range::IntRange(range) => Ok(range.to_string()),
             Range::FloatRange(range) => Ok(range.to_string()),
         },
+        Value::Record { val, .. } if val.is_empty() => Ok("{}".to_string()),
         Value::Record { val, .. } => {
             let mut collection = vec![];
             for (col, val) in &**val {

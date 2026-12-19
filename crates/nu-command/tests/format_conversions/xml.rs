@@ -94,6 +94,14 @@ fn to_xml_partial_escape() -> Result {
 }
 
 #[test]
+fn to_xml_pi_without_content_has_no_space() -> Result {
+    test()
+        .cwd("tests/fixtures/formats")
+        .run("{tag: root content: [{tag: '?qwe'}]} | to xml")
+        .expect_value_eq("<root><?qwe?></root>")
+}
+
+#[test]
 fn to_xml_pi_comment_not_escaped() -> Result {
     // PI and comment content should not be escaped
     let code = r#"

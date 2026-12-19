@@ -99,7 +99,10 @@ pub struct ToDelimitedDataArgs {
 
 /// Parses a flag's `Value` as a single character, producing an error that names the flag
 /// (rather than `Value::as_char`'s hardcoded "separator") when the value isn't one character.
-pub fn parse_single_char_flag(value: Value, flag_name: &str) -> Result<Spanned<char>, ShellError> {
+pub(crate) fn parse_single_char_flag(
+    value: Value,
+    flag_name: &str,
+) -> Result<Spanned<char>, ShellError> {
     let span = value.span();
     match value.as_char() {
         Ok(item) => Ok(Spanned { item, span }),
@@ -113,7 +116,11 @@ pub fn parse_single_char_flag(value: Value, flag_name: &str) -> Result<Spanned<c
 
 /// Validates that a flag's character is ASCII and converts it to the byte the `csv` crate wants,
 /// pointing any error at the flag's own value instead of the command's head.
-fn ascii_char_flag(value: Spanned<char>, flag_name: &str, head: Span) -> Result<u8, ShellError> {
+pub(crate) fn ascii_char_flag(
+    value: Spanned<char>,
+    flag_name: &str,
+    head: Span,
+) -> Result<u8, ShellError> {
     if value.item.is_ascii() {
         Ok(value.item as u8)
     } else {

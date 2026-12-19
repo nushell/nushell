@@ -410,8 +410,6 @@ fn complex_const_overlay_use(#[case] code: &str, #[case] expect: impl IntoValue)
 }
 
 #[test]
-#[should_panic(expected = "Expected \"Variable not found.\", got \"Cannot hide default overlay.\"")]
-// #[ignore = "TODO: `overlay hide` should be possible to use after `overlay use` in the same source unit."]
 fn overlay_use_hide_in_single_source_unit() -> Result {
     let mut tester = test();
 

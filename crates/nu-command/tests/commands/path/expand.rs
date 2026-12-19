@@ -53,6 +53,28 @@ fn expands_path_with_double_dot(playground: Playground) -> Result {
 }
 
 #[test]
+fn strict_without_symlinks_expands_nonexistent_path(playground: Playground) -> Result {
+    let outcome: String = test()
+        .cwd(playground.path())
+        .run("'does not exist' | path expand --no-symlink --strict")?;
+    assert_eq!(
+        Path::new(&outcome),
+        playground.path().join("does not exist")
+    );
+    Ok(())
+}
+
+#[test]
+fn strict_still_fails_for_nonexistent_path(playground: Playground) -> Result {
+    let err = test()
+        .cwd(playground.path())
+        .run("'does not exist' | path expand --strict")
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::Generic(_)));
+    Ok(())
+}
+
+#[test]
 fn const_path_expand(playground: Playground) -> Result {
     playground.empty_file("menu/spam.txt")?;
 

@@ -76,6 +76,7 @@ lscolors = { workspace = true, default-features = false, features = [
 	"nu-ansi-term",
 ] }
 md5 = { workspace = true }
+memchr = { workspace = true }
 mime = { workspace = true }
 mime_guess = { workspace = true }
 mq-markdown = { workspace = true }
@@ -155,8 +156,6 @@ arboard = { version = "3.6.0", default-features = false, features = ["wayland-da
 # enables rustix/process for that feature, so also enable `fs` (rustix/fs).
 uucore = { workspace = true, features = ["fs", "mode"] }
 fff-search = { workspace = true, optional = true, default-features = false }
-# Version pin for fff-search's notify dependency; see the workspace Cargo.toml.
-notify = { workspace = true, optional = true, default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 umask = { workspace = true }
@@ -194,7 +193,6 @@ os = [
 	"nu-protocol/os",
 	"nu-utils/os",
 	"dep:fff-search",
-	"dep:notify",
 
 	# os-dependant dependencies
 	"crossterm",
@@ -240,7 +238,11 @@ rustls-tls = [
 	"dep:rustls-native-certs",
 	"dep:rustls",
 	"nu-test-support/rustls-tls",
-	"ureq/rustls",
+	# Not `ureq/rustls`: since ureq 3.6 it also builds aws-lc-rs as ureq's fallback
+	# provider. Nushell passes its own provider (`tls::CRYPTO_PROVIDER`, ring by default)
+	# to every `TlsConfig`, so ureq doesn't need one.
+	"ureq/rustls-no-provider",
+	"ureq/rustls-webpki-roots",
 ]
 
 plugin = ["nu-parser/plugin", "nu-test-support/plugin", "os"]

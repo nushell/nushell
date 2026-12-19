@@ -227,6 +227,7 @@ pub fn parse_export_in_module(
                     redirection: lite_command.redirection.clone(),
                     attribute_idx: vec![],
                 };
+                let starting_error_count = working_set.parse_errors.len();
                 let mut pipeline = parse_alias(working_set, &lite_command, Some(module_name));
 
                 if !warp_export_call(working_set, &mut pipeline, "export alias", spans) {
@@ -235,18 +236,19 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                let alias_name = match spans.get(2) {
-                    Some(span) => working_set.get_span_contents(*span),
-                    None => &[],
+                // `parse_alias` already reported the missing name
+                let Some(alias_name) = spans.get(2) else {
+                    return (pipeline, result);
                 };
-                let alias_name = trim_quotes(alias_name);
+                let alias_name = trim_quotes(working_set.get_span_contents(*alias_name));
 
                 if let Some(alias_id) = working_set.find_decl(alias_name) {
                     result.push(Exportable::Decl {
                         name: alias_name.to_vec(),
                         id: alias_id,
                     });
-                } else {
+                } else if working_set.parse_errors.len() == starting_error_count {
+                    // otherwise `parse_alias` already reported why it added no alias
                     working_set.error(ParseError::InternalError(
                         "failed to find added alias".into(),
                         Span::concat(&spans[1..]),
@@ -1067,10 +1069,13 @@ pub fn parse_module_file_or_dir(
             return None;
         };
 
-        let mod_nu_path = module_path
-            .clone()
-            .join("mod.nu")
-            .normalize_slashes_forward();
+        // Keep a real path as written: the directory branch is the only place that
+        // synthesises a spelling, and rewriting a user's path here would make the
+        // same file reachable under two names again.
+        let mod_nu_path = match module_path.clone().join("mod.nu") {
+            real @ ParserPath::RealPath(_) => real,
+            virtual_path => virtual_path.normalize_slashes_forward(),
+        };
 
         if !(mod_nu_path.exists() && mod_nu_path.is_file()) {
             working_set.error(ParseError::ModuleMissingModNuFile(
@@ -1605,7 +1610,11 @@ pub fn parse_use(
     import_pattern.constants = constants.iter().map(|(_, id)| *id).collect();
 
     if let Some(m) = parent_module {
-        m.track_imported_modules(&imported_modules)
+        m.track_imported_modules(&imported_modules);
+        m.bare_imports
+            .extend(definitions.decls.iter().filter_map(|(name, id)| {
+                (name == working_set.get_decl(*id).name().as_bytes()).then_some(*id)
+            }));
     }
     working_set.use_decls(definitions.decls);
     working_set.use_modules(definitions.modules);

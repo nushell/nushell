@@ -256,6 +256,8 @@ fn env_change_block_condition_pwd() -> Result {
     tester.run_with_hooks("$env.SPAM").expect_value_eq("spam")
 }
 
+/// Windows ignores case in names, so there `pWD` is `PWD`.
+#[cfg(windows)]
 #[test]
 fn env_change_block_condition_pwd_is_case_insensitive() -> Result {
     let hook_config = "

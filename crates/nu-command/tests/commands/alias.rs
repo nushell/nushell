@@ -35,6 +35,21 @@ fn cant_alias_keyword() -> Result {
         .expect_error_code_eq("nu::parser::cant_alias_keyword")
 }
 
+#[rstest]
+#[case("alias")]
+#[case("export alias")]
+fn incomplete_alias_is_an_internal_call_with_missing_name(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(
+        err,
+        ParseError::MissingPositional(ref name, ..) if name == "name"
+    );
+
+    let shape: String = test().run(format!("ast -f '{code}' | get shape.0"))?;
+    assert_eq!(shape, "shape_internalcall");
+    Ok(())
+}
+
 #[test]
 fn alias_wont_recurse() -> Result {
     let code = "
@@ -201,6 +216,15 @@ fn alias_ending_with_flag_takes_value_from_use(
 fn alias_ending_with_flag_still_shows_help(#[case] code: &str) -> Result {
     let help: String = test().run(code)?;
     assert_contains("Search for terms in the input data.", help);
+    Ok(())
+}
+/// That holds for a known extern too, instead of running the program with the flag's value empty.
+#[test]
+#[deps(TESTBIN_COCOCO)]
+fn alias_ending_with_flag_shows_extern_help() -> Result {
+    let code = "# Echo for tests.\nextern cococo [--message(-m): string --help ...rest]\nalias cm = cococo -m; cm --help";
+    let help: String = test().run(code)?;
+    assert_contains("Echo for tests.", help);
     Ok(())
 }
 

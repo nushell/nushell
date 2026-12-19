@@ -109,6 +109,29 @@ pub enum ShellError {
         src_span: Span,
     },
 
+    /// A `null` was piped into a command that expects a list or a table.
+    ///
+    /// Same as [`ShellError::OnlySupportsThisInputType`], but with a hint on how to replace the
+    /// `null`, which usually comes from an optional access such as `$x.a?`.
+    ///
+    /// ## Resolution
+    ///
+    /// Replace the `null` first with a value the command takes, for example with `default []`.
+    #[error("Input type not supported.")]
+    #[diagnostic(
+        code(nu::shell::only_supports_this_input_type),
+        help(
+            "The input is null, for example from an optional access like `$x.a?`. Replace it first with a value this command takes, for example `... | default [] | ...`"
+        )
+    )]
+    NothingInputNotSupported {
+        exp_input_type: String,
+        #[label("only {exp_input_type} input data is supported")]
+        dst_span: Span,
+        #[label("input type: nothing")]
+        src_span: Span,
+    },
+
     /// No input value was piped into the command.
     ///
     /// ## Resolution
@@ -577,6 +600,22 @@ pub enum ShellError {
     CannotCreateRange {
         #[label = "can't convert to countable values"]
         span: Span,
+    },
+
+    /// A range's step counts down, as in `5..4..1`. Ranges count up, so a step must be positive.
+    /// A range whose end is below its start, like `5..1`, is fine: it counts nothing.
+    ///
+    /// ## Resolution
+    ///
+    /// Count up and reverse the result, as in `1..5 | reverse`.
+    #[error("Ranges count up")]
+    #[diagnostic(code(nu::shell::range_counts_up))]
+    RangeCountsUp {
+        #[label("{label}")]
+        span: Span,
+        label: String,
+        #[help]
+        help: String,
     },
 
     /// You attempted to access an index beyond the available length of a value.

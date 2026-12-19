@@ -12,6 +12,7 @@ use nu_protocol::{
     DataSource, IntoPipelineData, JobId, PipelineMetadata, Record, Signals, Span, Value, record,
 };
 use nu_system::ForegroundState;
+use nu_utils::time::Instant;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::widgets::Paragraph;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PreviewWidget {
@@ -121,6 +123,9 @@ impl ImageState {
 #[derive(Debug, Clone)]
 pub struct ImageJob {
     rx: Arc<Mutex<Receiver<Loaded>>>,
+    /// When the job started: the longer it has run, the less often the
+    /// event loop looks for its result (see [`PreviewState::image_wait`]).
+    started: Instant,
     /// The thread holds a `Weak` to this and stops once it is gone.
     _token: Arc<Cancel>,
 }
@@ -491,6 +496,7 @@ impl PreviewWidget {
             shown,
             job: ImageJob {
                 rx: Arc::new(Mutex::new(rx)),
+                started: Instant::now(),
                 _token: token,
             },
         });
@@ -517,21 +523,37 @@ impl PreviewState {
         self.scroll = line.clamp(0, max_scroll) as usize;
     }
 
-    /// Take the result of a finished job, if any. `wait` blocks for it,
-    /// which keeps a headless run deterministic.
-    pub fn poll_image(&mut self, wait: bool) {
+    /// How long the event loop may sleep before it looks for a running
+    /// job's result: as long as the job has run so far, between 1 and 8 ms,
+    /// so a quick one is collected within a millisecond and a slow one
+    /// within 8 ms, at no more than 125 wakeups a second.
+    pub fn image_wait(&self) -> Option<Duration> {
+        match &self.image {
+            Some(ImageState::Loading { job, .. }) => Some(
+                job.started
+                    .elapsed()
+                    .clamp(Duration::from_millis(1), Duration::from_millis(8)),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Take the result of a finished job, if any, and say whether the pane
+    /// changed. `wait` blocks for it, which keeps a headless run
+    /// deterministic.
+    pub fn poll_image(&mut self, wait: bool) -> bool {
         let Some(ImageState::Loading { job, .. }) = &self.image else {
-            return;
+            return false;
         };
         let Ok(rx) = job.rx.lock() else {
-            return;
+            return false;
         };
         let loaded = if wait {
             rx.recv().ok()
         } else {
             match rx.try_recv() {
                 Ok(loaded) => Some(loaded),
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => None,
             }
         };
@@ -548,6 +570,7 @@ impl PreviewState {
                 self.image = None;
             }
         }
+        true
     }
 }
 
@@ -830,15 +853,20 @@ fn file_title(name: &str) -> String {
 }
 
 /// Bytes from a `--data`/`tui image` binary or a closure: an image when
-/// they look like one, else text.
+/// they look like one, else text, or a note when they are neither (an
+/// image in a format that cannot be decoded, such as HEIC).
 fn body_from_bytes(bytes: &[u8]) -> Body {
     if image::is_image(bytes) {
-        Body::Image(bytes.to_vec())
+        return Body::Image(bytes.to_vec());
+    }
+    let text = if bytes.contains(&0) {
+        format!("(binary, {} bytes)", bytes.len())
     } else {
-        Body::Text {
-            text: String::from_utf8_lossy(bytes).into_owned(),
-            transformable: false,
-        }
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    Body::Text {
+        text,
+        transformable: false,
     }
 }
 
@@ -1225,6 +1253,20 @@ mod tests {
     }
 
     #[test]
+    fn bytes_that_are_neither_image_nor_text_get_a_note() {
+        // An ISO media header, as a HEIC file starts: no decoder takes it.
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        assert!(matches!(
+            body_from_bytes(heic),
+            Body::Text { text, .. } if text == "(binary, 24 bytes)"
+        ));
+        assert!(matches!(
+            body_from_bytes(b"plain"),
+            Body::Text { text, .. } if text == "plain"
+        ));
+    }
+
+    #[test]
     fn a_pending_image_is_collected_by_polling() {
         let (tx, rx) = mpsc::channel();
         let mut preview = PreviewState {
@@ -1234,23 +1276,30 @@ mod tests {
                 shown: None,
                 job: ImageJob {
                     rx: Arc::new(Mutex::new(rx)),
+                    started: Instant::now(),
                     _token: Arc::new(Cancel::default()),
                 },
             }),
             ..PreviewState::default()
         };
-        preview.poll_image(false);
+        assert!(!preview.poll_image(false));
         assert!(matches!(preview.image, Some(ImageState::Loading { .. })));
         assert!(preview.image.as_ref().and_then(ImageState::shown).is_none());
+        // A running job has the event loop look again within the time it
+        // has run so far, never sooner than 1 ms nor later than 8 ms.
+        assert!(preview.image_wait().is_some_and(
+            |w| (Duration::from_millis(1)..=Duration::from_millis(8)).contains(&w)
+        ));
 
         let token = Arc::new(Cancel::default());
         let loaded = job(Input::Bytes(image_fixture()))
             .run(&Arc::downgrade(&token))
             .expect("result");
         tx.send(loaded).expect("send");
-        preview.poll_image(true);
+        assert!(preview.poll_image(true));
         assert_eq!(preview.text, "image 8x4 png");
         assert!(matches!(preview.image, Some(ImageState::Ready(_))));
+        assert!(preview.image_wait().is_none());
 
         // A job whose thread died without answering clears the pane.
         let (tx, rx) = mpsc::channel::<Loaded>();
@@ -1260,10 +1309,11 @@ mod tests {
             shown: None,
             job: ImageJob {
                 rx: Arc::new(Mutex::new(rx)),
+                started: Instant::now(),
                 _token: Arc::new(Cancel::default()),
             },
         });
-        preview.poll_image(false);
+        assert!(preview.poll_image(false));
         assert!(preview.image.is_none());
         assert_eq!(preview.text, "(the preview could not be loaded)");
     }
@@ -1282,6 +1332,7 @@ mod tests {
                     shown,
                     job: ImageJob {
                         rx: Arc::new(Mutex::new(rx)),
+                        started: Instant::now(),
                         _token: Arc::new(Cancel::default()),
                     },
                 }),

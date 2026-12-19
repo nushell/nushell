@@ -254,12 +254,13 @@ fn select(
     };
 
     #[cfg(feature = "sqlite")]
-    // Pushdown optimization: handle 'select' via QueryPlan for lazy column selection
-    if let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
+    let input = if !columns.is_empty()
+        && let PipelineData::Value(Value::Custom { val, .. }, ..) = &input
         && let Some(plan) = QueryPlan::try_from_any(val.as_any())
     {
-        // Push down only simple single-segment string paths; everything else
-        // falls back to the generic in-memory selection path below.
+        // SQLite can project column names it finds under exactly the requested name.
+        // Other paths, and names it can't find, use Nushell's cell-path rules on the
+        // query's rows.
         let select_columns: Option<Vec<String>> = columns
             .iter()
             .map(|column| match column.members.as_slice() {
@@ -268,12 +269,19 @@ fn select(
             })
             .collect();
 
-        if let Some(select_columns) = select_columns.filter(|selected| !selected.is_empty())
+        if let Some(select_columns) = select_columns
             && let Some(new_plan) = plan.project_output_columns(&select_columns)
         {
-            return Ok(new_plan.into_value(call_span).into_pipeline_data());
+            return Ok(new_plan
+                .into_value(call_span)
+                .into_pipeline_data_with_metadata(input.metadata_ref().cloned()));
         }
-    }
+
+        plan.execute(call_span)?
+            .set_metadata(input.metadata_ref().cloned())
+    } else {
+        input
+    };
 
     match input {
         PipelineData::Value(v, metadata, ..) => {

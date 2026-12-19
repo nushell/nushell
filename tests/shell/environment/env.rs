@@ -101,6 +101,8 @@ fn load_env_pwd_env_var_fails() -> Result {
         .expect_error_code_eq("nu::shell::automatic_env_var_set_manually")
 }
 
+/// Windows ignores case in names, so this is `PWD` there. Elsewhere it's a variable of its own.
+#[cfg(windows)]
 #[test]
 fn automatic_env_assignment_is_case_insensitive() -> Result {
     test()
@@ -108,48 +110,116 @@ fn automatic_env_assignment_is_case_insensitive() -> Result {
         .expect_error_code_eq("nu::compile::automatic_env_var_set_manually")
 }
 
+/// The cases that spell a name in another case are for Windows, which ignores case in names.
 #[rstest]
-#[case::load_env("load-env { file_pwd: 'bad' }")]
-#[case::hide_env("hide-env Current_File")]
-#[case::with_env("with-env { pWd: 'bad' } { null }")]
-fn automatic_env_commands_are_case_insensitive(#[case] code: &str) -> Result {
+#[case::load_env("load-env { FILE_PWD: 'bad' }")]
+#[case::hide_env("hide-env CURRENT_FILE")]
+#[case::with_env("with-env { PWD: 'bad' } { null }")]
+#[cfg_attr(windows, case::load_env_other_case("load-env { file_pwd: 'bad' }"))]
+#[cfg_attr(windows, case::hide_env_other_case("hide-env Current_File"))]
+#[cfg_attr(windows, case::with_env_other_case("with-env { pWd: 'bad' } { null }"))]
+fn automatic_env_commands_reject_automatic_names(#[case] code: &str) -> Result {
     test()
         .run(code)
         .expect_error_code_eq("nu::shell::automatic_env_var_set_manually")
 }
 
 #[rstest]
-#[case::load_env("load-env { FOO: 'after', PwD: 'bad' }")]
-#[case::hide_env("hide-env FOO PwD")]
+#[case::load_env("load-env { FOO: 'after', PWD: 'bad' }")]
+#[case::hide_env("hide-env FOO PWD")]
+#[cfg_attr(
+    windows,
+    case::load_env_other_case("load-env { FOO: 'after', PwD: 'bad' }")
+)]
+#[cfg_attr(windows, case::hide_env_other_case("hide-env FOO PwD"))]
 fn protected_env_names_are_checked_before_mutation(#[case] command: &str) -> Result {
     let code = format!("$env.FOO = 'before'; try {{ {command} }}; $env.FOO");
     test().run(code).expect_value_eq("before")
 }
 
 #[rstest]
-#[case::hide_env("hide-env CoNfIg", "nu::shell::cannot_hide_config_env_var")]
-#[case::load_env("load-env { CoNfIg: 'bad' }", "nu::shell::invalid_config")]
+#[case::path("load-env { FOO: 'after', PATH: 123 }")]
+#[case::path_with_conversions("load-env { FOO: 'after', ENV_CONVERSIONS: {}, PATH: 123 }")]
+#[case::mixed_list("load-env { FOO: 'after', path: ['/bin' 123] }")]
+fn load_env_rejects_invalid_path_before_setting_vars(#[case] command: &str) -> Result {
+    let code = format!(
+        "$env.FOO = 'before'; $env.PATH = ['/bin']; let failed = try {{ {command}; false }} catch {{ true }}; [$failed ($env.FOO == 'before') ($env.PATH == ['/bin'])] | to nuon"
+    );
+    test().run(code).expect_value_eq("[true, true, true]")
+}
+
+/// A record that sets ENV_CONVERSIONS converts every variable once it's loaded, as assigning it
+/// does: when a conversion fails, the loaded variables and the conversions remain.
+#[test]
+fn load_env_failed_conversion_keeps_env_conversions_loaded() -> Result {
+    let code = "
+        $env.FOO = 'before'
+        let err = try {
+            load-env {
+                ENV_CONVERSIONS: { FOO: { from_string: {|| error make {msg: bad} } } }
+                CR_KEEP: 'after'
+            }
+            ''
+        } catch {|e| $e.msg }
+        [
+            ($err | str contains 'bad')
+            ($env.CR_KEEP == 'after')
+            ('CR_KEEP' in ($env | columns))
+            ('FOO' in ($env.ENV_CONVERSIONS | columns))
+        ] | to nuon
+    ";
+
+    test().run(code).expect_value_eq("[true, true, true, true]")
+}
+
+#[test]
+fn load_env_keeps_valid_config_fields_on_error() -> Result {
+    let code = "
+        $env.config.show_banner = true
+        $env.FOO = 'before'
+        try { load-env { FOO: 'after', config: {show_banner: false, no_such_key: 1} } }
+        [($env.FOO == 'after') $env.config.show_banner] | to nuon
+    ";
+    test().run(code).expect_value_eq("[true, false]")
+}
+
+#[rstest]
+#[case::hide_env("hide-env config", "nu::shell::cannot_hide_config_env_var")]
+#[case::load_env("load-env { config: 'bad' }", "nu::shell::invalid_config")]
+#[cfg_attr(
+    windows,
+    case::hide_env_other_case("hide-env CoNfIg", "nu::shell::cannot_hide_config_env_var")
+)]
+#[cfg_attr(
+    windows,
+    case::load_env_other_case("load-env { CoNfIg: 'bad' }", "nu::shell::invalid_config")
+)]
 fn config_env_validation_errors(#[case] code: &str, #[case] error_code: &str) -> Result {
     test().run(code).expect_error_code_eq(error_code)
 }
 
+/// A spelling of `config` that is nushell's config on this platform: any case will do on Windows,
+/// which ignores case in names. Elsewhere it has to be the exact name. The tests below put it in
+/// place of `CONFIG_NAME`.
+const CONFIG_NAME: &str = if cfg!(windows) { "CoNfIg" } else { "config" };
+
 #[rstest]
 #[case::load_env_argument(
     "
-        load-env { CoNfIg: { show_banner: false } }
+        load-env { CONFIG_NAME: { show_banner: false } }
         $env.config.show_banner == false and 'table' in $env.config
     "
 )]
 #[case::load_env_pipeline(
     "
-        { CoNfIg: { show_banner: false } } | load-env
+        { CONFIG_NAME: { show_banner: false } } | load-env
         $env.config.show_banner == false and 'table' in $env.config
     "
 )]
 #[case::with_env_scoped(
     "
         let before = $env.config.show_banner
-        let during = with-env { CoNfIg: { show_banner: false } } {
+        let during = with-env { CONFIG_NAME: { show_banner: false } } {
             $env.config.show_banner == false and 'table' in $env.config
         }
         $during and $env.config.show_banner == $before
@@ -158,33 +228,37 @@ fn config_env_validation_errors(#[case] code: &str, #[case] error_code: &str) ->
 #[case::shorthand_record(
     "
         let cfg = { show_banner: false }
-        CONFIG=$cfg do {
+        CONFIG_NAME=$cfg do {
             $env.config.show_banner == false and 'table' in $env.config
         }
     "
 )]
 fn config_updates(#[case] code: &str) -> Result {
-    test().run(code).expect_value_eq(true)
+    test()
+        .run(code.replace("CONFIG_NAME", CONFIG_NAME))
+        .expect_value_eq(true)
 }
 
 #[rstest]
 #[case::load_env(
     "
-        load-env { CoNfIg: { show_banner: false } }
+        load-env { CONFIG_NAME: { show_banner: false } }
         let names = $env | columns | where $it =~ '(?i)^config$'
         $names == [config] and ($env | get config).show_banner == false
     "
 )]
 #[case::with_env(
     "
-        with-env { CoNfIg: { show_banner: false } } {
+        with-env { CONFIG_NAME: { show_banner: false } } {
             let names = $env | columns | where $it =~ '(?i)^config$'
             $names == [config] and ($env | get config).show_banner == false
         }
     "
 )]
 fn config_update_keeps_one_env_key(#[case] code: &str) -> Result {
-    test().run(code).expect_value_eq(true)
+    test()
+        .run(code.replace("CONFIG_NAME", CONFIG_NAME))
+        .expect_value_eq(true)
 }
 
 #[test]
@@ -229,6 +303,45 @@ fn has_file_loc(playground: Playground) -> Result {
 
     assert!(actual.ends_with("spam.nu"));
     Ok(())
+}
+
+// A file that loads another keeps its own `FILE_PWD` and `CURRENT_FILE` afterwards, and its
+// caller doesn't get them, even when the loaded file activates an overlay.
+#[rstest]
+#[case::use_("use mods/spam.nu")]
+#[case::export_use("export use mods/spam.nu")]
+#[case::overlay_use("overlay use mods/spam.nu")]
+#[case::overlay_use_then_hide("overlay use mods/spam.nu\noverlay hide spam")]
+#[case::source_env("source-env mods/spam.nu")]
+#[case::source_overlay_new("source mods/new_overlay.nu")]
+#[case::source_overlay_hide("overlay new foo\nsource mods/hide_foo.nu")]
+#[case::source_overlay_hide_then_use("overlay new foo\nsource mods/hide_foo.nu\noverlay use foo")]
+fn file_vars_return_to_the_loading_file(
+    #[case] load: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file(
+        "scripts/mods/spam.nu",
+        "export-env { $env.SEEN = $env.FILE_PWD }",
+    )?;
+    playground.file("scripts/mods/new_overlay.nu", "overlay new foo")?;
+    playground.file("scripts/mods/hide_foo.nu", "overlay hide foo")?;
+    playground.file(
+        "scripts/outer.nu",
+        format!("{load}\n$env.OUTER = [$env.FILE_PWD $env.CURRENT_FILE]"),
+    )?;
+
+    // Join one component at a time: `playground.file` keeps the `/` in its returned path,
+    // while nu reports `CURRENT_FILE` with the platform separator.
+    let scripts = playground.path().join("scripts");
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("source scripts/outer.nu")?;
+    tester
+        .run("$env.OUTER")
+        .expect_value_eq([scripts.clone(), scripts.join("outer.nu")])?;
+    tester
+        .run("[$env.FILE_PWD? $env.CURRENT_FILE?]")
+        .expect_value_eq([(), ()])
 }
 
 #[test]
@@ -287,16 +400,45 @@ fn env_var_not_var() -> Result {
     Ok(())
 }
 
+/// `hide-env` hides a variable under any spelling on Windows, and only the exact one elsewhere.
 #[test]
-fn env_var_case_insensitive() -> Result {
-    let code = "
-        $env.foo = 111
-        let first = $env.Foo
-        $env.FOO = 222
-        [$first, $env.foo]
-    ";
+fn hide_env_case_follows_the_platform() -> Result {
+    let expected = if cfg!(windows) {
+        "[null, null]"
+    } else {
+        "[111, null]"
+    };
 
-    test().run(code).expect_value_eq([111, 222])
+    test()
+        .run("$env.foo = 111; $env.FOO = 222; hide-env FOO; [$env.foo? $env.FOO?] | to nuon")
+        .expect_value_eq(expected)
+}
+
+/// `PATH` is the exception: it's one variable in any case on every platform. Windows keeps the
+/// spelling it has there, and elsewhere it's always `PATH`.
+#[rstest]
+#[case::assignment("$env.Path = [/new]; show")]
+#[case::load_env("load-env {path: [/new]}; show")]
+#[case::with_env("with-env {pAtH: [/new]} { show }")]
+#[case::hide_env("hide-env Path; [('PATH' in $env) (names)]")]
+fn path_ignores_case_on_every_platform(#[case] code: &str) -> Result {
+    let expected = match (code.starts_with("hide-env"), cfg!(windows)) {
+        (true, _) => "[false, []]",
+        (false, true) => "[[/new], [/new], 1]",
+        (false, false) => "[[/new], [/new], [PATH]]",
+    };
+    let names = if cfg!(windows) {
+        "names | length"
+    } else {
+        "names"
+    };
+    let code = format!(
+        "def names [] {{ $env | columns | where $it =~ '(?i)^path$' }}
+        def show [] {{ [$env.PATH $env.path ({names})] }}
+        {code} | to nuon"
+    );
+
+    test().run(code).expect_value_eq(expected)
 }
 
 #[test]
@@ -308,6 +450,58 @@ fn env_conversion_on_assignment() -> Result {
     "#;
 
     test().run(code).expect_value_eq(["bar", "baz", "quox"])
+}
+
+#[test]
+fn env_conversion_runs_on_plain_assignment() -> Result {
+    let code = r#"
+        $env.ENV_CONVERSIONS = { FOO: { from_string: {|| split row ":"} } }
+        $env.FOO = "bar:baz:quox"
+        $env.FOO
+    "#;
+
+    test().run(code).expect_value_eq(["bar", "baz", "quox"])
+}
+
+#[test]
+fn env_conversion_failure_leaves_assigned_value_unchanged() -> Result {
+    let code = r#"
+        $env.ENV_CONVERSIONS = {
+            FOO: { from_string: {|value|
+                if $value == "bad" { error make { msg: boom } } else { $value }
+            } }
+        }
+        $env.FOO = "keep"
+        try { $env.FOO = "bad" }
+        $env.FOO
+    "#;
+
+    test().run(code).expect_value_eq("keep")
+}
+
+#[test]
+fn env_conversion_skips_non_string_assignment() -> Result {
+    let code = "
+        $env.ENV_CONVERSIONS = { FOO: { from_string: {|| error make { msg: boom } } } }
+        $env.FOO = [1 2]
+        $env.FOO
+    ";
+
+    test().run(code).expect_value_eq([1, 2])
+}
+#[rstest]
+#[case::assignment("$env.ENV_CONVERSIONS = 1")]
+#[case::load_env("load-env {ENV_CONVERSIONS: 1}")]
+fn env_conversions_must_be_a_record(#[case] set: &str) -> Result {
+    let code = format!(
+        "
+        try {{ {set} }}
+        $env.EDITOR = 'vim'
+        $env.EDITOR
+    "
+    );
+
+    test().run(code).expect_value_eq("vim")
 }
 
 #[test]
@@ -417,33 +611,120 @@ fn path_is_a_list_in_script(playground: Playground) -> Result {
         .expect_value_eq("list<string>")
 }
 
+/// One record with two spellings of a name sets one variable on Windows and two elsewhere.
 #[test]
-fn case_insensitive_env_load_env() -> Result {
+fn load_env_record_with_two_spellings() -> Result {
     let code = "
         load-env {testvar: 'value1', TESTVAR: 'value2'}
         [$env.testvar, $env.TESTVAR]
     ";
+    let first = if cfg!(windows) { "value2" } else { "value1" };
 
-    test().run(code).expect_value_eq(["value2", "value2"])
+    test().run(code).expect_value_eq([first, "value2"])
 }
 
-#[test]
-fn case_insensitive_env_http_proxy() -> Result {
-    test()
-        .run("$env.http_proxy = 'http://proxy.example.com'; $env.HTTP_PROXY")
-        .expect_value_eq("http://proxy.example.com")
+/// A child process gets what `$env` has. On Windows another spelling of an inherited name is the
+/// same variable, however it is set: it comes out once, under the spelling nushell inherited. On
+/// other platforms it's a second variable, and the inherited one is left alone.
+#[rstest]
+#[case::assignment("$env.myvar = 'new'; show")]
+#[case::load_env("load-env {myvar: new}; show")]
+#[case::with_env("with-env {myvar: new} { show }")]
+#[case::shorthand("myvar=new show")]
+#[case::nested_scopes("with-env {myvar: old} { with-env {myvar: new} { show } }")]
+#[case::def_env("def --env set-it [] { load-env {myvar: new} }; set-it; show")]
+#[case::overlay("overlay new other; load-env {myvar: new}; show")]
+#[cfg_attr(
+    windows,
+    case::other_case_in_nested_scopes("with-env {myvar: old} { with-env {MyVar: new} { show } }")
+)]
+#[cfg_attr(
+    windows,
+    case::after_hiding("hide-env myvar; load-env {myvar: new}; show")
+)]
+#[nu_test_support::test]
+#[deps(TESTBIN_ECHO_ENV)]
+fn env_var_spellings_reach_child_as_the_platform_has_them(#[case] code: &str) -> Result {
+    let mut tester = test().env("MYVAR", "orig");
+    let () = tester.run(
+        "def show [] {
+            let names = [($env | columns) (debug env | columns)]
+            | each { where ($it | str lowercase) == myvar | sort }
+            {upper: (echo_env MYVAR), lower: (echo_env myvar), names: $names}
+        }",
+    )?;
+
+    let expected = if cfg!(windows) {
+        test_value!({
+            upper: "new",
+            lower: "new",
+            names: [["MYVAR"], ["MYVAR"]]
+        })
+    } else {
+        test_value!({
+            upper: "orig",
+            lower: "new",
+            names: [["MYVAR", "myvar"], ["MYVAR", "myvar"]]
+        })
+    };
+    tester.run(code).expect_value_eq(expected)
 }
 
-#[test]
-fn case_insensitive_env_date_locale() -> Result {
+/// A list that ENV_CONVERSIONS can't turn back into a string isn't passed on at all, so on
+/// Windows, which ignores case in names, the conversion has to be found for both spellings.
+#[cfg(windows)]
+#[rstest]
+#[case::inherited("")]
+#[case::changed("$env.DIRS = [a b];")]
+#[case::load_env("load-env {DIRS: 'a:b'};")]
+fn env_conversion_to_string_ignores_case(#[case] set: &str) -> Result {
+    let code = format!(
+        "$env.ENV_CONVERSIONS = {{
+            DIRS: {{ from_string: {{ split row ':' }}, to_string: {{ str join ':' }} }}
+        }}
+        {set}
+        [$env.dirs, (debug env | get dirs)]"
+    );
+
     test()
-        .run("$env.lc_all = 'C'; $env.LC_ALL")
-        .expect_value_eq("C")
+        .env("dirs", "a:b")
+        .run(code)
+        .expect_value_eq(test_value!([["a", "b"], "a:b"]))
 }
 
+/// An ENV_CONVERSIONS entry with the variable's exact name wins over one in another case,
+/// whichever comes first in the record.
+#[rstest]
+#[case::exact_last("{Path: (conv other), PATH: (conv exact)}")]
+#[case::exact_first("{PATH: (conv exact), Path: (conv other)}")]
+fn env_conversion_with_the_exact_name_wins(#[case] conversions: &str) -> Result {
+    let code = format!(
+        "def conv [name] {{ {{ from_string: {{ [$name] }}, to_string: {{ $name }} }} }}
+        $env.ENV_CONVERSIONS = {conversions}
+        $env.PATH = [/bin]
+        debug env | get PATH"
+    );
+
+    test().run(code).expect_value_eq("exact")
+}
+
+/// Where names are case-sensitive, an `env_change` hook under a name that only another spelling
+/// of a variable has never runs. Adding one reports that, once.
+#[cfg(not(windows))]
 #[test]
-fn case_insensitive_env_record_access() -> Result {
-    test()
-        .run("$env.test = 'value'; $env.TEST")
-        .expect_value_eq("value")
+#[deps(NU)]
+fn env_change_hook_in_another_case_is_reported() -> Result {
+    let code = "
+        nu -n -c '
+            $env.config.hooks.env_change.pwd = [{|| null }]
+            $env.config.hooks.env_change.PWD = [{|| null }]
+            $env.config.hooks.env_change.no_such_var = [{|| null }]
+            $env.config.show_banner = false
+        ' | complete | get stderr | lines | where $it =~ `will not run`
+    ";
+
+    let reports: Vec<String> = test().run(code)?;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_contains("`pwd`", &reports[0]);
+    Ok(())
 }

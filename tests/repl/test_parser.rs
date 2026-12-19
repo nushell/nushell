@@ -176,7 +176,7 @@ fn range_iteration1() -> Result {
 #[test]
 fn range_iteration2() -> Result {
     test()
-        .run("4..1 | each { |y| $y + 100 } | get 3")
+        .run("1..4 | reverse | each { |y| $y + 100 } | get 3")
         .expect_value_eq(101)
 }
 
@@ -326,7 +326,11 @@ fn bad_var_name() -> Result {
 #[test]
 fn bad_var_name2() -> Result {
     let err = test().run("let $foo-bar = 4").expect_parse_error()?;
-    assert_matches!(err, ParseError::Expected(expected, _) if expected == "valid variable name");
+    assert_matches!(
+        err,
+        ParseError::InvalidVariableName(_, label, _)
+            if label == "`-` is not allowed in a variable name"
+    );
 
     let err = test().run("foo-bar=4 true").expect_shell_error()?;
     assert_matches!(
@@ -339,7 +343,11 @@ fn bad_var_name2() -> Result {
 #[test]
 fn bad_var_name3() -> Result {
     let err = test().run("let $=foo = 4").expect_parse_error()?;
-    assert_matches!(err, ParseError::Expected(expected, _) if expected == "valid variable name");
+    assert_matches!(
+        err,
+        ParseError::InvalidVariableName(_, label, _)
+            if label == "`=` is not allowed in a variable name"
+    );
 
     let err = test().run("=foo=4 true").expect_shell_error()?;
     assert_matches!(

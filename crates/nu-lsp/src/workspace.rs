@@ -144,7 +144,7 @@ impl LanguageServer {
         let definition_span = Self::find_definition_span_by_id(&working_set, &id);
         if let Some(extra_span) =
             Self::reference_not_in_ast(&id, &working_set, definition_span, file_span, cursor_span)
-            && !refs.contains(&extra_span)
+            && !refs.iter().any(|span| span.contains_span(extra_span))
         {
             refs.push(extra_span);
         }
@@ -412,7 +412,7 @@ impl LanguageServer {
             definition_span,
             file_span,
             id_tracker.span,
-        ) && !refs.contains(&extra_span)
+        ) && !refs.iter().any(|span| span.contains_span(extra_span))
         {
             refs.push(extra_span)
         }
@@ -444,13 +444,14 @@ impl LanguageServer {
             && decl_span.end > decl_span.start
         {
             let content = working_set.get_span_contents(decl_span);
-            let leading_dashes = content
+            let leading = content
                 .iter()
-                // remove leading dashes for flags
-                .take_while(|c| *c == &b'-')
+                // remove the `--` of a flag, the `...` of a rest parameter or the `$`
+                // of a dollar-prefixed parameter name
+                .take_while(|c| matches!(**c, b'-' | b'.' | b'$'))
                 .count();
-            let start = decl_span.start + leading_dashes;
-            return content.get(leading_dashes..).and_then(|name| {
+            let start = decl_span.start + leading;
+            return content.get(leading..).and_then(|name| {
                 name.starts_with(name_ref).then_some(Span {
                     start,
                     end: start + sample_span.end - sample_span.start,
@@ -583,18 +584,24 @@ impl LanguageServer {
 
     fn get_workspace_folder_by_uri(&self, uri: &Uri) -> Option<&WorkspaceFolder> {
         let uri_string = uri.to_string();
-        self.workspace_folders.iter().find_map(|(_, folder)| {
-            uri_string
-                .starts_with(&folder.uri.to_string())
-                .then_some(folder)
-        })
+        self.workspace_folders
+            .values()
+            .filter(|folder| {
+                let folder_uri = folder.uri.to_string();
+                let folder_uri = folder_uri.trim_end_matches('/');
+                let Some(rest) = uri_string.strip_prefix(folder_uri) else {
+                    return false;
+                };
+                rest.is_empty() || rest.starts_with('/')
+            })
+            .min_by_key(|folder| folder.uri.to_string().len())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::path_to_uri;
     use crate::tests::{initialize_language_server, open, open_unchecked, send_hover_request};
+    use crate::{LanguageServer, path_to_uri};
     use assert_json_diff::assert_json_eq;
     use lsp_server::{Connection, Message};
     use lsp_types::notification::{LogMessage, Notification, Progress};
@@ -603,6 +610,7 @@ mod tests {
         ReferenceParams, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams, Uri,
         WorkDoneProgressParams, WorkspaceFolder, request, request::Request,
     };
+    use nu_protocol::engine::EngineState;
     use nu_test_support::prelude::*;
     use rstest::rstest;
 
@@ -787,6 +795,54 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn workspace_folder_uri_prefix_is_not_a_parent() {
+        let (_client_connection, server_connection) = Connection::memory();
+        let mut server =
+            LanguageServer::initialize_connection(server_connection, None, EngineState::new())
+                .unwrap();
+
+        let mut folder_path = FIXTURES.clone();
+        folder_path.push("lsp/work");
+        server.workspace_folders.insert(
+            "a".to_string(),
+            WorkspaceFolder {
+                name: "a".to_string(),
+                uri: path_to_uri(&folder_path),
+            },
+        );
+
+        let mut document_path = FIXTURES.clone();
+        document_path.push("lsp/workspace/foo.nu");
+        let document_uri = path_to_uri(&document_path);
+        assert!(server.get_workspace_folder_by_uri(&document_uri).is_none());
+
+        let mut inner_path = FIXTURES.clone();
+        inner_path.push("lsp/workspace");
+        server.workspace_folders.insert(
+            "a_inner".to_string(),
+            WorkspaceFolder {
+                name: "a_inner".to_string(),
+                uri: path_to_uri(&inner_path),
+            },
+        );
+
+        let mut outer_path = FIXTURES.clone();
+        outer_path.push("lsp");
+        let outer_folder = WorkspaceFolder {
+            name: "z_outer".to_string(),
+            uri: path_to_uri(&outer_path),
+        };
+        server
+            .workspace_folders
+            .insert("z_outer".to_string(), outer_folder.clone());
+
+        assert_eq!(
+            server.get_workspace_folder_by_uri(&document_uri),
+            Some(&outer_folder)
+        );
+    }
+
     /// Should not exit on malformed init_params
     #[test]
     fn malformed_init_params() {
@@ -912,6 +968,97 @@ mod tests {
             }
         }
         assert!(has_response);
+    }
+
+    #[rstest]
+    // https://github.com/nushell/nushell/issues/19733
+    #[case::required(
+        "def get_distance [waypoints: list<string>] { $waypoints }",
+        20,
+        make_range(0, 18, 0, 27),
+        vec![make_text_edit(0, 18, 0, 27), make_text_edit(0, 46, 0, 55)]
+    )]
+    #[case::optional(
+        "def get_distance [waypoints?: list<string>] { $waypoints }",
+        20,
+        make_range(0, 18, 0, 27),
+        vec![make_text_edit(0, 18, 0, 27), make_text_edit(0, 47, 0, 56)]
+    )]
+    #[case::rest(
+        "def get_distance [...waypoints: list<string>] { $waypoints }",
+        25,
+        make_range(0, 21, 0, 30),
+        vec![make_text_edit(0, 21, 0, 30), make_text_edit(0, 49, 0, 58)]
+    )]
+    #[case::dollar(
+        "def get_distance [$waypoints: list<string>] { $waypoints }",
+        20,
+        make_range(0, 19, 0, 28),
+        vec![make_text_edit(0, 19, 0, 28), make_text_edit(0, 47, 0, 56)]
+    )]
+    #[case::optional_dollar(
+        "def get_distance [$waypoints?: list<string>] { $waypoints }",
+        20,
+        make_range(0, 19, 0, 28),
+        vec![make_text_edit(0, 19, 0, 28), make_text_edit(0, 48, 0, 57)]
+    )]
+    #[case::rest_dollar(
+        "def get_distance [...$waypoints: list<string>] { $waypoints }",
+        23,
+        make_range(0, 22, 0, 31),
+        vec![make_text_edit(0, 22, 0, 31), make_text_edit(0, 50, 0, 59)]
+    )]
+    fn rename_a_parameter_from_its_declaration(
+        #[case] file_content: &str,
+        #[case] character: u32,
+        #[case] expected_prepare: serde_json::Value,
+        #[case] expected_changes: Vec<serde_json::Value>,
+    ) {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        let mut script = FIXTURES.clone();
+        script.push("lsp/rename_param.nu");
+        let script = path_to_uri(&script);
+
+        let _ = open(
+            &client_connection,
+            script.clone(),
+            Some(file_content.into()),
+        );
+
+        // The cursor sits on the declaration of `waypoints` inside the signature.
+        let messages =
+            send_rename_prepare_request(&client_connection, script.clone(), 0, character, 1, false);
+        let response = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Response(response) => Some(response),
+                _ => None,
+            })
+            .expect("no response to prepareRename");
+
+        let value = match response.response_result {
+            Ok(value) => value,
+            Err(error) => panic!("prepareRename refused the parameter declaration: {error:?}"),
+        };
+        assert_json_eq!(value, expected_prepare);
+
+        let Message::Response(r) =
+            send_rename_request(&client_connection, script.clone(), 0, character)
+        else {
+            panic!("unexpected message type");
+        };
+        // The edits are reported in the order the references were collected, which says nothing
+        // about the script, so compare them by position.
+        let mut changes = r.response_result.unwrap()["changes"][script.to_string()]
+            .as_array()
+            .expect("no edits for the rename")
+            .clone();
+        changes.sort_by_key(|edit| {
+            let start = &edit["range"]["start"];
+            (start["line"].as_u64(), start["character"].as_u64())
+        });
+        assert_json_eq!(changes, serde_json::Value::Array(expected_changes));
     }
 
     #[rstest]

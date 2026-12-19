@@ -15,6 +15,8 @@ pub struct Alias {
     /// Wrapped inner [`Command`]. `None` if alias of external call
     pub command: Option<Box<dyn Command>>,
     pub wrapped_call: Expression,
+    /// Command name after alias prefix expansion, including any module qualifier.
+    pub resolved_name: Vec<u8>,
     pub description: String,
     pub extra_description: String,
 }

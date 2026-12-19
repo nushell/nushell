@@ -406,7 +406,11 @@ impl Job {
             });
         }
 
-        let content_text = format!("{tag} {content}");
+        let content_text = if content.is_empty() {
+            tag.to_string()
+        } else {
+            format!("{tag} {content}")
+        };
         // PI content must NOT be escaped
         // https://www.w3.org/TR/xml/#sec-pi
         let pi_content = BytesPI::new(content_text.as_str());

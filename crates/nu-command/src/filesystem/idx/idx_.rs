@@ -19,9 +19,10 @@ impl Command for Idx {
     }
 
     fn extra_description(&self) -> &str {
-        "Use one of the subcommands: init, status, find, search, watch, drop, dirs, files. \
+        "Use one of the subcommands: init, status, find, search, watch, save, load, drop, dirs, files. \
 By default `idx init` enables filesystem watching so the index updates as files change; pass `--no-watch` for a static index. \
-Use `idx watch` to stream change events from that live index into a pipeline."
+Use `idx watch` to stream change events from that live index into a pipeline. \
+Use `idx save` and `idx load` to reuse an index in a later session without scanning the directory again."
     }
 
     fn run(

@@ -29,6 +29,7 @@ use std::fs::Metadata;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -850,13 +851,28 @@ impl Session {
     }
 
     /// Collect images whose decode-and-encode threads finished (see
-    /// [`crate::widget::PreviewState::poll_image`]). `wait` blocks for every running job.
-    pub fn poll_images(&mut self, wait: bool) {
-        for state in self.states.values_mut() {
-            if let Some(preview) = state.as_preview_mut() {
-                preview.poll_image(wait);
-            }
+    /// [`crate::widget::PreviewState::poll_image`]) and say whether any
+    /// arrived. `wait` blocks for every running job.
+    pub fn poll_images(&mut self, wait: bool) -> bool {
+        let mut arrived = false;
+        for preview in self
+            .states
+            .values_mut()
+            .filter_map(WidgetState::as_preview_mut)
+        {
+            arrived |= preview.poll_image(wait);
         }
+        arrived
+    }
+
+    /// How long the event loop may sleep before the next
+    /// [`Self::poll_images`]; `None` when no job is running.
+    pub fn image_wait(&self) -> Option<Duration> {
+        self.states
+            .values()
+            .filter_map(WidgetState::as_preview)
+            .filter_map(PreviewState::image_wait)
+            .min()
     }
 
     /// The Kitty ids this run allocated, to delete from the terminal when
