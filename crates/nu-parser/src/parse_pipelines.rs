@@ -27,7 +27,7 @@ fn parse_redirection_target(
         } => RedirectionTarget::File {
             expr: match file {
                 Some(file) => parse_value(working_set, *file, &SyntaxShape::Any, None),
-                None => garbage(working_set, connector.past()),
+                None => garbage(working_set, *connector),
             },
             append: *append,
             span: *connector,

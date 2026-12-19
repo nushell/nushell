@@ -153,7 +153,7 @@ fn flatten_pipeline_element_into(
             };
             output.push((span, shape));
             if let Some(expr) = target.expr()
-                && !expr.span.is_empty()
+                && expr.span != span
             {
                 flatten_expression_into(working_set, expr, output);
             }
