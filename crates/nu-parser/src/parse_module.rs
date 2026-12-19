@@ -819,8 +819,22 @@ fn parse_module_file(
             return None;
         }
 
+        // These bindings say where to find files, not what names mean (#11801).
+        let dirs_vars = [crate::parse_source::LIB_DIRS_VAR, "NU_PLUGIN_DIRS"]
+            .map(|name| (name, crate::parse_source::find_dirs_var(working_set, name)));
+
+        // Parse the file without the importer's scope, so its names resolve the same way
+        // whoever imports it (#11801). Putting the frames back also drops any scope an
+        // unclosed block in the file left open.
+        working_set.enter_module_file();
+        for (name, var_id) in dirs_vars {
+            if let Some(var_id) = var_id {
+                working_set.insert_variable_into_scope(name.into(), var_id);
+            }
+        }
         let (block, mut module, module_comments) =
             parse_module_block(working_set, new_span, module_name.as_bytes());
+        working_set.exit_module_file();
 
         working_set.files.pop();
 

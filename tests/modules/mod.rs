@@ -170,6 +170,247 @@ fn module_nested_imports(playground: Playground) -> Result {
     tester.run("bar").expect_value_eq("bar")
 }
 
+// Check the command output and the number of deprecation warnings (#11801).
+fn check_module_scope(
+    playground: &Playground,
+    code: &str,
+    expected: &str,
+    warning: Option<&str>,
+) -> Result {
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run(format!("nu -n --no-history -c '{code}' | complete"))?;
+    assert_eq!(result.stdout.trim(), expected, "{}", result.stderr);
+    if let Some(name) = warning {
+        assert_contains(name, &result.stderr);
+        assert_eq!(
+            result.stderr.matches(" deprecated.").count(),
+            1,
+            "{}",
+            result.stderr
+        );
+    } else {
+        assert_eq!(result.stderr, "");
+    }
+    Ok(())
+}
+
+// Nested imports still search the script's library directories (#11801).
+#[test]
+fn module_file_scope_lib_dirs(playground: Playground) -> Result {
+    playground.dir("lib1")?;
+    playground.dir("lib2")?;
+    playground.file("lib1/a.nu", "use b.nu; export def go [] { b hi }")?;
+    playground.file("lib2/b.nu", "export def hi [] { 'hi from b' }")?;
+    playground.file("script.nu", "const NU_LIB_DIRS = [(path self | path dirname | path join lib1) (path self | path dirname | path join lib2)]; use a.nu; a go")?;
+    test()
+        .cwd(playground.path())
+        .run("source script.nu")
+        .expect_value_eq("hi from b")
+}
+
+// Hiding the session overlay must not hide module-local commands (#11801).
+#[test]
+fn module_file_scope_overlay(playground: Playground) -> Result {
+    playground.file("spam.nu", "export def x [] {}")?;
+    playground.file(
+        "hider.nu",
+        "def helper [] { 'helper' }; export def go [] { overlay hide spam; helper }",
+    )?;
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("overlay use spam.nu")?;
+    tester
+        .run("use hider.nu; hider go")
+        .expect_value_eq("helper")
+}
+
+// An unclosed module block must not hide the importer's constants (#11801).
+#[test]
+fn module_file_scope_unclosed(playground: Playground) -> Result {
+    playground.file("broken.nu", "export def f [] { do {|| 1 }")?;
+    playground.file("importer.nu", "const k = 1; use broken.nu; $k")?;
+    let output = std::process::Command::new(assert_cmd::cargo_bin!())
+        .current_dir(playground.path())
+        .args(["-n", "--no-history", "--ide-check", "100", "importer.nu"])
+        .output()?;
+    let diagnostics = String::from_utf8_lossy(&output.stdout);
+    assert!(diagnostics.contains("Unclosed delimiter."), "{diagnostics}");
+    assert!(
+        !diagnostics.contains("Variable not found."),
+        "{diagnostics}"
+    );
+    Ok(())
+}
+
+// The fallback crosses nested files but warns only once per name (#11801).
+#[test]
+#[deps(NU)]
+fn module_file_scope_nested(playground: Playground) -> Result {
+    playground.file("a.nu", "use b.nu probe; export def outer11801 [] { probe }")?;
+    playground.file("b.nu", "export def probe [] { helper; helper }")?;
+    check_module_scope(
+        &playground,
+        "def helper [] { 77 }; use a.nu outer11801; outer11801",
+        "77",
+        Some("helper"),
+    )
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_short_local(playground: Playground) -> Result {
+    playground.file(
+        "parent.nu",
+        r#"def "helper sub" [] { "importer" }; use child.nu other"#,
+    )?;
+    playground.file(
+        "child.nu",
+        r#"def helper [x] { $"own ($x)" }; export def other [] {}; export def probe [] { helper sub }"#,
+    )?;
+    for imports in [
+        "use child.nu probe; use parent.nu",
+        "use parent.nu; use child.nu probe",
+    ] {
+        check_module_scope(&playground, &format!("{imports}; probe"), "own sub", None)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_short_builtin(playground: Playground) -> Result {
+    playground.file("child.nu", "export def probe [] { str foo }")?;
+    check_module_scope(
+        &playground,
+        r#"def "str foo" [] { 42 }; use child.nu probe; probe"#,
+        "42",
+        Some("str foo"),
+    )
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_completers(playground: Playground) -> Result {
+    let defs =
+        "export def arg [x: string@comp] { $x }; @complete comp\nexport def probe [] { arg ok }";
+    playground.file("child.nu", defs)?;
+    playground.file("local.nu", format!("def comp [] {{ [] }}; {defs}"))?;
+    for (file, warning) in [("child", Some("comp")), ("local", None)] {
+        check_module_scope(
+            &playground,
+            &format!("def comp [] {{ [] }}; use {file}.nu probe; probe"),
+            "ok",
+            warning,
+        )?;
+    }
+    playground.file("other.nu", "@complete comp\nexport def run_probe [] { 42 }")?;
+    check_module_scope(
+        &playground,
+        "def comp [] { [] }; use other.nu run_probe; run_probe",
+        "42",
+        Some("comp"),
+    )?;
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n --no-history -c 'def comp [] { [] }; use child.nu; use other.nu' | complete")?;
+    assert_eq!(
+        result.stderr.matches(" deprecated.").count(),
+        2,
+        "{}",
+        result.stderr
+    );
+    for file in ["child", "other"] {
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu -n --no-history -c 'use {file}.nu' | complete"))?;
+        assert_contains("nu::parser::unknown_command", &result.stderr);
+    }
+    Ok(())
+}
+
+// Local names and builtins need no migration (#11801).
+#[test]
+#[deps(NU)]
+fn module_file_scope_local(playground: Playground) -> Result {
+    playground.file(
+        "child.nu",
+        "def helper [] { [1 2] }; export def probe [] { helper | length }",
+    )?;
+    check_module_scope(&playground, "use child.nu probe; probe", "2", None)
+}
+
+// Importer constants also warn (#11801).
+#[test]
+#[deps(NU)]
+fn module_file_scope_constant(playground: Playground) -> Result {
+    playground.file("mod.nu", "export def probe [] { $x11801 }")?;
+    check_module_scope(
+        &playground,
+        "const x11801 = 77; use mod.nu probe; probe",
+        "77",
+        Some("$x11801"),
+    )
+}
+
+// A file imported through a different module must still resolve the same built-in (#11801).
+#[rstest]
+#[case::different_arity("use child.nu other; export def merge [a b c] { 0 }")]
+#[case::predeclared("use child.nu other; export def merge [a] { {score: 0} }")]
+#[case::declared("export def merge [a] { {score: 0} }; use child.nu other")]
+fn module_file_scope_import_order(
+    #[case] parent: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.file("parent.nu", parent)?;
+    playground.file(
+        "child.nu",
+        indoc::indoc! {"
+            export def other [] {}
+            export def score [] { {x: 1} | merge {score: 42} | get score }
+        "},
+    )?;
+
+    for imports in [
+        "use child.nu score; use parent.nu",
+        "use parent.nu; use child.nu score",
+    ] {
+        test()
+            .cwd(playground.path())
+            .run(format!("{imports}; score"))
+            .expect_value_eq(42)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn module_file_scope_forward_reference(playground: Playground) -> Result {
+    playground.file(
+        "parent.nu",
+        indoc::indoc! {"
+            module inner { export def local [] { helper } }
+            export use inner local
+            def helper [] { 42 }
+        "},
+    )?;
+    test()
+        .cwd(playground.path())
+        .run("use parent.nu; parent local")
+        .expect_value_eq(42)
+}
+
+#[test]
+fn module_file_scope_std_rfc_submodule() -> Result {
+    // #15438: The caller's path module must not shadow std-rfc's own submodule.
+    let mut tester = test();
+    let () = tester.run("module path { export def foo [] {} }; use path; use std-rfc")?;
+    tester
+        .run("'a.txt' | std-rfc with-extension md")
+        .expect_value_eq("a.md")?;
+    tester
+        .run("scope modules | where name == 'std-rfc' | get commands.0.name | 'foo' in $in")
+        .expect_value_eq(false)
+}
+
 #[test]
 fn module_nested_imports_in_dirs(playground: Playground) -> Result {
     playground.file("main.nu", "export use spam/spam.nu [ foo bar ]")?;

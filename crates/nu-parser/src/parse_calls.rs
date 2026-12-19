@@ -2412,18 +2412,18 @@ pub fn find_longest_decl_with_prefix(
     }
     let mut pos = word_ends.len();
 
-    let mut maybe_decl_id = working_set.find_decl(&name);
-
-    while maybe_decl_id.is_none() {
-        if pos <= 1 {
-            // Keep the first word even if it does not match -- could be external command
-            break;
+    let maybe_decl_id = loop {
+        let id = working_set.find_command_decl(
+            &name,
+            Span::concat(&spans[..pos]),
+            &word_ends[..pos.saturating_sub(1)],
+        );
+        if id.is_some() || pos <= 1 {
+            break id;
         }
-
         pos -= 1;
         name.truncate(word_ends[pos - 1]);
-        maybe_decl_id = working_set.find_decl(&name);
-    }
+    };
 
     // If there is a declaration and there are remaining spans, check if it's an alias.
     // If it is, try to see if there are sub commands
