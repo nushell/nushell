@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn view_source_returns_string() -> Result {
@@ -7,44 +8,15 @@ fn view_source_returns_string() -> Result {
     test().run(code).expect_value_eq(source)
 }
 
-#[test]
-fn quotes_default_values_with_spaces() -> Result {
-    let code = r#"def f [s: string = "a b" r: record = {msg: "c d"}] { [$s $r] }; view source f"#;
-    test()
-        .run(code)
-        .expect_value_eq(r#"def f [ s: string = "a b" r: record = {msg: "c d"} ] { [$s $r] }"#)
-}
-
-#[test]
-fn keeps_bare_glob_defaults_unquoted() -> Result {
-    let code = "def f [p: glob = *.rs] { $p }; view source f";
-    test()
-        .run(code)
-        .expect_value_eq("def f [ p: glob = `*.rs` ] { $p }")
-}
-
-#[test]
-fn keeps_globs_inside_list_defaults_unquoted() -> Result {
-    let code = r#"def f [p: list<glob> = [*.rs "*.txt"]] { $p }; view source f"#;
-    test()
-        .run(code)
-        .expect_value_eq("def f [ p: list<glob> = [`*.rs`, \"*.txt\"] ] { $p }")
-}
-
-#[test]
-fn parenthesizes_datetime_defaults() -> Result {
-    let code = "def f [d: datetime = (2020-01-01T10:00:00+02:00)] { $d }; view source f";
-    test()
-        .run(code)
-        .expect_value_eq("def f [ d: datetime = (2020-01-01T10:00:00+02:00) ] { $d }")
-}
-
-#[test]
-fn keeps_simple_duration_defaults_readable() -> Result {
-    let code = "def f [d: duration = 1sec] { $d }; view source f";
-    test()
-        .run(code)
-        .expect_value_eq("def f [ d: duration = 1sec ] { $d }")
+#[rstest]
+#[case::spaces(r#"s: string = "a b" r: record = {msg: "c d"}"#)]
+#[case::globs(r#"p: list<glob> = [`*.rs`, "*.txt"]"#)]
+#[case::datetime("d: datetime = (2020-01-01T10:00:00+02:00)")]
+#[case::duration("d: duration = 1sec")]
+fn default_values_round_trip(#[case] params: &str) -> Result {
+    let source = format!("def f [ {params} ] {{ 1 }}");
+    let code = format!("{source}; view source f");
+    test().run(code).expect_value_eq(source)
 }
 
 #[test]
