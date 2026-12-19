@@ -1,5 +1,5 @@
 use nu_cmd_base::hook::eval_hook;
-use nu_protocol::{PipelineData, Span};
+use nu_protocol::{PipelineData, ShellError, Span};
 use nu_test_support::prelude::*;
 
 #[test]
@@ -597,12 +597,10 @@ fn failing_command_not_found_hook_gives_its_own_error(#[case] hook: &str) -> Res
 #[case::record("{}")]
 #[case::binary("0x[]")]
 fn non_empty_command_not_found_hooks_are_not_skipped(#[case] hook: &str) -> Result {
-    let code = format!(
-        "
-            $env.config.hooks.command_not_found = ({hook})
-            try {{ ferris_is_not_here }} catch {{ 'caught' }}
-        "
-    );
+    let code = format!("$env.config.hooks.command_not_found = ({hook}); ferris_is_not_here");
 
-    test().run(code).expect_value_eq("caught")
+    // A skipped hook gives the plain not-found error, `ShellError::ExternalCommand`.
+    let err = test().run(code).expect_shell_error()?;
+    assert!(!matches!(err, ShellError::ExternalCommand { .. }));
+    Ok(())
 }
