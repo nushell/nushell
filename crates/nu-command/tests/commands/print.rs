@@ -56,8 +56,11 @@ fn print_stream_newlines() -> Result {
         // #14179: an existing trailing newline isn't doubled.
         (r#"["one\n"] | str join | print"#, "one\n", ""),
         (r#"["one\n"] | str join | print --raw"#, "one\n", ""),
-        // #14179: an empty string stream still prints a newline.
-        (r#"[""] | str join | print"#, "\n", ""),
+        // #14179: an empty stream has no line to terminate.
+        (r#"[""] | str join | print"#, "", ""),
+        ("[] | each {} | to csv | print; print after", "after\n", ""),
+        // Concurrent prints must each write the text and newline together.
+        (r#""a" | tee { print } | print"#, "a\na\n", ""),
         // #14179: binary streams are printed unchanged.
         ("[a b] | str join | into binary | print --raw", "ab", ""),
         // #14179: use the test dependency as a portable external byte stream.
@@ -67,5 +70,16 @@ fn print_stream_newlines() -> Result {
         assert_eq!(actual.stdout, stdout, "{code}");
         assert_eq!(actual.stderr, stderr, "{code}");
     }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn print_string_stream_preserves_external_failure() -> Result {
+    let actual: CompleteResult = test().run(
+        r#"nu -n -c 'do { ^nu -n -c "print -n x; exit 3" | into string | print }; print after' | complete"#,
+    )?;
+    assert_eq!(actual.stdout, "x\n");
+    assert_eq!(actual.exit_code, 3);
     Ok(())
 }

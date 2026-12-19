@@ -1,35 +1,31 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::OutDest;
-use std::io::{self, Read};
+use std::io::{self, Write};
 
-/// Supply a missing newline at EOF, including for an empty string stream.
-struct NewlineReader<R> {
-    inner: Option<R>,
-    ends_in_newline: bool,
+/// Keep an unfinished line so concurrent prints write it and its newline together.
+struct LineWriter<W> {
+    out: W,
+    unfinished: Vec<u8>,
 }
 
-impl<R: Read> Read for NewlineReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let n = match &mut self.inner {
-            Some(reader) => reader.read(buf)?,
-            None => 0,
+impl<W: Write> Write for LineWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        const LIMIT: usize = 8192;
+        let chunk = &buf[..buf.len().min(LIMIT)];
+        self.unfinished.extend_from_slice(chunk);
+        let end = match chunk.iter().rposition(|&byte| byte == b'\n') {
+            Some(i) => self.unfinished.len() - chunk.len() + i + 1,
+            // Stream long lines, keeping one byte to mark an unfinished line.
+            None if self.unfinished.len() > LIMIT => self.unfinished.len() - 1,
+            None => return Ok(chunk.len()),
         };
-        if n > 0 {
-            self.ends_in_newline = buf[n - 1] == b'\n';
-            return Ok(n);
-        }
+        let result = self.out.write_all(&self.unfinished[..end]);
+        self.unfinished.drain(..end);
+        result.map(|()| chunk.len())
+    }
 
-        // Reading a terminal again after EOF can block until another Ctrl+D.
-        self.inner = None;
-        if !self.ends_in_newline {
-            self.ends_in_newline = true;
-            buf[0] = b'\n';
-            return Ok(1);
-        }
-        Ok(0)
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
     }
 }
 
@@ -114,27 +110,32 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
                 }
             }
         } else if !input.is_nothing() {
-            let input = match input {
-                PipelineData::ByteStream(stream, metadata)
+            match input {
+                PipelineData::ByteStream(stream, _)
                     if !no_newline && stream.type_() == ByteStreamType::String =>
                 {
                     let span = stream.span();
-                    let signals = stream.signals().clone();
-                    let reader = NewlineReader {
-                        inner: stream.reader(),
-                        ends_in_newline: false,
+                    let out: Box<dyn Write> = if to_stderr {
+                        Box::new(engine_state.job_output_writer(io::stderr()))
+                    } else {
+                        Box::new(engine_state.job_output_writer(io::stdout()))
                     };
-                    PipelineData::ByteStream(
-                        ByteStream::read(reader, span, signals, ByteStreamType::String),
-                        metadata,
-                    )
+                    let mut writer = LineWriter {
+                        out,
+                        unfinished: Vec::new(),
+                    };
+                    // Finish any partial output even if waiting for the child failed.
+                    let result = stream.write_to(&mut writer);
+                    if !writer.unfinished.is_empty() {
+                        writer
+                            .write_all(b"\n")
+                            .and_then(|()| writer.flush())
+                            .map_err(|err| IoError::new(err, span, None))?;
+                    }
+                    result?;
                 }
-                input => input,
-            };
-            if raw {
-                input.print_raw(engine_state, no_newline, to_stderr)?;
-            } else {
-                input.print_table(engine_state, stack, no_newline, to_stderr)?;
+                input if raw => input.print_raw(engine_state, no_newline, to_stderr)?,
+                input => input.print_table(engine_state, stack, no_newline, to_stderr)?,
             }
         }
 
@@ -165,41 +166,5 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
     // `@structured` runs as written here too.
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         (Some(OutDest::PipeRaw), None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn newline_reader_stops_at_first_eof() -> io::Result<()> {
-        struct SingleEof(Option<&'static [u8]>);
-
-        impl Read for SingleEof {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let Some(mut bytes) = self.0.take() else {
-                    return Err(io::Error::other("read after EOF"));
-                };
-                let n = bytes.read(buf)?;
-                if n > 0 || buf.is_empty() {
-                    self.0 = Some(bytes);
-                }
-                Ok(n)
-            }
-        }
-
-        for input in [b"x".as_slice(), b"x\n", b""] {
-            let mut reader = NewlineReader {
-                inner: Some(SingleEof(Some(input))),
-                ends_in_newline: false,
-            };
-            assert_eq!(reader.read(&mut [])?, 0);
-            let mut output = Vec::new();
-            reader.read_to_end(&mut output)?;
-            assert_eq!(output, if input.is_empty() { &b"\n"[..] } else { b"x\n" });
-            assert_eq!(reader.read(&mut [0])?, 0);
-        }
-        Ok(())
     }
 }
