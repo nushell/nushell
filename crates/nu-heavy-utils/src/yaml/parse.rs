@@ -2131,22 +2131,12 @@ mod tests {
     /// The timestamp grammar allows a trailing dot with no fractional digits.
     #[test]
     fn parse_timestamp_empty_fraction() -> Result {
-        let expected = Value::date("2001-12-15T02:59:43Z".parse::<DateTime>().unwrap(), SPAN);
-
-        let parsed = parse(
-            "2001-12-15T02:59:43.".into_spanned(SPAN),
-            SPAN,
-            ParseOptions::default().with_spec(Spec::V1_1),
+        let record: Record = parse_yaml_v1_1(
+            "implicit: 2001-12-15T02:59:43.\nexplicit: !!timestamp 2001-12-15T02:59:43.Z",
         )?;
-        assert_eq!(parsed, expected);
-
-        let parsed = parse(
-            "!!timestamp 2001-12-15T02:59:43.Z".into_spanned(SPAN),
-            SPAN,
-            ParseOptions::default(),
-        )?;
-        assert_eq!(parsed, expected);
-
+        let expected = "2001-12-15T02:59:43Z".parse::<DateTime>().unwrap();
+        assert_eq!(record["implicit"].as_date()?, expected);
+        assert_eq!(record["explicit"].as_date()?, expected);
         Ok(())
     }
 }
