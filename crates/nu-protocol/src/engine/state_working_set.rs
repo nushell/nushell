@@ -718,13 +718,29 @@ impl<'a> StateWorkingSet<'a> {
         }
     }
 
-    /// Compatibility lookup for unresolved command calls only.
-    pub fn importer_decl(&mut self, name: &[u8], span: Span) -> Option<DeclId> {
+    /// Resolve a command reference, warning only when it needs the importer.
+    pub fn find_command_decl(
+        &mut self,
+        name: &[u8],
+        span: Span,
+        shorter_names: &[usize],
+    ) -> Option<DeclId> {
+        if let Some(id) = self.find_decl(name) {
+            return Some(id);
+        }
         let id = self
             .importer_scopes
             .iter()
             .rev()
             .find_map(|(frames, _)| self.lookup_decl(name, frames, false))?;
+        // Let the caller keep shortening the call if a module-local command owns
+        // its prefix. Permanent commands like `str` do not hide importer subcommands.
+        if shorter_names.iter().any(|&end| {
+            name.get(..end)
+                .is_some_and(|prefix| self.lookup_decl(prefix, &self.delta.scope, false).is_some())
+        }) {
+            return None;
+        }
         self.warn_importer_name(name, span);
         Some(id)
     }

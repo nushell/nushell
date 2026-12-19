@@ -226,7 +226,7 @@ pub fn parse_completer(
 
         // Command completions
         Value::String { val, .. } => working_set
-            .find_decl(val.as_bytes())
+            .find_command_decl(val.as_bytes(), span, &[])
             .map(Completion::Command)
             .ok_or(ParseError::UnknownCommand(span)),
 

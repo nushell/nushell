@@ -258,6 +258,78 @@ fn module_file_scope_builtin(playground: Playground) -> Result {
     Ok(())
 }
 
+#[test]
+#[deps(NU)]
+fn module_file_scope_short_local(playground: Playground) -> Result {
+    playground.file(
+        "parent.nu",
+        r#"def "helper sub" [] { "importer" }; use child.nu other"#,
+    )?;
+    playground.file(
+        "child.nu",
+        r#"def helper [x] { $"own ($x)" }; export def other [] {}; export def probe [] { helper sub }"#,
+    )?;
+    for imports in [
+        "use child.nu probe; use parent.nu",
+        "use parent.nu; use child.nu probe",
+    ] {
+        check_module_scope(&playground, &format!("{imports}; probe"), "own sub", None)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_short_builtin(playground: Playground) -> Result {
+    playground.file("child.nu", "export def probe [] { str foo }")?;
+    check_module_scope(
+        &playground,
+        r#"def "str foo" [] { 42 }; use child.nu probe; probe"#,
+        "42",
+        Some("str foo"),
+    )
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_completers(playground: Playground) -> Result {
+    let defs =
+        "export def arg [x: string@comp] { $x }; @complete comp\nexport def probe [] { arg ok }";
+    playground.file("child.nu", defs)?;
+    playground.file("local.nu", &format!("def comp [] {{ [] }}; {defs}"))?;
+    for (file, warning) in [("child", Some("comp")), ("local", None)] {
+        check_module_scope(
+            &playground,
+            &format!("def comp [] {{ [] }}; use {file}.nu probe; probe"),
+            "ok",
+            warning,
+        )?;
+    }
+    playground.file("other.nu", "@complete comp\nexport def run_probe [] { 42 }")?;
+    check_module_scope(
+        &playground,
+        "def comp [] { [] }; use other.nu run_probe; run_probe",
+        "42",
+        Some("comp"),
+    )?;
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n --no-history -c 'def comp [] { [] }; use child.nu; use other.nu' | complete")?;
+    assert_eq!(
+        result.stderr.matches(" deprecated.").count(),
+        2,
+        "{}",
+        result.stderr
+    );
+    for file in ["child", "other"] {
+        let result: CompleteResult = test()
+            .cwd(playground.path())
+            .run(format!("nu -n --no-history -c 'use {file}.nu' | complete"))?;
+        assert_contains("nu::parser::unknown_command", &result.stderr);
+    }
+    Ok(())
+}
+
 // Local names and builtins need no migration (#11801).
 #[test]
 #[deps(NU)]
