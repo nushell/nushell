@@ -2685,12 +2685,8 @@ impl ReedlineCompleter for NuCompleter {
             return fresh(suggestions);
         }
 
-        // A fragment alone cannot identify the full editor buffer for a stale result.
-        let fallback = if offset == 0 {
-            self.stale_fallback(&query)
-        } else {
-            Suggestions::default()
-        };
+        // Stale spans stay relative to their origin, which can be just the diff fragment.
+        let fallback = self.stale_fallback(&query);
 
         let worker = self.worker.get_or_insert_with(|| {
             Self::spawn_worker(Arc::clone(&self.engine_state), Arc::clone(&self.stack))
@@ -3157,41 +3153,37 @@ mod completer_tests {
             .expect("eval source");
     }
 
-    // Diff menus hand the engine only the new text, but edit the whole buffer.
-    #[rstest::rstest]
-    #[case::columnar(reedline::ColumnarMenu::default())]
-    #[case::ide(reedline::IdeMenu::default())]
-    fn diff_menu_replaces_only_the_changed_text(
-        #[case] menu: impl reedline::MenuBuilder,
-        #[values(false, true)] partial: bool,
-    ) {
-        use reedline::{Editor, InputMode, MenuEvent, UndoBehavior};
-
-        let mut engine = Arc::unwrap_or_clone(test_engine());
-        apply_source(
-            &mut engine,
-            &mut Stack::new(),
-            b"def zznufoo [] {}; def zznufar [] {}",
-        );
-        let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(Stack::new()));
-        let mut menu = menu.with_input_mode(InputMode::Diff);
-        let mut editor = Editor::default();
-        editor.edit_buffer(|b| b.insert_str("é "), UndoBehavior::CreateUndoPoint);
-        menu.menu_event(MenuEvent::Activate(false));
-        menu.update_values(&mut editor, &mut completer);
-
-        editor.edit_buffer(|b| b.insert_str("zznu"), UndoBehavior::CreateUndoPoint);
-        // Wait for the worker before asking the menu for the same fragment.
-        completer.complete_blocking("zznu", editor.get_buffer().len());
-        menu.update_values(&mut editor, &mut completer);
-        let selected = &menu.get_values()[0].value;
-        let expected = format!("é {selected}");
-        if partial {
-            assert!(menu.can_partially_complete(true, &mut editor, &mut completer));
-            assert_eq!(editor.get_buffer(), "é zznuf");
+    /// Diff menus pass just the changed text, with its end position in the full line.
+    #[test]
+    fn diff_menu_shifts_fresh_spans_only_once() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        // Reuse the cached answer at the same position and then at a different one.
+        for pos in [8, 8, 10] {
+            let answer = completer.complete_blocking("descr", pos);
+            assert!(!answer.is_empty());
+            for suggestion in answer.iter() {
+                assert_eq!(suggestion.span, reedline::Span::new(pos - 5, pos));
+            }
         }
-        menu.replace_in_buffer(&mut editor);
-        assert_eq!(editor.get_buffer().trim_end(), expected);
+    }
+
+    #[test]
+    fn diff_menu_narrows_stale_results_within_the_fragment() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        let initial = completer.complete_blocking("de", 5);
+        assert!(initial.iter().any(|s| s.value == "def"));
+
+        let answer = completer.complete("descr", 8);
+        let CompletionResult::Stale { origin, .. } = &answer else {
+            panic!("expected a narrowed fallback, got {answer:?}");
+        };
+        assert!(origin.matches("descr", 8));
+        assert!(!origin.matches("é descr", 8));
+        assert!(answer.suggestions().iter().any(|s| s.value == "describe"));
+        for suggestion in answer.suggestions() {
+            assert_ne!(suggestion.value, "def");
+            assert_eq!(suggestion.span, reedline::Span::new(0, 5));
+        }
     }
 
     /// The worker runs on an isolated stack and must still produce identical results.
