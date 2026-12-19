@@ -3,7 +3,6 @@ use nu_protocol::{
     PluginRegistryFile,
     engine::StateWorkingSet,
     shell_error::{
-        self,
         generic::GenericError,
         io::{IoError, IoErrorExt, NotFound},
     },
@@ -48,33 +47,19 @@ pub(crate) fn read_plugin_file(
     let file_span = custom_path.as_ref().map(|p| p.span).unwrap_or(span);
 
     match fs::metadata(&path) {
-        Ok(metadata) if custom_path.is_some() && !metadata.is_file() => Err(IoError::new(
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "expected a regular plugin registry file",
-            ),
-            file_span,
-            path,
-        )
-        .into()),
-        Ok(metadata) if metadata.len() == 0 => Ok(PluginRegistryFile::default()),
+        // A directory can have length 0, and opening or reading it gives a clear error
+        Ok(metadata) if metadata.len() == 0 && !metadata.is_dir() => {
+            Ok(PluginRegistryFile::default())
+        }
         Ok(_) => PluginRegistryFile::read_from(
             File::open(&path).map_err(|err| IoError::new(err, file_span, path))?,
             Some(file_span),
         ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(custom) = custom_path {
-                Err(IoError::new(
-                    shell_error::io::ErrorKind::FileNotFound,
-                    custom.span,
-                    PathBuf::from(&custom.item),
-                )
-                .into())
-            } else {
-                Ok(PluginRegistryFile::default())
-            }
+        Err(err) if custom_path.is_some() => {
+            Err(IoError::new(err.not_found_as(NotFound::File), file_span, path).into())
         }
-        Err(err) => Err(IoError::new(err, file_span, path).into()),
+        // Startup has already reported an error on the session's own registry
+        Err(_) => Ok(PluginRegistryFile::default()),
     }
 }
 

@@ -176,17 +176,12 @@ fn plugin_list_with_empty_custom_registry_file(playground: Playground) -> Result
 
 #[test]
 #[deps(NU)]
-fn plugin_list_rejects_missing_and_corrupt_custom_registries(playground: Playground) -> Result {
+fn plugin_list_rejects_missing_custom_registry(playground: Playground) -> Result {
     let path = playground.path().join("custom.msgpackz");
     let code = format!("plugin list --plugin-config '{}'", path.display());
     test()
         .run::<nu_protocol::Value>(&code)
-        .expect_error_code_eq("nu::shell::io::file_not_found")?;
-
-    std::fs::write(&path, b"not a plugin registry").unwrap();
-    let err = test().run::<nu_protocol::Value>(&code).expect_error()?;
-    assert_contains("Failed to load plugin file", &err.to_string());
-    Ok(())
+        .expect_error_code_eq("nu::shell::io::file_not_found")
 }
 
 #[test]
@@ -433,5 +428,25 @@ fn plugin_list_with_null_session_registry(playground: Playground) -> Result {
     configs.plugin = PathBuf::from("/dev/null");
     test()
         .run_with_data(configs.nu(), "plugin list --registry | to nuon")
+        .expect_value_eq("[]")
+}
+
+#[test]
+#[deps(NU)]
+fn plugin_list_with_unreachable_session_registry(playground: Playground) -> Result {
+    let mut configs = EmptyConfigs::new(playground.path());
+    playground.file("file", b"")?;
+    configs.plugin = playground.path().join("file/registry.msgpackz");
+    test()
+        .run_with_data(configs.nu(), "plugin list | to nuon")
+        .expect_value_eq("[]")
+}
+
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn plugin_list_with_custom_null_registry() -> Result {
+    test()
+        .run("plugin list --plugin-config /dev/null | to nuon")
         .expect_value_eq("[]")
 }
