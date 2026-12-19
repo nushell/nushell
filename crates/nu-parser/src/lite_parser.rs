@@ -16,13 +16,17 @@ pub enum LiteRedirectionTarget {
     Pipe {
         connector: Span,
     },
+    Incomplete {
+        connector: Span,
+    },
 }
 
 impl LiteRedirectionTarget {
     pub fn connector(&self) -> Span {
         match self {
             LiteRedirectionTarget::File { connector, .. }
-            | LiteRedirectionTarget::Pipe { connector } => *connector,
+            | LiteRedirectionTarget::Pipe { connector }
+            | LiteRedirectionTarget::Incomplete { connector } => *connector,
         }
     }
 
@@ -31,7 +35,10 @@ impl LiteRedirectionTarget {
             LiteRedirectionTarget::File {
                 connector, file, ..
             } => Either::Left([connector, file].into_iter()),
-            LiteRedirectionTarget::Pipe { connector } => Either::Right(std::iter::once(connector)),
+            LiteRedirectionTarget::Pipe { connector }
+            | LiteRedirectionTarget::Incomplete { connector } => {
+                Either::Right(std::iter::once(connector))
+            }
         }
     }
 }
@@ -494,9 +501,12 @@ pub fn lite_parse(
         last_token = token.contents;
     }
 
-    if let Some((_, _, span)) = file_redirection {
-        command.push(span);
+    if let Some((source, _, span)) = file_redirection {
         error = error.or(Some(ParseError::Expected("redirection target", span)));
+        let target = LiteRedirectionTarget::Incomplete { connector: span };
+        if let Err(err) = command.try_add_redirection(source, target) {
+            error = error.or(Some(err));
+        }
     }
 
     if let Mode::Attribute = mode {
