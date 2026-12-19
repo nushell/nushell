@@ -2647,12 +2647,25 @@ impl NuCompleter {
 // up suggestions that replace different spans.
 impl ReedlineCompleter for NuCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        // Diff menus pass just the changed text, but `pos` is its end in the full buffer.
+        // Keep cached spans relative to the query and shift only the edits sent to reedline.
+        let offset = pos.saturating_sub(line.len());
+        let fresh = |mut suggestions: Suggestions| {
+            if offset > 0 {
+                for suggestion in Arc::make_mut(&mut suggestions) {
+                    suggestion.span.start += offset;
+                    suggestion.span.end += offset;
+                }
+            }
+            CompletionResult::fresh(suggestions)
+        };
+
         let query = CompletionQuery::new(line, pos);
         self.drain_completed();
 
         if let Some(suggestions) = self.fresh_for(&query) {
             self.settle_pending(&query);
-            return CompletionResult::fresh(suggestions);
+            return fresh(suggestions);
         }
 
         // Interactive completers run on UI thread to own terminal.
@@ -2669,10 +2682,15 @@ impl ReedlineCompleter for NuCompleter {
                 suggestions: suggestions.clone(),
                 cacheable: false,
             });
-            return CompletionResult::fresh(suggestions);
+            return fresh(suggestions);
         }
 
-        let fallback = self.stale_fallback(&query);
+        // A fragment alone cannot identify the full editor buffer for a stale result.
+        let fallback = if offset == 0 {
+            self.stale_fallback(&query)
+        } else {
+            Suggestions::default()
+        };
 
         let worker = self.worker.get_or_insert_with(|| {
             Self::spawn_worker(Arc::clone(&self.engine_state), Arc::clone(&self.stack))
@@ -3137,6 +3155,43 @@ mod completer_tests {
             .expect("merge_delta");
         eval_block::<WithoutDebug>(engine, stack, &block, PipelineData::empty())
             .expect("eval source");
+    }
+
+    // Diff menus hand the engine only the new text, but edit the whole buffer.
+    #[rstest::rstest]
+    #[case::columnar(reedline::ColumnarMenu::default())]
+    #[case::ide(reedline::IdeMenu::default())]
+    fn diff_menu_replaces_only_the_changed_text(
+        #[case] menu: impl reedline::MenuBuilder,
+        #[values(false, true)] partial: bool,
+    ) {
+        use reedline::{Editor, InputMode, MenuEvent, UndoBehavior};
+
+        let mut engine = Arc::unwrap_or_clone(test_engine());
+        apply_source(
+            &mut engine,
+            &mut Stack::new(),
+            b"def zznufoo [] {}; def zznufar [] {}",
+        );
+        let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(Stack::new()));
+        let mut menu = menu.with_input_mode(InputMode::Diff);
+        let mut editor = Editor::default();
+        editor.edit_buffer(|b| b.insert_str("é "), UndoBehavior::CreateUndoPoint);
+        menu.menu_event(MenuEvent::Activate(false));
+        menu.update_values(&mut editor, &mut completer);
+
+        editor.edit_buffer(|b| b.insert_str("zznu"), UndoBehavior::CreateUndoPoint);
+        // Wait for the worker before asking the menu for the same fragment.
+        completer.complete_blocking("zznu", editor.get_buffer().len());
+        menu.update_values(&mut editor, &mut completer);
+        let selected = &menu.get_values()[0].value;
+        let expected = format!("é {selected}");
+        if partial {
+            assert!(menu.can_partially_complete(true, &mut editor, &mut completer));
+            assert_eq!(editor.get_buffer(), "é zznuf");
+        }
+        menu.replace_in_buffer(&mut editor);
+        assert_eq!(editor.get_buffer().trim_end(), expected);
     }
 
     /// The worker runs on an isolated stack and must still produce identical results.
