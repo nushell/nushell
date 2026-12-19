@@ -167,27 +167,27 @@ fn run(call: &Call, args: &Arguments, input: PipelineData) -> Result<PipelineDat
     let head = call.head;
 
     match input {
-        PipelineData::Value(val, md) => Ok(PipelineData::value(handle_value(val, args, head), md)),
+        PipelineData::Value(val, md) => Ok(PipelineData::value(handle_value(val, args, head)?, md)),
         PipelineData::ListStream(stream, metadata) => Ok(PipelineData::value(
-            handle_value(stream.into_value()?, args, head),
+            handle_value(stream.into_value()?, args, head)?,
             metadata,
         )),
         PipelineData::ByteStream(stream, metadata) => Ok(PipelineData::value(
-            handle_value(stream.into_value()?, args, head),
+            handle_value(stream.into_value()?, args, head)?,
             metadata,
         )),
         PipelineData::Empty => Err(ShellError::PipelineEmpty { dst_span: head }),
     }
 }
 
-fn handle_value(v: Value, args: &Arguments, head: Span) -> Value {
+fn handle_value(v: Value, args: &Arguments, head: Span) -> Result<Value, ShellError> {
     let span = v.span();
     match v {
-        Value::String { ref val, .. } => join_single(Path::new(val), head, args),
+        Value::String { ref val, .. } => Ok(join_single(Path::new(val), head, args)),
         Value::Record { val, .. } => join_record(&val, head, span, args),
         Value::List { vals, .. } => join_list(&vals, head, span, args),
 
-        _ => super::handle_invalid_values(v, head),
+        _ => Err(super::err_from_value(&v, head)),
     }
 }
 
@@ -200,11 +200,16 @@ fn join_single(path: &Path, head: Span, args: &Arguments) -> Value {
     Value::string(result.to_string_lossy(), head)
 }
 
-fn join_list(parts: &[Value], head: Span, span: Span, args: &Arguments) -> Value {
+fn join_list(
+    parts: &[Value],
+    head: Span,
+    span: Span,
+    args: &Arguments,
+) -> Result<Value, ShellError> {
     let path: Result<PathBuf, ShellError> = parts.iter().map(Value::coerce_string).collect();
 
     match path {
-        Ok(ref path) => join_single(path, head, args),
+        Ok(ref path) => Ok(join_single(path, head, args)),
         Err(_) => {
             let records: Result<Vec<_>, ShellError> = parts.iter().map(Value::as_record).collect();
             match records {
@@ -212,35 +217,34 @@ fn join_list(parts: &[Value], head: Span, span: Span, args: &Arguments) -> Value
                     let vals = vals
                         .iter()
                         .map(|r| join_record(r, head, span, args))
-                        .collect();
+                        .collect::<Result<Vec<_>, _>>()?;
 
-                    Value::list(vals, span)
+                    Ok(Value::list(vals, span))
                 }
-                Err(ShellError::CantConvert { from_type, .. }) => Value::error(
-                    ShellError::OnlySupportsThisInputType {
+                Err(ShellError::CantConvert { from_type, .. }) => {
+                    Err(ShellError::OnlySupportsThisInputType {
                         exp_input_type: "string or record".into(),
                         wrong_type: from_type,
                         dst_span: head,
                         src_span: span,
-                    },
-                    span,
-                ),
-                Err(_) => Value::error(
-                    ShellError::NushellFailed {
-                        msg: "failed to join path".into(),
-                    },
-                    span,
-                ),
+                    })
+                }
+                Err(_) => Err(ShellError::NushellFailed {
+                    msg: "failed to join path".into(),
+                }),
             }
         }
     }
 }
 
-fn join_record(record: &Record, head: Span, span: Span, args: &Arguments) -> Value {
-    match merge_record(record, head, span) {
-        Ok(p) => join_single(p.as_path(), head, args),
-        Err(error) => Value::error(error, span),
-    }
+fn join_record(
+    record: &Record,
+    head: Span,
+    span: Span,
+    args: &Arguments,
+) -> Result<Value, ShellError> {
+    let path = merge_record(record, head, span)?;
+    Ok(join_single(path.as_path(), head, args))
 }
 
 fn merge_record(record: &Record, head: Span, span: Span) -> Result<PathBuf, ShellError> {
