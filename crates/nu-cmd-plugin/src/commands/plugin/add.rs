@@ -6,8 +6,7 @@ use nu_protocol::{
     shell_error::generic::GenericError, shell_error::io::IoError,
 };
 use std::{
-    io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -31,7 +30,8 @@ impl Command for PluginAdd {
             )
             .named(
                 "shell",
-                SyntaxShape::Filepath,
+                // Preserve separators in unquoted paths such as bin/../python.
+                SyntaxShape::String,
                 "Use an additional shell program (cmd, sh, python, etc.) to run the plugin.",
                 Some('s'),
             )
@@ -104,7 +104,14 @@ apparent the next time `nu` is next launched with that plugin registry file.
         let shell_expanded = shell
             .as_ref()
             .map(|s| {
-                expand_shell(&s.item, cwd.as_ref()).map_err(|err| IoError::new(err, s.span, None))
+                let path = Path::new(&s.item);
+                // Leave bare names for PATH lookup when the plugin starts.
+                if path.file_name() == Some(path.as_os_str()) {
+                    Ok(path.to_path_buf())
+                } else {
+                    nu_path::absolute_with(path, &cwd)
+                        .map_err(|err| IoError::new(err, s.span, None))
+                }
             })
             .transpose()?;
 
@@ -140,69 +147,5 @@ apparent the next time `nu` is next launched with that plugin registry file.
         })?;
 
         Ok(Value::nothing(call.head).into_pipeline_data())
-    }
-}
-
-/// Expand the `--shell` program into the path stored in the plugin registry.
-///
-/// A bare program name (e.g. `python`) is left as-is so that `std::process::Command`
-/// resolves it through `PATH`. Any other path is made absolute relative to `cwd`.
-fn expand_shell(item: &str, cwd: &Path) -> io::Result<PathBuf> {
-    // Nu expansion can drop a final dot and `Path::components()` ignores trailing
-    // separators, so only trust the original string when deciding on PATH lookup.
-    let expanded = nu_path::expand_to_real_path(item);
-    let mut components = expanded.components();
-    let is_bare_program = !item.chars().any(std::path::is_separator)
-        && matches!(components.next(), Some(Component::Normal(_)))
-        && components.next().is_none();
-    if is_bare_program {
-        Ok(expanded)
-    } else {
-        nu_path::absolute_with(item, cwd)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bare_shell_program_name_is_kept_for_path_lookup() {
-        let cwd = std::env::temp_dir();
-        assert_eq!(
-            expand_shell("python", &cwd).unwrap(),
-            PathBuf::from("python")
-        );
-    }
-
-    #[test]
-    fn relative_shell_path_is_made_absolute() {
-        let cwd = std::env::temp_dir();
-        assert_eq!(expand_shell("./bin/sh", &cwd).unwrap(), cwd.join("bin/sh"));
-    }
-
-    #[test]
-    fn explicit_shell_paths_are_not_looked_up_in_path() {
-        let cwd = std::env::temp_dir();
-        for input in ["./python", "python/.", "python/"] {
-            let resolved = expand_shell(input, &cwd).unwrap();
-            assert!(resolved.is_absolute(), "{input} should be made absolute");
-            assert!(resolved.starts_with(&cwd), "{input} should be under cwd");
-            assert_ne!(
-                resolved,
-                PathBuf::from("python"),
-                "{input} should not stay a bare program name"
-            );
-        }
-    }
-
-    #[test]
-    fn absolute_shell_path_is_kept_absolute() {
-        let cwd = std::env::temp_dir();
-        let absolute = cwd.join("bin/python");
-        assert_eq!(
-            expand_shell(absolute.to_str().unwrap(), &cwd).unwrap(),
-            absolute
-        );
     }
 }

@@ -48,7 +48,7 @@ pub(crate) fn read_plugin_file(
     let file_span = custom_path.as_ref().map(|p| p.span).unwrap_or(span);
 
     match fs::metadata(&path) {
-        Ok(metadata) if !metadata.is_file() => Err(IoError::new(
+        Ok(metadata) if custom_path.is_some() && !metadata.is_file() => Err(IoError::new(
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "expected a regular plugin registry file",

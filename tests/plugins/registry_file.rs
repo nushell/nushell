@@ -399,3 +399,39 @@ fn plugin_add_then_use_with_custom_path(playground: Playground) -> Result {
         .run_with_data(&nu, plugin_use)
         .expect_value_eq("[example]")
 }
+
+#[rstest]
+#[case::bare("no_such_shell", true)]
+#[case::relative("./no_such_shell", false)]
+#[case::parent("bin/../no_such_shell", false)]
+#[nu_test_support::test]
+fn plugin_add_shell_lookup(
+    #[ignore] playground: Playground,
+    #[case] shell: &str,
+    #[case] on_path: bool,
+) -> Result {
+    File::create(playground.path().join("nu_plugin_x")).unwrap();
+    let err = test()
+        .cwd(playground.path())
+        .run::<nu_protocol::Value>(format!(
+            "plugin add --plugin-config x.msgpackz --shell {shell} nu_plugin_x"
+        ))
+        .expect_error()?;
+    assert_eq!(
+        err.to_string().contains("Can't find no_such_shell,"),
+        on_path,
+        "{err}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[deps(NU)]
+fn plugin_list_with_null_session_registry(playground: Playground) -> Result {
+    let mut configs = EmptyConfigs::new(playground.path());
+    configs.plugin = PathBuf::from("/dev/null");
+    test()
+        .run_with_data(configs.nu(), "plugin list --registry | to nuon")
+        .expect_value_eq("[]")
+}
