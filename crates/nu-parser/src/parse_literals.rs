@@ -950,6 +950,19 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
                 0
             };
 
+            if double_quote
+                && current_byte == b')'
+                && b >= token_start
+                && preceding_consecutive_backslashes.is_multiple_of(2)
+            {
+                working_set.error(ParseError::LabeledErrorWithHelp {
+                    error: "Unescaped `)` in interpolated string".into(),
+                    label: "this `)` does not close a subexpression".into(),
+                    help: "To use a literal `)`, escape it as `\\)`.".into(),
+                    span: Span::new(b, b + 1),
+                });
+            }
+
             if current_byte == b'('
                 && (!double_quote || preceding_consecutive_backslashes.is_multiple_of(2))
             {
