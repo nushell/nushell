@@ -19,6 +19,8 @@ use nu_protocol::{
 
 use crate::ALIASABLE_PARSER_KEYWORDS;
 
+pub(crate) const ALIAS_WRAPPED_CALL: &str = "alias_wrapped_call";
+
 /// Find the first `|` or redirection (`o>`, `e>|`, ...) at the top level of an alias's expansion.
 ///
 /// The `=` in `alias name = ...` makes the lite parser keep pipes and redirections as words of the
@@ -320,16 +322,12 @@ pub fn parse_alias(
                 },
             };
 
-            // The signature parses the RHS as an expression, which can treat a command
-            // as an environment prefix or an argument as an assignment operator.
-            // Highlight the call the alias actually wraps, including how its head resolved.
+            // Completion needs the expression parsed by the signature. Keep the call
+            // the alias actually wraps separately for highlighting.
             if let Some(element) = alias_pipeline.elements.first_mut()
                 && let Expr::Call(call) = &mut element.expr.expr
-                && let Some(Argument::Positional(arg)) = call.arguments.get_mut(1)
-                && let Expr::Keyword(kw) = &mut arg.expr
             {
-                arg.ty.clone_from(&wrapped_call.ty);
-                kw.expr.clone_from(&wrapped_call);
+                call.set_parser_info(ALIAS_WRAPPED_CALL.into(), wrapped_call.clone());
             }
 
             let decl = Alias {

@@ -1,3 +1,4 @@
+use crate::parse_alias::ALIAS_WRAPPED_CALL;
 use nu_protocol::{
     DeclId, GetSpan, Span, SyntaxShape, VarId,
     ast::{
@@ -340,6 +341,16 @@ fn flatten_expression_into(
                 match arg {
                     Argument::Positional(positional) => {
                         let positional_arg = positional_args.next();
+                        // An alias can wrap a different call than the expression after
+                        // `=` suggests, e.g. a command named `E=ENV`.
+                        if let Expr::Keyword(kw) = &positional.expr
+                            && let Some(wrapped_call) = call.get_parser_info(ALIAS_WRAPPED_CALL)
+                        {
+                            output.push((kw.span, FlatShape::Keyword));
+                            flatten_expression_into(working_set, wrapped_call, output);
+                            continue;
+                        }
+
                         let shape = positional_arg
                             .or(signature.rest_positional.as_ref())
                             .map(|arg| &arg.shape)
