@@ -318,6 +318,32 @@ mod tests {
     }
 
     #[test]
+    fn aligned_columns_multibyte_without_headers() {
+        let result = string_to_table("é  b\n1  2  3", true, true, 2);
+        assert_eq!(
+            result,
+            vec![
+                vec![
+                    owned("column0", "é"),
+                    owned("column1", "b"),
+                    owned("column2", "")
+                ],
+                vec![
+                    owned("column0", "1"),
+                    owned("column1", "2"),
+                    owned("column2", "3")
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn aligned_columns_short_multibyte_row() {
+        let result = string_to_table("a    b\néééé", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "éééé"), owned("b", "")]]);
+    }
+
+    #[test]
     fn aligned_columns_wide_and_joined_emoji() {
         let result = string_to_table("aa  x\n😀  y", false, true, 2);
         assert_eq!(result, vec![vec![owned("aa", "😀"), owned("x", "y")]]);
