@@ -656,6 +656,7 @@ pub(crate) fn wrap_redirection_with_collect(
             append,
         },
         RedirectionTarget::Pipe { span } => RedirectionTarget::Pipe { span },
+        RedirectionTarget::Incomplete { span } => RedirectionTarget::Incomplete { span },
     }
 }
 
