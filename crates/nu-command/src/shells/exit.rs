@@ -40,6 +40,17 @@ impl Command for Exit {
         let abort = call.has_flag(engine_state, stack, "abort")?;
         let exit_code = exit_code.map_or(0, |it| it as i32);
 
+        // A background job shares its job table with the shell, so cleaning up here would
+        // kill every job. End only this job; the `Exit` error then unwinds through its
+        // closure, and the job thread removes its own entry from the table.
+        if let Some(job) = &engine_state.current_job.background_thread_job {
+            let _ = job.kill();
+            return Err(ShellError::Exit {
+                code: exit_code,
+                abort,
+            });
+        }
+
         if abort {
             if cleanup((), engine_state).is_some() {
                 Ok(Value::nothing(call.head).into_pipeline_data())
