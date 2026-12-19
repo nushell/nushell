@@ -483,30 +483,47 @@ pub(crate) fn checked_shape_len(shape: &[usize], span: Span) -> Result<usize, Sh
 }
 
 /// Allocate a zero-filled `ArrayD<f64>` with overflow and allocation failure checks.
+///
+/// Uses `std::alloc::alloc_zeroed` so the OS can back large matrices with demand-paged zero pages
+/// without eagerly touching every page, while still returning a `ShellError` instead of aborting
+/// on allocation failure.
 pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<ArrayD<f64>, ShellError> {
     let len = checked_shape_len(&shape, span)?;
-    if len
-        .checked_mul(size_of::<f64>())
-        .is_none_or(|bytes| bytes > isize::MAX as usize)
-    {
+    if len == 0 {
+        return ArrayD::from_shape_vec(shape, Vec::new()).map_err(|e| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                e.to_string(),
+                span,
+            ))
+        });
+    }
+
+    let layout = std::alloc::Layout::array::<f64>(len).map_err(|_| {
+        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+            "Invalid dimensions",
+            format!("matrix shape {shape:?} exceeds maximum allocation size"),
+            span,
+        ))
+    })?;
+
+    // SAFETY: `len > 0` and `size_of::<f64>() > 0`, so `layout.size()` is non-zero and
+    // does not exceed `isize::MAX` (guaranteed by `Layout::array`).
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<f64>();
+    if ptr.is_null() {
         return Err(ShellError::Generic(
             nu_protocol::shell_error::generic::GenericError::new(
-                "Invalid dimensions",
-                format!("matrix shape {shape:?} exceeds maximum allocation size"),
+                "Out of memory",
+                format!("cannot allocate matrix of shape {shape:?}"),
                 span,
             ),
         ));
     }
 
-    let mut data = Vec::new();
-    data.try_reserve_exact(len).map_err(|_| {
-        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
-            "Out of memory",
-            format!("cannot allocate matrix of shape {shape:?}"),
-            span,
-        ))
-    })?;
-    data.resize(len, 0.0);
+    // SAFETY: `ptr` is non-null and was allocated by the global allocator with
+    // `Layout::array::<f64>(len)` (matching `f64` alignment and byte size `len * size_of::<f64>()`).
+    // All `len` elements are zero-initialized, which is a valid `f64` (`0.0`).
+    let data = unsafe { Vec::from_raw_parts(ptr, len, len) };
 
     ArrayD::from_shape_vec(shape, data).map_err(|e| {
         ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
