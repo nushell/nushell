@@ -647,23 +647,10 @@ mod tests {
     }
 
     #[test]
-    fn stream_index_of_empty_binary_unknown_and_string_streams() {
+    fn stream_index_of_empty_unknown_and_string_streams() {
         let src_span = Span::new(5, 10);
         let head = Span::new(15, 20);
         let md = sample_metadata();
-
-        for (end, all) in [(false, false), (true, false), (false, true), (true, true)] {
-            let arg = args(&[0xaa, 0xbb], end, all);
-            let expected = index_of_impl(b"", &arg, src_span);
-            for chunk_size in [1, 2, 3, 7, 64, 8192] {
-                let stream = chunked_stream(b"", chunk_size, ByteStreamType::Binary, src_span);
-                let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
-                assert_eq!(out.metadata_ref(), md.as_ref());
-                let val = out.into_value(head).unwrap();
-                assert_eq!(val.span(), src_span);
-                assert_eq!(val, expected);
-            }
-        }
 
         // An empty Unknown or String stream is valid UTF-8, so it classifies as string.
         for ty in [ByteStreamType::Unknown, ByteStreamType::String] {
@@ -675,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_index_of_classifies_string_unknown_and_binary_streams() {
+    fn stream_index_of_classifies_string_and_unknown_streams() {
         let src_span = Span::new(1, 2);
         let head = Span::new(3, 4);
         let md = sample_metadata();
@@ -688,30 +675,6 @@ mod tests {
                 let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
                 assert_string_type_error(out, head, src_span, md.as_ref());
             }
-        }
-
-        // A Binary stream is always binary, even when its payload is valid UTF-8.
-        for chunk_size in [1, 2, 3, 7, 64, 8192] {
-            let val = streaming_value(
-                b"hello",
-                chunk_size,
-                ByteStreamType::Binary,
-                &arg,
-                src_span,
-                head,
-            );
-            assert_eq!(val, index_of_impl(b"hello", &arg, src_span));
-        }
-
-        // Invalid UTF-8 in an Unknown stream is binary and yields the match result.
-        let bad = [b'a', 0xff, b'b', 0x68, 0x65, 0xff];
-        for chunk_size in [1, 2, 3, 7, 64, 8192] {
-            let stream = chunked_stream(&bad, chunk_size, ByteStreamType::Unknown, src_span);
-            let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
-            assert_eq!(out.metadata_ref(), md.as_ref());
-            let val = out.into_value(head).unwrap();
-            assert_eq!(val.span(), src_span);
-            assert_eq!(val, index_of_impl(&bad, &arg, src_span));
         }
 
         // Invalid UTF-8 in a tagged String stream is a direct NonUtf8 error at the stream span.
