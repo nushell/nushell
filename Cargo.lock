@@ -4933,6 +4933,7 @@ dependencies = [
  "log",
  "lscolors",
  "md-5 0.11.0",
+ "memchr",
  "mime",
  "mime_guess",
  "mockito",

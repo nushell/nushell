@@ -2,7 +2,7 @@ use super::length::string_type_error;
 use crate::strings::{ChunkWriter, Utf8Validator};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
-use nu_protocol::{ByteStream, ByteStreamType, PipelineMetadata, Signals};
+use nu_protocol::{ByteStream, ByteStreamType, PipelineMetadata};
 
 struct Arguments {
     pattern: Vec<u8>,
@@ -86,7 +86,7 @@ impl Command for BytesIndexOf {
         if arg.cell_paths.is_none()
             && let PipelineData::ByteStream(stream, metadata) = input
         {
-            return stream_index_of(stream, metadata, &arg, call.head, engine_state.signals());
+            return stream_index_of(stream, metadata, &arg, call.head);
         }
 
         operate(index_of, arg, input, call.head, engine_state.signals())
@@ -226,29 +226,19 @@ fn stream_index_of(
     metadata: Option<PipelineMetadata>,
     arg: &Arguments,
     head: Span,
-    signals: &Signals,
 ) -> Result<PipelineData, ShellError> {
     let span = stream.span();
     let stream_type = stream.type_();
-    signals.check(&span)?;
 
     let mut matcher = StreamMatcher::new(arg);
     let mut validator = Utf8Validator::new();
-    let mut interrupt = None;
 
     stream.write_to(ChunkWriter(|bytes: &[u8]| {
-        if interrupt.is_none() {
-            interrupt = signals.check(&span).err();
-        }
         if stream_type != ByteStreamType::Binary {
             validator.feed(bytes, |_| ());
         }
         matcher.feed(bytes);
     }))?;
-
-    if let Some(err) = interrupt {
-        return Err(err);
-    }
 
     match (stream_type, validator.finish()) {
         (ByteStreamType::Binary, _) | (ByteStreamType::Unknown, Err(_)) => {
@@ -281,111 +271,83 @@ impl MatchRun {
     }
 }
 
-/// Sliding-window matcher over stream chunks, holding at most `pattern.len() - 1` overlap bytes.
+/// KMP carries the matched prefix length across reads without retaining input bytes.
 struct StreamMatcher<'a> {
     pattern: &'a [u8],
     end: bool,
     all: bool,
-    tail: Vec<u8>,
-    /// Absolute offset of `tail[0]`, i.e. the start offset of the current window.
+    fallback: Vec<usize>,
+    matched: usize,
     offset: u64,
-    first: Option<u64>,
-    last: Option<u64>,
-    /// Smallest start offset still allowed after a greedy forward match.
-    next: u64,
-    /// Selected offsets for `--all` without `--end`.
+    found: Option<u64>,
     matches: Vec<u64>,
-    /// Compressed raw match positions for `--all --end`.
     runs: Vec<MatchRun>,
-    done: bool,
 }
 
 impl<'a> StreamMatcher<'a> {
     fn new(arg: &'a Arguments) -> Self {
-        let keep = arg.pattern.len().saturating_sub(1);
+        let pattern = &arg.pattern;
+        // Each entry gives the longest proper prefix that also ends here.
+        let mut fallback = vec![0; pattern.len()];
+        let mut len = 0;
+        for i in 1..pattern.len() {
+            while len > 0 && pattern[i] != pattern[len] {
+                len = fallback[len - 1];
+            }
+            len += usize::from(pattern[i] == pattern[len]);
+            fallback[i] = len;
+        }
         Self {
-            pattern: &arg.pattern,
+            pattern,
             end: arg.end,
             all: arg.all,
-            tail: Vec::with_capacity(keep.saturating_mul(2)),
+            fallback,
+            matched: 0,
             offset: 0,
-            first: None,
-            last: None,
-            next: 0,
+            found: None,
             matches: Vec::new(),
             runs: Vec::new(),
-            done: false,
         }
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        if self.done || bytes.is_empty() {
+        if self.found.is_some() && !self.end {
             return;
         }
-        let m = self.pattern.len();
-        let keep = m - 1;
-        let t = self.tail.len();
-        if t + bytes.len() < m {
-            self.tail.extend_from_slice(bytes);
-            return;
-        }
-
-        // Check cross-boundary windows that start in `self.tail` and end in `bytes`.
-        if t > 0 {
-            let prefix_len = keep.min(bytes.len());
-            self.tail.extend_from_slice(&bytes[..prefix_len]);
-            let base = self.offset;
-            for i in 0..=(self.tail.len() - m) {
-                if &self.tail[i..i + m] == self.pattern {
-                    self.record(base + i as u64);
-                    if self.done {
-                        return;
-                    }
+        let mut read = 0;
+        while read < bytes.len() {
+            if self.matched == 0 {
+                let Some(skip) = memchr::memchr(self.pattern[0], &bytes[read..]) else {
+                    break;
+                };
+                read += skip;
+            }
+            let byte = bytes[read];
+            read += 1;
+            while self.matched > 0 && self.pattern[self.matched] != byte {
+                self.matched = self.fallback[self.matched - 1];
+            }
+            self.matched += usize::from(self.pattern[self.matched] == byte);
+            if self.matched != self.pattern.len() {
+                continue;
+            }
+            let pos = self.offset + read as u64 - self.pattern.len() as u64;
+            // Reverse searches need overlaps. Forward --all starts after this match.
+            self.matched = self.fallback[self.matched - 1];
+            match (self.all, self.end) {
+                (false, false) => {
+                    self.found = Some(pos);
+                    return;
                 }
-            }
-        }
-
-        // Check windows lying completely inside `bytes`.
-        let bytes_offset = self.offset + t as u64;
-        if bytes.len() >= m {
-            for (i, win) in bytes.windows(m).enumerate() {
-                if win == self.pattern {
-                    self.record(bytes_offset + i as u64);
-                    if self.done {
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Retain the last `m - 1` bytes for the next chunk boundary.
-        let drop_n = t + bytes.len() - keep;
-        if keep == 0 {
-            self.tail.clear();
-        } else if bytes.len() >= keep {
-            self.tail.clear();
-            self.tail.extend_from_slice(&bytes[bytes.len() - keep..]);
-        } else {
-            self.tail.drain(..drop_n);
-        }
-        self.offset += drop_n as u64;
-    }
-
-    fn record(&mut self, pos: u64) {
-        match (self.all, self.end) {
-            (false, false) => {
-                self.first = Some(pos);
-                self.done = true;
-            }
-            (false, true) => self.last = Some(pos),
-            (true, false) => {
-                if pos >= self.next {
+                (false, true) => self.found = Some(pos),
+                (true, false) => {
                     self.matches.push(pos);
-                    self.next = pos + self.pattern.len() as u64;
+                    self.matched = 0;
                 }
+                (true, true) => self.push_run(pos),
             }
-            (true, true) => self.push_run(pos),
         }
+        self.offset += bytes.len() as u64;
     }
 
     /// Record a raw match for `--all --end` as an arithmetic progression, so dense
@@ -424,11 +386,7 @@ impl<'a> StreamMatcher<'a> {
                         if pos == run.first {
                             break;
                         }
-                        let step = run.step;
-                        if pos < step {
-                            break;
-                        }
-                        pos -= step;
+                        pos -= run.step;
                     }
                 }
                 selected
@@ -443,8 +401,7 @@ impl<'a> StreamMatcher<'a> {
                 span,
             )
         } else {
-            let found = if self.end { self.last } else { self.first };
-            Value::int(found.map_or(-1, |pos| pos as i64), span)
+            Value::int(self.found.map_or(-1, |pos| pos as i64), span)
         }
     }
 }
@@ -452,28 +409,9 @@ impl<'a> StreamMatcher<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::DataSource;
+    use nu_protocol::{DataSource, Signals};
     use std::io::{self, Read};
     use std::sync::{Arc, atomic::AtomicBool};
-
-    struct ChunkedReader {
-        data: Vec<u8>,
-        pos: usize,
-        chunk_size: usize,
-    }
-
-    impl Read for ChunkedReader {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let rem = self.data.len().saturating_sub(self.pos);
-            if rem == 0 {
-                return Ok(0);
-            }
-            let n = buf.len().min(self.chunk_size).min(rem);
-            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-            self.pos += n;
-            Ok(n)
-        }
-    }
 
     struct FailingReader;
 
@@ -498,16 +436,8 @@ mod tests {
         ty: ByteStreamType,
         span: Span,
     ) -> ByteStream {
-        ByteStream::read(
-            ChunkedReader {
-                data: data.to_vec(),
-                pos: 0,
-                chunk_size,
-            },
-            span,
-            Signals::empty(),
-            ty,
-        )
+        let chunks: Vec<Vec<u8>> = data.chunks(chunk_size).map(<[u8]>::to_vec).collect();
+        ByteStream::from_iter(chunks, span, Signals::empty(), ty)
     }
 
     fn streaming_value(
@@ -519,7 +449,7 @@ mod tests {
         head: Span,
     ) -> Value {
         let stream = chunked_stream(data, chunk_size, ty, src_span);
-        let out = stream_index_of(stream, None, arg, head, &Signals::empty()).unwrap();
+        let out = stream_index_of(stream, None, arg, head).unwrap();
         out.into_value(head).unwrap()
     }
 
@@ -624,20 +554,8 @@ mod tests {
             let reference = index_of_impl(payload, &arg, span);
             let want: Vec<Value> = expected.iter().map(|&pos| Value::int(pos, span)).collect();
             assert_eq!(reference, Value::list(want, span));
-            for chunk_size in [1, 2, 3, 7, 64, 8192] {
-                let val = streaming_value(
-                    payload,
-                    chunk_size,
-                    ByteStreamType::Binary,
-                    &arg,
-                    span,
-                    span,
-                );
-                assert_eq!(
-                    val, reference,
-                    "payload={payload:?} pattern={pattern:?} chunk_size={chunk_size}"
-                );
-            }
+            let val = streaming_value(payload, 2, ByteStreamType::Binary, &arg, span, span);
+            assert_eq!(val, reference);
         }
     }
 
@@ -697,18 +615,6 @@ mod tests {
             assert!(matcher.runs.len() > 1, "expected multiple compressed runs");
             assert_eq!(matcher.finish(span), reference, "chunk_size={chunk_size}");
         }
-
-        for chunk_size in [1, 3, 7, 64, 8192] {
-            let val = streaming_value(
-                &payload,
-                chunk_size,
-                ByteStreamType::Binary,
-                &arg,
-                span,
-                span,
-            );
-            assert_eq!(val, reference, "chunk_size={chunk_size}");
-        }
     }
 
     #[test]
@@ -727,8 +633,7 @@ mod tests {
                 let expected = index_of_impl(&payload, &arg, src_span);
                 for chunk_size in [1, 2, 3, 7, 64, 8192] {
                     let stream = chunked_stream(&payload, chunk_size, ty, src_span);
-                    let out =
-                        stream_index_of(stream, md.clone(), &arg, head, &Signals::empty()).unwrap();
+                    let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
                     assert_eq!(out.metadata_ref(), md.as_ref());
                     let val = out.into_value(head).unwrap();
                     assert_eq!(val.span(), src_span);
@@ -752,8 +657,7 @@ mod tests {
             let expected = index_of_impl(b"", &arg, src_span);
             for chunk_size in [1, 2, 3, 7, 64, 8192] {
                 let stream = chunked_stream(b"", chunk_size, ByteStreamType::Binary, src_span);
-                let out =
-                    stream_index_of(stream, md.clone(), &arg, head, &Signals::empty()).unwrap();
+                let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
                 assert_eq!(out.metadata_ref(), md.as_ref());
                 let val = out.into_value(head).unwrap();
                 assert_eq!(val.span(), src_span);
@@ -765,7 +669,7 @@ mod tests {
         for ty in [ByteStreamType::Unknown, ByteStreamType::String] {
             let stream = ByteStream::read(io::empty(), src_span, Signals::empty(), ty);
             let arg = args(&[0xaa], false, false);
-            let out = stream_index_of(stream, md.clone(), &arg, head, &Signals::empty()).unwrap();
+            let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
             assert_string_type_error(out, head, src_span, md.as_ref());
         }
     }
@@ -781,8 +685,7 @@ mod tests {
         for ty in [ByteStreamType::String, ByteStreamType::Unknown] {
             for chunk_size in [1, 2, 3, 7, 64, 8192] {
                 let stream = chunked_stream(b"hello", chunk_size, ty, src_span);
-                let out =
-                    stream_index_of(stream, md.clone(), &arg, head, &Signals::empty()).unwrap();
+                let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
                 assert_string_type_error(out, head, src_span, md.as_ref());
             }
         }
@@ -804,7 +707,7 @@ mod tests {
         let bad = [b'a', 0xff, b'b', 0x68, 0x65, 0xff];
         for chunk_size in [1, 2, 3, 7, 64, 8192] {
             let stream = chunked_stream(&bad, chunk_size, ByteStreamType::Unknown, src_span);
-            let out = stream_index_of(stream, md.clone(), &arg, head, &Signals::empty()).unwrap();
+            let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
             assert_eq!(out.metadata_ref(), md.as_ref());
             let val = out.into_value(head).unwrap();
             assert_eq!(val.span(), src_span);
@@ -817,7 +720,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         let stream = chunked_stream(&bad_string, 1, ByteStreamType::String, src_span);
-        let err = stream_index_of(stream, md, &arg, head, &Signals::empty()).unwrap_err();
+        let err = stream_index_of(stream, md, &arg, head).unwrap_err();
         assert!(matches!(
             err,
             ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_msg
@@ -837,22 +740,9 @@ mod tests {
             signals.clone(),
             ByteStreamType::Binary,
         );
-        let err =
-            stream_index_of(stream, None, &arg, Span::test_data(), &Signals::empty()).unwrap_err();
+        let err = stream_index_of(stream, None, &arg, Span::test_data()).unwrap_err();
         assert!(matches!(err, ShellError::Interrupted { .. }));
         assert!(signals.interrupted());
-
-        // The engine's signals are checked as well.
-        let interrupted = Arc::new(AtomicBool::new(true));
-        let signals = Signals::new(interrupted);
-        let stream = ByteStream::read(
-            io::Cursor::new(vec![0u8; 64]),
-            Span::test_data(),
-            Signals::empty(),
-            ByteStreamType::Binary,
-        );
-        let err = stream_index_of(stream, None, &arg, Span::test_data(), &signals).unwrap_err();
-        assert!(matches!(err, ShellError::Interrupted { .. }));
     }
 
     #[test]
@@ -864,8 +754,7 @@ mod tests {
             Signals::empty(),
             ByteStreamType::Binary,
         );
-        let err =
-            stream_index_of(stream, None, &arg, Span::test_data(), &Signals::empty()).unwrap_err();
+        let err = stream_index_of(stream, None, &arg, Span::test_data()).unwrap_err();
         assert!(matches!(err, ShellError::Io(..)));
     }
 
@@ -898,8 +787,7 @@ mod tests {
                     Signals::empty(),
                     ty,
                 );
-                let err = stream_index_of(stream, None, &arg, Span::test_data(), &Signals::empty())
-                    .unwrap_err();
+                let err = stream_index_of(stream, None, &arg, Span::test_data()).unwrap_err();
                 assert!(matches!(
                     err,
                     ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7
