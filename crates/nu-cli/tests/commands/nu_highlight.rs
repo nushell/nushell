@@ -80,15 +80,18 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
 }
 
 #[rstest]
-#[case::alias("alias foo = E=ENV ^env", "E=ENV")]
-#[case::no_args("alias foo = E=ENV", "E=ENV")]
-#[case::export_alias("export alias foo = E=ENV ^env", "E=ENV")]
-#[case::env_shorthand("E=ENV ^env", "env")]
-fn nu_highlight_env_shorthand(#[case] cmd: &str, #[case] command: &str) -> Result {
+#[case::alias("alias foo = E=ENV ^env", "external", "E=ENV")]
+#[case::no_args("alias foo = E=ENV", "external", "E=ENV")]
+#[case::export_alias("export alias foo = E=ENV ^env", "external", "E=ENV")]
+#[case::env_shorthand("E=ENV ^env", "external", "env")]
+#[case::command_defined_later("alias foo = bar 1; def bar [a] {}", "external", "bar")]
+#[case::equals_argument("alias foo = ^echo a = b", "externalarg", "=")]
+fn nu_highlight_alias_call(#[case] cmd: &str, #[case] shape: &str, #[case] text: &str) -> Result {
     let code = format!(
         r#"
-        $env.config.color_config.shape_external = '#112233'
-        ('{cmd}' | nu-highlight) has $"(ansi $env.config.color_config.shape_external){command}"
+        let color = '#112233'
+        $env.config.color_config.shape_{shape} = $color
+        ('{cmd}' | nu-highlight) has $"(ansi $color){text}"
         "#
     );
     test().run(code).expect_value_eq(true)

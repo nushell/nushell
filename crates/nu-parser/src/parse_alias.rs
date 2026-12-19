@@ -2,7 +2,6 @@ use crate::{
     is_math_expression_like,
     lex::{TokenContents, lex},
     lite_parser::LiteCommand,
-    parse_expressions::is_env_variable_name,
     parse_helpers::{garbage, garbage_pipeline},
     parse_keywords::{is_uncallable_name, reject_parser_keyword_name},
     parse_pipelines::redirecting_builtin_error,
@@ -209,10 +208,6 @@ pub fn parse_alias(
 
             let replacement_spans = &spans[(split_id + 2)..];
             let first_bytes = working_set.get_span_contents(replacement_spans[0]);
-            let env_shorthand = first_bytes
-                .iter()
-                .position(|&b| b == b'=')
-                .is_some_and(|equals| is_env_variable_name(&first_bytes[..equals]));
 
             if first_bytes != b"if"
                 && first_bytes != b"match"
@@ -325,10 +320,10 @@ pub fn parse_alias(
                 },
             };
 
-            // The signature parses the RHS as an expression, so it treats `E=ENV cmd`
-            // as an environment shorthand. Highlight the call the alias actually wraps.
-            if env_shorthand
-                && let Some(element) = alias_pipeline.elements.first_mut()
+            // The signature parses the RHS as an expression, which can treat a command
+            // as an environment prefix or an argument as an assignment operator.
+            // Highlight the call the alias actually wraps, including how its head resolved.
+            if let Some(element) = alias_pipeline.elements.first_mut()
                 && let Expr::Call(call) = &mut element.expr.expr
                 && let Some(Argument::Positional(arg)) = call.arguments.get_mut(1)
                 && let Expr::Keyword(kw) = &mut arg.expr
