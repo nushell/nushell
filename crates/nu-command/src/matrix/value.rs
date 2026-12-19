@@ -447,10 +447,16 @@ pub(crate) fn values_to_f64s(vals: &[Value], span: Span) -> Result<Vec<f64>, She
     vals.iter().map(|v| value_to_f64(v, span)).collect()
 }
 
-/// Parse positive dimensions from i64 values, rejecting zero and negatives.
+/// Parse positive dimensions from i64 values, rejecting zero, negatives, and values exceeding `usize::MAX`.
 pub(crate) fn positive_dim(dim: i64, span: Span) -> Result<usize, ShellError> {
     if dim > 0 {
-        Ok(dim as usize)
+        usize::try_from(dim).map_err(|_| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                format!("dimension {dim} is too large"),
+                span,
+            ))
+        })
     } else {
         Err(ShellError::Generic(
             nu_protocol::shell_error::generic::GenericError::new(
@@ -460,6 +466,72 @@ pub(crate) fn positive_dim(dim: i64, span: Span) -> Result<usize, ShellError> {
             ),
         ))
     }
+}
+
+/// Compute the total element count of a matrix shape without integer overflow.
+pub(crate) fn checked_shape_len(shape: &[usize], span: Span) -> Result<usize, ShellError> {
+    shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                format!("matrix shape {shape:?} is too large (element count overflows)"),
+                span,
+            ))
+        })
+}
+
+/// Allocate a zero-filled `ArrayD<f64>` with overflow and allocation failure checks.
+///
+/// Uses `std::alloc::alloc_zeroed` so the OS can back large matrices with demand-paged zero pages
+/// without eagerly touching every page, while still returning a `ShellError` instead of aborting
+/// on allocation failure.
+pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<ArrayD<f64>, ShellError> {
+    let len = checked_shape_len(&shape, span)?;
+    if len == 0 {
+        return ArrayD::from_shape_vec(shape, Vec::new()).map_err(|e| {
+            ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+                "Invalid dimensions",
+                e.to_string(),
+                span,
+            ))
+        });
+    }
+
+    let layout = std::alloc::Layout::array::<f64>(len).map_err(|_| {
+        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+            "Invalid dimensions",
+            format!("matrix shape {shape:?} exceeds maximum allocation size"),
+            span,
+        ))
+    })?;
+
+    // SAFETY: `len > 0` and `size_of::<f64>() > 0`, so `layout.size()` is non-zero and
+    // does not exceed `isize::MAX` (guaranteed by `Layout::array`).
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<f64>();
+    if ptr.is_null() {
+        return Err(ShellError::Generic(
+            nu_protocol::shell_error::generic::GenericError::new(
+                "Out of memory",
+                format!("cannot allocate matrix of shape {shape:?}"),
+                span,
+            ),
+        ));
+    }
+
+    // SAFETY: `ptr` is non-null and was allocated by the global allocator with
+    // `Layout::array::<f64>(len)` (matching `f64` alignment and byte size `len * size_of::<f64>()`).
+    // All `len` elements are zero-initialized, which is a valid `f64` (`0.0`).
+    let data = unsafe { Vec::from_raw_parts(ptr, len, len) };
+
+    ArrayD::from_shape_vec(shape, data).map_err(|e| {
+        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
+            "Invalid dimensions",
+            e.to_string(),
+            span,
+        ))
+    })
 }
 
 fn ndarray_to_value(array: &ArrayD<f64>, span: Span) -> Value {
