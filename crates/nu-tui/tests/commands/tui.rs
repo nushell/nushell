@@ -1465,6 +1465,135 @@ fn search_enter_submits_the_list_it_filters() -> Result {
 }
 
 #[test]
+fn search_arrows_move_the_list_and_keep_the_focus() -> Result {
+    // `e` shows apple, cherry, and date.
+    for list in ["tui table", "tui select", "tui tree"] {
+        for (keys, query, row) in [
+            ("type:e down", "e", "cherry"),
+            ("type:e down down up", "e", "cherry"),
+            ("type:e pagedown", "e", "date"),
+            ("type:e pagedown pageup", "e", "apple"),
+            // Typing goes on after the move.
+            ("type:e down type:r", "er", "cherry"),
+        ] {
+            test()
+                .run(format!(
+                    "[apple banana cherry date] | tui search --focus --id s | {list} | tui debug --keys [{keys} enter] | [$in.focused $in.values.s $in.selected]"
+                ))
+                .expect_value_eq(["s", query, row])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn search_arrows_move_the_list_the_box_filters() -> Result {
+    // `b` comes first but sits outside the search box's split. The move runs
+    // `a`'s `--on-select` hook, as a move in the focused list does.
+    let code = "
+        [x y z]
+        | tui split [
+            (tui table --id b)
+            (tui split --vertical [
+                (tui search --focus)
+                (tui table --id a --on-select {|s| {action: context, value: {on: $s.values.a.row}} })
+            ])
+        ]
+        | tui debug --keys down
+        | [$in.values.a.row $in.values.b.row $in.context.on]
+    ";
+    test().run(code).expect_value_eq(["y", "x", "y"])
+}
+
+#[test]
+fn search_arrows_scroll_a_log() -> Result {
+    let code = "
+        1..50
+        | tui search --focus --id s
+        | tui log
+        | tui debug --size [20 10] --keys [pageup up]
+        | [$in.focused ($in.screen | str contains '50') ($in.screen | str contains '39')]
+        | to nuon
+    ";
+    test().run(code).expect_value_eq("[s, false, true]")
+}
+
+#[test]
+fn search_arrows_scroll_the_log_the_box_filters() -> Result {
+    let code = "
+        1..50
+        | tui split [
+            (tui log --id a)
+            (tui split --vertical [(tui search --focus) (tui log --id b)])
+        ]
+        | tui debug --size [60 12] --keys pageup
+        | [$in.values.a.follow $in.values.b.follow]
+    ";
+    test().run(code).expect_value_eq([true, false])
+}
+
+#[test]
+fn followers_show_the_list_a_search_box_moves() -> Result {
+    // `b` comes first but sits outside the search box's split.
+    let code = r#"
+        [x y z]
+        | tui split [
+            (tui table --id b)
+            (tui split --vertical [(tui search --focus) (tui table --id a)])
+            (tui preview --id p {|row| $"row ($row)" })
+        ]
+        | tui debug --keys down
+        | [$in.selected $in.values.p.text]
+    "#;
+    test().run(code).expect_value_eq(["y", "row y"])?;
+    // The query leaves `a` no rows, so Enter and the arrows act on `b`.
+    let code = r#"
+        tui search --focus
+        | tui split [
+            (tui table --id a --data [apple])
+            (tui table --id b --data [banana bandana])
+            (tui preview --id p {|row| $"row ($row)" })
+        ]
+        | tui debug --keys [type:ban down]
+        | [$in.selected $in.values.p.text]
+    "#;
+    test().run(code).expect_value_eq(["bandana", "row bandana"])
+}
+
+#[test]
+fn a_search_bind_does_not_take_an_arrow_from_a_search_box() -> Result {
+    let code = "
+        [x y z]
+        | tui search --focus --bind down --id s
+        | tui table --id t
+        | tui debug --keys [down down]
+        | [$in.focused $in.values.t.row]
+    ";
+    test().run(code).expect_value_eq(["s", "z"])?;
+    // Nor does another box's bind pull the focus away while you type.
+    let code = "
+        [x y z]
+        | tui split [
+            (tui split --vertical [(tui search --id s1 --focus) (tui table --id a)])
+            (tui split --vertical [(tui search --id s2 --bind down) (tui table --id b)])
+        ]
+        | tui debug --keys [down type:y]
+        | [$in.focused $in.values.s1 $in.values.s2 $in.values.a.row]
+    ";
+    test().run(code).expect_value_eq(["s1", "y", "", "y"])?;
+    // Outside a text field the bind still focuses its box.
+    let code = "
+        [x y z]
+        | tui search --bind down --id s
+        | tui button Go --focus
+        | tui table
+        | tui debug --keys down
+        | get focused
+    ";
+    test().run(code).expect_value_eq("s")
+}
+
+#[test]
 fn enter_on_a_log_submits_the_checked_rows() -> Result {
     let selected: Vec<String> = test().run(
         "[a b c] | tui split [(tui table --multi) (tui log)] | tui debug --keys [space down space tab enter] | get selected",

@@ -694,8 +694,9 @@ impl Session {
     /// The table, tree, or select each follower follows, keyed by follower
     /// id. A follower follows its `--from`, unless that names itself, a
     /// widget that is not a table, tree, or select, or one whose `--from`
-    /// chain leads back to it. Every other follower takes the focused one,
-    /// else the nearest in an enclosing container, else the first visible,
+    /// chain leads back to it. Every other follower takes the focused one
+    /// (for a focused search box, the one its arrow keys move), else the
+    /// nearest in an enclosing container, else the first visible,
     /// else the first on a hidden tab page. It skips one that follows it,
     /// directly or along a chain, so followers never follow each other in a
     /// loop. A follower missing from the map has nothing to
@@ -730,8 +731,14 @@ impl Session {
         };
         /// The ids one tier offers a follower, best first.
         type Tier<'a> = &'a dyn Fn(&str) -> Vec<String>;
+        let focused = match &self.focused {
+            Some(id) if matches!(self.kind(id), Some(WidgetKind::Search(_))) => {
+                self.current_source()
+            }
+            focused => focused.clone(),
+        };
         let tiers: [Tier; 4] = [
-            &|_| self.focused.iter().cloned().collect(),
+            &|_| focused.iter().cloned().collect(),
             &nearest,
             &|_| self.visible_ids(),
             &|_| self.app.iter().map(|w| w.id.clone()).collect(),
@@ -801,16 +808,18 @@ impl Session {
         let scoped: Vec<&Widget> = sources
             .iter()
             .copied()
-            .filter(|w| {
-                self.focused.is_some()
-                    && self.scoping_search(&w.id).as_ref() == self.focused.as_ref()
-            })
+            .filter(|w| self.focus_filters(&w.id))
             .collect();
         let pool = if scoped.is_empty() { sources } else { scoped };
         pool.iter()
             .find(|w| self.row_of(&w.id).is_some())
             .or(pool.first())
             .map(|w| w.id.clone())
+    }
+
+    /// Whether the focused widget is the search box that filters `id`.
+    fn focus_filters(&self, id: &str) -> bool {
+        self.focused.is_some() && self.scoping_search(id) == self.focused
     }
 
     /// What `selected` holds on submit: the focused widget's selection, or
@@ -1668,22 +1677,37 @@ impl Session {
             self.apply(effects);
             return;
         }
-        // Arrow keys with nothing useful focused move the first list.
+        // Movement keys the focused widget passed on move a list. A search box
+        // moves the one whose selection Enter submits and keeps the focus, so
+        // typing goes on; from anywhere else the first list takes the focus.
         if matches!(
             key.chord.as_str(),
             "up" | "k" | "down" | "j" | "pageup" | "pagedown" | "home" | "end"
-        ) && let Some(id) = self.first_scrollable()
+        ) && let Some(id) = capturing
+            .then(|| self.current_source())
+            .flatten()
+            .or_else(|| self.first_scrollable())
         {
-            self.focused = Some(id.clone());
+            if !capturing {
+                self.focused = Some(id.clone());
+            }
             if let Some(effects) = self.dispatch_key(&id, &key) {
                 self.apply(effects);
             }
         }
     }
 
+    /// The first visible list or log, one the focused search box filters
+    /// before any other.
     fn first_scrollable(&self) -> Option<String> {
-        self.visible_widgets()
-            .find(|w| w.kind.is_scrollable())
+        let scrollable: Vec<&Widget> = self
+            .visible_widgets()
+            .filter(|w| w.kind.is_scrollable())
+            .collect();
+        scrollable
+            .iter()
+            .find(|w| self.focus_filters(&w.id))
+            .or(scrollable.first())
             .map(|w| w.id.clone())
     }
 
@@ -1707,7 +1731,11 @@ impl Session {
 
     fn global_key(&mut self, key: &KeyPress) -> Option<Vec<Effect>> {
         let chord = key.chord.as_str();
-        if let Some(id) = self.search_bound_to(chord) {
+        // A search box passes its movement keys on while typing goes on, so
+        // a `--bind` on one of them must not take it from the list.
+        if !self.is_capturing()
+            && let Some(id) = self.search_bound_to(chord)
+        {
             return Some(vec![Effect::Focus(id)]);
         }
         // Alt+mnemonic opens a menu-bar item from anywhere.
