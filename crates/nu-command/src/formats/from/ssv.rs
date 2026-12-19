@@ -159,7 +159,8 @@ fn parse_ssv(
                     None => (current_pos, indices),
                     Some(index) => {
                         let absolute_index = current_pos + index;
-                        indices.push(line[..absolute_index].width());
+                        let prefix = line[..absolute_index].graphemes(true);
+                        indices.push(prefix.map(UnicodeWidthStr::width).sum());
                         (absolute_index + value.len(), indices)
                     }
                 },
@@ -263,6 +264,15 @@ mod tests {
 
     fn owned(x: &str, y: &str) -> (String, String) {
         (String::from(x), String::from(y))
+    }
+
+    #[test]
+    fn aligned_columns_arabic() {
+        let result = string_to_table("لالالا  b\n123456  x", false, true, 2);
+        assert_eq!(result, vec![vec![owned("لالالا", "123456"), owned("b", "x")]]);
+
+        let result = string_to_table("الاسم  الإجمالي  العلامة  الآن", true, true, 2);
+        assert_eq!(result[0][3], owned("column3", "الآن"));
     }
 
     #[test]
