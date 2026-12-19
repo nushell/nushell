@@ -1,5 +1,37 @@
 use nu_engine::command_prelude::*;
 use nu_protocol::OutDest;
+use std::io::{self, Read};
+
+/// Supply a missing newline at EOF, including for an empty string stream.
+struct NewlineReader<R> {
+    inner: Option<R>,
+    ends_in_newline: bool,
+}
+
+impl<R: Read> Read for NewlineReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = match &mut self.inner {
+            Some(reader) => reader.read(buf)?,
+            None => 0,
+        };
+        if n > 0 {
+            self.ends_in_newline = buf[n - 1] == b'\n';
+            return Ok(n);
+        }
+
+        // Reading a terminal again after EOF can block until another Ctrl+D.
+        self.inner = None;
+        if !self.ends_in_newline {
+            self.ends_in_newline = true;
+            buf[0] = b'\n';
+            return Ok(1);
+        }
+        Ok(0)
+    }
+}
 
 #[derive(Clone)]
 pub struct Print;
@@ -82,6 +114,23 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
                 }
             }
         } else if !input.is_nothing() {
+            let input = match input {
+                PipelineData::ByteStream(stream, metadata)
+                    if !no_newline && stream.type_() == ByteStreamType::String =>
+                {
+                    let span = stream.span();
+                    let signals = stream.signals().clone();
+                    let reader = NewlineReader {
+                        inner: stream.reader(),
+                        ends_in_newline: false,
+                    };
+                    PipelineData::ByteStream(
+                        ByteStream::read(reader, span, signals, ByteStreamType::String),
+                        metadata,
+                    )
+                }
+                input => input,
+            };
             if raw {
                 input.print_raw(engine_state, no_newline, to_stderr)?;
             } else {
@@ -116,5 +165,41 @@ In protocol modes (`--lsp`, `--mcp`), `print` always writes to stderr to keep st
     // `@structured` runs as written here too.
     fn pipe_redirection(&self) -> (Option<OutDest>, Option<OutDest>) {
         (Some(OutDest::PipeRaw), None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newline_reader_stops_at_first_eof() -> io::Result<()> {
+        struct SingleEof(Option<&'static [u8]>);
+
+        impl Read for SingleEof {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(mut bytes) = self.0.take() else {
+                    return Err(io::Error::other("read after EOF"));
+                };
+                let n = bytes.read(buf)?;
+                if n > 0 || buf.is_empty() {
+                    self.0 = Some(bytes);
+                }
+                Ok(n)
+            }
+        }
+
+        for input in [b"x".as_slice(), b"x\n", b""] {
+            let mut reader = NewlineReader {
+                inner: Some(SingleEof(Some(input))),
+                ends_in_newline: false,
+            };
+            assert_eq!(reader.read(&mut [])?, 0);
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output)?;
+            assert_eq!(output, if input.is_empty() { &b"\n"[..] } else { b"x\n" });
+            assert_eq!(reader.read(&mut [0])?, 0);
+        }
+        Ok(())
     }
 }
