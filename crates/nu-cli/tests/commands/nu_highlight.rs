@@ -79,6 +79,21 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
     test().run(code).expect_value_eq(true)
 }
 
+#[rstest]
+#[case::alias("alias foo = E=ENV ^env", "E=ENV")]
+#[case::no_args("alias foo = E=ENV", "E=ENV")]
+#[case::export_alias("export alias foo = E=ENV ^env", "E=ENV")]
+#[case::env_shorthand("E=ENV ^env", "env")]
+fn nu_highlight_env_shorthand(#[case] cmd: &str, #[case] command: &str) -> Result {
+    let code = format!(
+        r#"
+        $env.config.color_config.shape_external = '#112233'
+        ('{cmd}' | nu-highlight) has $"(ansi $env.config.color_config.shape_external){command}"
+        "#
+    );
+    test().run(code).expect_value_eq(true)
+}
+
 #[test]
 fn nu_highlight_removes_content_type_metadata() -> Result {
     let in_meta = Some(

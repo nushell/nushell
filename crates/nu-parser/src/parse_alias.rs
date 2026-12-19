@@ -2,6 +2,7 @@ use crate::{
     is_math_expression_like,
     lex::{TokenContents, lex},
     lite_parser::LiteCommand,
+    parse_expressions::is_env_variable_name,
     parse_helpers::{garbage, garbage_pipeline},
     parse_keywords::{is_uncallable_name, reject_parser_keyword_name},
     parse_pipelines::redirecting_builtin_error,
@@ -154,7 +155,7 @@ pub fn parse_alias(
             .parse_errors
             .split_off(original_starting_error_count);
 
-        let alias_pipeline = Pipeline::from_vec(vec![Expression::new(
+        let mut alias_pipeline = Pipeline::from_vec(vec![Expression::new(
             working_set,
             Expr::Call(alias_call.clone()),
             Span::concat(spans),
@@ -208,6 +209,10 @@ pub fn parse_alias(
 
             let replacement_spans = &spans[(split_id + 2)..];
             let first_bytes = working_set.get_span_contents(replacement_spans[0]);
+            let env_shorthand = first_bytes
+                .iter()
+                .position(|&b| b == b'=')
+                .is_some_and(|equals| is_env_variable_name(&first_bytes[..equals]));
 
             if first_bytes != b"if"
                 && first_bytes != b"match"
@@ -319,6 +324,18 @@ pub fn parse_alias(
                     _ => ("User declared alias".into(), String::new()),
                 },
             };
+
+            // The signature parses the RHS as an expression, so it treats `E=ENV cmd`
+            // as an environment shorthand. Highlight the call the alias actually wraps.
+            if env_shorthand
+                && let Some(element) = alias_pipeline.elements.first_mut()
+                && let Expr::Call(call) = &mut element.expr.expr
+                && let Some(Argument::Positional(arg)) = call.arguments.get_mut(1)
+                && let Expr::Keyword(kw) = &mut arg.expr
+            {
+                arg.ty.clone_from(&wrapped_call.ty);
+                kw.expr.clone_from(&wrapped_call);
+            }
 
             let decl = Alias {
                 name: alias_name,
