@@ -519,6 +519,20 @@ fn from_csv(
     is_eager: bool,
 ) -> Result<Value, ShellError> {
     let delimiter: Option<Spanned<String>> = call.get_flag("delimiter")?;
+    let separator = match delimiter {
+        Some(d) => match d.item.as_bytes() {
+            [byte] => *byte,
+            _ => {
+                return Err(ShellError::Generic(GenericError::new(
+                    "Incorrect delimiter",
+                    "Delimiter has to be one ASCII character",
+                    d.span,
+                )));
+            }
+        },
+        None if matches!(file_type, PolarsFileType::Tsv) => b'\t',
+        None => b',',
+    };
     let no_header: bool = call.has_flag("no-header")?;
     let infer_schema: usize = call
         .get_flag("infer-schema")?
@@ -529,32 +543,9 @@ fn from_csv(
     let truncate_ragged_lines: bool = call.has_flag("truncate-ragged-lines")?;
 
     if !is_eager {
-        let csv_reader =
-            LazyCsvReader::new(resource.path).with_cloud_options(resource.cloud_options);
-
-        let csv_reader = match delimiter {
-            None => match file_type {
-                PolarsFileType::Tsv => csv_reader.with_separator(b'\t'),
-                _ => csv_reader,
-            },
-            Some(d) => {
-                if d.item.len() != 1 {
-                    return Err(ShellError::Generic(GenericError::new(
-                        "Incorrect delimiter",
-                        "Delimiter has to be one character",
-                        d.span,
-                    )));
-                } else {
-                    let delimiter = match d.item.chars().next() {
-                        Some(d) => d as u8,
-                        None => unreachable!(),
-                    };
-                    csv_reader.with_separator(delimiter)
-                }
-            }
-        };
-
-        let csv_reader = csv_reader
+        let csv_reader = LazyCsvReader::new(resource.path)
+            .with_cloud_options(resource.cloud_options)
+            .with_separator(separator)
             .with_has_header(!no_header)
             .with_infer_schema_length(Some(infer_schema))
             .with_schema(maybe_schema.map(Into::into))
@@ -595,12 +586,7 @@ fn from_csv(
             )
             .map_parse_options(|options| {
                 options
-                    .with_separator(
-                        delimiter
-                            .as_ref()
-                            .and_then(|d| d.item.chars().next().map(|c| c as u8))
-                            .unwrap_or(b','),
-                    )
+                    .with_separator(separator)
                     .with_encoding(CsvEncoding::LossyUtf8)
                     .with_truncate_ragged_lines(truncate_ragged_lines)
             })
@@ -665,4 +651,58 @@ fn get_schema(plugin: &PolarsPlugin, call: &EvaluatedCall) -> Result<Option<NuSc
         .map(|schema| NuSchema::try_from_value(plugin, &schema))
         .transpose()?;
     Ok(schema)
+}
+
+#[cfg(test)]
+mod test {
+    use crate::PolarsPlugin;
+    use nu_plugin_test_support::PluginTest;
+    use nu_protocol::{Span, Value};
+
+    fn sandbox() -> Result<(tempfile::TempDir, PluginTest), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut plugin = PluginTest::new("polars", PolarsPlugin::new()?.into())?;
+        plugin.engine_state_mut().add_env_var(
+            "PWD".to_string(),
+            Value::string(dir.path().to_string_lossy(), Span::test_data()),
+        );
+        std::fs::write(dir.path().join("in.csv"), "a;b\n1;2\n")?;
+        Ok((dir, plugin))
+    }
+
+    #[test]
+    fn csv_and_tsv_separators_invalid() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, mut plugin) = sandbox()?;
+
+        for mode in ["--eager", ""] {
+            for delimiter in ["ab", "", "é"] {
+                let result = plugin.eval(&format!(
+                    "polars open in.csv {mode} --delimiter '{delimiter}'"
+                ));
+                assert!(
+                    result.is_err_and(|e| format!("{e:?}").contains("Incorrect delimiter")),
+                    "expected rejection of {delimiter:?} with {mode}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_and_tsv_separators_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, mut plugin) = sandbox()?;
+        std::fs::write(dir.path().join("in.tsv"), "a\tb\n1\t2\n")?;
+        for mode in ["--eager", ""] {
+            for args in ["in.csv --delimiter ';'", "in.tsv"] {
+                let names = plugin
+                    .eval(&format!("polars open {args} {mode} | polars columns"))?
+                    .into_value(Span::test_data())?;
+                assert_eq!(
+                    names.as_list()?,
+                    &[Value::test_string("a"), Value::test_string("b")]
+                );
+            }
+        }
+        Ok(())
+    }
 }
