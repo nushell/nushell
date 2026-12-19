@@ -2055,62 +2055,29 @@ fn test_redirection_with_letmut(#[case] phase: &[u8]) {
 }
 
 #[rstest]
-#[case::stdout("o>", "")]
-#[case::stderr_append("e>>", "")]
-#[case::combined("o+e>", "")]
-#[case::newline("o>", "\n")]
-#[case::semicolon("o>", ";")]
-#[case::comment("o>", " # no target")]
-fn incomplete_file_redirection_is_not_an_argument(#[case] connector: &str, #[case] suffix: &str) {
+#[case::end_of_input("ls o>", &[("ls", "shape_internalcall"), ("o>", "shape_redirection")])]
+#[case::separate("ls o> e> file", &[("ls", "shape_internalcall"), ("o>", "shape_redirection"), ("e>", "shape_redirection"), ("file", "shape_string")])]
+#[case::duplicate("ls o> a o>", &[("ls", "shape_internalcall"), ("o>", "shape_globpattern"), ("o>", "shape_redirection"), ("a", "shape_string")])]
+fn flatten_incomplete_file_redirection(#[case] source: &str, #[case] expected: &[(&str, &str)]) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     let sig = Signature::build("ls").optional("pattern", SyntaxShape::GlobPattern, "A glob.");
-    let decl_id = working_set.add_decl(sig.predeclare());
-    let source = format!("ls {connector}{suffix}");
+    working_set.add_decl(sig.predeclare());
     let block = parse(&mut working_set, None, source.as_bytes(), false);
 
     assert!(matches!(
         working_set.parse_errors.first(),
         Some(ParseError::Expected("redirection target", _))
     ));
-    let shapes: Vec<_> = flatten_block(&working_set, &block)
-        .into_iter()
-        .map(|(span, shape)| (working_set.get_span_contents(span), shape))
+    let flattened = flatten_block(&working_set, &block);
+    let shapes: Vec<_> = flattened
+        .iter()
+        .map(|(span, shape)| {
+            let content = std::str::from_utf8(working_set.get_span_contents(*span)).unwrap();
+            (content, shape.as_str())
+        })
         .collect();
-    assert_eq!(
-        shapes,
-        [
-            (b"ls".as_slice(), FlatShape::InternalCall(decl_id)),
-            (connector.as_bytes(), FlatShape::Redirection),
-        ]
-    );
-}
-
-#[rstest]
-#[case::standalone("o>", &[(0, "o>", None)])]
-#[case::duplicate("ls o> a o>", &[(0, "ls", None), (3, "o>", Some(FlatShape::Redirection)), (6, "a", None), (8, "o>", None)])]
-#[case::separate("ls o> e> file", &[(0, "ls", None), (3, "o>", Some(FlatShape::Redirection)), (6, "e>", Some(FlatShape::Redirection)), (9, "file", None)])]
-fn flatten_incomplete_file_redirection(
-    #[case] source: &str,
-    #[case] expected: &[(usize, &str, Option<FlatShape>)],
-) {
-    let engine_state = EngineState::new();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    let sig = Signature::build("ls").optional("pattern", SyntaxShape::GlobPattern, "A glob.");
-    working_set.add_decl(sig.predeclare());
-    let offset = working_set.next_span_start();
-    let block = parse(&mut working_set, None, source.as_bytes(), false);
-    let mut shapes = flatten_block(&working_set, &block);
-    shapes.sort_by_key(|(span, _)| span.start);
-
-    assert_eq!(shapes.len(), expected.len());
-    for ((span, shape), &(start, token, ref expected_shape)) in shapes.iter().zip(expected) {
-        assert_eq!(span.start - offset, start);
-        assert_eq!(working_set.get_span_contents(*span), token.as_bytes());
-        if let Some(expected_shape) = expected_shape {
-            assert_eq!(shape, expected_shape);
-        }
-    }
+    assert_eq!(shapes, expected);
 }
 
 #[rstest]

@@ -1,6 +1,6 @@
 use rstest::rstest;
 
-use nu_protocol::{IntoPipelineData, PipelineMetadata, Span};
+use nu_protocol::{IntoPipelineData, PipelineMetadata, ShellError, Span};
 use nu_test_support::prelude::*;
 
 /// checks that garbage is highlighted as error
@@ -30,6 +30,18 @@ fn nu_highlight_color_detection(#[case] cmd: &str, #[case] shape: &str) -> Resul
     tester
         .run_with_data("nu-highlight | $in has (ansi $color)", cmd)
         .expect_value_eq(true)
+}
+
+#[test]
+fn nu_highlight_rejects_missing_redirection_target() -> Result {
+    let error = test()
+        .run("'1 o>' | nu-highlight --reject-garbage")
+        .expect_shell_error()?;
+    assert!(matches!(
+        error,
+        ShellError::OutsideSpannedLabeledError { span, .. } if span == Span::new(2, 4)
+    ));
+    Ok(())
 }
 
 #[test]
