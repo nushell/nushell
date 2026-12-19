@@ -43,26 +43,38 @@ pub(crate) fn read_plugin_file(
     span: Span,
     custom_path: &Option<Spanned<String>>,
 ) -> Result<PluginRegistryFile, ShellError> {
-    let plugin_registry_file_path =
-        get_plugin_registry_file_path(engine_state, stack, span, custom_path)?;
+    let path = get_plugin_registry_file_path(engine_state, stack, span, custom_path)?;
 
     let file_span = custom_path.as_ref().map(|p| p.span).unwrap_or(span);
 
-    // Try to read the plugin file if it exists
-    if fs::metadata(&plugin_registry_file_path).is_ok_and(|m| m.len() > 0) {
-        PluginRegistryFile::read_from(
-            File::open(&plugin_registry_file_path)
-                .map_err(|err| IoError::new(err, file_span, plugin_registry_file_path))?,
-            Some(file_span),
+    match fs::metadata(&path) {
+        Ok(metadata) if custom_path.is_some() && !metadata.is_file() => Err(IoError::new(
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected a regular plugin registry file",
+            ),
+            file_span,
+            path,
         )
-    } else if let Some(path) = custom_path {
-        Err(ShellError::Io(IoError::new(
-            shell_error::io::ErrorKind::FileNotFound,
-            path.span,
-            PathBuf::from(&path.item),
-        )))
-    } else {
-        Ok(PluginRegistryFile::default())
+        .into()),
+        Ok(metadata) if metadata.len() == 0 => Ok(PluginRegistryFile::default()),
+        Ok(_) => PluginRegistryFile::read_from(
+            File::open(&path).map_err(|err| IoError::new(err, file_span, path))?,
+            Some(file_span),
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(custom) = custom_path {
+                Err(IoError::new(
+                    shell_error::io::ErrorKind::FileNotFound,
+                    custom.span,
+                    PathBuf::from(&custom.item),
+                )
+                .into())
+            } else {
+                Ok(PluginRegistryFile::default())
+            }
+        }
+        Err(err) => Err(IoError::new(err, file_span, path).into()),
     }
 }
 
