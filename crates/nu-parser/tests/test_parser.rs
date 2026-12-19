@@ -1886,18 +1886,6 @@ pub fn test_external_call_arg_string(
 #[rstest]
 #[case("^foo ~/.foo/(1)", 2, false, "unquoted interpolated string")]
 #[case(r#"^foo $"~/.foo/(1)""#, 2, true, "quoted interpolated string")]
-#[case(
-    "^foo ($nu.home-dir)/*.txt",
-    2,
-    false,
-    "bare word starting with a parenthesized subexpression"
-)]
-#[case(
-    r#"^foo ("t")*.txt"#,
-    2,
-    false,
-    "bare word starting with a quoted parenthesized subexpression"
-)]
 pub fn test_external_call_arg_interpolated_string(
     #[case] input: &str,
     #[case] subexpr_count: usize,

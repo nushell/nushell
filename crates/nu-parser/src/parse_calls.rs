@@ -396,18 +396,7 @@ pub(crate) fn parse_regular_external_arg(
     match working_set.get_span_contents(span) {
         [b'$', ..] => crate::parser::parse_dollar_expr(working_set, span, &SyntaxShape::Any, None),
         [b'(', ..] => {
-            let mut expr = crate::parser::parse_paren_expr(working_set, span, &SyntaxShape::Any);
-            // `parse_paren_expr` falls back to string interpolation when a bare word starts
-            // with a subexpression but has trailing text, e.g. `($dir)/*.txt`. In an external
-            // argument that bare word is a glob, so keep it expandable like other bare args.
-            match std::mem::replace(&mut expr.expr, Expr::Nothing) {
-                Expr::StringInterpolation(exprs) => {
-                    expr.expr = Expr::GlobInterpolation(exprs, false);
-                    expr.ty = Type::Glob;
-                }
-                other => expr.expr = other,
-            }
-            expr
+            crate::parser::parse_paren_expr(working_set, span, &SyntaxShape::ExternalArgument)
         }
         [b'[', ..] => crate::parser::parse_list_expression(working_set, span, &SyntaxShape::Any),
         [b'{', ..] => crate::parser::parse_brace_expr(working_set, span, &SyntaxShape::Any, None),
