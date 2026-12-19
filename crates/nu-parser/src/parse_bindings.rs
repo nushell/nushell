@@ -12,11 +12,43 @@ use crate::{
 use log::trace;
 use nu_protocol::{
     ParseError, Span, Type, Value, VarId,
-    ast::{Argument, Call, Expr, Expression, MatchPattern, Pipeline},
+    ast::{Argument, Block, Call, Expr, Expression, MatchPattern, Pipeline},
     engine::StateWorkingSet,
     eval_const::eval_constant,
 };
 use std::{collections::HashMap, sync::Arc};
+
+// A `let`/`mut`/`const` right-hand side is parsed as a block. Inside a subexpression,
+// newlines are whitespace and statements must be separated with `;`, so an unseparated
+// newline gets swallowed into the right-hand side as an extra pipeline. Point at that
+// statement with a semicolon hint instead of leaving only confusing follow-up errors.
+fn check_missing_semicolon(
+    working_set: &mut StateWorkingSet,
+    rvalue_block: &Block,
+    rvalue_span: Span,
+    error_start: usize,
+    keyword: &str,
+) {
+    if rvalue_block.pipelines.len() <= 1 {
+        return;
+    }
+
+    let second_statement_span = rvalue_block.pipelines[1]
+        .elements
+        .first()
+        .map(|element| element.expr.span)
+        .unwrap_or(rvalue_span);
+    let error = ParseError::LabeledErrorWithHelp {
+        error: format!("Unexpected statement after the value of `{keyword}`"),
+        label: "this starts a new statement".into(),
+        help: format!(
+            "Separate statements inside `(...)` with `;`, for example `{keyword} x = ...; $x`. Did you forget a `;`?"
+        ),
+        span: second_statement_span,
+    };
+    let index = error_start.min(working_set.parse_errors.len());
+    working_set.parse_errors.insert(index, error);
+}
 
 // TODO: handle pipeline input type based inference
 pub fn parse_let(
@@ -44,8 +76,16 @@ pub fn parse_let(
                     }
 
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
+                    let error_start = working_set.parse_errors.len();
                     let rvalue_block =
                         parse_block(working_set, &tokens, rvalue_span, false, true, input_type);
+                    check_missing_semicolon(
+                        working_set,
+                        &rvalue_block,
+                        rvalue_span,
+                        error_start,
+                        "let",
+                    );
 
                     let output_type = match rvalue_block.pipelines.as_slice() {
                         [pipeline] if let Some(input) = input_type => {
@@ -171,8 +211,16 @@ pub fn parse_const(
                     working_set.parse_errors.extend(rvalue_error);
 
                     trace!("parsing: const right-hand side subexpression");
+                    let error_start = working_set.parse_errors.len();
                     let rvalue_block =
                         parse_block(working_set, &rvalue_tokens, rvalue_span, false, true, None);
+                    check_missing_semicolon(
+                        working_set,
+                        &rvalue_block,
+                        rvalue_span,
+                        error_start,
+                        "const",
+                    );
                     let rvalue_ty = rvalue_block.output_type();
                     let rvalue_block_id = working_set.add_block(Arc::new(rvalue_block));
                     let rvalue = Expression::new(
@@ -389,8 +437,16 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
                     }
 
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
+                    let error_start = working_set.parse_errors.len();
                     let rvalue_block =
                         parse_block(working_set, &tokens, rvalue_span, false, true, None);
+                    check_missing_semicolon(
+                        working_set,
+                        &rvalue_block,
+                        rvalue_span,
+                        error_start,
+                        "mut",
+                    );
 
                     let output_type = rvalue_block.output_type();
 

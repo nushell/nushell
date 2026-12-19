@@ -6234,3 +6234,59 @@ fn invalid_name_error_label_and_help(
     assert_eq!(actual_label, label);
     assert_eq!(actual_help, help);
 }
+
+#[rstest::rstest]
+#[case::let_binding("(let x = 10\n$x)", "let")]
+#[case::mut_binding("(\n mut x = 10\n $x\n)", "mut")]
+#[case::const_binding("(const x = 10\n$x)", "const")]
+fn missing_semicolon_in_binding_gives_help(#[case] source: &str, #[case] keyword: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(Mut));
+    working_set.add_decl(Box::new(Const));
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    let Some(ParseError::LabeledErrorWithHelp { error, help, .. }) =
+        working_set.parse_errors.first()
+    else {
+        panic!(
+            "expected a helpful semicolon error, got {:?}",
+            working_set.parse_errors
+        );
+    };
+    assert!(error.contains(keyword), "unexpected error: {error}");
+    assert!(help.contains(';'), "expected a semicolon hint, got: {help}");
+}
+
+#[rstest::rstest]
+#[case::let_binding("(let x = 10; $x)")]
+#[case::mut_binding("(mut x = 10; $x)")]
+#[case::const_binding("(const x = 10; $x)")]
+fn binding_with_semicolon_parses_cleanly(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(Mut));
+    working_set.add_decl(Box::new(Const));
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[test]
+fn top_level_binding_without_semicolon_still_parses() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(Mut));
+    let _ = parse(&mut working_set, None, b"let x = 10\n$x", false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        working_set.parse_errors
+    );
+}
