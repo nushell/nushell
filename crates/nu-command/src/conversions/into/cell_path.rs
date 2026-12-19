@@ -173,7 +173,7 @@ fn record_to_path_member(
     let Some(value) = record.get("value") else {
         return Err(ShellError::CantFindColumn {
             col_name: "value".into(),
-            span: Some(val_span),
+            span: val_span,
             src_span: span,
         });
     };
