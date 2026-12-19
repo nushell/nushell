@@ -921,8 +921,8 @@ $env.config.hooks.display_output = "if (term size).columns >= 100 { table -e } e
 
 # hooks.command_not_found (closure|list|null): Hook when a command is not found.
 # Can suggest packages or provide custom error handling.
-# Default: null
-$env.config.hooks.command_not_found = null
+# Default: []
+$env.config.hooks.command_not_found = []
 
 # -----------
 # Keybindings
