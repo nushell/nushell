@@ -2361,7 +2361,7 @@ mod string {
         }
 
         #[test]
-        pub fn parse_string_interpolation_bare_starting_subexpr_external_arg() {
+        pub fn parse_glob_interpolation_bare_starting_subexpr_external_arg() {
             let engine_state = EngineState::new();
             let mut working_set = StateWorkingSet::new(&engine_state);
 
@@ -2378,12 +2378,13 @@ mod string {
             let subexprs: Vec<&Expr> = match &element.expr.expr {
                 Expr::ExternalCall(_, args) => match &args[0] {
                     ExternalArgument::Regular(expression) => match &expression.expr {
-                        Expr::StringInterpolation(expressions) => {
+                        Expr::GlobInterpolation(expressions, is_quoted) => {
+                            assert!(!is_quoted);
                             expressions.iter().map(|e| &e.expr).collect()
                         }
                         _ => panic!("Expected an `ExternalArgument::Regular`"),
                     },
-                    _ => panic!("Expected an `Expr::StringInterpolation`"),
+                    _ => panic!("Expected an `Expr::GlobInterpolation`"),
                 },
                 _ => panic!("Expected an `Expr::BinaryOp`"),
             };
