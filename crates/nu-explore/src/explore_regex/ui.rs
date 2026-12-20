@@ -685,12 +685,7 @@ fn draw_help_modal_overlay(f: &mut ratatui::Frame, _app: &App, area: Rect) {
 mod tests {
     use super::*;
 
-    /// Dispatch a key through the same path as the main loop.
-    fn dispatch(app: &mut App, event_handler: &mut EditorEventHandler, key: event::KeyEvent) {
-        let action = determine_action(app, &key);
-        assert!(!execute_action(app, action, event_handler));
-    }
-
+    /// Send `keys` to a fresh regex field, drawing before each one as `run_app_loop` does.
     fn edit_pattern(keys: &[event::KeyEvent]) -> String {
         let mut app = App::new("sample".into());
         let mut handler = EditorEventHandler::emacs_mode();
@@ -698,7 +693,8 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         for &key in keys {
             terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
-            dispatch(&mut app, &mut handler, key);
+            let action = determine_action(&app, &key);
+            assert!(!execute_action(&mut app, action, &mut handler));
         }
         app.get_regex_input()
     }
