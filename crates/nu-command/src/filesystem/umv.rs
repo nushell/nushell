@@ -240,10 +240,13 @@ impl Command for UMv {
         // On case-insensitive filesystems, renaming a path to a different casing
         // (`mv Test test`) resolves the destination to the source itself. uutils
         // would either treat it as moving into the directory or fail with a
-        // confusing "same file"/"Invalid input" error, so rename through a
-        // temporary name in the same directory instead.
+        // confusing "same file"/"Invalid input" error, so call `std::fs::rename`
+        // directly for the case-only rename. Skip symlinks so a link and its target
+        // don't compare equal just because `canonicalize` follows them.
         let case_only_rename = source_files.len() == 1
             && source_files[0] != abs_target_path
+            && !source_files[0].is_symlink()
+            && !abs_target_path.is_symlink()
             && match (
                 std::fs::canonicalize(&source_files[0]),
                 std::fs::canonicalize(&abs_target_path),
@@ -271,39 +274,16 @@ impl Command for UMv {
 
         if case_only_rename {
             let src = &source_files[0];
-            let parent = src.parent().ok_or_else(|| {
+            std::fs::rename(src, &abs_target_path).map_err(|err| {
                 ShellError::Generic(GenericError::new_internal(
-                    format!("cannot move '{}'", src.display()),
-                    "source path has no parent directory",
-                ))
-            })?;
-            let mut temp_path = None;
-            for attempt in 0.. {
-                let candidate =
-                    parent.join(format!(".nu-case-rename-{}-{attempt}", std::process::id()));
-                if !candidate.exists() {
-                    temp_path = Some(candidate);
-                    break;
-                }
-            }
-            let temp_path = temp_path.expect("unbounded attempts to create a temporary name");
-            std::fs::rename(src, &temp_path).map_err(|err| {
-                ShellError::Generic(GenericError::new_internal(
-                    format!("cannot move '{}'", src.display()),
-                    err.to_string(),
-                ))
-            })?;
-            if let Err(err) = std::fs::rename(&temp_path, &abs_target_path) {
-                let _ = std::fs::rename(&temp_path, src);
-                return Err(ShellError::Generic(GenericError::new_internal(
                     format!(
                         "cannot move '{}' to '{}'",
                         src.display(),
                         abs_target_path.display()
                     ),
                     err.to_string(),
-                )));
-            }
+                ))
+            })?;
         } else {
             let mut files_for_mv = source_files;
             files_for_mv.push(abs_target_path);

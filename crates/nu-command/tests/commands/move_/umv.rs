@@ -452,6 +452,21 @@ fn mv_change_case_of_file(playground: Playground) -> Result {
 }
 
 #[test]
+#[deps(NU)]
+fn mv_symlink_onto_its_target_keeps_target(playground: Playground) -> Result {
+    playground.file("data.txt", "payload")?;
+    playground.symlink("data.txt", "link.txt")?;
+
+    let code = "mv link.txt data.txt";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    let data = std::fs::read_to_string(playground.path().join("data.txt"))?;
+    assert_eq!(data, "payload");
+    Ok(())
+}
+
+#[test]
 #[ignore = "Update not supported..remove later"]
 #[deps(NU)]
 fn mv_with_update_flag(playground: Playground) -> Result {
