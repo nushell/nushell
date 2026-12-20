@@ -5,6 +5,7 @@ use super::matcher::{
 };
 use crate::Pattern;
 use crate::ancestors::{LazyAncestors, WalkAncestors};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -233,8 +234,19 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
                 // A `..` after this component has to be resolved by the
                 // filesystem, so the component cannot be left to the matcher
                 // either: the traversal start directory has to carry the `..`
-                // for the walk to reach the parent.
-                out.push(component.as_ref());
+                // for the walk to reach the parent. Under case-insensitive
+                // matching the pattern may spell the component differently
+                // from the directory entry, so push the real spelling instead:
+                // a wrongly-cased `<out>/..` does not exist on a case-sensitive
+                // filesystem and the walk would find nothing.
+                if program.case_insensitive {
+                    match case_insensitive_component(&out, &component) {
+                        Some(name) => out.push(name),
+                        None => out.push(component.as_ref()),
+                    }
+                } else {
+                    out.push(component.as_ref());
+                }
                 i += 1;
             }
             Instruction::CurDir => {
@@ -259,15 +271,76 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
     (out, false, 0)
 }
 
-/// Whether a `..` component follows the literal at `start`.
+/// Whether a `..` component follows the literal at `start` within the
+/// consecutive literal prefix (before the first pattern component).
 ///
 /// A `..` after a literal component has to be resolved by the filesystem, so
 /// the literal cannot be left to the matcher: the traversal start directory
-/// has to carry the `..` for the walk to reach the parent.
-fn parent_follows(instructions: &[Instruction], start: usize) -> bool {
-    instructions[start..]
-        .iter()
-        .any(|instruction| matches!(instruction, Instruction::ParentDir))
+/// has to carry the `..` for the walk to reach the parent. A `..` after a
+/// wildcard component is reached by the walk instead, so it does not force the
+/// literals of the prefix into the start directory.
+pub(super) fn parent_follows(instructions: &[Instruction], start: usize) -> bool {
+    for instruction in &instructions[start..] {
+        match instruction {
+            Instruction::ParentDir => return true,
+            // The first dynamic instruction ends the consecutive literal
+            // prefix; anything after it belongs to the walk.
+            Instruction::AnyCharacter
+            | Instruction::AnyString
+            | Instruction::Characters { .. }
+            | Instruction::Alternative(_)
+            | Instruction::Jump(_)
+            | Instruction::ComponentBoundary
+            | Instruction::ComponentEnd
+            | Instruction::NotHiddenDir
+            | Instruction::Complete => return false,
+            Instruction::LiteralString(_)
+            | Instruction::Separator
+            | Instruction::CurDir
+            | Instruction::RootDir
+            | Instruction::Prefix(_) => {}
+        }
+    }
+    false
+}
+
+/// Return the real spelling of `component` among the entries of `dir` when it
+/// differs by ASCII case at most. An exact match wins before any folded entry,
+/// including a symlink, so an exact valid path and the filesystem's own `..`
+/// resolution through a symlink are preserved. For an ambiguous folded pair,
+/// prefer a directory whose continuation can be walked (a real directory or a
+/// symlink to one), and among those the smallest name wins, so the choice does
+/// not depend on directory iteration order. `None` means `dir` could not be
+/// read or no entry matches, so callers fall back to the pattern's spelling.
+fn case_insensitive_component(dir: &Path, component: &str) -> Option<OsString> {
+    let mut folded: Option<OsString> = None;
+    let mut folded_dir: Option<OsString> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if !bytes.eq_ignore_ascii_case(component.as_bytes()) {
+            continue;
+        }
+        if bytes == component.as_bytes() {
+            return Some(name);
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // A symlink to a directory can carry a `..` component too. Broken links
+        // and loops are left to the walk, which reports their errors.
+        let is_dir = file_type.is_dir()
+            || (file_type.is_symlink()
+                && fs::metadata(dir.join(&name)).is_ok_and(|metadata| metadata.is_dir()));
+        let current = if is_dir { &mut folded_dir } else { &mut folded };
+        if current
+            .as_ref()
+            .is_none_or(|best| bytes < best.as_encoded_bytes())
+        {
+            *current = Some(name);
+        }
+    }
+    folded_dir.or(folded)
 }
 
 /// How many literal path components the matcher has to compare, starting at `start`.
