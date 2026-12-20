@@ -96,11 +96,12 @@ mod tests {
     use crate::tests::{initialize_language_server, open, open_unchecked, result_from_message};
     use assert_json_diff::assert_json_eq;
     use lsp_server::{Connection, Message};
-    use lsp_types::{PartialResultParams, SemanticTokensParams};
     use lsp_types::{
-        TextDocumentIdentifier, Uri, WorkDoneProgressParams,
+        DidCloseTextDocumentParams, TextDocumentIdentifier, Uri, WorkDoneProgressParams,
+        notification::{DidCloseTextDocument, Notification},
         request::{Request, SemanticTokensFullRequest},
     };
+    use lsp_types::{PartialResultParams, SemanticTokensParams};
     use nu_test_support::prelude::*;
 
     fn send_semantic_token_request(client_connection: &Connection, uri: Uri) -> Message {
@@ -172,5 +173,48 @@ mod tests {
                 5, 0, 12, 0, 0
             ]})
         );
+    }
+
+    #[test]
+    fn semantic_tokens_for_closed_document() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        let mut script = FIXTURES.clone();
+        script.push("lsp/semantic_tokens/internals.nu");
+        let script = path_to_uri(&script);
+
+        let expected = serde_json::json!(
+        { "data": [
+            0, 0, 13, 0, 0,
+            1, 2, 10, 0, 0,
+            7, 15, 13, 0, 0,
+            0, 20, 10, 0, 0,
+            4, 0, 7, 0, 0,
+            5, 0, 12, 0, 0
+        ]});
+
+        open_unchecked(&client_connection, script.clone());
+        let resp = send_semantic_token_request(&client_connection, script.clone());
+        assert_json_eq!(result_from_message(resp), expected.clone());
+
+        client_connection
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
+                DidCloseTextDocument::METHOD.to_string(),
+                DidCloseTextDocumentParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: script.clone(),
+                    },
+                },
+            )))
+            .unwrap();
+
+        let resp = send_semantic_token_request(&client_connection, script.clone());
+        assert!(result_from_message(resp).is_null());
+
+        // A later valid request must succeed on the same server connection.
+        open_unchecked(&client_connection, script.clone());
+        let resp = send_semantic_token_request(&client_connection, script);
+        assert_json_eq!(result_from_message(resp), expected);
     }
 }

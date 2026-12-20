@@ -37,6 +37,7 @@ impl LanguageServer {
                 let uri = params.text_document.uri;
                 self.symbol_cache.drop(&uri);
                 self.inlay_hints.remove(&uri);
+                self.semantic_tokens.remove(&uri);
                 None
             }
             DidChangeWorkspaceFolders::METHOD => {
