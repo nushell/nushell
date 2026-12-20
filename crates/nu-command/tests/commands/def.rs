@@ -396,6 +396,10 @@ fn def_wrapped_explicit_string_rest_keeps_literal(
     "def --wrapped foo [...rest] { $rest.0 | describe }; foo ('')/foo",
     "string"
 )]
+#[case::empty_subexpression_external_arg(
+    "def foo [arg: external_arg] { $arg | describe }; foo ('')/*",
+    "string"
+)]
 fn def_wrapped_untyped_rest_describes_arguments(
     #[case] code: &str,
     #[case] expected: &str,

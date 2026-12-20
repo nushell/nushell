@@ -273,11 +273,13 @@ pub(crate) fn compile_call(
                     return Ok(arg_reg);
                 }
 
-                // A bare word such as `($d)/*` that goes to an external command
+                // A bare word such as `($d)/*` that goes to an external command or an `external_arg`
                 if let Expr::GlobInterpolation(exprs, _) = &expr.expr
                     && let [first, rest @ ..] = exprs.as_slice()
                     && working_set.get_span_contents(expr.span).starts_with(b"(")
-                    && (decl.name() == "run-external" || decl.signature().allows_unknown_args)
+                    && (expr.ty == Type::Any
+                        || decl.name() == "run-external"
+                        || decl.signature().allows_unknown_args)
                 {
                     compile_external_glob(working_set, builder, first, rest, expr.span, arg_reg)?;
                     return Ok(arg_reg);

@@ -704,13 +704,14 @@ pub fn parse_paren_expr(
             while working_set.delta.scope.len() > starting_scope_count {
                 working_set.exit_scope();
             }
-            if matches!(
-                shape,
-                SyntaxShape::GlobPattern | SyntaxShape::ExternalArgument
-            ) {
-                parse_glob_pattern(working_set, span)
-            } else {
-                parse_string_interpolation(working_set, span)
+            match shape {
+                SyntaxShape::GlobPattern => parse_glob_pattern(working_set, span),
+                // `Type::Any` tells the compiler that this isn't the glob of an internal command
+                SyntaxShape::ExternalArgument => Expression {
+                    ty: Type::Any,
+                    ..parse_glob_pattern(working_set, span)
+                },
+                _ => parse_string_interpolation(working_set, span),
             }
         } else {
             fcp_expr
