@@ -21,11 +21,7 @@ impl Command for Explain {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("explain")
-            .required(
-                "closure",
-                SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
-                "The closure to run.",
-            )
+            .required("closure", SyntaxShape::Closure(None), "The closure to run.")
             .input_output_types(vec![(Type::Any, Type::Any), (Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)
             .category(Category::Debug)
