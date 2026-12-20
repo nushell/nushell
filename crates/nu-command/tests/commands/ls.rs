@@ -14,6 +14,17 @@ fn lists_regular_files(playground: Playground) -> Result {
         .expect_value_eq(["andres.txt", "jt.txt", "yehuda.txt"])
 }
 
+#[test]
+fn lists_multiple_directory_arguments(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+    playground.empty_file("two/b.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one two | get name | each { path basename } | sort | str join ','")
+        .expect_value_eq("a.txt,b.txt")
+}
+
 fn assert_ls_prunes_directory_cycle(playground: Playground) -> Result {
     playground.empty_file("a/first.txt")?;
     playground.empty_file("z/last.txt")?;

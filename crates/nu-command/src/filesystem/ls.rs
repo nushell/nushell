@@ -312,27 +312,30 @@ impl Command for Ls {
                 .set_metadata(Some(metadata)))
             }
             Some(pattern) => {
-                let mut result_iters = Vec::with_capacity(pattern.len());
-                for pat in pattern {
-                    result_iters.push(ls_for_one_pattern(
+                let signals = engine_state.signals().clone();
+                let call_span = args.call_span;
+                let stream_signals = signals.clone();
+
+                // Create each pattern's iterator lazily when the previous one has been
+                // consumed. Eagerly creating all of them keeps every pattern's open file
+                // handles alive at once, which can hit the OS open file limit when `ls`
+                // receives a large list of paths.
+                let entries = pattern.into_iter().flat_map(move |pat| {
+                    let entries: Box<dyn Iterator<Item = Value> + Send> = match ls_for_one_pattern(
                         Some(pat),
                         args,
-                        engine_state.signals().clone(),
+                        signals.clone(),
                         cwd.clone(),
                         local_tz.clone(),
                         path_metadata_cache.clone(),
-                    )?);
-                }
+                    ) {
+                        Ok(data) => Box::new(data.into_iter()),
+                        Err(err) => Box::new(std::iter::once(Value::error(err, call_span))),
+                    };
+                    entries
+                });
 
-                // Here nushell needs to use `flatten` to chain all iterators into one.
-                Ok(result_iters
-                    .into_iter()
-                    .flatten()
-                    .into_pipeline_data_with_metadata(
-                        call_span,
-                        engine_state.signals().clone(),
-                        metadata,
-                    ))
+                Ok(entries.into_pipeline_data_with_metadata(call_span, stream_signals, metadata))
             }
         }
     }
