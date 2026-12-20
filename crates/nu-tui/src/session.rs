@@ -3787,6 +3787,24 @@ mod tests {
     }
 
     #[test]
+    fn click_on_dropdown_border_closes_it_without_submitting() {
+        for (x, y) in [(2, 1), (2, 4), (0, 2), (7, 3)] {
+            let mut session = Session::new(menu_app());
+            session.layout(frame());
+            press(&mut session, KeyCode::Char('f'), KeyModifiers::ALT);
+            click(&mut session, x, y);
+            assert!(session.outcome.is_none(), "border cell ({x}, {y})");
+            assert!(
+                !session
+                    .state("menu-0")
+                    .and_then(WidgetState::as_menu)
+                    .is_some_and(|m| m.open),
+                "border cell ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
     fn bar_item_without_dropdown_submits_its_name() {
         let mut session = Session::new(menu_app());
         press(&mut session, KeyCode::Char('e'), KeyModifiers::ALT);
