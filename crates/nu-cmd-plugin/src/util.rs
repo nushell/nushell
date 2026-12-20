@@ -55,7 +55,8 @@ pub(crate) fn read_plugin_file(
     match reader {
         Ok(Some(reader)) => PluginRegistryFile::read_from(reader, Some(file_span)),
         Ok(None) => Ok(PluginRegistryFile::default()),
-        Err(err) if custom_path.is_some() => {
+        // An unreadable regular file may still contain registered plugins.
+        Err(err) if custom_path.is_some() || path.is_file() => {
             Err(IoError::new(err.not_found_as(NotFound::File), file_span, path).into())
         }
         // Startup has already reported an error on the session's own registry
