@@ -72,6 +72,9 @@ impl SimplePluginCommand for FromIni {
             parse_option.enabled_preserve_key_leading_whitespace = true;
         }
 
+        let input_string =
+            normalize_valueless_keys(&input_string, parse_option.enabled_indented_mutiline_value);
+
         let ini_config: Result<ini::Ini, ini::ParseError> =
             ini::Ini::load_from_str_opt(&input_string, parse_option);
         match ini_config {
@@ -116,6 +119,38 @@ impl SimplePluginCommand for FromIni {
     }
 }
 
+fn normalize_valueless_keys(input: &str, indented_multiline_value: bool) -> String {
+    let mut normalized = String::with_capacity(input.len());
+
+    for segment in input.split_inclusive('\n') {
+        let line_with_ending = segment
+            .strip_suffix('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line));
+        let (line, ending) = match line_with_ending {
+            Some(line) => (line, &segment[line.len()..]),
+            None => (segment, ""),
+        };
+        let trimmed = line.trim();
+        let is_comment_or_section =
+            trimmed.starts_with(';') || trimmed.starts_with('#') || trimmed.starts_with('[');
+        let is_indented_continuation = indented_multiline_value && line.starts_with([' ', '\t']);
+        let is_bare_key = !trimmed.is_empty()
+            && !is_comment_or_section
+            && !is_indented_continuation
+            && !line.contains('=');
+
+        if is_bare_key {
+            normalized.push_str(line.trim_end());
+            normalized.push('=');
+        } else {
+            normalized.push_str(line);
+        }
+        normalized.push_str(ending);
+    }
+
+    normalized
+}
+
 pub fn examples() -> Vec<Example<'static>> {
     vec![
         Example {
@@ -127,6 +162,20 @@ b=2' | from ini",
                 "foo" => Value::test_record(record! {
                     "a" =>  Value::test_string("1"),
                     "b" =>  Value::test_string("2"),
+                }),
+            })),
+        },
+        Example {
+            example: "'[devel]
+PgpFetch
+Devel
+DevelSuffixes = -git' | from ini",
+            description: "Parse keys without values as empty strings",
+            result: Some(Value::test_record(record! {
+                "devel" => Value::test_record(record! {
+                    "PgpFetch" => Value::test_string(""),
+                    "Devel" => Value::test_string(""),
+                    "DevelSuffixes" => Value::test_string("-git"),
                 }),
             })),
         },
@@ -172,6 +221,20 @@ bar=line one
             })),
         },
     ]
+}
+
+#[test]
+fn normalize_valueless_keys_preserves_comments_and_line_endings() {
+    let input =
+        "[devel]\r\nPgpFetch  \r\n; comment\r\n# another\r\nDevel = -git\r\n  continued\r\n";
+    assert_eq!(
+        normalize_valueless_keys(input, false),
+        "[devel]\r\nPgpFetch=\r\n; comment\r\n# another\r\nDevel = -git\r\n  continued=\r\n"
+    );
+    assert_eq!(
+        normalize_valueless_keys(input, true),
+        "[devel]\r\nPgpFetch=\r\n; comment\r\n# another\r\nDevel = -git\r\n  continued\r\n"
+    );
 }
 
 #[test]
