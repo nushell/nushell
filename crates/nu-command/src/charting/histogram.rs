@@ -189,11 +189,9 @@ fn run_histogram(
             }
         }
         Some(ref col) => {
-            // some invalid input scenario needs to handle:
-            // * item in `input` is not a record, just skip it.
-            // * a record doesn't contain specific column, just skip it.
-            // * all records don't contain specific column, throw out error, indicate at least one row should contains specific column.
-            // * a record contain a value which can't be hashed, skip it.
+            // Propagate errors in the input or the selected cell. Skip other
+            // non-records, missing cells and unhashable values. Report a missing
+            // column if no hashable values remain.
             let col_name = &col.item;
             for v in values {
                 match v {
