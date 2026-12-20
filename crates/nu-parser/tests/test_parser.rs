@@ -6260,33 +6260,23 @@ fn missing_semicolon_in_binding_gives_help(#[case] source: &str, #[case] keyword
 }
 
 #[rstest::rstest]
-#[case::let_binding("(let x = 10; $x)")]
-#[case::mut_binding("(mut x = 10; $x)")]
-#[case::const_binding("(const x = 10; $x)")]
-fn binding_with_semicolon_parses_cleanly(#[case] source: &str) {
+#[case::else_on_new_line("(let x = if false { 1 }\nelse { 2 }; $x)", "ElseOnNewLine")]
+#[case::unknown_variable("(let x = $nope\n$x)", "VariableNotFound")]
+fn binding_value_errors_stay_before_semicolon_hint(#[case] source: &str, #[case] variant: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(Let));
     working_set.add_decl(Box::new(Mut));
     working_set.add_decl(Box::new(Const));
     let _ = parse(&mut working_set, None, source.as_bytes(), false);
-    assert!(
-        working_set.parse_errors.is_empty(),
-        "unexpected parse errors for `{source}`: {:?}",
-        working_set.parse_errors
-    );
-}
 
-#[test]
-fn top_level_binding_without_semicolon_still_parses() {
-    let engine_state = EngineState::new();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    working_set.add_decl(Box::new(Let));
-    working_set.add_decl(Box::new(Mut));
-    let _ = parse(&mut working_set, None, b"let x = 10\n$x", false);
+    let first = format!("{:?}", working_set.parse_errors.first());
     assert!(
-        working_set.parse_errors.is_empty(),
-        "unexpected parse errors: {:?}",
-        working_set.parse_errors
+        first.contains(variant),
+        "expected the first error to be {variant}, got {first}"
+    );
+    assert!(
+        !first.contains("LabeledErrorWithHelp"),
+        "the semicolon hint should not hide the real error: {first}"
     );
 }

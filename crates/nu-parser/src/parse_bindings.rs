@@ -18,36 +18,46 @@ use nu_protocol::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-// A `let`/`mut`/`const` right-hand side is parsed as a block. Inside a subexpression,
-// newlines are whitespace and statements must be separated with `;`, so an unseparated
-// newline gets swallowed into the right-hand side as an extra pipeline. Point at that
-// statement with a semicolon hint instead of leaving only confusing follow-up errors.
-fn check_missing_semicolon(
+/// Parses the value of a `let`, `mut` or `const`.
+///
+/// Inside `(...)` a newline doesn't end the statement, so without a `;` the next statement lands
+/// in the value as a second pipeline. Report that first, ahead of the errors it causes.
+fn parse_binding_value(
     working_set: &mut StateWorkingSet,
-    rvalue_block: &Block,
-    rvalue_span: Span,
-    error_start: usize,
+    span: Span,
+    input_type: Option<&Type>,
     keyword: &str,
-) {
-    if rvalue_block.pipelines.len() <= 1 {
-        return;
+) -> Block {
+    let (tokens, error) = lex_span(working_set, span, &[], &[], false);
+    if let Some(error) = error {
+        working_set.error(error);
     }
 
-    let second_statement_span = rvalue_block.pipelines[1]
-        .elements
-        .first()
-        .map(|element| element.expr.span)
-        .unwrap_or(rvalue_span);
-    let error = ParseError::LabeledErrorWithHelp {
-        error: format!("Unexpected statement after the value of `{keyword}`"),
-        label: "this starts a new statement".into(),
-        help: format!(
-            "Separate statements inside `(...)` with `;`, for example `{keyword} x = ...; $x`. Did you forget a `;`?"
-        ),
-        span: second_statement_span,
-    };
-    let index = error_start.min(working_set.parse_errors.len());
-    working_set.parse_errors.insert(index, error);
+    let error_start = working_set.parse_errors.len();
+    let block = parse_block(working_set, &tokens, span, false, true, input_type);
+    if let [_, second, ..] = block.pipelines.as_slice()
+        && let Some(element) = second.elements.first()
+    {
+        let second_statement_span = element.expr.span;
+        let hint = ParseError::LabeledErrorWithHelp {
+            error: format!("Unexpected statement after the value of `{keyword}`"),
+            label: "this starts a new statement".into(),
+            help: format!(
+                "Separate statements inside `(...)` with `;`, for example `{keyword} x = ...; $x`, or wrap a value that spans lines in its own `(...)`."
+            ),
+            span: second_statement_span,
+        };
+        // An error in the value itself, or a misplaced `else`, already names the problem.
+        let index = working_set.parse_errors[error_start..]
+            .iter()
+            .take_while(|err| {
+                err.span().start < second_statement_span.start
+                    || matches!(err, ParseError::ElseOnNewLine(_))
+            })
+            .count();
+        working_set.parse_errors.insert(error_start + index, hint);
+    }
+    block
 }
 
 // TODO: handle pipeline input type based inference
@@ -63,29 +73,9 @@ pub fn parse_let(
             for span in spans.iter().enumerate() {
                 let item = working_set.get_span_contents(*span.1);
                 if item == b"=" && spans.len() > (span.0 + 1) && span.0 > 1 {
-                    let (tokens, parse_error) = lex_span(
-                        working_set,
-                        Span::concat(&spans[(span.0 + 1)..]),
-                        &[],
-                        &[],
-                        false,
-                    );
-
-                    if let Some(parse_error) = parse_error {
-                        working_set.error(parse_error)
-                    }
-
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
-                    let error_start = working_set.parse_errors.len();
                     let rvalue_block =
-                        parse_block(working_set, &tokens, rvalue_span, false, true, input_type);
-                    check_missing_semicolon(
-                        working_set,
-                        &rvalue_block,
-                        rvalue_span,
-                        error_start,
-                        "let",
-                    );
+                        parse_binding_value(working_set, rvalue_span, input_type, "let");
 
                     let output_type = match rvalue_block.pipelines.as_slice() {
                         [pipeline] if let Some(input) = input_type => {
@@ -206,21 +196,8 @@ pub fn parse_const(
                 if item == b"=" && spans.len() > (span.0 + 1) && span.0 > 1 {
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
 
-                    let (rvalue_tokens, rvalue_error) =
-                        lex_span(working_set, rvalue_span, &[], &[], false);
-                    working_set.parse_errors.extend(rvalue_error);
-
                     trace!("parsing: const right-hand side subexpression");
-                    let error_start = working_set.parse_errors.len();
-                    let rvalue_block =
-                        parse_block(working_set, &rvalue_tokens, rvalue_span, false, true, None);
-                    check_missing_semicolon(
-                        working_set,
-                        &rvalue_block,
-                        rvalue_span,
-                        error_start,
-                        "const",
-                    );
+                    let rvalue_block = parse_binding_value(working_set, rvalue_span, None, "const");
                     let rvalue_ty = rvalue_block.output_type();
                     let rvalue_block_id = working_set.add_block(Arc::new(rvalue_block));
                     let rvalue = Expression::new(
@@ -424,29 +401,8 @@ pub fn parse_mut(working_set: &mut StateWorkingSet, spans: &[Span]) -> Pipeline 
             for span in spans.iter().enumerate() {
                 let item = working_set.get_span_contents(*span.1);
                 if item == b"=" && spans.len() > (span.0 + 1) && span.0 > 1 {
-                    let (tokens, parse_error) = lex_span(
-                        working_set,
-                        Span::concat(&spans[(span.0 + 1)..]),
-                        &[],
-                        &[],
-                        false,
-                    );
-
-                    if let Some(parse_error) = parse_error {
-                        working_set.error(parse_error);
-                    }
-
                     let rvalue_span = Span::concat(&spans[(span.0 + 1)..]);
-                    let error_start = working_set.parse_errors.len();
-                    let rvalue_block =
-                        parse_block(working_set, &tokens, rvalue_span, false, true, None);
-                    check_missing_semicolon(
-                        working_set,
-                        &rvalue_block,
-                        rvalue_span,
-                        error_start,
-                        "mut",
-                    );
+                    let rvalue_block = parse_binding_value(working_set, rvalue_span, None, "mut");
 
                     let output_type = rvalue_block.output_type();
 
