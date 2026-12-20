@@ -440,17 +440,10 @@ mod tests {
         ByteStream::from_iter(chunks, span, Signals::empty(), ty)
     }
 
-    fn streaming_value(
-        data: &[u8],
-        chunk_size: usize,
-        ty: ByteStreamType,
-        arg: &Arguments,
-        src_span: Span,
-        head: Span,
-    ) -> Value {
-        let stream = chunked_stream(data, chunk_size, ty, src_span);
-        let out = stream_index_of(stream, None, arg, head).unwrap();
-        out.into_value(head).unwrap()
+    fn streaming_value(data: &[u8], chunk_size: usize, arg: &Arguments, span: Span) -> Value {
+        let stream = chunked_stream(data, chunk_size, ByteStreamType::Binary, span);
+        let out = stream_index_of(stream, None, arg, span).unwrap();
+        out.into_value(span).unwrap()
     }
 
     fn sample_metadata() -> Option<PipelineMetadata> {
@@ -522,14 +515,7 @@ mod tests {
                 let arg = args(pattern, end, all);
                 let expected = index_of_impl(payload, &arg, span);
                 for chunk_size in [1, 2, 3, 7, 64, 8192] {
-                    let val = streaming_value(
-                        payload,
-                        chunk_size,
-                        ByteStreamType::Binary,
-                        &arg,
-                        span,
-                        span,
-                    );
+                    let val = streaming_value(payload, chunk_size, &arg, span);
                     assert_eq!(
                         val, expected,
                         "payload={payload:?} pattern={pattern:?} end={end} all={all} chunk_size={chunk_size}"
@@ -554,7 +540,7 @@ mod tests {
             let reference = index_of_impl(payload, &arg, span);
             let want: Vec<Value> = expected.iter().map(|&pos| Value::int(pos, span)).collect();
             assert_eq!(reference, Value::list(want, span));
-            let val = streaming_value(payload, 2, ByteStreamType::Binary, &arg, span, span);
+            let val = streaming_value(payload, 2, &arg, span);
             assert_eq!(val, reference);
         }
     }
@@ -647,33 +633,20 @@ mod tests {
     }
 
     #[test]
-    fn stream_index_of_empty_unknown_and_string_streams() {
-        let src_span = Span::new(5, 10);
-        let head = Span::new(15, 20);
-        let md = sample_metadata();
-
-        // An empty Unknown or String stream is valid UTF-8, so it classifies as string.
-        for ty in [ByteStreamType::Unknown, ByteStreamType::String] {
-            let stream = ByteStream::read(io::empty(), src_span, Signals::empty(), ty);
-            let arg = args(&[0xaa], false, false);
-            let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
-            assert_string_type_error(out, head, src_span, md.as_ref());
-        }
-    }
-
-    #[test]
     fn stream_index_of_classifies_string_and_unknown_streams() {
         let src_span = Span::new(1, 2);
         let head = Span::new(3, 4);
         let md = sample_metadata();
         let arg = args(&[0x68, 0x65], true, true);
 
-        // Valid UTF-8 String and Unknown streams are strings, regardless of flags.
-        for ty in [ByteStreamType::String, ByteStreamType::Unknown] {
-            for chunk_size in [1, 2, 3, 7, 64, 8192] {
-                let stream = chunked_stream(b"hello", chunk_size, ty, src_span);
-                let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
-                assert_string_type_error(out, head, src_span, md.as_ref());
+        // Valid UTF-8 String and Unknown streams are strings, even when empty.
+        for payload in [b"".as_slice(), b"hello"] {
+            for ty in [ByteStreamType::String, ByteStreamType::Unknown] {
+                for chunk_size in [1, 2, 3, 7, 64, 8192] {
+                    let stream = chunked_stream(payload, chunk_size, ty, src_span);
+                    let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
+                    assert_string_type_error(out, head, src_span, md.as_ref());
+                }
             }
         }
 
