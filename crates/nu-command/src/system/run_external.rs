@@ -512,14 +512,15 @@ fn expand_glob(
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
-        let is_absolute = expand_tilde(arg).is_absolute();
+        // From a directory entered through a symlink, `..` leads to another place than `cwd` says.
+        // So the matches of an absolute pattern stay absolute, unless its fixed part is in `cwd`.
+        let in_cwd = prefix.as_ref().is_some_and(|p| p.starts_with(cwd));
+        let to_relative = in_cwd || !expand_tilde(arg).is_absolute();
 
         for m in matches {
             signals.check(&span)?;
             if let Ok(mut arg) = m {
-                // From a directory entered through a symlink, `..` leads to another place than `cwd`
-                // says. So a match of an absolute pattern outside `cwd` stays absolute.
-                if !is_absolute || arg.starts_with(cwd) {
+                if to_relative {
                     arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
                 }
                 // The program would read a file named `-rf` as an option
@@ -958,12 +959,12 @@ mod test {
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
 
-        // An absolute match outside the current directory stays absolute
-        let pattern = cwd.join("*.txt");
+        // The matches of an absolute pattern above the current directory stay absolute
+        let sub = playground.dir("sub")?;
+        let pattern = cwd.join("*");
         let pattern = pattern.to_string_lossy();
-        let sub = cwd.join("sub");
         let actual = expand_glob(&pattern, &sub, Span::test_data(), Signals::empty()).unwrap();
-        assert_eq!(actual, [cwd.join("a.txt"), cwd.join("b.txt")]);
+        assert_eq!(actual, [cwd.join("a.txt"), cwd.join("b.txt"), sub]);
 
         // The program would read a file named `-n` as an option
         playground.empty_file("-n")?;
