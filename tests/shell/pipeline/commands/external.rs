@@ -712,6 +712,23 @@ fn pipefail_feature(#[case] inp: &str, #[case] expect_code: i64) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::tail("def test [] { ^nu -n -c 'exit 42' | lines | ignore --show-errors }; test")]
+#[case::followed_by_null(
+    "def test [] { ^nu -n -c 'exit 42' | lines | ignore --show-errors; null }; test"
+)]
+#[nu_test_support::test]
+#[deps(NU)]
+fn pipefail_custom_command_last_pipeline_keeps_exit_code(#[case] code: &str) -> Result {
+    let result: CompleteResult = test().run_with_data(
+        "let code = $in; nu --no-config-file --no-std-lib --experimental-options=pipefail=true --commands $code | complete",
+        code,
+    )?;
+
+    assert_eq!(result.exit_code, 42);
+    Ok(())
+}
+
 #[test]
 #[deps(NU)]
 fn pipefail_print_keeps_output_before_failure() -> Result {

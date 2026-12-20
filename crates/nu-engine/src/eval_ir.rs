@@ -1023,7 +1023,7 @@ fn eval_instruction<D: DebugContext>(
             // take out exit status future first.
             let input_data = input.body;
             let mut result = eval_call::<D>(ctx, *decl_id, *span, input_data)?;
-            match &mut result {
+            match &mut result.body {
                 PipelineData::ByteStream(s, ..) if need_backtrace(ctx.engine_state) => {
                     s.push_caller_span(*span)
                 }
@@ -1032,30 +1032,23 @@ fn eval_instruction<D: DebugContext>(
                 }
                 _ => (),
             }
-            // After eval_call, attach result's exit_status_future
-            // to `original_exit`, so all exit_status_future are tracked
-            // in the new PipelineData, and wrap it into `PipelineExecutionData`
+            // Keep the exit status futures from both the input and the call result so that
+            // `pipefail` still sees externals whose output came back through a custom command.
             #[cfg(feature = "os")]
             {
-                let mut original_exit = input.exit;
+                let mut exit = input.exit;
                 // `complete` converts external process status into data (`exit_code`).
                 // Drop inherited exit futures so downstream collect/print/assignment
                 // does not re-raise the same non-zero status via `pipefail`.
-                if !original_exit.is_empty()
-                    && ctx.engine_state.get_decl(*decl_id).name() == "complete"
-                {
-                    original_exit.clear();
+                if !exit.is_empty() && ctx.engine_state.get_decl(*decl_id).name() == "complete" {
+                    exit.clear();
                 }
-                // Only an external's output has an exit status. Skipping the rest keeps `exit`
-                // from allocating on every internal command call.
-                if let Some(future) = result.clone_exit_status_future() {
-                    original_exit.push(Some(future.with_span(*span)));
-                }
+                exit.extend(result.exit);
                 ctx.put_reg(
                     *src_dst,
                     PipelineExecutionData {
-                        body: result,
-                        exit: original_exit,
+                        body: result.body,
+                        exit,
                         early_return: false,
                     },
                 );
@@ -1064,7 +1057,7 @@ fn eval_instruction<D: DebugContext>(
             ctx.put_reg(
                 *src_dst,
                 PipelineExecutionData {
-                    body: result,
+                    body: result.body,
                     early_return: false,
                 },
             );
@@ -1741,7 +1734,7 @@ fn eval_call<D: DebugContext>(
     decl_id: DeclId,
     head: Span,
     input: PipelineData,
-) -> Result<PipelineData, ShellError> {
+) -> Result<PipelineExecutionData, ShellError> {
     let EvalContext {
         engine_state,
         stack: caller_stack,
@@ -1781,7 +1774,10 @@ fn eval_call<D: DebugContext>(
     ctx.redirect_err = None;
 
     match result {
-        Err(err) if stderr_pipe_separate => Ok(PipelineData::Value(Value::error(err, head), None)),
+        Err(err) if stderr_pipe_separate => Ok(PipelineExecutionData::from(PipelineData::Value(
+            Value::error(err, head),
+            None,
+        ))),
         result => result,
     }
 }
@@ -1832,7 +1828,7 @@ fn eval_finished_call(
             span: Some(head),
         });
     }
-    if engine_state.is_debugging() {
+    let result = if engine_state.is_debugging() {
         eval_call_frame::<WithDebug>(
             engine_state,
             stack,
@@ -1852,7 +1848,8 @@ fn eval_finished_call(
             args_len,
             input,
         )
-    }
+    };
+    result.map(|p| p.body)
 }
 
 /// Run the command `decl_id` with the `args_len` arguments at `args_base` on `caller_stack`.
@@ -1865,7 +1862,7 @@ fn eval_call_frame<D: DebugContext>(
     args_base: usize,
     args_len: usize,
     mut input: PipelineData,
-) -> Result<PipelineData, ShellError> {
+) -> Result<PipelineExecutionData, ShellError> {
     let decl = engine_state.get_decl(decl_id);
     if let Some(block_id) = decl.block_id() {
         // If the decl is a custom command
@@ -1909,7 +1906,6 @@ fn eval_call_frame<D: DebugContext>(
         let result = {
             let mut lent = caller_stack.lend_vars(&mut callee_stack);
             eval_block_with_early_return::<D>(engine_state, lent.callee(), block, input)
-                .map(|p| p.body)
         };
 
         // Move environment variables back into the caller stack scope if requested to do so
@@ -1962,6 +1958,7 @@ fn eval_call_frame<D: DebugContext>(
         }
         // Run the call
         decl.run(engine_state, caller_stack, &call, input)
+            .map(PipelineExecutionData::from)
     }
 }
 
