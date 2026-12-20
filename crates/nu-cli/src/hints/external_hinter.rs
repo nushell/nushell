@@ -174,6 +174,12 @@ impl Hinter for ExternalHinter {
             first_hint_token(&self.current_hint)
         }
     }
+
+    // The closure hint continues the text before the cursor, so it can stand in for
+    // auto-paired closers after it (for example a quote closed immediately after the cursor).
+    fn continues_text_before_cursor(&self) -> bool {
+        true
+    }
 }
 
 fn first_hint_token(hint: &str) -> String {
