@@ -350,6 +350,30 @@ fn redirection_with_err_pipe(playground: Playground) -> Result {
     Ok(())
 }
 
+#[rstest]
+#[case::err("e>|", "str trim", "err")]
+#[case::err_long("err>|", "str trim", "err")]
+#[case::out_err("o+e>|", "lines | sort | str join ','", "err,out")]
+#[case::out_err_long("out+err>|", "lines | sort | str join ','", "err,out")]
+#[nu_test_support::test]
+#[deps(TESTBIN_ECHO_ENV_MIXED)]
+fn redirection_pipe_continues_previous_line(
+    #[case] redir: &str,
+    #[case] consumer: &str,
+    #[case] expected: &str,
+) -> Result {
+    let code = format!(
+        r#"
+        $env.FOO = "out"
+        $env.BAR = "err"
+        echo_env_mixed out-err FOO BAR
+            # a comment between the command and the continuation
+            {redir} {consumer}
+        "#
+    );
+    test().run(code).expect_value_eq(expected)
+}
+
 #[test]
 fn no_redirection_with_outerr_pipe(playground: Playground) -> Result {
     test()

@@ -1492,7 +1492,33 @@ fn lex_internal<B: Brackets>(
                 state.error = err;
             }
             is_complete = true;
-            state.output.push(token);
+            if matches!(
+                token.contents,
+                TokenContents::ErrGreaterPipe | TokenContents::OutErrGreaterPipe
+            ) && state
+                .output
+                .last()
+                .is_some_and(|prev| prev.contents == TokenContents::Eol)
+            {
+                // A redirection pipe on a new line continues the previous command, just like `|`.
+                state.output.pop();
+                state.output.push(token);
+
+                let mut offset = 2;
+                while state.output.len() > offset {
+                    let index = state.output.len() - offset;
+                    if state.output[index].contents == TokenContents::Comment
+                        && state.output[index - 1].contents == TokenContents::Eol
+                    {
+                        state.output.remove(index - 1);
+                        offset += 1;
+                    } else {
+                        break;
+                    }
+                }
+            } else {
+                state.output.push(token);
+            }
         }
     }
 }
