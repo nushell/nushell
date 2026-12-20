@@ -537,6 +537,7 @@ pub fn parse_module_block(
 
     let mut block = Block::new_with_capacity(output.block.len());
     block.span = Some(span);
+    working_set.module_imports_stack.push(Vec::new());
 
     for pipeline in output.block.iter() {
         if pipeline.commands.len() == 1 {
@@ -714,6 +715,9 @@ pub fn parse_module_block(
             block.pipelines.push(garbage_pipeline(working_set, &[span]))
         }
     }
+
+    let nested_imports = working_set.module_imports_stack.pop().unwrap_or_default();
+    module.track_imported_modules(&nested_imports);
 
     recheck_module_examples(working_set);
 
@@ -1615,6 +1619,13 @@ pub fn parse_use(
             .extend(definitions.decls.iter().filter_map(|(name, id)| {
                 (name == working_set.get_decl(*id).name().as_bytes()).then_some(*id)
             }));
+    }
+    if let Some(imports) = working_set.module_imports_stack.last_mut() {
+        for id in &imported_modules {
+            if !imports.contains(id) {
+                imports.push(*id);
+            }
+        }
     }
     working_set.use_decls(definitions.decls);
     working_set.use_modules(definitions.modules);
