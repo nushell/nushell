@@ -5,7 +5,7 @@ use nu_protocol::{
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
-use uu_cp::{BackupMode, CopyMode, CpError, UpdateMode};
+use uu_cp::{BackupMode, CopyMode, UpdateMode};
 use uucore::{localized_help_template, translate};
 
 // TODO: related to uucore::error::set_exit_code(EXIT_ERR)
@@ -314,18 +314,10 @@ impl Command for UCp {
         };
 
         if let Err(error) = uu_cp::copy(&sources, &target_path, &options) {
-            match error {
-                // code should still be EXIT_ERR as does GNU cp
-                CpError::NotAllFilesCopied => {}
-                _ => {
-                    return Err(ShellError::Generic(GenericError::new_internal(
-                        format!("{error}"),
-                        translate!(&error.to_string()),
-                    )));
-                }
-            };
-            // TODO: What should we do in place of set_exit_code?
-            // uucore::error::set_exit_code(EXIT_ERR);
+            return Err(ShellError::Generic(GenericError::new_internal(
+                format!("{error}"),
+                translate!(&error.to_string()),
+            )));
         }
         Ok(PipelineData::empty())
     }

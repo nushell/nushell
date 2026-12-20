@@ -1328,11 +1328,11 @@ fn errors_linking_over_existing_file(
     playground.file("a.txt", "source")?;
     playground.file("b.txt", "existing")?;
 
-    // uu_cp reports the failed link but returns NotAllFilesCopied, which
-    // nu's cp wrapper swallows, so the command still exits 0. Assert on
-    // uutils' own message; the OS error suffix differs across platforms.
+    // uu_cp reports the failed link and returns NotAllFilesCopied; nu's cp wrapper
+    // must turn that into a shell error so the command exits non-zero.
     let code = format!("cp {progress_flag} -l a.txt b.txt");
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
     assert_contains("cannot create hard link", result.stderr);
     assert_eq!(
         fs::read_to_string(playground.path().join("b.txt"))?,
