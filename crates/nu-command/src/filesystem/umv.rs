@@ -237,9 +237,24 @@ impl Command for UMv {
             matches!(spanned_target.item, NuGlob::Expand(..)),
         );
 
+        // On case-insensitive filesystems, renaming a path to a different casing
+        // (`mv Test test`) resolves the destination to the source itself. uutils
+        // would either treat it as moving into the directory or fail with a
+        // confusing "same file"/"Invalid input" error, so rename through a
+        // temporary name in the same directory instead.
+        let case_only_rename = source_files.len() == 1
+            && source_files[0] != abs_target_path
+            && match (
+                std::fs::canonicalize(&source_files[0]),
+                std::fs::canonicalize(&abs_target_path),
+            ) {
+                (Ok(src), Ok(dst)) => src == dst,
+                _ => false,
+            };
+
         // Collect verbose messages before the move
         let verbose = verbose.then(|| {
-            let into_dir = !exact && abs_target_path.is_dir();
+            let into_dir = !exact && !case_only_rename && abs_target_path.is_dir();
 
             source_files
                 .iter()
@@ -254,31 +269,68 @@ impl Command for UMv {
                 .collect::<Vec<_>>()
         });
 
-        let mut files_for_mv = source_files;
-        files_for_mv.push(abs_target_path);
-        let files_for_mv = files_for_mv
-            .into_iter()
-            .map(|p| p.into_os_string())
-            .collect::<Vec<OsString>>();
-        let options = uu_mv::Options {
-            overwrite,
-            progress_bar: progress,
-            verbose: false,
-            suffix: String::from("~"),
-            backup: BackupMode::None,
-            update,
-            target_dir: None,
-            no_target_dir: exact,
-            strip_slashes: false,
-            debug: false,
-            context: None,
-            exchange: false,
-        };
-        if let Err(error) = uu_mv::mv(&files_for_mv, &options) {
-            return Err(ShellError::Generic(GenericError::new_internal(
-                format!("{error}"),
-                translate!(&error.to_string()),
-            )));
+        if case_only_rename {
+            let src = &source_files[0];
+            let parent = src.parent().ok_or_else(|| {
+                ShellError::Generic(GenericError::new_internal(
+                    format!("cannot move '{}'", src.display()),
+                    "source path has no parent directory",
+                ))
+            })?;
+            let mut temp_path = None;
+            for attempt in 0.. {
+                let candidate =
+                    parent.join(format!(".nu-case-rename-{}-{attempt}", std::process::id()));
+                if !candidate.exists() {
+                    temp_path = Some(candidate);
+                    break;
+                }
+            }
+            let temp_path = temp_path.expect("unbounded attempts to create a temporary name");
+            std::fs::rename(src, &temp_path).map_err(|err| {
+                ShellError::Generic(GenericError::new_internal(
+                    format!("cannot move '{}'", src.display()),
+                    err.to_string(),
+                ))
+            })?;
+            if let Err(err) = std::fs::rename(&temp_path, &abs_target_path) {
+                let _ = std::fs::rename(&temp_path, src);
+                return Err(ShellError::Generic(GenericError::new_internal(
+                    format!(
+                        "cannot move '{}' to '{}'",
+                        src.display(),
+                        abs_target_path.display()
+                    ),
+                    err.to_string(),
+                )));
+            }
+        } else {
+            let mut files_for_mv = source_files;
+            files_for_mv.push(abs_target_path);
+            let files_for_mv = files_for_mv
+                .into_iter()
+                .map(|p| p.into_os_string())
+                .collect::<Vec<OsString>>();
+            let options = uu_mv::Options {
+                overwrite,
+                progress_bar: progress,
+                verbose: false,
+                suffix: String::from("~"),
+                backup: BackupMode::None,
+                update,
+                target_dir: None,
+                no_target_dir: exact,
+                strip_slashes: false,
+                debug: false,
+                context: None,
+                exchange: false,
+            };
+            if let Err(error) = uu_mv::mv(&files_for_mv, &options) {
+                return Err(ShellError::Generic(GenericError::new_internal(
+                    format!("{error}"),
+                    translate!(&error.to_string()),
+                )));
+            }
         }
 
         let Some(verbose) = verbose else {
