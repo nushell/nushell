@@ -114,7 +114,7 @@ impl Command for UniqBy {
         let metadata = input.take_metadata();
         let mapper = Box::new(item_mapper_by_key(keys));
 
-        let vec: Vec<_> = input.into_iter().collect();
+        let vec = input.into_iter().collect_values()?;
         uniq(engine_state, stack, call, vec, mapper, metadata)
     }
 

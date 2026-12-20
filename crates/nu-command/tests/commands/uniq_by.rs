@@ -292,3 +292,12 @@ fn uniq_by_rejects_non_cell_path_or_closure() -> Result {
     assert!(matches!(err, ShellError::TypeMismatch { .. }));
     Ok(())
 }
+
+#[test]
+fn uniq_by_closure_raises_errors_in_the_input() -> Result {
+    let code =
+        "[1 2] | each {|x| if $x == 2 { error make {msg: boom} } else { $x } } | uniq-by { 1 }";
+    let err = test().run(code).expect_shell_error()?;
+    assert_eq!(err.into_inner()?.into_labeled()?.msg, "boom");
+    Ok(())
+}
