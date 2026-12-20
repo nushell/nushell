@@ -752,6 +752,10 @@ fn eval_instruction<D: DebugContext>(
         Instruction::DrainIfEnd { src } => {
             let data = ctx.take_reg(*src);
             let res = drain_if_end(ctx, data)?;
+            // `try` only needs the redirection to drain its own output; it must not leak to the
+            // command after the `try`.
+            ctx.redirect_out = None;
+            ctx.redirect_err = None;
             raise_error_value(ctx, *src, res)
         }
         Instruction::LoadVariable {

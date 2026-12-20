@@ -283,6 +283,22 @@ fn prints_only_if_last_pipeline() -> Result {
 }
 
 #[test]
+#[deps(TESTBIN_COCOCO)]
+fn try_does_not_leak_output_redirection() -> Result {
+    let code = "
+        cococo a
+        let e = (try { 'ok' })
+        cococo b
+        let f = (try { error make { msg: 'bad' } } catch { 'caught' })
+        cococo c
+    ";
+    let result: CompleteResult =
+        test().run_with_data("let code; nu -n -c $code | complete", code)?;
+    assert_eq!(result.stdout, "a\nb\nc\n");
+    Ok(())
+}
+
+#[test]
 fn get_error_columns() -> Result {
     test()
         .run(" try { non_existent_command } catch { columns }")
