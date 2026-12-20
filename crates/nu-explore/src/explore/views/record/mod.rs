@@ -653,7 +653,9 @@ fn report_row_position(cursor: WindowCursor2D) -> String {
     if cursor.window_origin().row == 0 {
         String::from("Top")
     } else {
-        let percent_rows = get_percentage(cursor.row(), cursor.row_limit());
+        // The cursor can point past the last row when the window is at the end
+        // and the cursor inside the window is not at its first row.
+        let percent_rows = get_percentage(cursor.row().min(cursor.row_limit()), cursor.row_limit());
 
         match percent_rows {
             100 => String::from("All"),
@@ -881,5 +883,21 @@ mod tests {
 
         // Test without header
         assert_eq!(estimate_page_size(area, false), 21); // 24 - 3 (status bar) = 21
+    }
+
+    #[test]
+    fn report_row_position_clamps_cursor_past_last_row() {
+        let mut cursor = WindowCursor2D::new(10, 1).unwrap();
+        cursor.set_window_size(3, 1).unwrap();
+
+        // Move the cursor to the second row inside the window, then scroll the
+        // window to the last possible start. The absolute cursor row is now
+        // past the row limit.
+        cursor.next_row();
+        cursor.next_row();
+        cursor.set_window_start_position(cursor.row_limit(), 0);
+        assert!(cursor.row() > cursor.row_limit());
+
+        assert_eq!(report_row_position(cursor), "All");
     }
 }
