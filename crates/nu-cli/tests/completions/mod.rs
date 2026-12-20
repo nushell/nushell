@@ -612,6 +612,29 @@ fn custom_completions_wraps_builtin_commandline_complete_path() {
     assert_eq!(vec![Span::new(6, 8); 6], spans);
 }
 
+/// Default completion for typed arguments that cannot be paths should stay empty (#13627).
+#[rstest]
+#[case::bool_positional("arg: bool", "my-command test")]
+#[case::int_positional("arg: int", "my-command test")]
+#[case::float_positional("arg: float", "my-command test")]
+#[case::closure_positional("arg: closure", "my-command test")]
+#[case::int_flag("--arg: int", "my-command --arg test")]
+fn custom_command_non_path_arguments_do_not_complete_files(
+    #[case] signature: &str,
+    #[case] completion_str: &str,
+) {
+    let (_, _, mut engine, mut stack) = new_quote_engine();
+    let command = format!("def my-command [{signature}] {{}}");
+    assert!(support::merge_input(command.as_bytes(), &mut engine, &mut stack).is_ok());
+
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+    let suggestions = completer.complete_blocking(completion_str, completion_str.len());
+    assert!(
+        suggestions.is_empty(),
+        "unexpected suggestions for `{signature}`: {suggestions:?}"
+    );
+}
+
 #[rstest]
 /// Fallback to file completions if custom completer returns null
 #[case::fallback("
