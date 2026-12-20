@@ -269,3 +269,16 @@ fn alias_ending_with_flag_used_in_later_entry() -> Result {
     assert_matches!(err, ParseError::MissingFlagParam(..));
     Ok(())
 }
+
+#[rstest]
+#[case::unquoted("alias f = FOO=bar echo $env.FOO; f", "bar")]
+#[case::quoted(r#"alias f = FOO="bar baz" echo $env.FOO; f"#, "bar baz")]
+#[case::with_args("alias f = FOO=bar echo; f $env.FOO", "bar")]
+#[case::alias_chain("alias f = FOO=bar echo $env.FOO; alias g = f; g", "bar")]
+#[case::multiple(
+    "alias f = FOO=bar BAZ=qux echo $\"($env.FOO)-($env.BAZ)\"; f",
+    "bar-qux"
+)]
+fn alias_applies_environment_shorthand(#[case] code: &str, #[case] expected: &str) -> Result {
+    test().run(code).expect_value_eq(expected)
+}

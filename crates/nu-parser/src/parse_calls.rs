@@ -6,6 +6,7 @@ use crate::{
     },
     parse_literals::{BraceDispatch, BraceKind, classify_brace_expr, dispatch_brace_expr},
     parse_source::{add_script_arguments, find_dirs_var},
+    parser::compile_block,
     type_check::type_compatible,
 };
 use log::trace;
@@ -18,7 +19,7 @@ use nu_protocol::{
     engine::{CommandType, ExampleRecheck, StateWorkingSet, longest_decl_name},
     ir::LIST_SPREAD_HINT,
 };
-use std::str;
+use std::{collections::HashMap, str, sync::Arc};
 
 /// Return type of `check_call`
 #[derive(Debug, PartialEq, Eq)]
@@ -2078,6 +2079,53 @@ pub fn parse_internal_call(
     }
 }
 
+/// Wrap `output` in a `with-env` call for alias environment shorthands.
+fn wrap_with_env(
+    working_set: &mut StateWorkingSet,
+    output: Expression,
+    env_vars: Vec<(Expression, Expression)>,
+    span: Span,
+) -> Expression {
+    let Some(decl_id) = working_set.find_decl(b"with-env") else {
+        return output;
+    };
+
+    let ty = output.ty.clone();
+    let mut block = Block {
+        pipelines: vec![Pipeline::from_vec(vec![output])],
+        span: Some(span),
+        ..Default::default()
+    };
+    compile_block(working_set, &mut block);
+    let block_id = working_set.add_block(Arc::new(block));
+
+    let env_vars = env_vars
+        .into_iter()
+        .map(|(name, value)| RecordItem::Pair(name, value))
+        .collect();
+    let arguments = vec![
+        Argument::Positional(Expression::new(
+            working_set,
+            Expr::Record(env_vars),
+            span,
+            Type::Any,
+        )),
+        Argument::Positional(Expression::new(
+            working_set,
+            Expr::Closure(block_id),
+            span,
+            Type::Closure,
+        )),
+    ];
+    let expr = Expr::Call(Box::new(Call {
+        head: Span::unknown(),
+        decl_id,
+        arguments,
+        parser_info: HashMap::new(),
+    }));
+    Expression::new(working_set, expr, span, ty)
+}
+
 pub fn parse_call(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
@@ -2188,6 +2236,10 @@ pub fn parse_call(
         }
 
         let decl = working_set.get_decl(decl_id);
+        let mut alias_env_vars = decl
+            .as_alias()
+            .map(|alias| alias.env_vars.clone())
+            .unwrap_or_default();
 
         let parsed_call = if let Some(alias) = decl.as_alias() {
             if let Expression {
@@ -2215,6 +2267,14 @@ pub fn parse_call(
                     ty.clone(),
                 );
 
+                if !alias_env_vars.is_empty() {
+                    return wrap_with_env(
+                        working_set,
+                        expression,
+                        std::mem::take(&mut alias_env_vars),
+                        call_span,
+                    );
+                }
                 return expression;
             } else {
                 trace!("parsing: alias of internal call");
@@ -2239,12 +2299,17 @@ pub fn parse_call(
             )
         };
 
-        Expression::new(
+        let expression = Expression::new(
             working_set,
             Expr::Call(parsed_call.call),
             call_span,
             parsed_call.output,
-        )
+        );
+        if alias_env_vars.is_empty() {
+            expression
+        } else {
+            wrap_with_env(working_set, expression, alias_env_vars, call_span)
+        }
     } else {
         if call_sigil == Some(b'%') {
             working_set.error(ParseError::LabeledErrorWithHelp {

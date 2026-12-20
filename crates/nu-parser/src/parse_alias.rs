@@ -2,6 +2,7 @@ use crate::{
     is_math_expression_like,
     lex::{TokenContents, lex},
     lite_parser::LiteCommand,
+    parse_expressions::parse_env_shorthand,
     parse_helpers::{garbage, garbage_pipeline},
     parse_keywords::{is_uncallable_name, reject_parser_keyword_name},
     parse_pipelines::redirecting_builtin_error,
@@ -13,7 +14,7 @@ use crate::{
 
 use nu_protocol::{
     Alias, ParseError, Span,
-    ast::{Argument, Expr, Expression, Pipeline},
+    ast::{Argument, Expr, Expression, Pipeline, RecordItem},
     engine::StateWorkingSet,
 };
 
@@ -98,6 +99,43 @@ fn check_alias_name<'a>(working_set: &mut StateWorkingSet, spans: &'a [Span]) ->
     } else {
         None
     }
+}
+
+/// If `expr` is a `with-env` wrapper, returns the wrapped command expression and its env pairs.
+fn unwrap_with_env(
+    working_set: &StateWorkingSet,
+    expr: &Expression,
+) -> Option<(Expression, Vec<(Expression, Expression)>)> {
+    let Expr::Call(call) = &expr.expr else {
+        return None;
+    };
+    if working_set.get_decl(call.decl_id).name() != "with-env" {
+        return None;
+    }
+    let mut positionals = call.positional_iter();
+    let env_expr = positionals.next()?;
+    let closure_expr = positionals.next()?;
+    if positionals.next().is_some() {
+        return None;
+    }
+    let Expr::Record(items) = &env_expr.expr else {
+        return None;
+    };
+    let mut env_vars = Vec::with_capacity(items.len());
+    for item in items {
+        let RecordItem::Pair(name, value) = item else {
+            return None;
+        };
+        env_vars.push((name.clone(), value.clone()));
+    }
+    let Expr::Closure(block_id) = closure_expr.expr else {
+        return None;
+    };
+    let block = working_set.get_block(block_id);
+    if block.pipelines.len() != 1 || block.pipelines[0].elements.len() != 1 {
+        return None;
+    }
+    Some((block.pipelines[0].elements[0].expr.clone(), env_vars))
 }
 
 pub fn parse_alias(
@@ -207,24 +245,31 @@ pub fn parse_alias(
             let _equals = working_set.get_span_contents(spans[split_id + 1]);
 
             let replacement_spans = &spans[(split_id + 2)..];
-            let first_bytes = working_set.get_span_contents(replacement_spans[0]);
+            let (env_len, mut env_vars) = parse_env_shorthand(working_set, replacement_spans);
+            let command_spans = if env_len > 0 && env_len < replacement_spans.len() {
+                &replacement_spans[env_len..]
+            } else {
+                env_vars.clear();
+                replacement_spans
+            };
+            let first_bytes = working_set.get_span_contents(command_spans[0]);
 
             if first_bytes != b"if"
                 && first_bytes != b"match"
-                && is_math_expression_like(working_set, replacement_spans[0])
+                && is_math_expression_like(working_set, command_spans[0])
             {
                 let starting_error_count = working_set.parse_errors.len();
-                let expr = parse_expression(working_set, replacement_spans, None);
+                let expr = parse_expression(working_set, command_spans, None);
                 working_set.parse_errors.truncate(starting_error_count);
 
                 working_set.error(ParseError::CantAliasExpression(
                     expr.expr.description().to_string(),
-                    replacement_spans[0],
+                    command_spans[0],
                 ));
                 return alias_pipeline;
             }
 
-            if let Some((what, span)) = find_pipe_or_redirection(working_set, replacement_spans) {
+            if let Some((what, span)) = find_pipe_or_redirection(working_set, command_spans) {
                 working_set.error(ParseError::CantAliasExpression(what.into(), span));
                 return alias_pipeline;
             }
@@ -232,12 +277,12 @@ pub fn parse_alias(
             let starting_error_count = working_set.parse_errors.len();
             working_set.search_predecls = false;
 
-            let expr = parse_call(working_set, replacement_spans, replacement_spans[0], None);
+            let mut expr = parse_call(working_set, command_spans, command_spans[0], None);
 
             // The source head can be `f bar` even though lookup resolved `foo bar`.
             // Keep the original resolution through alias chains and later rebindings.
             let (_, _, mut resolved_name, decl_id) =
-                crate::parse_calls::find_longest_decl(working_set, replacement_spans);
+                crate::parse_calls::find_longest_decl(working_set, command_spans);
             if let Some(id) = decl_id
                 && let Some(alias) = working_set.get_decl(id).as_alias()
             {
@@ -259,6 +304,16 @@ pub fn parse_alias(
                 } else {
                     return garbage_pipeline(working_set, replacement_spans);
                 }
+            }
+
+            // Aliasing a command that uses env shorthands keeps those shorthands on this alias
+            // instead of treating the `with-env` wrapper as the aliased command.
+            if let Some((inner, mut inner_env_vars)) = unwrap_with_env(working_set, &expr) {
+                env_vars.append(&mut inner_env_vars);
+                expr = inner;
+            }
+            if !env_vars.is_empty() {
+                expr.span = Span::concat(replacement_spans);
             }
 
             let (command, wrapped_call) = match expr {
@@ -324,6 +379,7 @@ pub fn parse_alias(
                 name: alias_name,
                 command,
                 wrapped_call,
+                env_vars,
                 resolved_name,
                 description,
                 extra_description,

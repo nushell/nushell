@@ -1800,13 +1800,13 @@ enum HeadKind {
     Other,
 }
 
-pub fn parse_expression(
+/// Parses leading `NAME=value` environment shorthands from `spans`.
+///
+/// Returns how many spans were consumed and the parsed `(name, value)` pairs.
+pub(crate) fn parse_env_shorthand(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
-    input_type: Option<&Type>,
-) -> Expression {
-    trace!("parsing: expression");
-
+) -> (usize, Vec<(Expression, Expression)>) {
     let mut pos = 0;
     let mut shorthand = vec![];
 
@@ -1854,6 +1854,18 @@ pub fn parse_expression(
             break;
         }
     }
+
+    (pos, shorthand)
+}
+
+pub fn parse_expression(
+    working_set: &mut StateWorkingSet,
+    spans: &[Span],
+    input_type: Option<&Type>,
+) -> Expression {
+    trace!("parsing: expression");
+
+    let (pos, shorthand) = parse_env_shorthand(working_set, spans);
 
     if pos == spans.len() {
         working_set.error(ParseError::UnknownCommand(spans[0]));
