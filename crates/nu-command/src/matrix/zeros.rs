@@ -98,13 +98,13 @@ mod test {
             .expect_shell_error()?;
         assert!(err.to_string().contains("Invalid dimensions"));
 
-        let err = nu_test_support::test()
-            .run("matrix zeros 2000000000 1000000000")
-            .expect_shell_error()?;
-        assert!(err.to_string().contains("Invalid dimensions"));
-
         #[cfg(target_pointer_width = "64")]
         {
+            let err = nu_test_support::test()
+                .run("matrix zeros 2000000000 1000000000")
+                .expect_shell_error()?;
+            assert!(err.to_string().contains("Out of memory"));
+
             let err = nu_test_support::test()
                 .run("matrix zeros 1000000000 1000000000")
                 .expect_shell_error()?;
