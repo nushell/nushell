@@ -510,6 +510,26 @@ fn from_ndjson(
     }
 }
 
+/// Resolve a CSV delimiter into a single byte, falling back to `default`
+/// when the flag is absent. Rejects empty and non-single-byte delimiters instead of
+/// silently truncating to the first character.
+pub(crate) fn delimiter_byte(
+    delimiter: Option<Spanned<String>>,
+    default: u8,
+) -> Result<u8, ShellError> {
+    match delimiter {
+        Some(d) => match d.item.as_bytes() {
+            [byte] => Ok(*byte),
+            _ => Err(ShellError::Generic(GenericError::new(
+                "Incorrect delimiter",
+                "Delimiter has to be one ASCII character",
+                d.span,
+            ))),
+        },
+        None => Ok(default),
+    }
+}
+
 fn from_csv(
     plugin: &PolarsPlugin,
     engine: &nu_plugin::EngineInterface,
@@ -519,20 +539,12 @@ fn from_csv(
     is_eager: bool,
 ) -> Result<Value, ShellError> {
     let delimiter: Option<Spanned<String>> = call.get_flag("delimiter")?;
-    let separator = match delimiter {
-        Some(d) => match d.item.as_bytes() {
-            [byte] => *byte,
-            _ => {
-                return Err(ShellError::Generic(GenericError::new(
-                    "Incorrect delimiter",
-                    "Delimiter has to be one ASCII character",
-                    d.span,
-                )));
-            }
-        },
-        None if matches!(file_type, PolarsFileType::Tsv) => b'\t',
-        None => b',',
+    let default_separator = if matches!(file_type, PolarsFileType::Tsv) {
+        b'\t'
+    } else {
+        b','
     };
+    let separator = delimiter_byte(delimiter, default_separator)?;
     let no_header: bool = call.has_flag("no-header")?;
     let infer_schema: usize = call
         .get_flag("infer-schema")?
@@ -655,24 +667,13 @@ fn get_schema(plugin: &PolarsPlugin, call: &EvaluatedCall) -> Result<Option<NuSc
 
 #[cfg(test)]
 mod test {
-    use crate::PolarsPlugin;
-    use nu_plugin_test_support::PluginTest;
+    use crate::command::core::save::test::tmp_dir_sandbox;
     use nu_protocol::{Span, Value};
-
-    fn sandbox() -> Result<(tempfile::TempDir, PluginTest), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let mut plugin = PluginTest::new("polars", PolarsPlugin::new()?.into())?;
-        plugin.engine_state_mut().add_env_var(
-            "PWD".to_string(),
-            Value::string(dir.path().to_string_lossy(), Span::test_data()),
-        );
-        std::fs::write(dir.path().join("in.csv"), "a;b\n1;2\n")?;
-        Ok((dir, plugin))
-    }
 
     #[test]
     fn csv_and_tsv_separators_invalid() -> Result<(), Box<dyn std::error::Error>> {
-        let (_dir, mut plugin) = sandbox()?;
+        let (dir, mut plugin) = tmp_dir_sandbox()?;
+        std::fs::write(dir.path().join("in.csv"), "a;b\n1;2\n")?;
 
         for mode in ["--eager", ""] {
             for delimiter in ["ab", "", "é"] {
@@ -690,7 +691,8 @@ mod test {
 
     #[test]
     fn csv_and_tsv_separators_columns() -> Result<(), Box<dyn std::error::Error>> {
-        let (dir, mut plugin) = sandbox()?;
+        let (dir, mut plugin) = tmp_dir_sandbox()?;
+        std::fs::write(dir.path().join("in.csv"), "a;b\n1;2\n")?;
         std::fs::write(dir.path().join("in.tsv"), "a\tb\n1\t2\n")?;
         for mode in ["--eager", ""] {
             for args in ["in.csv --delimiter ';'", "in.tsv"] {
