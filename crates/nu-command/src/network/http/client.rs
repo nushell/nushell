@@ -36,6 +36,7 @@ use std::{
     str::FromStr,
     sync::mpsc::{self, RecvTimeoutError},
     sync::{Arc, RwLock},
+    thread::JoinHandle,
     time::Duration,
 };
 use ureq::{
@@ -759,7 +760,7 @@ fn send_cancellable_request(
     let (tx, rx) = mpsc::channel::<Result<Response, Error>>();
 
     // Make the blocking request on a background thread...
-    std::thread::Builder::new()
+    let requester = std::thread::Builder::new()
         .name("HTTP requester".to_string())
         .spawn(move || {
             let ret = request_fn();
@@ -782,7 +783,9 @@ fn send_cancellable_request(
                 });
             }
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => panic!("http response channel disconnected"),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(requester_disconnected(requester, span).into());
+            }
         }
     }
 }
@@ -801,7 +804,7 @@ fn send_cancellable_request_bytes(
 
     // Make the blocking request on a background thread...
     // This could use scoped threads.
-    std::thread::Builder::new()
+    let requester = std::thread::Builder::new()
         .name("HTTP requester".to_string())
         .spawn(move || {
             let ret = byte_stream
@@ -835,9 +838,34 @@ fn send_cancellable_request_bytes(
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(result) => return result,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => panic!("http response channel disconnected"),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(requester_disconnected(requester, span).into());
+            }
         }
     }
+}
+
+/// Builds the error for an HTTP requester thread that hung up without sending a response.
+///
+/// The requester always sends its result before exiting, so a closed channel means it
+/// panicked, e.g. inside the HTTP library. Report that as an error rather than panicking
+/// the calling thread, which may be a `par-each` worker (#13535).
+fn requester_disconnected(requester: JoinHandle<()>, span: Span) -> ShellError {
+    let msg = match requester.join() {
+        Ok(()) => "the HTTP requester thread exited without a response".to_string(),
+        Err(payload) => {
+            let reason = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".into());
+            format!("the HTTP requester thread panicked: {reason}")
+        }
+    };
+    ShellError::Generic(
+        GenericError::new("HTTP request failed", msg, span)
+            .with_help("This is a bug in Nushell, please report it."),
+    )
 }
 
 pub fn request_set_timeout<B>(
@@ -1650,6 +1678,27 @@ fn proxy_builder_from_env(
 mod test {
     use super::*;
     use nu_protocol::DeclId;
+
+    #[test]
+    fn requester_panic_is_reported_as_error() {
+        let span = Span::test_data();
+        let url = Spanned {
+            item: "http://example.invalid",
+            span,
+        };
+        let result = send_cancellable_request(
+            url,
+            Box::new(|| panic!("simulated transport panic")),
+            span,
+            &Signals::EMPTY,
+        );
+
+        let Err(ShellErrorOrRequestError::ShellError(ShellError::Generic(err))) = result else {
+            panic!("expected a ShellError::Generic, got {result:?}");
+        };
+        assert_eq!(err.error, "HTTP request failed");
+        assert!(err.msg.contains("simulated transport panic"), "{}", err.msg);
+    }
 
     #[test]
     fn pool_client_respects_no_proxy() {
