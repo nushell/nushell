@@ -272,7 +272,13 @@ impl LanguageServer {
                                 self.workspace_symbol(params)
                             })
                         }
+                        // JSON-RPC expects an answer to every request, even one it doesn't know.
                         _ => {
+                            self.send_error_message(
+                                request.id,
+                                lsp_server::ErrorCode::MethodNotFound as i32,
+                                format!("unsupported request: {}", request.method),
+                            )?;
                             continue;
                         }
                     };
@@ -618,6 +624,34 @@ mod tests {
             .unwrap();
 
         assert!(recv.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+    }
+
+    #[test]
+    fn unknown_request_gets_method_not_found() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        client_connection
+            .sender
+            .send(Message::Request(lsp_server::Request {
+                id: 2.into(),
+                method: "nushell/notARealRequest".to_string(),
+                params: serde_json::Value::Null,
+            }))
+            .unwrap();
+        let response = client_connection
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        let Message::Response(Response {
+            id,
+            response_result: Err(error),
+        }) = response
+        else {
+            panic!("expected an error response, got: {response:?}");
+        };
+        assert_eq!(id, 2.into());
+        assert_eq!(error.code, lsp_server::ErrorCode::MethodNotFound as i32);
     }
 
     pub(crate) fn open_unchecked(

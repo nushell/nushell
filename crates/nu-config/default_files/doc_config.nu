@@ -3,7 +3,7 @@
 # Warning: This file is intended for documentation purposes only and
 # is not intended to be used as an actual configuration file as-is.
 #
-# version = "0.117.1"
+# version = "0.118.0"
 #
 # A `config.nu` file is used to override default Nushell settings,
 # define (or import) custom commands, or run any other startup tasks.
@@ -1861,7 +1861,10 @@ $env.config.tui.progress_fill = "█"
 # `$env.CMD_DURATION_MS == "0823"` to check if you are in the first prompt/command.
 
 # ENV_CONVERSIONS: Specifies how environment variables are converted.
-# from_string: Convert from string to Nushell value on startup.
+# from_string: Convert from string to Nushell value on startup, when $env.ENV_CONVERSIONS is
+# assigned, and whenever a string is assigned to the variable ($env.NAME = ..., load-env, with-env).
+# If it returns a string, it runs again on that string when the variable or $env.ENV_CONVERSIONS
+# is assigned again, so it should give the same result when run twice.
 # to_string: Convert back to string when running external commands.
 # A key must match the variable's name exactly on Linux and macOS. Windows ignores case.
 # Note: OS Path variable is automatically converted before env.nu loads.

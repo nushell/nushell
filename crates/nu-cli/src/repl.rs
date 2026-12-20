@@ -1187,7 +1187,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
             // Don't use `println!`: it panics on a broken stdout (parent terminal closed).
             let _ = stdout_write_all_and_flush("\n");
 
-            cleanup_exit((), engine_state, 0);
+            line_editor = cleanup_exit(line_editor, engine_state, 0);
 
             // if cleanup_exit didn't exit, we should keep running
             return (true, stack, line_editor);
@@ -1197,7 +1197,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         Err(err) => {
             if !err.to_string().contains("duration") {
                 write_repl_error_details(&err);
-                cleanup_exit((), engine_state, 1);
+                line_editor = cleanup_exit(line_editor, engine_state, 1);
                 return (true, stack, line_editor);
             }
 

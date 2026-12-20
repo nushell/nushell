@@ -108,7 +108,7 @@ fn list_annotations_space_within_3() -> TestResult {
 #[test]
 fn list_annotations_space_before() -> TestResult {
     let input = "def my_run [list: list <int>] {$list | length}; my_run [2 5 4]";
-    let expected = "expected valid variable name for this parameter";
+    let expected = "`<` is not allowed in a variable name";
     fail_test(input, expected)
 }
 

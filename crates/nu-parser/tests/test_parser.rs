@@ -5019,7 +5019,8 @@ fn flatten_includes_a_match_guard() {
 }
 
 /// A keyword without its argument (`else` at the end of `if 1 {} else`) is flattened once,
-/// as garbage. It used to get a second `shape_keyword` entry with the same span.
+/// as garbage. It used to get a second `shape_keyword` entry with the same span. An
+/// interpolation's shapes cover the whole token, even an empty `$""` or `()`.
 #[rstest]
 #[case(b"if 1 {} else", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_garbage")])]
 #[case(b"if 1 {} else 2", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("2", "shape_int")])]
@@ -5034,14 +5035,44 @@ fn flatten_includes_a_match_guard() {
 #[case(b"try {} finally {}", &[("try", "shape_internalcall"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
 #[case(b"try {} catch {} finally {}", &[("try", "shape_internalcall"), ("catch", "shape_keyword"), ("{}", "shape_closure"), ("finally", "shape_keyword"), ("{}", "shape_closure")])]
 #[case(b"if 1 {} else { 2 }", &[("if", "shape_internalcall"), ("1", "shape_int"), ("else", "shape_keyword"), ("{ ", "shape_block"), ("2", "shape_int"), (" }", "shape_block")])]
-fn flatten_keyword_missing_argument_has_one_shape(
-    #[case] source: &[u8],
-    #[case] expected: &[(&str, &str)],
-) {
+#[case::empty_double(br#"$"""#, &[("$\"\"", "shape_string_interpolation")])]
+#[case::empty_single(b"$''", &[("$''", "shape_string_interpolation")])]
+#[case::empty_subexpressions(
+    br#"$"()()()""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("()", "shape_block"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::mixed_content(
+    br#"$"a()b""#,
+    &[
+        ("$\"", "shape_string_interpolation"),
+        ("a", "shape_string"),
+        ("()", "shape_block"),
+        ("b", "shape_string"),
+        ("\"", "shape_string_interpolation"),
+    ]
+)]
+#[case::glob(
+    br#"g $"()""#,
+    &[
+        ("g", "shape_internalcall"),
+        ("$\"", "shape_glob_interpolation"),
+        ("()", "shape_block"),
+        ("\"", "shape_glob_interpolation"),
+    ]
+)]
+fn flatten_shapes(#[case] source: &[u8], #[case] expected: &[(&str, &str)]) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(IfMocked));
     working_set.add_decl(Box::new(TryMocked));
+    let sig = Signature::build("g").required("pattern", SyntaxShape::GlobPattern, "A glob.");
+    working_set.add_decl(sig.predeclare());
     let block = parse(&mut working_set, None, source, false);
 
     let shapes: Vec<_> = flatten_block(&working_set, &block)
@@ -6102,4 +6133,104 @@ fn else_on_a_new_line_inside_parentheses_is_not_an_error() {
         "unexpected else-on-new-line error: {:?}",
         working_set.parse_errors
     );
+}
+
+#[rstest]
+#[case::required("def f [p]{ }", 9)]
+#[case::typed("def f [p: int]{ }", 14)]
+#[case::empty("def f []{ }", 8)]
+#[case::paren("def f (p){ }", 9)]
+#[case::list_in_body("def f [p]{ [1] }", 9)]
+#[case::raw_string_in_interpolation(r#"def f [p]{ $"(r#'x'#)" }"#, 9)]
+fn def_signature_missing_space_before_block(#[case] source: &str, #[case] block_start: usize) {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    assert!(
+        matches!(
+            working_set.parse_errors.first(),
+            Some(ParseError::MissingSpaceBeforeBlock(span))
+                if *span == Span::new(block_start, block_start + 1)
+        ),
+        "unexpected parse errors for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+    assert!(
+        !working_set.parse_errors.iter().any(|error| matches!(
+            error,
+            ParseError::Unclosed(..) | ParseError::UnknownType(..) | ParseError::Expected(..)
+        )),
+        "signature should still parse cleanly for `{source}`: {:?}",
+        working_set.parse_errors
+    );
+}
+
+#[rstest]
+#[case::parameter(
+    b"def foo [bar-bar: string] { }",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::optional_parameter(
+    b"def foo [bar-bar?] { }",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::rest_parameter(
+    b"def foo [...bar-bar] { }",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::let_binding(
+    b"let bar-bar = 1",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::pattern(
+    b"let [$bar-bar] = [1]",
+    "`-` is not allowed in a variable name",
+    "a variable name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::empty(
+    b"def foo [...] { }",
+    "expected a non-empty variable name",
+    "add a name, such as `x` or `my_var`"
+)]
+#[case::long_flag(
+    b"def foo [--dry.run] { }",
+    "`.` is not allowed in a flag name",
+    "a flag name cannot contain any of these characters: `. [ ( { + * ^ % / = ! < > & |`"
+)]
+#[case::short_flag(
+    b"def foo [-.] { }",
+    "`.` is not allowed in a flag name",
+    "a flag name cannot contain any of these characters: `. [ ( { + - * ^ % / = ! < > & |`"
+)]
+#[case::empty_flag(
+    b"def foo [--(-f)] { }",
+    "expected a non-empty flag name",
+    "add a name, such as `--verbose`"
+)]
+fn invalid_name_error_label_and_help(
+    #[case] source: &[u8],
+    #[case] label: &str,
+    #[case] help: &str,
+) {
+    let mut engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Def));
+    working_set.add_decl(Box::new(Let));
+    let _ = engine_state.merge_delta(working_set.render());
+    let mut working_set = StateWorkingSet::new(&engine_state);
+
+    let _ = parse(&mut working_set, None, source, false);
+
+    let Some(ParseError::InvalidVariableName(_, actual_label, actual_help)) =
+        working_set.parse_errors.first()
+    else {
+        panic!("got {:?}", working_set.parse_errors);
+    };
+    assert_eq!(actual_label, label);
+    assert_eq!(actual_help, help);
 }
