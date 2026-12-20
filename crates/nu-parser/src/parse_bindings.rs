@@ -50,9 +50,9 @@ fn parse_binding_value(
         // An error in the value itself, or a misplaced `else`, already names the problem.
         let index = working_set.parse_errors[error_start..]
             .iter()
-            .take_while(|err| {
-                err.span().start < second_statement_span.start
-                    || matches!(err, ParseError::ElseOnNewLine(_))
+            .take_while(|err| match err {
+                ParseError::ElseOnNewLine(span) => span.start <= second_statement_span.start,
+                _ => err.span().start < second_statement_span.start,
             })
             .count();
         working_set.parse_errors.insert(error_start + index, hint);

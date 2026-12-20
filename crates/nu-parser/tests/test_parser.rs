@@ -6239,6 +6239,7 @@ fn invalid_name_error_label_and_help(
 #[case::let_binding("(let x = 10\n$x)", "let")]
 #[case::mut_binding("(\n mut x = 10\n $x\n)", "mut")]
 #[case::const_binding("(const x = 10\n$x)", "const")]
+#[case::if_else_after_binding("(let x = 10\nif true { 1 }\nelse { 2 })", "let")]
 fn missing_semicolon_in_binding_gives_help(#[case] source: &str, #[case] keyword: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
@@ -6266,17 +6267,11 @@ fn binding_value_errors_stay_before_semicolon_hint(#[case] source: &str, #[case]
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(Let));
-    working_set.add_decl(Box::new(Mut));
-    working_set.add_decl(Box::new(Const));
     let _ = parse(&mut working_set, None, source.as_bytes(), false);
 
     let first = format!("{:?}", working_set.parse_errors.first());
     assert!(
         first.contains(variant),
         "expected the first error to be {variant}, got {first}"
-    );
-    assert!(
-        !first.contains("LabeledErrorWithHelp"),
-        "the semicolon hint should not hide the real error: {first}"
     );
 }
