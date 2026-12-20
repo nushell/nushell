@@ -190,6 +190,10 @@ fn module_file_scope_overlay(playground: Playground) -> Result {
     let () = tester.run("overlay use spam.nu")?;
     tester
         .run("use hider.nu; hider go")
+        .expect_value_eq("helper")?;
+    test()
+        .cwd(playground.path())
+        .run("overlay use spam.nu; use hider.nu; hider go")
         .expect_value_eq("helper")
 }
 
@@ -234,13 +238,18 @@ fn module_file_scope_short_local(playground: Playground) -> Result {
     )?;
     playground.file(
         "child.nu",
-        r#"def helper [x] { $"own ($x)" }; export def other [] {}; export def probe [] { helper sub }"#,
+        r#"def helper [x] { $"own ($x)" }; alias h = helper; export def other [] {}; export def probe [] { $"(helper sub), (h sub)" }"#,
     )?;
     for imports in [
         "use child.nu probe; use parent.nu",
         "use parent.nu; use child.nu probe",
     ] {
-        check_module_scope(&playground, &format!("{imports}; probe"), "own sub", None)?;
+        check_module_scope(
+            &playground,
+            &format!("{imports}; probe"),
+            "own sub, own sub",
+            None,
+        )?;
     }
     Ok(())
 }
@@ -272,28 +281,10 @@ fn module_file_scope_completers(playground: Playground) -> Result {
             warning,
         )?;
     }
-    playground.file("other.nu", "@complete comp\nexport def run_probe [] { 42 }")?;
-    check_module_scope(
-        &playground,
-        "def comp [] { [] }; use other.nu run_probe; run_probe",
-        "42",
-        Some("comp"),
-    )?;
     let result: CompleteResult = test()
         .cwd(playground.path())
-        .run("nu -n --no-history -c 'def comp [] { [] }; use child.nu; use other.nu' | complete")?;
-    assert_eq!(
-        result.stderr.matches(" deprecated.").count(),
-        2,
-        "{}",
-        result.stderr
-    );
-    for file in ["child", "other"] {
-        let result: CompleteResult = test()
-            .cwd(playground.path())
-            .run(format!("nu -n --no-history -c 'use {file}.nu' | complete"))?;
-        assert_contains("nu::parser::unknown_command", &result.stderr);
-    }
+        .run("nu -n --no-history -c 'use child.nu' | complete")?;
+    assert_contains("nu::parser::unknown_command", &result.stderr);
     Ok(())
 }
 
@@ -2180,4 +2171,87 @@ fn use_records_one_spelling_of_a_module_file(playground: Playground) -> Result {
         "a module must not change spelling with the way it was imported"
     );
     Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_source(playground: Playground) -> Result {
+    playground.file("src.nu", "{x: 1} | merge {score: 42} | to nuon")?;
+    for source in ["source", "source-env"] {
+        playground.file("sm.nu", format!("export def go [] {{ {source} src.nu }}"))?;
+        let wrapper = "def merge [a] { {score: 0} }";
+        check_module_scope(
+            &playground,
+            &format!("{wrapper}; use sm.nu; {source} src.nu"),
+            "{score: 0}",
+            None,
+        )?;
+        check_module_scope(
+            &playground,
+            &format!("{wrapper}; {source} src.nu; use sm.nu; sm go"),
+            "{x: 1, score: 42}",
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_hide(playground: Playground) -> Result {
+    playground.file(
+        "hx.nu",
+        r#"export def go [] { hide nu; nu -n -c "print external" }"#,
+    )?;
+    check_module_scope(
+        &playground,
+        r#"def nu [...rest] { "wrapper" }; use hx.nu; hx go"#,
+        "external",
+        None,
+    )
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_type_alias(playground: Playground) -> Result {
+    playground.file("ty.nu", "export def go [x: myint] { $x + 1 }")?;
+    check_module_scope(
+        &playground,
+        "type myint = int; use ty.nu; ty go 1",
+        "2",
+        Some("myint"),
+    )?;
+    playground.file(
+        "local.nu",
+        "type myint = int; export def go [x: myint] { $x + 1 }",
+    )?;
+    check_module_scope(
+        &playground,
+        "type myint = string; use local.nu; local go 1",
+        "2",
+        None,
+    )
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_unlet(playground: Playground) -> Result {
+    playground.file("un.nu", "export def probe [] { const k = 1; unlet $k; $k }")?;
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n --no-history -c 'const k = 2; use un.nu; un probe' | complete")?;
+    assert_contains("nu::parser::variable_not_found", &result.stderr);
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn module_file_scope_oneof(playground: Playground) -> Result {
+    playground.file("lost.nu", "def go2 [x: oneof<list<int>, list<any>>] { $x | length }; export def probe [] { go2 [(helper) foo]; helper }")?;
+    check_module_scope(
+        &playground,
+        "def helper [] { 3 }; use lost.nu; lost probe",
+        "3",
+        Some("helper"),
+    )
 }

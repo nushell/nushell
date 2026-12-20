@@ -824,7 +824,7 @@ fn parse_module_file(
         // Parse the file without the importer's scope, so its names resolve the same way
         // whoever imports it (#11801). Putting the frames back also drops any scope an
         // unclosed block in the file left open.
-        working_set.enter_module_file();
+        working_set.enter_module_file(new_span);
         for (name, var_id) in dirs_vars {
             if let Some(var_id) = var_id {
                 working_set.insert_variable_into_scope(name.into(), var_id);
@@ -1731,7 +1731,10 @@ pub fn parse_hide(working_set: &mut StateWorkingSet, lite_command: &LiteCommand)
             if let Some(module_id) = working_set.find_module(&import_pattern.head.name) {
                 (Some(module_id), working_set.get_module(module_id).clone())
             } else if import_pattern.members.is_empty() {
-                if let Some(id) = working_set.find_decl(&import_pattern.head.name) {
+                if let Some(id) = working_set
+                    .find_decl(&import_pattern.head.name)
+                    .or_else(|| working_set.find_importer_decl(&import_pattern.head.name))
+                {
                     let mut module = Module::new(b"tmp".to_vec());
                     module.add_decl(import_pattern.head.name.clone(), id);
 
@@ -2219,7 +2222,9 @@ pub fn parse_overlay_hide(working_set: &mut StateWorkingSet, call: Box<Call>) ->
         .unique_overlay_names()
         .contains(&overlay_name.as_bytes())
     {
-        working_set.error(ParseError::ActiveOverlayNotFound(overlay_name_span));
+        if !working_set.hide_importer_overlay(overlay_name.as_bytes()) {
+            working_set.error(ParseError::ActiveOverlayNotFound(overlay_name_span));
+        }
         return pipeline;
     }
 

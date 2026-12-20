@@ -2397,11 +2397,13 @@ pub fn find_longest_decl_with_prefix(
         .sum::<usize>();
     let mut name = Vec::with_capacity(prefix.len() + words_len.min(bound + 1));
     name.extend(prefix);
-    let mut word_ends = Vec::with_capacity(spans.len());
+    // Entry n includes the alias prefix and the first n words.
+    let mut word_ends = Vec::with_capacity(spans.len() + 1);
+    word_ends.push(prefix.len());
     for word_span in spans {
         let name_part = working_set.get_span_contents(*word_span);
         let separator = usize::from(!name.is_empty());
-        if !word_ends.is_empty() && name.len() + separator + name_part.len() > bound {
+        if word_ends.len() > 1 && name.len() + separator + name_part.len() > bound {
             break;
         }
         if separator == 1 {
@@ -2410,19 +2412,16 @@ pub fn find_longest_decl_with_prefix(
         name.extend(name_part);
         word_ends.push(name.len());
     }
-    let mut pos = word_ends.len();
+    let mut pos = word_ends.len() - 1;
 
     let maybe_decl_id = loop {
-        let id = working_set.find_command_decl(
-            &name,
-            Span::concat(&spans[..pos]),
-            &word_ends[..pos.saturating_sub(1)],
-        );
+        let id =
+            working_set.find_command_decl(&name, Span::concat(&spans[..pos]), &word_ends[..pos]);
         if id.is_some() || pos <= 1 {
             break id;
         }
         pos -= 1;
-        name.truncate(word_ends[pos - 1]);
+        name.truncate(word_ends[pos]);
     };
 
     // If there is a declaration and there are remaining spans, check if it's an alias.

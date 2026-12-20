@@ -740,6 +740,7 @@ pub fn parse_fresh(
 /// reused.
 fn cached_block_reusable(working_set: &StateWorkingSet, block: &Block, scoped: bool) -> bool {
     block.parsed_scoped == scoped
+        && block.module_file == working_set.module_file()
         && (scoped || block.bound_names.is_some())
         && cached_block_captures_still_valid(working_set, block)
 }
@@ -898,6 +899,7 @@ fn parse_with_block_cache(
         }
 
         let mut block = parse_block(working_set, &output, new_span, scoped, false, None);
+        block.module_file = working_set.module_file();
         if let Some(frame_before) = &frame_before {
             block.bound_names = working_set.names_bound_since(frame_before).map(Arc::new);
         }
