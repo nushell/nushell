@@ -314,9 +314,10 @@ impl Command for UCp {
         };
 
         if let Err(error) = uu_cp::copy(&sources, &target_path, &options) {
-            return Err(ShellError::Generic(GenericError::new_internal(
+            return Err(ShellError::Generic(GenericError::new(
                 format!("{error}"),
                 translate!(&error.to_string()),
+                call.head,
             )));
         }
         Ok(PipelineData::empty())
