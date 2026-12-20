@@ -150,32 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn semantic_token_internals() {
-        let (client_connection, _recv) = initialize_language_server(None, None);
-
-        let mut script = FIXTURES.clone();
-        script.push("lsp/semantic_tokens/internals.nu");
-        let script = path_to_uri(&script);
-
-        open_unchecked(&client_connection, script.clone());
-        let resp = send_semantic_token_request(&client_connection, script);
-
-        assert_json_eq!(
-            result_from_message(resp),
-            serde_json::json!(
-            { "data": [
-                // delta_line, delta_start, length, token_type, token_modifiers_bitset
-                0, 0, 13, 0, 0,
-                1, 2, 10, 0, 0,
-                7, 15, 13, 0, 0,
-                0, 20, 10, 0, 0,
-                4, 0, 7, 0, 0,
-                5, 0, 12, 0, 0
-            ]})
-        );
-    }
-
-    #[test]
     fn semantic_tokens_for_closed_document() {
         let (client_connection, _recv) = initialize_language_server(None, None);
 
@@ -185,6 +159,7 @@ mod tests {
 
         let expected = serde_json::json!(
         { "data": [
+            // delta_line, delta_start, length, token_type, token_modifiers_bitset
             0, 0, 13, 0, 0,
             1, 2, 10, 0, 0,
             7, 15, 13, 0, 0,
