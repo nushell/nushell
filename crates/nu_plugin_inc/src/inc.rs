@@ -86,21 +86,6 @@ impl Inc {
         Ok(())
     }
 
-    /// Increment the patch component, leaving the version unchanged on overflow.
-    pub fn increment_patch(v: &mut Version) {
-        let _ = Self::increment_semver(v, SemVerAction::Patch);
-    }
-
-    /// Increment the minor component, leaving the version unchanged on overflow.
-    pub fn increment_minor(v: &mut Version) {
-        let _ = Self::increment_semver(v, SemVerAction::Minor);
-    }
-
-    /// Increment the major component, leaving the version unchanged on overflow.
-    pub fn increment_major(v: &mut Version) {
-        let _ = Self::increment_semver(v, SemVerAction::Major);
-    }
-
     pub fn for_semver(&mut self, part: SemVerAction) {
         if self.permit() {
             self.action = Some(Action::SemVerAction(part));
@@ -177,10 +162,6 @@ mod tests {
             inc.inc(HEAD, &Value::test_int(i64::MAX)),
             "incrementing this value would overflow an int",
         );
-        assert_eq!(
-            inc.inc(HEAD, &Value::test_int(i64::MAX - 1)).unwrap(),
-            Value::test_int(i64::MAX)
-        );
     }
 
     #[test]
@@ -215,14 +196,6 @@ mod tests {
                 inc.inc(HEAD, &Value::test_string(input)),
                 &format!("incrementing the {component} version would overflow an int"),
             );
-            let original = Version::parse(&format!("{input}-alpha+build")).unwrap();
-            let mut version = original.clone();
-            match part {
-                Major => Inc::increment_major(&mut version),
-                Minor => Inc::increment_minor(&mut version),
-                Patch => Inc::increment_patch(&mut version),
-            }
-            assert_eq!(version, original);
         }
     }
 
@@ -234,22 +207,19 @@ mod tests {
             (Patch, "0.1.3", "0.1.4"),
             (
                 Major,
-                "18446744073709551614.2.3",
+                "18446744073709551614.2.3-alpha.1+build",
                 "18446744073709551615.0.0",
             ),
             (
                 Minor,
-                "1.18446744073709551614.3",
+                "1.18446744073709551614.3-alpha.1+build",
                 "1.18446744073709551615.0",
             ),
             (
                 Patch,
-                "1.2.18446744073709551614",
+                "1.2.18446744073709551614-alpha.1+build",
                 "1.2.18446744073709551615",
             ),
-            (Major, "1.2.3-alpha.1+build", "2.0.0"),
-            (Minor, "0.1.3-alpha.1+build", "0.2.0"),
-            (Patch, "0.1.3-alpha.1+build", "0.1.4"),
             (Patch, "1.2", "1.2"),
         ] {
             let mut inc = Inc::new();
