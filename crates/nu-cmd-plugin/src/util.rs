@@ -9,6 +9,7 @@ use nu_protocol::{
 };
 use std::{
     fs::{self, File},
+    io::{BufRead, BufReader},
     path::PathBuf,
 };
 
@@ -46,15 +47,14 @@ pub(crate) fn read_plugin_file(
 
     let file_span = custom_path.as_ref().map(|p| p.span).unwrap_or(span);
 
-    match fs::metadata(&path) {
-        // A directory can have length 0, and opening or reading it gives a clear error
-        Ok(metadata) if metadata.len() == 0 && !metadata.is_dir() => {
-            Ok(PluginRegistryFile::default())
-        }
-        Ok(_) => PluginRegistryFile::read_from(
-            File::open(&path).map_err(|err| IoError::new(err, file_span, path))?,
-            Some(file_span),
-        ),
+    // A pipe can report length zero while it has data. Peek without consuming it.
+    let reader = File::open(&path).and_then(|file| {
+        let mut reader = BufReader::new(file);
+        Ok((!reader.fill_buf()?.is_empty()).then_some(reader))
+    });
+    match reader {
+        Ok(Some(reader)) => PluginRegistryFile::read_from(reader, Some(file_span)),
+        Ok(None) => Ok(PluginRegistryFile::default()),
         Err(err) if custom_path.is_some() => {
             Err(IoError::new(err.not_found_as(NotFound::File), file_span, path).into())
         }

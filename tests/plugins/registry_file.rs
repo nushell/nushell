@@ -420,17 +420,6 @@ fn plugin_add_shell_lookup(
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-#[deps(NU)]
-fn plugin_list_with_null_session_registry(playground: Playground) -> Result {
-    let mut configs = EmptyConfigs::new(playground.path());
-    configs.plugin = PathBuf::from("/dev/null");
-    test()
-        .run_with_data(configs.nu(), "plugin list --registry | to nuon")
-        .expect_value_eq("[]")
-}
-
 #[test]
 #[deps(NU)]
 fn plugin_list_with_unreachable_session_registry(playground: Playground) -> Result {
@@ -449,4 +438,20 @@ fn plugin_list_with_custom_null_registry() -> Result {
     test()
         .run("plugin list --plugin-config /dev/null | to nuon")
         .expect_value_eq("[]")
+}
+
+#[test]
+#[deps(NU)]
+fn plugin_list_with_directory_as_registry(playground: Playground) -> Result {
+    let mut configs = EmptyConfigs::new(playground.path());
+    configs.plugin = playground.path().to_path_buf();
+    test()
+        .run_with_data(configs.nu(), "plugin list | to nuon")
+        .expect_value_eq("[]")?;
+    let code = format!(
+        "plugin list --plugin-config '{}'",
+        playground.path().display()
+    );
+    test().run::<nu_protocol::Value>(&code).expect_error()?;
+    Ok(())
 }
