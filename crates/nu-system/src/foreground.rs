@@ -504,6 +504,8 @@ mod child_pgroup {
                 let _ = sigaction(Signal::SIGQUIT, &default);
                 let _ = sigaction(Signal::SIGTSTP, &default);
                 let _ = sigaction(Signal::SIGTERM, &default);
+                let _ = sigaction(Signal::SIGTTIN, &default);
+                let _ = sigaction(Signal::SIGTTOU, &default);
 
                 Ok(())
             });
@@ -545,6 +547,67 @@ mod child_pgroup {
             let _ = writeln!(
                 std::io::stderr(),
                 "ERROR: reset foreground id failed, tcsetpgrp result: {e:?}"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const HELPER_ENV: &str = "NU_SYSTEM_SIGNAL_HELPER";
+        const SIGNALS: [Signal; 5] = [
+            Signal::SIGQUIT,
+            Signal::SIGTSTP,
+            Signal::SIGTERM,
+            Signal::SIGTTIN,
+            Signal::SIGTTOU,
+        ];
+
+        #[test]
+        #[ignore = "helper run in a child process by children_reset_ignored_signals"]
+        fn helper_has_default_signal_dispositions() {
+            if std::env::var_os(HELPER_ENV).is_none() {
+                return;
+            }
+
+            let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+            for signal in SIGNALS {
+                let old = unsafe { sigaction(signal, &default) }.unwrap();
+                assert!(
+                    matches!(old.handler(), SigHandler::SigDfl),
+                    "{signal:?} was not reset to SIG_DFL"
+                );
+            }
+        }
+
+        #[test]
+        fn children_reset_ignored_signals() {
+            let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+            let old: Vec<_> = SIGNALS
+                .iter()
+                .map(|&signal| unsafe { sigaction(signal, &ignore) }.unwrap())
+                .collect();
+
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "foreground::child_pgroup::tests::helper_has_default_signal_dispositions",
+                    "--nocapture",
+                ])
+                .env(HELPER_ENV, "1");
+            prepare_command(&mut command, 0, true);
+            let status = command.status();
+
+            for (signal, action) in SIGNALS.into_iter().zip(old) {
+                unsafe { sigaction(signal, &action).unwrap() };
+            }
+
+            assert!(
+                status.unwrap().success(),
+                "child still had ignored job-control signals"
             );
         }
     }
