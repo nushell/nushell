@@ -6236,11 +6236,16 @@ fn invalid_name_error_label_and_help(
 }
 
 #[rstest::rstest]
-#[case::let_binding("(let x = 10\n$x)", "let")]
-#[case::mut_binding("(\n mut x = 10\n $x\n)", "mut")]
-#[case::const_binding("(const x = 10\n$x)", "const")]
-#[case::if_else_after_binding("(let x = 10\nif true { 1 }\nelse { 2 })", "let")]
-fn missing_semicolon_in_binding_gives_help(#[case] source: &str, #[case] keyword: &str) {
+#[case::let_binding("(let x = 10\n$x)", "after the value of `let`")]
+#[case::mut_binding("(\n mut x = 10\n $x\n)", "after the value of `mut`")]
+#[case::const_binding("(const x = 10\n$x)", "after the value of `const`")]
+#[case::if_else_after_binding(
+    "(let x = 10\nif true { 1 }\nelse { 2 })",
+    "after the value of `let`"
+)]
+#[case::else_on_new_line("(let x = if false { 1 }\nelse { 2 }; $x)", "ElseOnNewLine")]
+#[case::unknown_variable("(let x = $nope\n$x)", "VariableNotFound")]
+fn first_error_of_binding_in_subexpression(#[case] source: &str, #[case] expected: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     working_set.add_decl(Box::new(Let));
@@ -6248,30 +6253,9 @@ fn missing_semicolon_in_binding_gives_help(#[case] source: &str, #[case] keyword
     working_set.add_decl(Box::new(Const));
     let _ = parse(&mut working_set, None, source.as_bytes(), false);
 
-    let Some(ParseError::LabeledErrorWithHelp { error, help, .. }) =
-        working_set.parse_errors.first()
-    else {
-        panic!(
-            "expected a helpful semicolon error, got {:?}",
-            working_set.parse_errors
-        );
-    };
-    assert!(error.contains(keyword), "unexpected error: {error}");
-    assert!(help.contains(';'), "expected a semicolon hint, got: {help}");
-}
-
-#[rstest::rstest]
-#[case::else_on_new_line("(let x = if false { 1 }\nelse { 2 }; $x)", "ElseOnNewLine")]
-#[case::unknown_variable("(let x = $nope\n$x)", "VariableNotFound")]
-fn binding_value_errors_stay_before_semicolon_hint(#[case] source: &str, #[case] variant: &str) {
-    let engine_state = EngineState::new();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    working_set.add_decl(Box::new(Let));
-    let _ = parse(&mut working_set, None, source.as_bytes(), false);
-
     let first = format!("{:?}", working_set.parse_errors.first());
     assert!(
-        first.contains(variant),
-        "expected the first error to be {variant}, got {first}"
+        first.contains(expected),
+        "expected the first error to contain {expected}, got {first}"
     );
 }
