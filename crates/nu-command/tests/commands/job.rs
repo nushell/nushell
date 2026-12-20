@@ -775,6 +775,7 @@ fn job_list_adds_jobs_correctly() -> Result {
 #[rstest]
 #[case("exit 42")]
 #[case("exit --abort")]
+#[nu_test_support::test]
 #[cfg_attr(ci, serial)]
 fn exit_in_background_job_does_not_kill_other_jobs(#[case] command: &str) -> Result {
     let code = r#"
