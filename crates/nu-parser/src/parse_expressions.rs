@@ -1115,15 +1115,20 @@ pub fn parse_value(
         SyntaxShape::Boolean | SyntaxShape::Any if bytes == b"false" => {
             Expression::new(working_set, Expr::Bool(false), span, Type::Bool)
         }
+        // A `string` parameter should accept keyword-like bare words as text. `null`
+        // stays reserved so it can still mean an omitted/absent flag value.
+        SyntaxShape::String if matches!(bytes, b"true" | b"false") => {
+            parse_string(working_set, span)
+        }
         SyntaxShape::Filepath
         | SyntaxShape::Directory
         | SyntaxShape::GlobPattern
+        | SyntaxShape::String
         // TODO: this serves for backward compatibility.
-        // As a consequence, for commands like `def foo [foo: string] {}`,
+        // As a consequence, for commands like `def foo [foo: path] {}`,
         // it forbids usage like `foo true`, have to call it explicitly with `foo "true"`.
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
-        | SyntaxShape::String
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
