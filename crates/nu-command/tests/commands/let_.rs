@@ -44,6 +44,17 @@ fn let_pipeline_allows_in() -> Result {
 }
 
 #[test]
+fn let_expression_continues_with_boolean_operator_on_new_line() -> Result {
+    test()
+        .run(
+            "let x = true
+            and false
+            $x",
+        )
+        .expect_value_eq(false)
+}
+
+#[test]
 fn mut_takes_pipeline() -> Result {
     test()
         .run(r#"mut x = "hello world" | str length; $x"#)

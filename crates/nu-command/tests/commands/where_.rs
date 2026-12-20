@@ -26,6 +26,34 @@ fn filters_with_nothing_comparison() -> Result {
 }
 
 #[test]
+fn boolean_operator_on_new_line_continues_expression() -> Result {
+    let code = "
+        [{name: foo} {name: bar}]
+        | where { |it|
+            $it.name == foo
+            and $it.name != bar
+        }
+        | get name
+    ";
+
+    test().run(code).expect_value_eq(["foo"])
+}
+
+#[test]
+fn or_and_xor_on_new_line_continue_expression() -> Result {
+    let code = "
+        [
+            (true
+            or false)
+            (false
+            or false)
+        ]
+    ";
+
+    test().run(code).expect_value_eq([true, false])
+}
+
+#[test]
 fn where_inside_block_works() -> Result {
     test()
         .run("{|x| ls | where $it =~ 'foo' } | describe")

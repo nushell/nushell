@@ -195,6 +195,23 @@ impl LiteBlock {
     }
 }
 
+fn next_non_comment_token_starts_boolean_op(
+    tokens: &[Token],
+    cur_idx: usize,
+    working_set: &StateWorkingSet,
+) -> bool {
+    tokens[cur_idx + 1..]
+        .iter()
+        .find(|token| token.contents != TokenContents::Comment)
+        .is_some_and(|token| {
+            token.contents == TokenContents::Item
+                && matches!(
+                    working_set.get_span_contents(token.span),
+                    b"and" | b"or" | b"xor"
+                )
+        })
+}
+
 fn last_non_comment_token(tokens: &[Token], cur_idx: usize) -> Option<TokenContents> {
     let mut expect = TokenContents::Comment;
     for token in tokens.iter().take(cur_idx).rev() {
@@ -266,7 +283,10 @@ pub fn lite_parse(
                         // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
                         // and so `[Comment] | [Eol]` should be ignore to make it work
                         let actual_token = last_non_comment_token(tokens, idx);
-                        if actual_token != Some(TokenContents::Pipe) {
+                        let continues_expression = last_token != TokenContents::Eol
+                            && !command.parts.is_empty()
+                            && next_non_comment_token_starts_boolean_op(tokens, idx, working_set);
+                        if actual_token != Some(TokenContents::Pipe) && !continues_expression {
                             mode = Mode::Normal;
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
@@ -458,7 +478,16 @@ pub fn lite_parse(
                             // `[Eol]` branch checks if previous token is `[Pipe]` to construct pipeline
                             // and so `[Comment] | [Eol]` should be ignore to make it work
                             let actual_token = last_non_comment_token(tokens, idx);
-                            if actual_token != Some(TokenContents::Pipe) {
+                            // A line starting with a boolean operator continues the previous
+                            // expression, e.g. `$a\n  and $b`.
+                            let continues_expression = last_token != TokenContents::Eol
+                                && !command.parts.is_empty()
+                                && next_non_comment_token_starts_boolean_op(
+                                    tokens,
+                                    idx,
+                                    working_set,
+                                );
+                            if actual_token != Some(TokenContents::Pipe) && !continues_expression {
                                 pipeline.push(&mut command);
                                 block.push(&mut pipeline);
                             }
