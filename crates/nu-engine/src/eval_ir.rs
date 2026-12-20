@@ -1043,24 +1043,10 @@ fn eval_instruction<D: DebugContext>(
                 if !exit.is_empty() && ctx.engine_state.get_decl(*decl_id).name() == "complete" {
                     exit.clear();
                 }
-                exit.extend(result.exit);
-                ctx.put_reg(
-                    *src_dst,
-                    PipelineExecutionData {
-                        body: result.body,
-                        exit,
-                        early_return: false,
-                    },
-                );
+                exit.append(&mut result.exit);
+                result.exit = exit;
             }
-            #[cfg(not(feature = "os"))]
-            ctx.put_reg(
-                *src_dst,
-                PipelineExecutionData {
-                    body: result.body,
-                    early_return: false,
-                },
-            );
+            ctx.put_reg(*src_dst, result);
             Ok(Continue)
         }
         Instruction::StringAppend { src_dst, val } => {

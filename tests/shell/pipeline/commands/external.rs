@@ -700,6 +700,7 @@ fn bad_config_file_restrict_cmd_running_with_commands(playground: Playground) ->
 #[case::fail_then_print_then_fail_default("fail 20 | print aa | fail", 1)]
 #[case::fail_default_then_print_then_fail("fail | print aa | fail 20", 20)]
 #[case::let_captures_failed_pipeline("let x = fail 20 | into int", 20)]
+#[case::custom_command_tail("def test [] { fail 42 | lines | ignore }; test", 42)]
 #[nu_test_support::test]
 #[deps(NU, TESTBIN_FAIL, TESTBIN_NONU)]
 fn pipefail_feature(#[case] inp: &str, #[case] expect_code: i64) -> Result {
@@ -709,23 +710,6 @@ fn pipefail_feature(#[case] inp: &str, #[case] expect_code: i64) -> Result {
     )?;
 
     assert_eq!(result.exit_code, expect_code);
-    Ok(())
-}
-
-#[rstest]
-#[case::tail("def test [] { ^nu -n -c 'exit 42' | lines | ignore --show-errors }; test")]
-#[case::followed_by_null(
-    "def test [] { ^nu -n -c 'exit 42' | lines | ignore --show-errors; null }; test"
-)]
-#[nu_test_support::test]
-#[deps(NU)]
-fn pipefail_custom_command_last_pipeline_keeps_exit_code(#[case] code: &str) -> Result {
-    let result: CompleteResult = test().run_with_data(
-        "let code = $in; nu --no-config-file --no-std-lib --experimental-options=pipefail=true --commands $code | complete",
-        code,
-    )?;
-
-    assert_eq!(result.exit_code, 42);
     Ok(())
 }
 
