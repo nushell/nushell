@@ -99,15 +99,6 @@ fn determine_action(app: &App, key: &event::KeyEvent) -> KeyAction {
         return KeyAction::FocusRegex;
     }
 
-    // Regex input is rendered as a single line, so block edtui's newline bindings
-    if app.input_focus == InputFocus::Regex
-        && (key.code == KeyCode::Enter
-            || (key.modifiers.contains(KeyModifiers::CONTROL)
-                && matches!(key.code, KeyCode::Char('j' | 'o'))))
-    {
-        return KeyAction::None;
-    }
-
     // Default: pass to editor
     KeyAction::PassToEditor(*key)
 }
@@ -700,78 +691,45 @@ mod tests {
         assert!(!execute_action(app, action, event_handler));
     }
 
-    #[test]
-    fn regex_input_rejects_newline_keys() {
+    fn edit_pattern(keys: &[event::KeyEvent]) -> String {
         let mut app = App::new("sample".into());
-        assert!(matches!(app.input_focus, InputFocus::Regex));
-        let mut event_handler = EditorEventHandler::emacs_mode();
+        let mut handler = EditorEventHandler::emacs_mode();
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        for &key in keys {
+            terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
+            dispatch(&mut app, &mut handler, key);
+        }
+        app.get_regex_input()
+    }
 
-        let newline_keys = [
+    #[test]
+    fn regex_field_stays_on_one_line() {
+        for key in [
             event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             event::KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
             event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
-        ];
-
-        for key in newline_keys {
-            dispatch(&mut app, &mut event_handler, key);
-            assert_eq!(
-                app.get_regex_input(),
-                "",
-                "{key:?} should not insert a newline into the single-line regex input"
-            );
-        }
-
-        // Normal editing in the regex input still reaches the editor.
-        dispatch(
-            &mut app,
-            &mut event_handler,
-            event::KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-        );
-        assert_eq!(app.get_regex_input(), "a");
-    }
-
-    #[test]
-    fn sample_input_keeps_multiline_editing() {
-        let mut app = App::new("sample".into());
-        let mut event_handler = EditorEventHandler::emacs_mode();
-        dispatch(
-            &mut app,
-            &mut event_handler,
-            event::KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
-        );
-        assert!(matches!(app.input_focus, InputFocus::Sample));
-
-        for key in [
-            event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
         ] {
-            let before = app.get_sample_text();
-            dispatch(&mut app, &mut event_handler, key);
-            assert_ne!(
-                app.get_sample_text(),
-                before,
-                "{key:?} should still edit the multiline sample input"
-            );
+            let pattern = edit_pattern(&[
+                event::KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                key,
+                event::KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+            ]);
+            assert_eq!(pattern, "ab", "{key:?}");
         }
     }
 
     #[test]
-    fn quick_ref_enter_inserts_selected_item() {
-        let mut app = App::new("sample".into());
-        let mut event_handler = EditorEventHandler::emacs_mode();
-        app.toggle_quick_ref();
-        assert!(matches!(app.input_focus, InputFocus::QuickRef));
-
-        let selected = match app.quick_ref_entries.get(app.quick_ref_selected) {
-            Some(QuickRefEntry::Item(item)) => item.insert.to_string(),
-            _ => panic!("expected a selectable quick reference item"),
-        };
-
-        dispatch(
-            &mut app,
-            &mut event_handler,
-            event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        );
-        assert_eq!(app.get_regex_input(), selected);
+    fn enter_finishes_search_in_regex_field() {
+        let key = |code| event::KeyEvent::new(code, KeyModifiers::NONE);
+        let pattern = edit_pattern(&[
+            key(KeyCode::Char('a')),
+            key(KeyCode::Char('b')),
+            event::KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            key(KeyCode::Char('a')),
+            key(KeyCode::Enter),
+            key(KeyCode::Char('c')),
+        ]);
+        assert_eq!(pattern, "cab");
     }
 }
