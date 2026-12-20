@@ -148,7 +148,7 @@ impl fmt::Display for FmtInstruction<'_> {
                 let short = FmtData(self.data, *short);
                 write!(f, "{:WIDTH$} {short}", "push-short-flag")
             }
-            Instruction::PushNamed { name, src } => {
+            Instruction::PushNamed { name, src, .. } => {
                 let name = FmtData(self.data, *name);
                 write!(f, "{:WIDTH$} {name}, {src}", "push-named")
             }

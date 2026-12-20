@@ -142,6 +142,15 @@ fn extern_forwards_a_short_flag_with_an_attached_value(
 }
 
 #[test]
+#[deps(TESTBIN_COCOCO)]
+fn extern_preserves_flag_value_equals_syntax() -> Result {
+    let stderr: String =
+        test().run("extern cococo [--help: string]; cococo --help=foo | complete | get stderr")?;
+    assert_contains("unexpected argument for option '--help'", stderr);
+    Ok(())
+}
+
+#[test]
 fn strict_extern_checks_the_type_of_an_attached_value() -> Result {
     let err = test()
         .run("extern --strict foo [-j: int, ...rest]; foo -jabc")

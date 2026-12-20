@@ -221,18 +221,38 @@ fn ir_call_to_extern_call(
                 short,
                 span,
                 val,
-                ..
+                attached,
             } => {
-                let name_arg = engine::Argument::Positional {
-                    span: *span,
-                    val: Value::string(known_external_option_name(data, *name, *short), *span),
-                };
-                let val_arg = engine::Argument::Positional {
-                    span: *span,
-                    val: val.clone(),
-                };
-                extern_call.add_argument(stack, name_arg);
-                extern_call.add_argument(stack, val_arg);
+                let flag = known_external_option_name(data, *name, *short);
+                // Preserve `--flag=value` as a single argument instead of splitting it into
+                // `--flag` and `value`.
+                if *attached {
+                    let combined = match val {
+                        Value::Glob { val, no_expand, .. } => {
+                            Value::glob(format!("{flag}={val}"), *no_expand, *span)
+                        }
+                        val => Value::string(format!("{flag}={}", val.coerce_string()?), *span),
+                    };
+                    let span = combined.span();
+                    extern_call.add_argument(
+                        stack,
+                        engine::Argument::Positional {
+                            span,
+                            val: combined,
+                        },
+                    );
+                } else {
+                    let name_arg = engine::Argument::Positional {
+                        span: *span,
+                        val: Value::string(flag, *span),
+                    };
+                    let val_arg = engine::Argument::Positional {
+                        span: *span,
+                        val: val.clone(),
+                    };
+                    extern_call.add_argument(stack, name_arg);
+                    extern_call.add_argument(stack, val_arg);
+                }
             }
             a @ (engine::Argument::Positional { .. }
             | engine::Argument::Spread { .. }
