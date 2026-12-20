@@ -37,13 +37,6 @@ pub fn encode(
     s_span: Span,
     ignore_errors: bool,
 ) -> Result<Value, ShellError> {
-    // Workaround for a bug in the Encodings Specification.
-    let encoding = if encoding_name.item.eq_ignore_ascii_case("utf16") {
-        parse_encoding(encoding_name.span, "utf-16")
-    } else {
-        parse_encoding(encoding_name.span, &encoding_name.item)
-    }?;
-
     // encoding_rs follows the WHATWG Encoding Standard, which does not specify
     // encoders for UTF-16LE or UTF-16BE. Encode those two labels directly as
     // raw UTF-16 code units, without a byte order mark. The label is checked
@@ -52,10 +45,24 @@ pub fn encode(
     // UTF-16BE. decode strips a leading byte order mark, so a leading U+FEFF
     // in the input is written out as a byte order mark and is stripped again
     // on decode.
-    let is_utf16le = encoding_name.item.eq_ignore_ascii_case("utf-16le");
-    let is_utf16be = encoding_name.item.eq_ignore_ascii_case("utf-16be");
+    let to_bytes: Option<fn(u16) -> [u8; 2]> =
+        if encoding_name.item.eq_ignore_ascii_case("utf-16le") {
+            Some(u16::to_le_bytes)
+        } else if encoding_name.item.eq_ignore_ascii_case("utf-16be") {
+            Some(u16::to_be_bytes)
+        } else {
+            None
+        };
+    if let Some(to_bytes) = to_bytes {
+        let bytes: Vec<u8> = s.encode_utf16().flat_map(to_bytes).collect();
+        return Ok(Value::binary(bytes, head));
+    }
 
-    if !is_utf16le && !is_utf16be && ["UTF-16BE", "UTF-16LE"].contains(&encoding.name()) {
+    let encoding = parse_encoding(encoding_name.span, &encoding_name.item)?;
+
+    // Reject bare UTF-16 aliases (such as utf-16, utf16, unicode and ucs-2)
+    // that encoding_rs maps to UTF-16LE or UTF-16BE.
+    if ["UTF-16BE", "UTF-16LE"].contains(&encoding.name()) {
         return Err(ShellError::Generic(
             GenericError::new(
                 format!("{} encoding is not supported", encoding_name.item),
@@ -64,18 +71,6 @@ pub fn encode(
             )
             .with_help("refer to https://docs.rs/encoding_rs/latest/encoding_rs/index.html#statics for a valid list of encodings"),
         ));
-    }
-
-    let to_bytes: Option<fn(u16) -> [u8; 2]> = if is_utf16le {
-        Some(u16::to_le_bytes)
-    } else if is_utf16be {
-        Some(u16::to_be_bytes)
-    } else {
-        None
-    };
-    if let Some(to_bytes) = to_bytes {
-        let bytes: Vec<u8> = s.encode_utf16().flat_map(to_bytes).collect();
-        return Ok(Value::binary(bytes, head));
     }
 
     let (result, _actual_encoding, replacements) = encoding.encode(s);
@@ -118,82 +113,91 @@ mod test {
     use super::*;
     use rstest::rstest;
 
-    #[test]
-    fn utf16le_encodes_without_bom() {
+    #[rstest]
+    #[case::le_ascii("utf-16le", "abc", &[0x61, 0x00, 0x62, 0x00, 0x63, 0x00])]
+    #[case::be_ascii("utf-16be", "abc", &[0x00, 0x61, 0x00, 0x62, 0x00, 0x63])]
+    #[case::le_emoji("utf-16le", "a😀b", &[0x61, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x62, 0x00])]
+    #[case::be_emoji("utf-16be", "a😀b", &[0x00, 0x61, 0xd8, 0x3d, 0xde, 0x00, 0x00, 0x62])]
+    #[case::le_empty("utf-16le", "", &[])]
+    #[case::be_empty("utf-16be", "", &[])]
+    #[case::le_case_insensitive("UTF-16LE", "abc", &[0x61, 0x00, 0x62, 0x00, 0x63, 0x00])]
+    #[case::be_case_insensitive("Utf-16Be", "abc", &[0x00, 0x61, 0x00, 0x62, 0x00, 0x63])]
+    fn utf16_encodes_without_bom(
+        #[case] encoding_name: &str,
+        #[case] input: &str,
+        #[case] expected: &[u8],
+    ) {
         let span = Span::test_data();
         let encoding = Spanned {
-            item: "utf-16le".to_owned(),
+            item: encoding_name.to_owned(),
             span,
         };
-        let encoded = encode(span, encoding, "a😀b", span, true)
-            .unwrap()
-            .coerce_into_binary()
-            .unwrap();
-        assert_eq!(
-            encoded,
-            vec![0x61, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x62, 0x00]
-        );
-    }
-
-    #[test]
-    fn utf16be_encodes_without_bom() {
-        let span = Span::test_data();
-        let encoding = Spanned {
-            item: "utf-16be".to_owned(),
-            span,
-        };
-        let encoded = encode(span, encoding, "a😀b", span, true)
-            .unwrap()
-            .coerce_into_binary()
-            .unwrap();
-        assert_eq!(
-            encoded,
-            vec![0x00, 0x61, 0xd8, 0x3d, 0xde, 0x00, 0x00, 0x62]
-        );
-    }
-
-    #[test]
-    fn utf16_empty_encodes_to_empty() {
-        let span = Span::test_data();
-        for encoding_name in ["utf-16le", "utf-16be"] {
-            let encoding = Spanned {
-                item: encoding_name.to_owned(),
-                span,
-            };
-            let encoded = encode(span, encoding, "", span, true)
+        for ignore_errors in [false, true] {
+            let encoded = encode(span, encoding.clone(), input, span, ignore_errors)
                 .unwrap()
                 .coerce_into_binary()
                 .unwrap();
-            assert!(encoded.is_empty());
+            assert_eq!(encoded, expected);
         }
     }
 
-    #[test]
-    fn utf16_bom_is_encoded_from_leading_feff() {
+    #[rstest]
+    #[case::le("utf-16le", "\u{FEFF}abc", &[0xff, 0xfe, 0x61, 0x00, 0x62, 0x00, 0x63, 0x00], "abc")]
+    #[case::be("utf-16be", "\u{FEFF}abc", &[0xfe, 0xff, 0x00, 0x61, 0x00, 0x62, 0x00, 0x63], "abc")]
+    #[case::le_bom_only("utf-16le", "\u{FEFF}", &[0xff, 0xfe], "")]
+    #[case::be_bom_only("utf-16be", "\u{FEFF}", &[0xfe, 0xff], "")]
+    fn utf16_bom_is_encoded_from_leading_feff_and_stripped_on_decode(
+        #[case] encoding_name: &str,
+        #[case] input: &str,
+        #[case] expected_bytes: &[u8],
+        #[case] expected_decoded: &str,
+    ) {
         let span = Span::test_data();
         let encoding = Spanned {
-            item: "utf-16le".to_owned(),
+            item: encoding_name.to_owned(),
             span,
         };
-        let encoded = encode(span, encoding, "\u{FEFF}abc", span, true)
-            .unwrap()
-            .coerce_into_binary()
-            .unwrap();
-        assert_eq!(
-            encoded,
-            vec![0xff, 0xfe, 0x61, 0x00, 0x62, 0x00, 0x63, 0x00]
-        );
+        for ignore_errors in [false, true] {
+            let encoded = encode(span, encoding.clone(), input, span, ignore_errors)
+                .unwrap()
+                .coerce_into_binary()
+                .unwrap();
+            assert_eq!(encoded, expected_bytes);
+
+            let decoded = decode(span, encoding.clone(), &encoded)
+                .unwrap()
+                .coerce_into_string()
+                .unwrap();
+            assert_eq!(decoded, expected_decoded);
+        }
     }
 
     #[test]
     fn bare_utf16_labels_still_error() {
         let span = Span::test_data();
-        for label in ["utf-16", "utf16", "unicode", "ucs-2", "unicodefffe"] {
+        for label in [
+            "utf-16",
+            "UTF-16",
+            "utf16",
+            "UTF16",
+            "unicode",
+            "ucs-2",
+            "unicodefffe",
+            "csunicode",
+            "iso-10646-ucs-2",
+            "unicodefeff",
+        ] {
             let encoding = Spanned {
                 item: label.to_owned(),
                 span,
             };
-            assert!(encode(span, encoding, "abc", span, true).is_err());
+            for ignore_errors in [false, true] {
+                let err = encode(span, encoding.clone(), "abc", span, ignore_errors).unwrap_err();
+                assert!(
+                    err.to_string().contains("encoding is not supported"),
+                    "unexpected error for {label}: {err}"
+                );
+            }
         }
     }
 

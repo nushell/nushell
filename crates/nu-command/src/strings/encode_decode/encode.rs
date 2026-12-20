@@ -34,9 +34,10 @@ impl Command for Encode {
 
     fn extra_description(&self) -> &str {
         "Multiple encodings are supported; here are a few:
-big5, euc-jp, euc-kr, gbk, iso-8859-1, cp1252, latin5, utf-16, utf-16le, utf-16be
+big5, euc-jp, euc-kr, gbk, iso-8859-1, cp1252, latin5, utf-16le, utf-16be
 
-utf-16le and utf-16be produce raw UTF-16 code units without a byte order mark.
+utf-16le and utf-16be encode raw UTF-16 code units without inserting a byte order mark; a leading U+FEFF is encoded as a BOM. Bare UTF-16 aliases such as utf-16 are not supported.
+
 For a more complete list of encodings, please refer to the encoding_rs
 documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
     }
