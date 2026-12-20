@@ -40,8 +40,21 @@ pub enum DeprecationType {
 
 impl FromValue for DeprecationType {
     fn from_value(v: Value) -> Result<Self, ShellError> {
+        let span = v.span();
         match v {
-            Value::String { val, .. } => Ok(DeprecationType::Flag(val)),
+            Value::String { val, .. } => {
+                // Call::get_named_arg compares long names without their leading dashes.
+                let flag = val.trim_start_matches('-');
+                if flag.is_empty() {
+                    Err(ShellError::InvalidValue {
+                        valid: "a flag name".into(),
+                        actual: val,
+                        span,
+                    })
+                } else {
+                    Ok(DeprecationType::Flag(flag.to_string()))
+                }
+            }
             Value::Nothing { .. } => Ok(DeprecationType::Command),
             v => Err(ShellError::CantConvert {
                 to_type: Self::expected_type().to_string(),
@@ -166,5 +179,47 @@ impl DeprecationEntry {
         };
 
         Value::record(record, span)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::IntoSpanned;
+
+    #[test]
+    fn dashed_flag_name_from_value_emits_warning() {
+        let entry = DeprecationEntry {
+            ty: DeprecationType::from_value(Value::string("--foo", Span::test_data())).unwrap(),
+            report_mode: ReportMode::FirstUse,
+            since: None,
+            expected_removal: None,
+            help: None,
+        };
+        let mut call = Call::new(Span::test_data());
+        call.add_named((
+            "foo".to_string().into_spanned(Span::test_data()),
+            None,
+            None,
+        ));
+
+        let Some(ParseWarning::Deprecated { label, .. }) = entry.parse_warning("my-cmd", &call)
+        else {
+            panic!("expected a deprecation warning for the dashed flag name");
+        };
+        assert_eq!(
+            label,
+            "my-cmd --foo is deprecated and will be removed in a future release."
+        );
+    }
+
+    #[test]
+    fn empty_flag_name_from_value_is_rejected() {
+        for val in ["", "---"] {
+            assert!(matches!(
+                DeprecationType::from_value(Value::string(val, Span::test_data())),
+                Err(ShellError::InvalidValue { .. })
+            ));
+        }
     }
 }

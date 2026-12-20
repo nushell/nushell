@@ -119,8 +119,16 @@ fn deprecated_record(call: WrapCall) -> Result<Value, ShellError> {
     if let Some(message) = message {
         record.push("help", Value::string(message.item, message.span))
     }
-    if let Some(flag) = flag {
-        record.push("flag", Value::string(flag.item, flag.span))
+    if let Some(Spanned { item, span }) = flag {
+        // deprecation_info skips malformed records, so report the error here.
+        if item.trim_start_matches('-').is_empty() {
+            return Err(ShellError::IncorrectValue {
+                msg: "The flag name must not be empty or only dashes".into(),
+                val_span: span,
+                call_span: call.head(),
+            });
+        }
+        record.push("flag", Value::string(item, span))
     }
     if let Some(since) = since {
         record.push("since", Value::string(since.item, since.span))
