@@ -31,7 +31,7 @@ fn find_id(
     let flattened = flatten_block(working_set, &block);
 
     if let Ok(location) = location.as_int() {
-        let location = location as usize + offset;
+        let location = usize::try_from(location.max(0)).ok()?.checked_add(offset)?;
         for item in flattened {
             if location >= item.0.start && location < item.0.end {
                 match &item.1 {
@@ -704,5 +704,27 @@ fn json_merge(a: &mut JsonValue, b: &JsonValue) {
         (a, b) => {
             *a = b.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_id_negative_location() {
+        let mut engine_state = EngineState::new();
+        engine_state.add_file("other.nu".into(), b"let y = 2".to_vec().into());
+
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let (_, offset, span) = find_id(
+            &mut working_set,
+            "x.nu",
+            b"let x = 1",
+            &Value::int(-1, Span::unknown()),
+        )
+        .expect("first token");
+        assert!(offset > 0);
+        assert_eq!(span.start, offset);
     }
 }
