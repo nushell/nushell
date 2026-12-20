@@ -96,7 +96,8 @@ impl SQLContext {
             .collect::<Result<Vec<_>, PolarsError>>()?;
         // Check for group by
         // After projection since there might be number.
-        let group_by = match &select_stmt.group_by {
+        // Keep the select-list position for ordinal keys, including aliased expressions.
+        let (group_by, ordinal_positions): (Vec<_>, Vec<_>) = match &select_stmt.group_by {
                 GroupByExpr::All(_) =>
                   Err(
                       PolarsError::ComputeError("Group-By Error: Only positive number or expression are supported, not all".into())
@@ -114,15 +115,24 @@ impl SQLContext {
                         )),
                         Ok(idx) => Ok(idx)
                     }?;
-                    Ok(projection[idx].clone())
+                    let pos = idx - 1;
+                    projection.get(pos).cloned().ok_or_else(|| {
+                        PolarsError::ComputeError(
+                            format!(
+                                "Group-By Error: ordinal {idx} exceeds the {} projection column(s)",
+                                projection.len()
+                            )
+                            .into(),
+                        )
+                    }).map(|expr| (expr, Some(pos)))
                   }
                   SqlExpr::Value(_) => Err(
                       PolarsError::ComputeError("Group-By Error: Only positive number or expression are supported".into())
                   ),
-                  _ => parse_sql_expr(e)
+                  _ => parse_sql_expr(e).map(|expr| (expr, None))
                 }
             )
-            .collect::<Result<Vec<_>, PolarsError>>()?;
+            .collect::<Result<Vec<_>, PolarsError>>()?.into_iter().unzip();
 
         let df = if group_by.is_empty() {
             df.select(projection)
@@ -138,12 +148,22 @@ impl SQLContext {
             // need some container to contain position of group by columns and its position
             // at the final agg projection, check the schema for the existence of group by column
             // and its projections columns, keeping the original index
+            // Group-by expressions that match a projection expression by name are
+            // excluded from the aggregate list. Ordinal group-by expressions are
+            // aliases of select-list items, so their positions are tracked directly.
             let (exclude_expr, groupby_pos): (Vec<_>, Vec<_>) = group_by
                 .iter()
-                .map(|expr| raw_projection_before_alias.get(&format!("{expr:?}")))
+                .zip(ordinal_positions)
                 .enumerate()
-                .filter(|(_, proj_p)| proj_p.is_some())
-                .map(|(gb_p, proj_p)| (*proj_p.unwrap_or(&0), (*proj_p.unwrap_or(&0), gb_p)))
+                .filter_map(|(gb_p, (expr, position))| {
+                    position
+                        .or_else(|| {
+                            raw_projection_before_alias
+                                .get(&format!("{expr:?}"))
+                                .copied()
+                        })
+                        .map(|proj_p| (proj_p, (proj_p, gb_p)))
+                })
                 .unzip();
             let (agg_projection, agg_proj_pos): (Vec<_>, Vec<_>) = projection
                 .iter()
@@ -232,5 +252,142 @@ impl SQLContext {
                 }
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polars::df;
+
+    fn context() -> SQLContext {
+        let df = df!("a" => [1i64, 1, 2], "b" => [1i64, 2, 4]).unwrap();
+        let mut ctx = SQLContext::new();
+        ctx.register("df", &df);
+        ctx
+    }
+
+    fn column_values(out: &DataFrame, name: &str) -> Vec<i64> {
+        out.column(name)
+            .unwrap()
+            .as_materialized_series()
+            .i64()
+            .unwrap()
+            .into_no_null_iter()
+            .collect()
+    }
+
+    #[test]
+    fn group_by_ordinal_uses_first_projection_column() {
+        let out = context()
+            .execute("select a, sum(b) as s from df group by 1")
+            .unwrap()
+            .collect()
+            .unwrap()
+            .sort(["a"], Default::default())
+            .unwrap();
+        assert_eq!(
+            out.get_column_names()
+                .into_iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "s"]
+        );
+        assert_eq!(out.height(), 2);
+        assert_eq!(column_values(&out, "a"), [1, 2]);
+        assert_eq!(column_values(&out, "s"), [3, 4]);
+    }
+
+    #[test]
+    fn group_by_ordinal_preserves_first_column_alias() {
+        let out = context()
+            .execute("select a as k, sum(b) as s from df group by 1")
+            .unwrap()
+            .collect()
+            .unwrap()
+            .sort(["k"], Default::default())
+            .unwrap();
+        assert_eq!(
+            out.get_column_names()
+                .into_iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            ["k", "s"]
+        );
+        assert_eq!(out.height(), 2);
+        assert_eq!(column_values(&out, "k"), [1, 2]);
+        assert_eq!(column_values(&out, "s"), [3, 4]);
+    }
+
+    #[test]
+    fn group_by_ordinal_with_non_first_position() {
+        let out = context()
+            .execute("select sum(b) as s, a as k from df group by 2")
+            .unwrap()
+            .collect()
+            .unwrap()
+            .sort(["k"], Default::default())
+            .unwrap();
+        assert_eq!(
+            out.get_column_names()
+                .into_iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            ["s", "k"]
+        );
+        assert_eq!(out.height(), 2);
+        assert_eq!(column_values(&out, "k"), [1, 2]);
+        assert_eq!(column_values(&out, "s"), [3, 4]);
+    }
+
+    #[test]
+    fn group_by_ordinal_with_single_projection_does_not_panic() {
+        let out = context()
+            .execute("select a from df group by 1")
+            .unwrap()
+            .collect()
+            .unwrap()
+            .sort(["a"], Default::default())
+            .unwrap();
+        assert_eq!(
+            out.get_column_names()
+                .into_iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
+        assert_eq!(column_values(&out, "a"), [1, 2]);
+    }
+
+    #[test]
+    fn group_by_expression_still_groups_and_aggregates() {
+        let out = context()
+            .execute("select a, sum(b) as s from df group by a")
+            .unwrap()
+            .collect()
+            .unwrap()
+            .sort(["a"], Default::default())
+            .unwrap();
+        assert_eq!(
+            out.get_column_names()
+                .into_iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "s"]
+        );
+        assert_eq!(column_values(&out, "a"), [1, 2]);
+        assert_eq!(column_values(&out, "s"), [3, 4]);
+    }
+
+    #[test]
+    fn group_by_ordinal_out_of_range_returns_error() {
+        let result = context().execute("select a from df group by 3");
+        assert!(matches!(result, Err(PolarsError::ComputeError(_))));
+    }
+
+    #[test]
+    fn group_by_zero_ordinal_returns_error() {
+        let result = context().execute("select a from df group by 0");
+        assert!(matches!(result, Err(PolarsError::ComputeError(_))));
     }
 }
