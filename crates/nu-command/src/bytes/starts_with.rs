@@ -27,6 +27,10 @@ impl Command for BytesStartsWith {
         Signature::build("bytes starts-with")
             .input_output_types(vec![
                 (Type::Binary, Type::Bool),
+                (
+                    Type::List(Box::new(Type::Binary)),
+                    Type::List(Box::new(Type::Bool)),
+                ),
                 (Type::table(), Type::table()),
                 (Type::record(), Type::record()),
             ])
