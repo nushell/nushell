@@ -58,6 +58,20 @@ fn moves_a_directory(playground: Playground) -> Result {
 
 #[test]
 #[deps(NU)]
+fn moving_directory_containing_cwd_errors(playground: Playground) -> Result {
+    playground.dir("parent/child")?;
+
+    let code = "cd parent/child; mv . ../../moved";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_contains("current working directory", result.stderr);
+    assert!(playground.path().join("parent/child").is_dir());
+    assert!(!playground.path().join("moved").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn moves_the_file_inside_directory_if_path_to_move_is_existing_directory(
     playground: Playground,
 ) -> Result {

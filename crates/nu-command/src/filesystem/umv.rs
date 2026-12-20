@@ -219,6 +219,36 @@ impl Command for UMv {
         }
         let source_files: Vec<PathBuf> = files.into_iter().flat_map(|x| x.0).collect();
 
+        // Moving a directory that contains the shell's cwd would leave `$env.PWD`
+        // pointing at a path that no longer exists, breaking subsequent commands.
+        let canonical_cwd = std::fs::canonicalize(&cwd);
+        for src in &source_files {
+            let is_real_dir = std::fs::symlink_metadata(src)
+                .map(|metadata| metadata.is_dir())
+                .unwrap_or(false);
+            if !is_real_dir {
+                continue;
+            }
+            let contains_cwd = match (&canonical_cwd, std::fs::canonicalize(src)) {
+                (Ok(canonical_cwd), Ok(canonical_src)) => canonical_cwd.starts_with(&canonical_src),
+                _ => cwd.starts_with(src),
+            };
+            if contains_cwd {
+                return Err(ShellError::Generic(
+                    GenericError::new(
+                        "Cannot move the current working directory",
+                        format!(
+                            "`{}` is or contains the current working directory `{}`",
+                            src.display(),
+                            cwd.display()
+                        ),
+                        call.head,
+                    )
+                    .with_help("Change to a directory outside of it with `cd` before moving it"),
+                ));
+            }
+        }
+
         if exact && source_files.len() > 1 {
             return Err(ShellError::Generic(
                 GenericError::new(
