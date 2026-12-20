@@ -2079,6 +2079,26 @@ fn external_completer_fallback() {
     match_suggestions(&expected, &suggestions);
 }
 
+/// `--flag=path` / `key=path` external arguments complete the path after `=` (#10783).
+#[rstest]
+#[case::flag_assignment("foo --config=test")]
+#[case::key_assignment("foo config=test")]
+fn external_argument_completes_path_after_assignment(#[case] input: &str) {
+    let suggestions = run_external_completion("{|input| null}", input);
+    let expected = [folder("test_a"), folder("test_a_symlink"), folder("test_b")];
+    match_suggestions_by_string(&expected, &suggestions);
+
+    let value_start = input.find('=').expect("assignment") + 1;
+    assert!(!suggestions.is_empty());
+    assert!(
+        suggestions
+            .iter()
+            .all(|suggestion| suggestion.span.start == value_start
+                && suggestion.span.end == input.len()),
+        "unexpected spans: {suggestions:?}"
+    );
+}
+
 #[rstest]
 /// A returned `span` is byte offsets; ends beyond what was shown clamp.
 #[case::happy("{ start: 7, end: 20 }", (7, 20))]
