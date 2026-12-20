@@ -12,16 +12,17 @@ impl Command for Hide {
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("hide")
             .input_output_types(vec![(Type::Nothing, Type::Nothing)])
-            .required(
-                "name",
-                SyntaxShape::String,
-                "Alias, command, type alias, or module to hide.",
-            )
-            .optional(
-                "members",
-                SyntaxShape::Any,
-                "Which members of the module to hide.",
-            )
+            .param(Parameter::Required(
+                PositionalArg::new("name", SyntaxShape::String)
+                    .desc("Alias, command, type alias, or module to hide.")
+                    .completion(Completion::Builtin(BuiltinCompletion::Command {
+                        internal_only: true,
+                    })),
+            ))
+            .param(Parameter::Optional(
+                PositionalArg::new("members", SyntaxShape::Any)
+                    .desc("Which members of the module to hide."),
+            ))
             .category(Category::Core)
     }
 
