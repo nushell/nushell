@@ -524,6 +524,19 @@ fn force_rm_suppress_error(playground: Playground) -> Result {
 }
 
 #[test]
+fn force_rm_ignores_path_removed_with_parent(playground: Playground) -> Result {
+    playground.empty_file("dir/file.txt")?;
+
+    // `dir/file.txt` exists when the arguments are collected, but removing `dir` first
+    // removes it too. `--force` should ignore the now-missing child (#12585).
+    let () = test()
+        .cwd(playground.path())
+        .run("rm -rf dir dir/file.txt")?;
+    assert!(!playground.path().join("dir").exists());
+    Ok(())
+}
+
+#[test]
 fn rm_verbose_returns_deleted_record(playground: Playground) -> Result {
     playground.empty_file("test_file.txt")?;
 
