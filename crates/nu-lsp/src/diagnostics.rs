@@ -28,10 +28,15 @@ impl LanguageServer {
             .get_document(&uri)
             .ok_or_else(|| miette!("\nFailed to get document"))?;
         for err in working_set.parse_errors.iter() {
+            // Parsing imported modules can add errors with spans in those files.
+            let diagnostic_span = err.one_line_span();
+            if !span.contains_span(diagnostic_span) {
+                continue;
+            }
             let message = err.one_line_message();
 
             diagnostics.diagnostics.push(Diagnostic {
-                range: span_to_range(&err.one_line_span(), file, span.start),
+                range: span_to_range(&diagnostic_span, file, span.start),
                 severity: Some(DiagnosticSeverity::ERROR),
                 message,
                 ..Default::default()
@@ -39,10 +44,14 @@ impl LanguageServer {
         }
 
         for warn in working_set.parse_warnings.iter() {
+            let diagnostic_span = warn.span();
+            if !span.contains_span(diagnostic_span) {
+                continue;
+            }
             let message = warn.to_string();
 
             diagnostics.diagnostics.push(Diagnostic {
-                range: span_to_range(&warn.span(), file, span.start),
+                range: span_to_range(&diagnostic_span, file, span.start),
                 severity: Some(DiagnosticSeverity::WARNING),
                 message,
                 ..Default::default()
@@ -61,7 +70,7 @@ impl LanguageServer {
 #[cfg(test)]
 mod tests {
     use crate::path_to_uri;
-    use crate::tests::{initialize_language_server, open_unchecked, update};
+    use crate::tests::{initialize_language_server, open, open_unchecked, update};
     use assert_json_diff::assert_json_eq;
     use nu_test_support::prelude::*;
     use rstest::rstest;
@@ -135,5 +144,45 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn publish_diagnostics_only_for_current_file() {
+        let (client_connection, _recv) = initialize_language_server(None, None);
+
+        let mut script = FIXTURES.clone();
+        script.push("lsp/diagnostics");
+        script.push("pwd.nu");
+        let script = path_to_uri(&script);
+
+        let mut broken = FIXTURES.clone();
+        broken.push("lsp/notifications/issue_11522.nu");
+        let text = format!("use '{}'", broken.display());
+
+        let notification = open(&client_connection, script.clone(), Some(text)).unwrap();
+
+        assert_json_eq!(
+            notification,
+            serde_json::json!({
+                "method": "textDocument/publishDiagnostics",
+                "params": {
+                    "uri": script,
+                    "diagnostics": []
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn keep_local_errors_after_broken_import() {
+        let (client, _recv) = initialize_language_server(None, None);
+        let script = path_to_uri(FIXTURES.join("lsp/diagnostics/pwd.nu"));
+        let broken = FIXTURES.join("lsp/notifications/issue_11522.nu");
+        let text = format!("use '{}'\n$no_such_var", broken.display());
+        let notification = open(&client, script, Some(text)).unwrap();
+        let diagnostics = notification.params["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0]["severity"], 1);
+        assert_eq!(diagnostics[0]["range"]["start"]["line"], 1);
     }
 }
