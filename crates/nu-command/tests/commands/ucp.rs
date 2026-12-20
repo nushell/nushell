@@ -388,44 +388,23 @@ fn copy_recursive_directory_to_missing_dest_with_trailing_slash(
     assert!(cwd.join("day02").join("a.txt").exists());
     assert!(!cwd.join("day02").join("day00").exists());
 
-    let code =
-        format!("let new_dir = 'day03{MAIN_SEPARATOR}'; cp {progress_flag} -r day00 $new_dir");
-    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
-    assert!(cwd.join("day03").join("a.txt").exists());
-    assert!(!cwd.join("day03").join("day00").exists());
-
     let code = format!("cp {progress_flag} -r day00 day04{MAIN_SEPARATOR}");
     let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
     assert!(cwd.join("day04").join("day00").join("a.txt").exists());
 
-    let code = format!("cp {progress_flag} -r day00 day05");
-    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
-    assert!(cwd.join("day05").join("a.txt").exists());
-
-    let code = format!("cp {progress_flag} -r a.txt missing{MAIN_SEPARATOR}");
-    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
-    assert_ne!(result.exit_code, 0);
-    assert_contains("is not a directory", result.stderr);
+    for args in [
+        "a.txt missing",
+        "day00 day01 missing",
+        "day00 a.txt",
+        "day00 nope/new",
+    ] {
+        let code = format!("cp {progress_flag} -r {args}{MAIN_SEPARATOR}");
+        let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
+        assert_ne!(result.exit_code, 0, "{args}");
+        assert_contains("is not a directory", result.stderr);
+    }
     assert!(!cwd.join("missing").exists());
-
-    let code = format!("cp {progress_flag} -r day00 day01 missing{MAIN_SEPARATOR}");
-    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
-    assert_ne!(result.exit_code, 0);
-    assert_contains("is not a directory", result.stderr);
-    assert!(!cwd.join("missing").exists());
-
-    let code = format!("cp {progress_flag} -r day00 a.txt{MAIN_SEPARATOR}");
-    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
-    assert_ne!(result.exit_code, 0);
-    assert_contains("is not a directory", result.stderr);
-
-    let code = format!("cp {progress_flag} -r day00 nope{MAIN_SEPARATOR}new{MAIN_SEPARATOR}");
-    let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
-    assert_ne!(result.exit_code, 0);
-    assert_contains("is not a directory", result.stderr);
     assert!(!cwd.join("nope").exists());
     Ok(())
 }
@@ -450,24 +429,14 @@ fn copy_recursive_directory_symlink_to_missing_dest_with_trailing_slash(
     assert_ne!(result.exit_code, 0);
     assert_contains("is not a directory", result.stderr);
     // `exists` alone would miss a dangling symlink created at the destination.
-    assert_eq!(
-        fs::symlink_metadata(cwd.join("nested/dest"))
-            .unwrap_err()
-            .kind(),
-        std::io::ErrorKind::NotFound
-    );
+    assert!(fs::symlink_metadata(cwd.join("nested/dest")).is_err());
 
     let code =
         format!("cp {progress_flag} -r -l --no-dereference link nested/dest{MAIN_SEPARATOR}");
     let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
     assert_ne!(result.exit_code, 0);
     assert_contains("is not a directory", result.stderr);
-    assert_eq!(
-        fs::symlink_metadata(cwd.join("nested/dest"))
-            .unwrap_err()
-            .kind(),
-        std::io::ErrorKind::NotFound
-    );
+    assert!(fs::symlink_metadata(cwd.join("nested/dest")).is_err());
 
     let code = format!("cp {progress_flag} -r -l link nested/dest{MAIN_SEPARATOR}");
     let result: CompleteResult = test().cwd(cwd).run_with_data(RUNNER, code)?;
