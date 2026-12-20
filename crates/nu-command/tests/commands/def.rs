@@ -388,6 +388,14 @@ fn def_wrapped_explicit_string_rest_keeps_literal(
     "string"
 )]
 #[case::glob_pattern("def --wrapped foo [...rest] { $rest.0 | describe }; foo *.rs", "glob")]
+#[case::glob_after_subexpression(
+    "def --wrapped foo [...rest] { $rest.0 | describe }; foo ('a')/*.rs",
+    "glob"
+)]
+#[case::empty_subexpression(
+    "def --wrapped foo [...rest] { $rest.0 | describe }; foo ('')/foo",
+    "string"
+)]
 fn def_wrapped_untyped_rest_describes_arguments(
     #[case] code: &str,
     #[case] expected: &str,

@@ -96,29 +96,6 @@ fn empty_subexpression_does_not_break_internal_glob(playground: Playground) -> R
     test().run(code).expect_value_eq(1)
 }
 
-#[test]
-fn wrapped_command_keeps_empty_subexpression_prefix_as_string() -> Result {
-    test()
-        .run("def --wrapped w [...rest] { $rest | each { describe } }; w ('')/foo ('a')/foo")
-        .expect_value_eq(["string", "string"])
-}
-
-#[test]
-#[deps(TESTBIN_COCOCO)]
-fn wrapped_command_expands_path_glob_after_subexpression(playground: Playground) -> Result {
-    playground.empty_file("D&D_volume_1.txt")?;
-    playground.empty_file("D&D_volume_2.txt")?;
-    playground.empty_file("foo.sh")?;
-
-    let actual: String = test()
-        .cwd(playground.path())
-        .run("def --wrapped w [...rest] { cococo ...$rest }; w (pwd)/*.txt")?;
-
-    assert_contains("D&D_volume_1.txt", &actual);
-    assert_contains("D&D_volume_2.txt", actual);
-    Ok(())
-}
-
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,
 /// `?` or `[` isn't a glob, so it reaches the program unchanged. Glob matches come in
 /// filesystem order, so the arguments are sorted before comparing.

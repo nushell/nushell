@@ -512,11 +512,16 @@ fn expand_glob(
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
+        let is_absolute = expand_tilde(arg).is_absolute();
 
         for m in matches {
             signals.check(&span)?;
-            if let Ok(arg) = m {
-                let mut arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
+            if let Ok(mut arg) = m {
+                // From a directory entered through a symlink, `..` leads to another place than `cwd`
+                // says. So a match of an absolute pattern outside `cwd` stays absolute.
+                if !is_absolute || arg.starts_with(cwd) {
+                    arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
+                }
                 // The program would read a file named `-rf` as an option
                 if arg.as_os_str().as_encoded_bytes().starts_with(b"-") {
                     arg = Path::new(".").join(arg);
@@ -952,6 +957,13 @@ mod test {
             let actual = expand_glob(&pattern, cwd, Span::test_data(), Signals::empty()).unwrap();
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
+
+        // An absolute match outside the current directory stays absolute
+        let pattern = cwd.join("*.txt");
+        let pattern = pattern.to_string_lossy();
+        let sub = cwd.join("sub");
+        let actual = expand_glob(&pattern, &sub, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, [cwd.join("a.txt"), cwd.join("b.txt")]);
 
         // The program would read a file named `-n` as an option
         playground.empty_file("-n")?;
