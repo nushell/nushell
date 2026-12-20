@@ -237,6 +237,13 @@ pub fn print_pipeline(
 ) -> Result<(), ShellError> {
     let to_stderr = engine_state.is_mcp || engine_state.is_lsp || engine_state.is_dap;
 
+    // A script's binary output goes to stdout as raw bytes instead of a hexdump table.
+    if engine_state.file.is_some()
+        && matches!(&pipeline, PipelineData::Value(Value::Binary { .. }, _))
+    {
+        return pipeline.print_raw(engine_state, no_newline, to_stderr);
+    }
+
     if let Some(hook) = stack.get_config(engine_state).hooks.display_output.clone() {
         let pipeline = eval_hook(
             engine_state,
