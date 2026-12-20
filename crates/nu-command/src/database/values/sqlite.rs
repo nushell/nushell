@@ -1162,10 +1162,16 @@ impl SQLiteQueryBuilder {
         sql
     }
 
+    fn bound_params(&self) -> Vec<Box<dyn ToSql>> {
+        self.sql_params
+            .iter()
+            .map(|s| Box::new(s.clone()) as Box<dyn ToSql>)
+            .collect()
+    }
+
     pub fn execute(&self, call_span: Span) -> Result<PipelineData, ShellError> {
         let conn = open_sqlite_db(&self.db_path, call_span)?;
         let sql = self.build_sql();
-        let params = NuSqlParams::List(Vec::new()); // FIXME: handle params properly
         let query = Spanned {
             item: sql,
             span: call_span,
@@ -1173,7 +1179,7 @@ impl SQLiteQueryBuilder {
         run_sql_query(
             &conn,
             &query,
-            params,
+            NuSqlParams::List(self.bound_params()),
             &self.signals,
             (!self.column_adapters.is_empty()).then_some(&self.column_adapters),
         )
@@ -1195,13 +1201,10 @@ impl SQLiteQueryBuilder {
                 call_span,
             ))
         })?;
-        let params: Vec<Box<dyn ToSql>> = self
-            .sql_params
-            .iter()
-            .map(|s| Box::new(s.clone()) as Box<dyn ToSql>)
-            .collect();
         let count: i64 = stmt
-            .query_row(rusqlite::params_from_iter(params), |row| row.get(0))
+            .query_row(rusqlite::params_from_iter(self.bound_params()), |row| {
+                row.get(0)
+            })
             .map_err(|e| {
                 ShellError::Generic(GenericError::new(
                     "Failed to execute count query",
@@ -1489,6 +1492,40 @@ mod test {
 
         if let Value::List { vals, .. } = value {
             assert_eq!(vals.len(), 2);
+        } else {
+            panic!("Expected list");
+        }
+    }
+
+    #[test]
+    fn sqlite_table_execute_binds_where_params() {
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        let db_path = temp_file.path().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute("CREATE TABLE test (id INTEGER, name TEXT)", [])
+                .unwrap();
+            conn.execute("INSERT INTO test (id, name) VALUES (1, 'first')", [])
+                .unwrap();
+            conn.execute("INSERT INTO test (id, name) VALUES (2, 'second')", [])
+                .unwrap();
+        }
+
+        let table = SQLiteQueryBuilder::new(db_path, "test".to_string(), Signals::empty())
+            .with_where(
+                "id = ? AND name = ?".to_string(),
+                vec!["2".to_string(), "second".to_string()],
+            );
+        assert_eq!(table.count(Span::test_data()).unwrap(), 1);
+
+        let result = table.execute(Span::test_data()).unwrap();
+        let value = result.into_value(Span::test_data()).unwrap();
+        if let Value::List { vals, .. } = value {
+            assert_eq!(vals.len(), 1);
+            let record = vals[0].as_record().unwrap();
+            assert_eq!(record.get("id"), Some(&Value::int(2, Span::test_data())));
         } else {
             panic!("Expected list");
         }
