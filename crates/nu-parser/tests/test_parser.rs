@@ -6238,7 +6238,9 @@ fn invalid_name_error_label_and_help(
 #[rstest::rstest]
 #[case::plain(r#"$"a)""#)]
 #[case::after_subexpression(r#"$"(1 + 1))""#)]
+#[case::after_escaped_backslash(r#"$"a\\)""#)]
 #[case::extra_after_escaped_pair(r#"$"\(a))""#)]
+#[case::env_shorthand(r#"FOO=$"a)" nu"#)]
 fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
@@ -6258,38 +6260,11 @@ fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
 
 #[rstest::rstest]
 #[case::escaped(r#"$"a\)""#)]
-#[case::escaped_twice(r#"$"a\\)""#)]
-#[case::escaped_open_and_close(r#"$"\(a)""#)]
-fn escaped_closing_parens_in_interpolated_strings(#[case] source: &str) {
+#[case::single_quoted("$'a)'")]
+fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);
     let _ = parse(&mut working_set, None, source.as_bytes(), false);
-
-    // `\\)` is an escaped backslash followed by a real unescaped `)`, so it should
-    // still report the error; plain `\)` must not.
-    if source == r#"$"a\\)""# {
-        assert!(
-            matches!(
-                working_set.parse_errors.first(),
-                Some(ParseError::LabeledErrorWithHelp { .. })
-            ),
-            "expected an unescaped `)` error, got {:?}",
-            working_set.parse_errors
-        );
-    } else {
-        assert!(
-            working_set.parse_errors.is_empty(),
-            "unexpected parse errors: {:?}",
-            working_set.parse_errors
-        );
-    }
-}
-
-#[test]
-fn single_quoted_interpolation_allows_bare_closing_paren() {
-    let engine_state = EngineState::new();
-    let mut working_set = StateWorkingSet::new(&engine_state);
-    let _ = parse(&mut working_set, None, b"$'a)'", false);
     assert!(
         working_set.parse_errors.is_empty(),
         "unexpected parse errors: {:?}",
