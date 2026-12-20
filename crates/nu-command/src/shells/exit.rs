@@ -43,31 +43,16 @@ impl Command for Exit {
         // A background job shares its job table with the shell, so cleaning up here would
         // kill every job. End only this job; the `Exit` error then unwinds through its
         // closure, and the job thread removes its own entry from the table.
-        if let Some(job) = &engine_state.current_job.background_thread_job {
+        if let Some(job) = engine_state.current_thread_job() {
             let _ = job.kill();
-            return Err(ShellError::Exit {
-                code: exit_code,
-                abort,
-            });
+        } else if cleanup((), engine_state).is_some() {
+            return Ok(Value::nothing(call.head).into_pipeline_data());
         }
 
-        if abort {
-            if cleanup((), engine_state).is_some() {
-                Ok(Value::nothing(call.head).into_pipeline_data())
-            } else {
-                Err(ShellError::Exit {
-                    code: exit_code,
-                    abort: true,
-                })
-            }
-        } else if cleanup((), engine_state).is_some() {
-            Ok(Value::nothing(call.head).into_pipeline_data())
-        } else {
-            Err(ShellError::Exit {
-                code: exit_code,
-                abort: false,
-            })
-        }
+        Err(ShellError::Exit {
+            code: exit_code,
+            abort,
+        })
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
