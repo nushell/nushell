@@ -6241,6 +6241,7 @@ fn invalid_name_error_label_and_help(
 #[case::after_escaped_backslash(r#"$"a\\)""#)]
 #[case::extra_after_escaped_pair(r#"$"\(a))""#)]
 #[case::env_shorthand(r#"FOO=$"a)" nu"#)]
+#[case::env_shorthand_alone(r#"FOO=$"a)""#)]
 fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
     let engine_state = EngineState::new();
     let mut working_set = StateWorkingSet::new(&engine_state);

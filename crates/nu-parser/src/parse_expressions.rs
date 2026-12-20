@@ -1854,7 +1854,9 @@ pub fn parse_expression(
             shorthand.push((lhs, rhs));
             pos += 1;
         } else {
-            working_set.parse_errors.truncate(starting_error_count);
+            if !rhs_is_interpolation {
+                working_set.parse_errors.truncate(starting_error_count);
+            }
             break;
         }
     }
