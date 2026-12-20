@@ -161,7 +161,7 @@ mod regex {
         let code = r#"
             $in
             | parse --regex "(\\w+) (.+) \\(#(\\d+)\\)"
-            | get 1.capture0
+            | get 1.capture1
         "#;
 
         test()
@@ -174,12 +174,19 @@ mod regex {
         let code = r#"
             $in
             | parse --regex "(?P<Hash>\\w+) (.+) \\(#(?P<PR>\\d+)\\)"
-            | get 1.capture1
+            | get 1.capture2
         "#;
 
         test()
             .run_with_data(code, nushell_git_log_oneline())
             .expect_value_eq("let format access variables also")
+    }
+
+    #[test]
+    fn unnamed_capture_groups_start_at_one() -> Result {
+        test()
+            .run(r#""test" | parse --regex "(\\w+)(\\w)" | columns | str join ",""#)
+            .expect_value_eq("capture1,capture2")
     }
 
     #[test]
