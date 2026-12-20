@@ -910,7 +910,8 @@ fn http_get_allow_errors_post_echo_type_mismatch() -> Result {
 
 /// A Content-Type whose subtype is not a file extension still names a format nushell can
 /// read: the full MIME type is mapped back to its file extensions, and the first one with
-/// a `from <ext>` command converts the response (#19662).
+/// a `from <ext>` command converts the response. Failing that, a `+json` structured-syntax
+/// suffix (RFC 6839) parses with `from json` (#19662).
 #[rstest::rstest]
 #[case::tsv(
     "text/tab-separated-values",
@@ -919,7 +920,13 @@ fn http_get_allow_errors_post_echo_type_mismatch() -> Result {
     "x"
 )]
 #[case::markdown("text/markdown", "# hi", "http get {url}/data | get 0.content", "hi")]
-fn http_get_content_type_mapped_by_mime_extensions(
+#[case::json_suffix(
+    "application/ld+json",
+    r#"{"a": "x"}"#,
+    "http get {url}/data | get a",
+    "x"
+)]
+fn http_get_content_type_mapped_to_a_converter(
     #[case] content_type: &str,
     #[case] body: &str,
     #[case] pipeline: &str,
@@ -937,52 +944,6 @@ fn http_get_content_type_mapped_by_mime_extensions(
     let code = pipeline.replace("{url}", &server.url());
 
     test().run(code).expect_value_eq(expected)
-}
-
-/// An `ld+json` response is a `+json` structured-syntax suffix (RFC 6839), so it parses
-/// with `from json` when the full subtype has no `from <subtype>` command (#19662).
-#[test]
-fn http_get_json_structured_syntax_suffix() -> Result {
-    let mut server = Server::new();
-
-    let _mock = server
-        .mock("GET", "/data")
-        .with_status(200)
-        .with_header("content-type", "application/ld+json")
-        .with_body(r#"{"a": 1}"#)
-        .create();
-
-    let code = format!("http get {url}/data | get a", url = server.url());
-
-    test().run(code).expect_value_eq(1)
-}
-
-/// A `+xml` structured-syntax suffix (RFC 6839) is deliberately not mapped to `from xml`:
-/// `from xml` rejects documents with a DTD, so SVG and XHTML downloads would error instead
-/// of returning the body. The response keeps coming back as a raw byte stream (#19664).
-#[rstest::rstest]
-#[case::atom("application/atom+xml", "<feed><title>t</title></feed>")]
-#[case::svg("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>")]
-#[case::xhtml(
-    "application/xhtml+xml",
-    "<html xmlns='http://www.w3.org/1999/xhtml'/>"
-)]
-fn http_get_xml_structured_syntax_suffix_stays_a_byte_stream(
-    #[case] content_type: &str,
-    #[case] body: &str,
-) -> Result {
-    let mut server = Server::new();
-
-    let _mock = server
-        .mock("GET", "/data")
-        .with_status(200)
-        .with_header("content-type", content_type)
-        .with_body(body)
-        .create();
-
-    let code = format!("http get {url}/data | describe", url = server.url());
-
-    test().run(code).expect_value_eq("byte stream")
 }
 
 /// The vendor spreadsheet types map back to `from xlsx` / `from ods` through their file
@@ -1015,15 +976,25 @@ fn http_get_vendor_spreadsheet_types_parse(
 }
 
 /// A Content-Type nushell has no converter for keeps returning the raw byte stream (#19662).
-/// So does a `*`, which is only valid in `Accept`: `mime_guess` reads it as "every
-/// extension" and would run a converter the body does not match (#19664).
+/// So does a `+xml` suffix: `from xml` rejects documents with a DTD, so mapping it would make
+/// SVG and XHTML downloads error. And so does a `*`, which is only valid in `Accept`:
+/// `mime_guess` reads it as "every extension" and would run a converter the body does not
+/// match (#19664).
 #[rstest::rstest]
-#[case::vendor("application/vnd.custom+zipx")]
-#[case::text_wildcard_subtype("text/*")]
-#[case::full_wildcard("*/*")]
-#[case::application_wildcard_subtype("application/*")]
+#[case::vendor("application/vnd.custom+zipx", "a,b\nc,d")]
+#[case::atom("application/atom+xml", "<feed><title>t</title></feed>")]
+#[case::svg("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>")]
+#[case::xhtml(
+    "application/xhtml+xml",
+    "<html xmlns='http://www.w3.org/1999/xhtml'/>"
+)]
+#[case::json_lines("application/stream+json", "{\"a\":1}\n{\"a\":2}\n")]
+#[case::text_wildcard_subtype("text/*", "a,b\nc,d")]
+#[case::full_wildcard("*/*", "a,b\nc,d")]
+#[case::application_wildcard_subtype("application/*", "a,b\nc,d")]
 fn http_get_content_type_without_converter_stays_a_byte_stream(
     #[case] content_type: &str,
+    #[case] body: &str,
 ) -> Result {
     let mut server = Server::new();
 
@@ -1031,7 +1002,7 @@ fn http_get_content_type_without_converter_stays_a_byte_stream(
         .mock("GET", "/data")
         .with_status(200)
         .with_header("content-type", content_type)
-        .with_body("a,b\nc,d")
+        .with_body(body)
         .create();
 
     let code = format!("http get {url}/data | describe", url = server.url());

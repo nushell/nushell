@@ -1166,11 +1166,14 @@ fn transform_response_using_content_type(
                     // A `+json` suffix (RFC 6839) names the format when the full subtype
                     // does not. `+xml` is deliberately not mapped: `from xml` rejects
                     // documents with a DTD, so SVG and XHTML downloads would error
-                    // instead of returning the body.
+                    // instead of returning the body. `stream+json` is newline-delimited
+                    // JSON, which `from json` rejects, so it keeps returning the stream.
                     .or_else(|| {
                         content_type
                             .suffix()
-                            .filter(|suffix| suffix.as_str() == "json")
+                            .filter(|suffix| {
+                                suffix.as_str() == "json" && content_type.subtype() != "stream"
+                            })
                             .map(|suffix| suffix.as_str().to_string())
                     })
             }
