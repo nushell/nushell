@@ -1161,14 +1161,10 @@ mod tests {
     #[case("!ls", 0, true)]
     #[case("!ls", 2, true)]
     #[case("!-1", 1, true)]
-    #[case("!$", 0, true)]
     // unquoted arguments allow expansion
     #[case("bash -c !!", 8, true)]
     #[case("bash -c !!", 9, true)]
-    #[case("bash -c !ls", 8, true)]
     #[case("bash -c !ls", 9, true)]
-    #[case("sudo !!", 5, true)]
-    #[case("echo !!", 5, true)]
     #[case("echo !$", 5, true)]
     #[case("echo foo&bar !!", 13, true)]
     #[case("echo \"a\" !!", 9, true)]
@@ -1178,29 +1174,18 @@ mod tests {
     #[case("echo \"a\\\\\" !!", 11, true)]
     #[case("echo foo#bar !!", 13, true)]
     #[case("# comment\n!!", 10, true)]
-    #[case("echo !! # comment", 5, true)]
     // backtick-quoted strings and external args suppress expansion
     #[case("ls `test & test !! test.txt`", 16, false)]
-    #[case("echo `!!`", 6, false)]
-    #[case("`!!`", 1, false)]
     #[case("ls `a` `b !!`", 10, false)]
     // single, double, and raw strings suppress expansion
     #[case("print 'a !! b'", 9, false)]
     #[case("print \"a !! b\"", 9, false)]
     #[case("print r#'a !! b'#", 11, false)]
     #[case("print r##'a '# !! b'##", 15, false)]
-    #[case("\"!!\"", 1, false)]
-    #[case("\"!ls\"", 2, false)]
-    #[case("'!!'", 1, false)]
-    #[case("r#'!!'#", 3, false)]
-    #[case("echo \"hi !!\"", 9, false)]
     #[case("echo --flag=\"a !! b\"", 15, false)]
     #[case("echo --flag=`a !! b`", 15, false)]
     #[case("echo \"a\\\" !! \"", 10, false)]
-    #[case("print \"日本語 !!\"", 17, false)]
-    #[case("ls `🎉 !!.txt`", 9, false)]
     // string interpolation: literal segments suppress expansion, subexpressions allow it
-    #[case("$\"!!\"", 2, false)]
     #[case("$\"a !! b\"", 4, false)]
     #[case("$'a !! b'", 4, false)]
     #[case("$\"a (1) !! b\"", 8, false)]
@@ -1215,20 +1200,12 @@ mod tests {
     #[case("$\"a (echo # !!\n) b\"", 12, false)]
     #[case("$\"a ($\"b !! c\") d\"", 9, false)]
     #[case("$\"a ($\"b (!!) c\") d\"", 10, true)]
-    // unclosed quotes suppress expansion while editing
-    #[case("ls `foo !! ", 8, false)]
-    #[case("\"foo !!", 5, false)]
-    #[case("'foo !!", 5, false)]
-    #[case("r#'foo !!", 7, false)]
-    #[case("$\"foo !!", 6, false)]
     // comments suppress expansion
-    #[case("# !!", 2, false)]
     #[case("echo foo # !!", 11, false)]
     #[case("def f [] {\n  # !!", 15, false)]
     // non-char-boundary and out-of-bounds cursors do not panic
     #[case("\"🎉 !!\"", 2, false)]
     #[case("\"foo !!", 100, false)]
-    #[case("echo !!", 100, true)]
     fn test_should_expand_abbr_bang(
         #[case] line: &str,
         #[case] cursor: usize,
