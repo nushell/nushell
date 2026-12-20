@@ -756,6 +756,26 @@ fn cached_block_captures_still_valid(working_set: &StateWorkingSet, block: &Bloc
     nested_source_blocks_still_valid(working_set, block, &mut HashSet::new())
 }
 
+/// Whether a nested block's source file still has the contents it was parsed from.
+///
+/// A cached block for an unchanged wrapper file can contain calls to blocks parsed from
+/// files it sourced. If one of those files changed on disk, reusing the wrapper would keep
+/// running the old definition, so treat the wrapper as stale and parse it again.
+fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bool {
+    let Some(span) = block.span else {
+        return true;
+    };
+    let Some(file) = working_set.find_file_by_span(span) else {
+        return true;
+    };
+    match std::fs::read(file.name.as_ref()) {
+        Ok(contents) => contents == *file.content,
+        // Virtual files and already-removed files aren't on disk to compare; leave those to
+        // their normal handling.
+        Err(_) => true,
+    }
+}
+
 fn nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     block: &Block,
@@ -782,6 +802,9 @@ fn expr_nested_source_blocks_still_valid(
                 && visited.insert(block_id)
             {
                 let nested = working_set.get_block(block_id);
+                if !block_source_matches_disk(working_set, nested) {
+                    return false;
+                }
                 if !nested
                     .captures
                     .iter()
