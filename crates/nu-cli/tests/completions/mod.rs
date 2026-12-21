@@ -4529,6 +4529,12 @@ fn filecompletions_for_redirection_target() {
     let command = "echo 'foo' o> foo e> `dir with space/`";
     let suggestions = completer.complete_blocking(command, command.len());
     match_suggestions(&expected, &suggestions);
+
+    // An incomplete redirection target still completes file paths.
+    let expected = vec!["`dir with space/`", "path/"];
+    let command = "echo 'foo' o> ";
+    let suggestions = completer.complete_blocking(command, command.len());
+    match_suggestions(&expected, &suggestions);
 }
 
 #[rstest]

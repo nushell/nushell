@@ -458,6 +458,29 @@ fn check_redirection_target(target: &RedirectionTarget, pos: usize) -> Option<&E
     })
 }
 
+/// Whether the cursor follows a redirection operator that has no target yet (`ls o> `).
+fn trails_incomplete_redirection(block: &Block, working_set: &StateWorkingSet, pos: usize) -> bool {
+    let Some(redirection) = block
+        .pipelines
+        .last()
+        .and_then(|pipeline| pipeline.elements.last())
+        .and_then(|element| element.redirection.as_ref())
+    else {
+        return false;
+    };
+    let (out, err) = match redirection {
+        PipelineRedirection::Single { target, .. } => (target, None),
+        PipelineRedirection::Separate { out, err } => (out, Some(err)),
+    };
+    [Some(out), err].into_iter().flatten().any(|target| {
+        matches!(target, RedirectionTarget::Incomplete { span } if span.end < pos
+            && working_set
+                .get_span_contents(Span::new(span.end, pos))
+                .iter()
+                .all(u8::is_ascii_whitespace))
+    })
+}
+
 /// A redirection target the cursor touches, in any block.
 fn check_redirection_in_block(block: &Block, pos: usize) -> Option<&Expression> {
     block
@@ -1715,12 +1738,25 @@ impl<'engine> CompletionEngine<'engine> {
             })
             .or_else(|| check_redirection_in_block(block, absolute_position));
 
-        let mut site = match innermost_expression(touched_expression, &chain) {
-            Some(expression) => {
-                Self::resolve_expression_site(expression, absolute_position, working_set)
-            }
-            None => Self::resolve_fallback_site(block, working_set, absolute_position),
-        };
+        // The block the cursor is in: the innermost one the chain descends into.
+        let cursor_block = chain
+            .iter()
+            .rev()
+            .find_map(|&(element, _)| descent_from(element, working_set, absolute_position))
+            .map_or(block, |(block_id, _)| working_set.get_block(block_id));
+
+        let mut site =
+            if trails_incomplete_redirection(cursor_block, working_set, absolute_position) {
+                let span = Span::point(absolute_position);
+                CompletionSite::at(absolute_position, SiteKind::File, span)
+            } else {
+                match innermost_expression(touched_expression, &chain) {
+                    Some(expression) => {
+                        Self::resolve_expression_site(expression, absolute_position, working_set)
+                    }
+                    None => Self::resolve_fallback_site(block, working_set, absolute_position),
+                }
+            };
 
         site = promote_row_condition_file(site, &chain, working_set, absolute_position);
 
