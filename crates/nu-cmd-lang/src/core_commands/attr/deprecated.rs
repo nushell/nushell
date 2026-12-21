@@ -20,7 +20,7 @@ impl Command for AttrDeprecated {
             .named(
                 "flag",
                 SyntaxShape::String,
-                "Mark a flag as deprecated rather than the command.",
+                "Mark a flag as deprecated by its long name, with or without --.",
                 None,
             )
             .named(
@@ -121,14 +121,15 @@ fn deprecated_record(call: WrapCall) -> Result<Value, ShellError> {
     }
     if let Some(Spanned { item, span }) = flag {
         // deprecation_info skips malformed records, so report the error here.
-        if item.trim_start_matches('-').is_empty() {
+        let name = item.strip_prefix("--").unwrap_or(&item);
+        if name.is_empty() || name.starts_with('-') {
             return Err(ShellError::IncorrectValue {
-                msg: "The flag name must not be empty or only dashes".into(),
+                msg: "Give the flag's long name, like `foo` or `--foo`".into(),
                 val_span: span,
                 call_span: call.head(),
             });
         }
-        record.push("flag", Value::string(item, span))
+        record.push("flag", Value::string(name, span))
     }
     if let Some(since) = since {
         record.push("since", Value::string(since.item, since.span))
