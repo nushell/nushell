@@ -1772,12 +1772,7 @@ fn hide_completes_defined_names_not_files() {
     let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
 
     let suggestions = completer.complete_blocking("hide zz", "hide zz".len());
-    let values: Vec<_> = suggestions
-        .iter()
-        .map(|suggestion| suggestion.value.as_str())
-        .collect();
-    assert!(values.contains(&"zzq"), "{values:?}");
-    assert!(values.contains(&"zzcommand"), "{values:?}");
+    match_suggestions(&vec!["zzcommand", "zzq"], &suggestions);
 
     let suggestions = completer.complete_blocking("hide ", "hide ".len());
     assert!(!suggestions.is_empty());

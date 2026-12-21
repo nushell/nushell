@@ -21,7 +21,8 @@ impl Command for Hide {
             ))
             .param(Parameter::Optional(
                 PositionalArg::new("members", SyntaxShape::Any)
-                    .desc("Which members of the module to hide."),
+                    .desc("Which members of the module to hide.")
+                    .completion(Completion::Builtin(BuiltinCompletion::ModuleExports)),
             ))
             .category(Category::Core)
     }
