@@ -228,6 +228,19 @@ fn missing_options() {
     assert_eq!(expected, actual);
 }
 
+#[derive(IntoValue, FromValue, Debug, PartialEq, Default)]
+struct QualifiedOptionStruct {
+    std_opt: std::option::Option<u32>,
+    core_opt: core::option::Option<u32>,
+}
+
+#[test]
+fn qualified_option_field_is_optional() {
+    let value = Value::test_record(Record::new());
+    let actual = QualifiedOptionStruct::from_value(value).unwrap();
+    assert_eq!(QualifiedOptionStruct::default(), actual);
+}
+
 #[derive(IntoValue, FromValue, Debug, PartialEq)]
 struct UnnamedFieldsStruct<T>(u32, String, T)
 where
