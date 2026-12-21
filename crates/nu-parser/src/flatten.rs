@@ -168,22 +168,25 @@ fn flatten_pipeline_element_into(
     flatten_expression_into(working_set, &pipeline_element.expr, output);
 
     if let Some(redirection) = pipeline_element.redirection.as_ref() {
-        let flatten_redirection_target = |target: &RedirectionTarget| {
+        let mut flatten_redirection_target = |target: &RedirectionTarget| {
             let span = target.span();
             // HACK: `2>` should be marked as garbage,
             // yet extra structure for such marginal case seems not worthy.
-            if working_set.get_span_contents(span) == b"2>" {
-                (span, FlatShape::Garbage)
+            let shape = if working_set.get_span_contents(span) == b"2>" {
+                FlatShape::Garbage
             } else {
-                (span, FlatShape::Redirection)
+                FlatShape::Redirection
+            };
+            output.push((span, shape));
+            if let Some(expr) = target.expr()
+                && expr.span != span
+            {
+                flatten_expression_into(working_set, expr, output);
             }
         };
         match redirection {
             PipelineRedirection::Single { target, .. } => {
-                output.push(flatten_redirection_target(target));
-                if let Some(expr) = target.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
+                flatten_redirection_target(target);
             }
             PipelineRedirection::Separate { out, err } => {
                 let (out, err) = if out.span() <= err.span() {
@@ -192,14 +195,8 @@ fn flatten_pipeline_element_into(
                     (err, out)
                 };
 
-                output.push(flatten_redirection_target(out));
-                if let Some(expr) = out.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
-                output.push(flatten_redirection_target(err));
-                if let Some(expr) = err.expr() {
-                    flatten_expression_into(working_set, expr, output);
-                }
+                flatten_redirection_target(out);
+                flatten_redirection_target(err);
             }
         }
     }

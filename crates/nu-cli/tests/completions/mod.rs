@@ -4658,6 +4658,16 @@ fn filecompletions_for_redirection_target() {
     let command = "echo 'foo' o> foo e> `dir with space/`";
     let suggestions = completer.complete_blocking(command, command.len());
     match_suggestions(&expected, &suggestions);
+
+    let separator = std::path::MAIN_SEPARATOR;
+    let expected = [
+        format!("`dir with space{separator}`"),
+        format!("path{separator}"),
+    ];
+    for command in ["echo 'foo' o> ", "(echo 'foo' o> "] {
+        let suggestions = completer.complete_blocking(command, command.len());
+        match_suggestions_by_string(&expected, &suggestions);
+    }
 }
 
 #[rstest]
