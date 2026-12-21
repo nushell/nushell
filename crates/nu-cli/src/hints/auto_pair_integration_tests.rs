@@ -11,6 +11,7 @@ use std::{
 use nu_ansi_term::Style;
 use nu_parser::parse;
 use nu_protocol::{
+    Signals,
     ast::Expr,
     engine::{EngineState, Stack, StateWorkingSet},
 };
@@ -282,6 +283,7 @@ fn make_external_hinter(repaint: reedline::RepaintSignal) -> ExternalHinter {
         closure,
         Style::new(),
         repaint,
+        Signals::empty(),
     )
 }
 

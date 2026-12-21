@@ -2,11 +2,12 @@ use log::error;
 use nu_ansi_term::Style;
 use nu_engine::ClosureEvalOnce;
 use nu_protocol::{
-    PipelineData, Record, Span, Value,
+    PipelineData, Record, Signals, Span, Value,
     engine::{Closure, EngineState, Stack},
 };
 use reedline::{Hinter, History, RepaintSignal};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The result of evaluating the external hinter closure.
@@ -25,7 +26,18 @@ struct HintResult {
 type Query = (String, usize, String);
 type Answer = (Query, Result<Option<HintResult>, String>);
 
-#[derive(Clone)]
+/// A single worker thread evaluates closures one at a time, draining superseded
+/// queries before each run. This caps the work at the running query plus the
+/// latest pending one and keeps side-effecting closures from overlapping.
+struct HintWorker {
+    request_tx: mpsc::Sender<Query>,
+    result_rx: mpsc::Receiver<Answer>,
+}
+
+/// How long `handle` waits for a fresh answer before returning the carried-over
+/// hint and letting the worker request a repaint when it finishes.
+const HINT_WAIT: Duration = Duration::from_millis(50);
+
 pub(crate) struct ExternalHinter {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
@@ -34,7 +46,7 @@ pub(crate) struct ExternalHinter {
     current_hint: String,
     current_next_token: Option<String>,
     last_query: Option<Query>,
-    answers: Arc<Mutex<Vec<Answer>>>,
+    worker: Option<HintWorker>,
     repaint: RepaintSignal,
     #[cfg(test)]
     answered_query: Option<Query>,
@@ -47,9 +59,11 @@ impl ExternalHinter {
         closure: Closure,
         style: Style,
         repaint: RepaintSignal,
+        signals: Signals,
     ) -> Self {
         let mut routed_engine = (*engine_state).clone();
         routed_engine.set_editor_owned_output(true);
+        routed_engine.set_signals(signals);
         Self {
             engine_state: Arc::new(routed_engine),
             stack,
@@ -58,80 +72,198 @@ impl ExternalHinter {
             current_hint: String::new(),
             current_next_token: None,
             last_query: None,
-            answers: Arc::default(),
+            worker: None,
             repaint,
             #[cfg(test)]
             answered_query: None,
         }
     }
 
-    fn evaluate_external_hint(
-        &self,
-        line: &str,
-        pos: usize,
-        cwd: &str,
-    ) -> Result<Option<HintResult>, String> {
-        // No call span available — this is a reedline hinter callback
-        let span = Span::unknown();
-        let context = Record::from_raw_cols_vals(
-            vec!["line".to_string(), "pos".to_string(), "cwd".to_string()],
-            vec![
-                Value::string(line, span),
-                Value::int(pos as i64, span),
-                Value::string(cwd, span),
-            ],
-            span,
-            span,
-        )
-        .map_err(|err| format!("failed to build context record: {err}"))?;
-
-        // Reuse completion-worker isolation so external commands cannot inherit
-        // Reedline's terminal through stdin, stdout or stderr.
-        let stack = Stack::with_parent(self.stack.clone())
-            .suppress_output()
-            .suppress_stdin();
-        let result = ClosureEvalOnce::try_new(
-            self.engine_state.as_ref(),
-            &stack,
+    fn ensure_worker(&mut self) {
+        if self.worker.is_some() {
+            return;
+        }
+        self.worker = spawn_worker(
+            Arc::clone(&self.engine_state),
+            Arc::clone(&self.stack),
             self.closure.clone(),
-            span,
-        )
+            self.repaint.clone(),
+        );
+    }
+
+    fn apply_answer(&mut self, query: Query, answer: Result<Option<HintResult>, String>) {
+        if self.last_query.as_ref() != Some(&query) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.answered_query = Some(query);
+        }
+        match answer {
+            Ok(Some(result)) => {
+                self.current_next_token = result.next_token;
+                self.current_hint = result.hint;
+            }
+            Ok(None) => {
+                self.current_next_token = None;
+                self.current_hint = String::new();
+            }
+            Err(err) => {
+                error!("external_hinter: {err}");
+                self.current_next_token = None;
+                self.current_hint = String::new();
+            }
+        }
+    }
+
+    fn drain_answers(&mut self) {
+        let mut answers = Vec::new();
+        if let Some(worker) = &self.worker {
+            while let Ok(answer) = worker.result_rx.try_recv() {
+                answers.push(answer);
+            }
+        }
+        for (query, answer) in answers {
+            self.apply_answer(query, answer);
+        }
+    }
+
+    fn wait_for_current_answer(&mut self) {
+        let deadline = Instant::now() + HINT_WAIT;
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let received = self
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.result_rx.recv_timeout(remaining).ok());
+            let Some((query, answer)) = received else {
+                break;
+            };
+            let is_current = self.last_query.as_ref() == Some(&query);
+            self.apply_answer(query, answer);
+            if is_current {
+                break;
+            }
+        }
+        self.drain_answers();
+    }
+}
+
+fn spawn_worker(
+    engine_state: Arc<EngineState>,
+    stack: Arc<Stack>,
+    closure: Closure,
+    repaint: RepaintSignal,
+) -> Option<HintWorker> {
+    let (request_tx, request_rx) = mpsc::channel::<Query>();
+    let (result_tx, result_rx) = mpsc::channel::<Answer>();
+
+    let spawned = std::thread::Builder::new()
+        .name("nu-external-hinter".into())
+        .spawn(move || {
+            while let Ok(mut query) = request_rx.recv() {
+                while let Ok(newer) = request_rx.try_recv() {
+                    query = newer;
+                }
+                let answer = crate::completions::catch_completion_panic(|| {
+                    evaluate_external_hint(
+                        engine_state.as_ref(),
+                        &stack,
+                        &closure,
+                        &query.0,
+                        query.1,
+                        &query.2,
+                    )
+                })
+                .unwrap_or_else(|_| Err("closure evaluation panicked".to_string()));
+                if engine_state.signals().interrupted() {
+                    engine_state.signals().reset();
+                    continue;
+                }
+                if result_tx.send((query, answer)).is_err() {
+                    return;
+                }
+                repaint.request_repaint();
+            }
+        });
+
+    match spawned {
+        Ok(_) => Some(HintWorker {
+            request_tx,
+            result_rx,
+        }),
+        Err(err) => {
+            error!("external_hinter: failed to spawn evaluation thread: {err}");
+            None
+        }
+    }
+}
+
+fn evaluate_external_hint(
+    engine_state: &EngineState,
+    stack: &Arc<Stack>,
+    closure: &Closure,
+    line: &str,
+    pos: usize,
+    cwd: &str,
+) -> Result<Option<HintResult>, String> {
+    // No call span available — this is a reedline hinter callback
+    let span = Span::unknown();
+    let context = Record::from_raw_cols_vals(
+        vec!["line".to_string(), "pos".to_string(), "cwd".to_string()],
+        vec![
+            Value::string(line, span),
+            Value::int(pos as i64, span),
+            Value::string(cwd, span),
+        ],
+        span,
+        span,
+    )
+    .map_err(|err| format!("failed to build context record: {err}"))?;
+
+    // Reuse completion-worker isolation so external commands cannot inherit
+    // Reedline's terminal through stdin, stdout or stderr.
+    let stack = Stack::with_parent(Arc::clone(stack))
+        .suppress_output()
+        .suppress_stdin();
+    let result = ClosureEvalOnce::try_new(engine_state, &stack, closure.clone(), span)
         .and_then(|eval| eval.add_arg(Value::record(context, span)))
         .and_then(|closure| closure.run_with_input(PipelineData::empty()))
         .and_then(|data| data.into_value(span));
 
-        match result {
-            Ok(Value::String { val, .. }) => Ok(Some(HintResult {
-                hint: val,
-                next_token: None,
-            })),
-            Ok(Value::Record { val, .. }) => {
-                let hint = val
-                    .get("hint")
-                    .and_then(|v| v.as_str().ok())
-                    .map(|s| s.to_string());
-                let next_token = val
-                    .get("next_token")
-                    .and_then(|v| v.as_str().ok())
-                    .map(|s| s.to_string());
-                match hint {
-                    Some(hint) => Ok(Some(HintResult { hint, next_token })),
-                    None => {
-                        error!("external_hinter: record return must contain a 'hint' string field");
-                        Ok(None)
-                    }
+    match result {
+        Ok(Value::String { val, .. }) => Ok(Some(HintResult {
+            hint: val,
+            next_token: None,
+        })),
+        Ok(Value::Record { val, .. }) => {
+            let hint = val
+                .get("hint")
+                .and_then(|v| v.as_str().ok())
+                .map(|s| s.to_string());
+            let next_token = val
+                .get("next_token")
+                .and_then(|v| v.as_str().ok())
+                .map(|s| s.to_string());
+            match hint {
+                Some(hint) => Ok(Some(HintResult { hint, next_token })),
+                None => {
+                    error!("external_hinter: record return must contain a 'hint' string field");
+                    Ok(None)
                 }
             }
-            Ok(Value::Nothing { .. }) => Ok(None),
-            Ok(value) => {
-                error!(
-                    "external_hinter: unsupported closure return type {}",
-                    value.get_type()
-                );
-                Ok(None)
-            }
-            Err(err) => Err(format!("closure evaluation failed: {err}")),
         }
+        Ok(Value::Nothing { .. }) => Ok(None),
+        Ok(value) => {
+            error!(
+                "external_hinter: unsupported closure return type {}",
+                value.get_type()
+            );
+            Ok(None)
+        }
+        Err(err) => Err(format!("closure evaluation failed: {err}")),
     }
 }
 
@@ -159,6 +291,7 @@ impl Hinter for ExternalHinter {
             .is_some_and(|(last_line, last_pos, last_cwd)| {
                 last_line == line && *last_pos == pos && last_cwd == cwd
             });
+        let mut dispatched = false;
         if !same_query {
             // Keep the part of the previous hint that still applies while the
             // closure evaluates in the background.
@@ -181,55 +314,31 @@ impl Hinter for ExternalHinter {
 
             let query = (line.to_string(), pos, cwd.to_string());
             self.last_query = Some(query.clone());
-            let hinter = self.clone();
-            if let Err(err) = std::thread::Builder::new()
-                .name("nu-external-hinter".into())
-                .spawn(move || {
-                    // Outside this guard, the process panic hook takes the terminal
-                    // out of raw mode.
-                    let answer = crate::completions::catch_completion_panic(|| {
-                        hinter.evaluate_external_hint(&query.0, query.1, &query.2)
-                    })
-                    .unwrap_or_else(|_| Err("closure evaluation panicked".to_string()));
-                    if let Ok(mut answers) = hinter.answers.lock() {
-                        answers.push((query, answer));
-                    }
-                    hinter.repaint.request_repaint();
-                })
-            {
-                error!("external_hinter: failed to spawn evaluation thread: {err}");
-                self.current_hint.clear();
-                self.current_next_token = None;
+            self.ensure_worker();
+            let submitted = self
+                .worker
+                .as_ref()
+                .map(|worker| worker.request_tx.send(query));
+            match submitted {
+                Some(Ok(())) => dispatched = true,
+                Some(Err(err)) => {
+                    error!("external_hinter: failed to submit evaluation: {err}");
+                    self.current_hint.clear();
+                    self.current_next_token = None;
+                    self.last_query = None;
+                }
+                None => {
+                    self.current_hint.clear();
+                    self.current_next_token = None;
+                    self.last_query = None;
+                }
             }
         }
 
-        let answers = self
-            .answers
-            .lock()
-            .map(|mut queue| std::mem::take(&mut *queue));
-        for (query, answer) in answers.unwrap_or_default() {
-            if self.last_query.as_ref() != Some(&query) {
-                continue;
-            }
-            #[cfg(test)]
-            {
-                self.answered_query = Some(query);
-            }
-            match answer {
-                Ok(Some(result)) => {
-                    self.current_next_token = result.next_token;
-                    self.current_hint = result.hint;
-                }
-                Ok(None) => {
-                    self.current_next_token = None;
-                    self.current_hint = String::new();
-                }
-                Err(err) => {
-                    error!("external_hinter: {err}");
-                    self.current_next_token = None;
-                    self.current_hint = String::new();
-                }
-            }
+        if dispatched {
+            self.wait_for_current_answer();
+        } else {
+            self.drain_answers();
         }
 
         if use_ansi_coloring && !self.current_hint.is_empty() {
@@ -340,6 +449,7 @@ mod tests {
             closure,
             Style::new(),
             RepaintSignal::default(),
+            Signals::empty(),
         )
     }
 

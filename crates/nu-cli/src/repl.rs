@@ -27,7 +27,8 @@ use nu_path::AbsolutePathBuf;
 use nu_protocol::shell_error::io::IoError;
 use nu_protocol::{BannerKind, ShellIntegrationConfig, ShellWarning, shell_error};
 use nu_protocol::{
-    Config, HistoryConfig, HistoryFileFormat, PipelineData, ShellError, Span, Spanned, Value,
+    Config, HistoryConfig, HistoryFileFormat, PipelineData, ShellError, Signals, Span, Spanned,
+    Value,
     config::NuCursorShape,
     engine::{EngineState, JobOutput, Stack},
     report_shell_error, report_shell_warning,
@@ -47,7 +48,7 @@ use reedline::{
     Reedline, SemanticPromptMarkers, Vi,
 };
 use std::ffi::OsStr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
     env::temp_dir,
@@ -1000,16 +1001,20 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     } else {
         line_editor.disable_status_line()
     };
+    let mut hint_signals = None;
     line_editor = if config.use_ansi_coloring.get(engine_state) && config.show_hints {
         let style = hint_style;
         if let Some(closure) = config.hinter.closure.as_ref() {
             let repaint = line_editor.repaint_signal();
+            let signals = Signals::new(Arc::new(AtomicBool::new(false)));
+            hint_signals = Some(signals.clone());
             line_editor.with_hinter(Box::new(ExternalHinter::new(
                 engine_reference.clone(),
                 stack_arc.clone(),
                 closure.clone(),
                 style,
                 repaint,
+                signals,
             )))
         } else {
             line_editor.with_hinter(Box::new(CwdAwareHinter::default().with_style(style)))
@@ -1116,6 +1121,10 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let interactive_prompt = build_interactive_prompt(engine_state, &mut line_editor);
     engine_state.wait_for_foreground();
     let input = line_editor.read_line(&interactive_prompt);
+    if let Some(signals) = &hint_signals {
+        // Stop any external hinter closure still evaluating for the submitted line.
+        signals.trigger();
+    }
     write_released_job_output(engine_state);
 
     // This lists all of the stack references that we have cleaned up
