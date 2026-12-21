@@ -2523,6 +2523,7 @@ pub struct NuCompleter {
     options: CompletionOptions,
     cache: NarrowingCache,
     cache_env: CacheEnv,
+    background: bool,
     worker: Option<CompletionWorker>,
     /// Latest answer and its query.
     latest: Option<Completed>,
@@ -2550,6 +2551,7 @@ impl NuCompleter {
             stack,
             cache,
             cache_env,
+            background: config.completions.background,
             worker: None,
             latest: None,
             terminal_taken: TerminalTaken::default(),
@@ -2653,12 +2655,19 @@ impl NuCompleter {
     }
 
     pub fn complete_blocking(&mut self, line: &str, pos: usize) -> Suggestions {
+        self.wait_for_completion(line, pos)
+            .into_shared()
+            .unwrap_or_default()
+    }
+
+    /// Keep the provisional status on timeout so Reedline cannot accept a stale value.
+    fn wait_for_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
         const BLOCKING_TIMEOUT: Duration = Duration::from_secs(30);
 
-        let fallback = match self.complete(line, pos) {
-            CompletionResult::Fresh { suggestions, .. } => return suggestions,
-            in_flight => in_flight.into_shared().unwrap_or_default(),
-        };
+        let fallback = self.request_completion(line, pos);
+        if !fallback.is_provisional() {
+            return fallback;
+        }
 
         let deadline = Instant::now() + BLOCKING_TIMEOUT;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -2666,18 +2675,14 @@ impl NuCompleter {
                 break;
             };
             if self.fold_completed(done) {
-                return self.complete(line, pos).into_shared().unwrap_or_default();
+                return self.request_completion(line, pos);
             }
         }
 
         fallback
     }
-}
 
-// No `with_partial` on the results: reedline derives Tab's shared prefix itself, lining
-// up suggestions that replace different spans.
-impl ReedlineCompleter for NuCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+    fn request_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
         let query = CompletionQuery::new(line, pos);
         self.drain_completed();
 
@@ -2721,6 +2726,24 @@ impl ReedlineCompleter for NuCompleter {
         }
 
         CompletionResult::stale_or_pending(fallback, CompletionOrigin::new(line, pos))
+    }
+}
+
+// No `with_partial` on the results: reedline derives Tab's shared prefix itself, lining
+// up suggestions that replace different spans.
+impl ReedlineCompleter for NuCompleter {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        // A request that outlived its wait still runs, and a new one would queue behind it.
+        let worker_behind = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.pending.is_some())
+            && !self.drain_completed();
+        if self.background || worker_behind {
+            self.request_completion(line, pos)
+        } else {
+            self.wait_for_completion(line, pos)
+        }
     }
 
     fn poll_completion(&mut self) -> CompletionStatus {
@@ -3263,6 +3286,48 @@ mod completer_tests {
             assert_eq!(values, expected, "after {source}");
             assert!(cache.fresh(&q(line), completer.cache_env).is_none());
         }
+    }
+
+    #[test]
+    fn foreground_completion_does_not_wait_behind_a_pending_request() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        completer.background = false;
+        // Keep both channels open without producing a result, as after a timeout.
+        let (request_tx, request_rx) = mpsc::channel();
+        let (_result_tx, result_rx) = mpsc::channel();
+        completer.worker = Some(CompletionWorker {
+            request_tx,
+            result_rx,
+            pending: Some(CompletionQuery::new("ls | c", 6)),
+        });
+
+        let start = Instant::now();
+        assert!(completer.complete("ls | cd", 7).is_pending());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(request_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn foreground_completion_returns_the_directory_before_the_next_key() {
+        let dir = tempfile::tempdir().expect("temporary working directory");
+        std::fs::create_dir(dir.path().join("Projects")).expect("completion candidate");
+        let mut engine = test_engine();
+        let mut stack = Stack::new();
+        Arc::make_mut(&mut engine).add_env_var(
+            "PWD".into(),
+            Value::test_string(dir.path().to_string_lossy()),
+        );
+        let mut config = engine.get_config().as_ref().clone();
+        config.completions.background = false;
+        stack.config = Some(Arc::new(config));
+        let mut completer = NuCompleter::new(engine, Arc::new(stack));
+
+        let line = "cd Pr";
+        let result = completer.complete(line, line.len());
+        assert!(!result.is_provisional());
+        assert_eq!(result.suggestions().len(), 1);
+        assert!(result.suggestions()[0].value.starts_with("Projects"));
+        assert_eq!(completer.poll_completion(), CompletionStatus::Idle);
     }
 
     /// A cache handed to a new per-prompt completer must still answer the previous prompt's

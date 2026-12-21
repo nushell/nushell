@@ -347,6 +347,13 @@ $env.config.completions.sort = "smart"
 # Default: false
 $env.config.completions.case_sensitive = false
 
+# completions.background (bool): Controls whether the editor accepts input during completion.
+# true: Keep editing while completions are computed.
+# false: Wait up to 30 seconds for completions before processing the next key.
+# Use false to let Tab finish before a following Enter. Slow completers can delay input.
+# Default: true
+$env.config.completions.background = true
+
 # completions.quick (bool): Controls auto-selection of single completion results.
 # true: Auto-select the completion when only one option remains.
 # false: Always require explicit selection.
