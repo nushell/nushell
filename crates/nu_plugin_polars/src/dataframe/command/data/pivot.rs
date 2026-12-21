@@ -62,7 +62,7 @@ impl PluginCommand for PivotDF {
             .named(
                 "aggregate",
                 SyntaxShape::Any,
-                "Aggregation to apply when pivoting. The following are supported: first, sum, min, max, mean, median, count, last, or a custom expression.",
+                "Aggregation to apply when pivoting. The following are supported: first, sum, min, max, mean, median, count, last, item, or a custom expression.",
                 Some('a'),
             )
             .named(
