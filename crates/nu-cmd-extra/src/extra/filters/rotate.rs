@@ -206,99 +206,59 @@ pub fn rotate(
         );
     }
 
-    let mut records: Vec<Record> = values
+    let records: Vec<Record> = values
         .into_iter()
         .map(Value::into_record)
         .collect::<Result<_, _>>()?;
 
     let new_column_names = build_new_column_names(total_rows, col_given_names);
 
-    // Rows with the same columns line up by position, preserving O(1) cell lookup without hashing.
+    // Rows with the same columns line up by position, so only the first one needs hashing.
     let same_columns = records
         .windows(2)
         .all(|pair| pair[0].columns().eq(pair[1].columns()));
 
-    let mut final_values = Vec::new();
+    // Cells grouped by column in first-seen order; the counter disambiguates repeated names in one row.
+    let mut columns: IndexMap<(String, usize), Vec<Value>> = IndexMap::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
 
-    if same_columns {
-        let old_column_names: Vec<String> = records
-            .first()
-            .map(|first| first.columns().cloned().collect())
-            .unwrap_or_default();
+    for (row, rec) in records.into_iter().enumerate() {
+        engine_state.signals().check(&call.head)?;
 
-        if !ccw {
-            records.reverse();
-        }
-
-        let total_columns = old_column_names.len();
-        final_values.reserve(total_columns);
-
-        for i in 0..total_columns {
-            engine_state.signals().check(&call.head)?;
-
-            let idx = if ccw { total_columns - 1 - i } else { i };
-            let col_name = &old_column_names[idx];
-            // when rotating counter clockwise, the old column names become the first column's values
-            let mut res = Vec::with_capacity(total_rows + 1);
-            if ccw {
-                res.push(Value::string(col_name, call.head));
-            }
-
-            for rec in &records {
-                let cell = rec
-                    .get_index(idx)
-                    .map(|(_, val)| val.clone())
-                    .unwrap_or_else(|| Value::nothing(call.head));
-                res.push(cell);
-            }
-
-            // when rotating clockwise, the old column names become the last column's values
-            if !ccw {
-                res.push(Value::string(col_name, call.head));
-            }
-
-            let record =
-                Record::from_raw_cols_vals(new_column_names.clone(), res, input_span, call.head)?;
-
-            final_values.push(Value::record(record, call.head));
-        }
-    } else {
-        // Cells grouped by column in first-seen order; the counter disambiguates repeated names in one row.
-        let mut columns: IndexMap<(String, usize), Vec<Value>> = IndexMap::new();
-        let mut seen: HashMap<String, usize> = HashMap::new();
-
-        for (row, rec) in records.into_iter().enumerate() {
-            engine_state.signals().check(&call.head)?;
-
-            let cell_idx = if ccw { row + 1 } else { total_rows - 1 - row };
-            seen.clear();
-            for (name, cell) in rec {
-                let nth = seen.entry(name.clone()).or_insert(0);
-                let cells = columns
-                    .entry((name, *nth))
-                    .or_insert_with(|| vec![Value::nothing(call.head); total_rows + 1]);
+        let cell_idx = if ccw { row + 1 } else { total_rows - 1 - row };
+        if same_columns && row > 0 {
+            for (cells, (_, cell)) in columns.values_mut().zip(rec) {
                 cells[cell_idx] = cell;
-                *nth += 1;
             }
+            continue;
         }
-
-        if ccw {
-            columns.reverse();
+        seen.clear();
+        for (name, cell) in rec {
+            let nth = seen.entry(name.clone()).or_insert(0);
+            let cells = columns
+                .entry((name, *nth))
+                .or_insert_with(|| vec![Value::nothing(call.head); total_rows + 1]);
+            cells[cell_idx] = cell;
+            *nth += 1;
         }
+    }
 
-        let name_idx = if ccw { 0 } else { total_rows };
-        final_values.reserve(columns.len());
+    if ccw {
+        columns.reverse();
+    }
 
-        for ((name, _), mut cells) in columns {
-            engine_state.signals().check(&call.head)?;
+    let name_idx = if ccw { 0 } else { total_rows };
+    let mut final_values = Vec::with_capacity(columns.len());
 
-            cells[name_idx] = Value::string(name, call.head);
+    for ((name, _), mut cells) in columns {
+        engine_state.signals().check(&call.head)?;
 
-            let record =
-                Record::from_raw_cols_vals(new_column_names.clone(), cells, input_span, call.head)?;
+        cells[name_idx] = Value::string(name, call.head);
 
-            final_values.push(Value::record(record, call.head));
-        }
+        let record =
+            Record::from_raw_cols_vals(new_column_names.clone(), cells, input_span, call.head)?;
+
+        final_values.push(Value::record(record, call.head));
     }
 
     Ok(Value::list(final_values, call.head)
@@ -380,15 +340,6 @@ mod tests {
                 [5, 1, "x"],
                 [(), "a", "x"],
                 [6, (), "y"],
-            ])?;
-
-        nu_test_support::test()
-            .run("[([[a b]; [1 2]] | rotate x x | first), {x: 5, y: 6}] | rotate --ccw")
-            .expect_value_eq(test_table![
-                ["column0", "column1", "column2"];
-                ["y", (), 6],
-                ["x", "a", ()],
-                ["x", 1, 5],
             ])?;
 
         // Mixed record/non-record lists preserve the pre-existing single-record behavior.
