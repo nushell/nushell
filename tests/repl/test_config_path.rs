@@ -763,6 +763,39 @@ fn system_resolve_paths_smoke() {
 
 // ─── Broken / dangling config symlinks (#18710) ───────────────────────────
 
+/// `nu --login -c` must load autoload scripts just like `nu --login --execute`
+/// and the interactive REPL do (#15437).
+#[test]
+#[deps(NU)]
+fn login_commands_load_autoload_scripts(playground: Playground) -> Result {
+    use std::process::Command;
+
+    let config_home = playground.path().join("config-home");
+    let autoload_dir = config_home.join("autoload");
+    fs::create_dir_all(&autoload_dir)?;
+    fs::write(
+        autoload_dir.join("greeting.nu"),
+        "def autoload-greeting [] { 'loaded' }\n",
+    )?;
+
+    let output = Command::new(NU.path())
+        .current_dir(playground.path())
+        .arg("--login")
+        .arg("--config-home")
+        .arg(&config_home)
+        .args(["--commands", "autoload-greeting"])
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "nu --login -c should load autoload scripts; stderr={stderr}"
+    );
+    assert_eq!(stdout.trim(), "loaded", "stderr={stderr}");
+    Ok(())
+}
+
 /// Default `config.nu` as a dangling symlink must not block startup: use
 /// built-in defaults, warn on stderr, and never remove the symlink.
 #[cfg(not(windows))]

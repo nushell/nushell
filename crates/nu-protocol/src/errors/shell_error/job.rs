@@ -36,6 +36,14 @@ pub enum JobError {
     )]
     AlreadyFrozen { span: Span, id: JobId },
 
+    #[error("Mailbox for job {id} is closed")]
+    #[diagnostic(code(nu::shell::job::mailbox_closed))]
+    MailboxClosed {
+        #[label = "The job is still listed, but its mailbox is gone"]
+        span: Span,
+        id: JobId,
+    },
+
     #[error("No message was received in the requested time interval")]
     #[diagnostic(
         code(nu::shell::job::recv_timeout),

@@ -168,6 +168,44 @@ fn http_get_with_custom_headers_as_records() -> Result {
 }
 
 #[test]
+fn http_get_omits_null_headers() -> Result {
+    let mut server = Server::new();
+    let mock = server
+        .mock("GET", "/")
+        .match_header("x-optional", mockito::Matcher::Missing)
+        .match_header("x-keep", "yes")
+        .with_body("ok")
+        .expect(2)
+        .create();
+    for headers in [
+        "{X-Optional: null, X-Keep: yes}",
+        "[X-Optional null X-Keep yes]",
+    ] {
+        test()
+            .run_with_data(format!("http get -H {headers} $in"), server.url())
+            .expect_value_eq("ok")?;
+    }
+    mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_get_with_unconvertible_custom_header_value_errors() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("GET", "/").expect(0).create();
+
+    let err = test()
+        .run_with_data("http get -H {X-Token: [a b]} $in", server.url())
+        .expect_shell_error()?;
+    assert!(
+        matches!(err, ShellError::CantConvert { .. }),
+        "expected cant_convert, got {err:?}"
+    );
+    mock.assert();
+    Ok(())
+}
+
+#[test]
 fn http_get_full_response() -> Result {
     let mut server = Server::new();
 
