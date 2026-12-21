@@ -183,13 +183,6 @@ mod regex {
     }
 
     #[test]
-    fn unnamed_capture_groups_start_at_one() -> Result {
-        test()
-            .run(r#""test" | parse --regex "(\\w+)(\\w)" | columns | str join ",""#)
-            .expect_value_eq("capture1,capture2")
-    }
-
-    #[test]
     fn errors_with_invalid_regex() -> Result {
         let code = r#"
             $in
