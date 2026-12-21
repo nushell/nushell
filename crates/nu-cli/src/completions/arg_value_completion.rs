@@ -269,31 +269,18 @@ impl<'a> ArgValueCompletion<'a> {
 /// fulfilled by a path, so their default completion should stay empty.
 fn shape_allows_path_fallback(shape: &SyntaxShape) -> bool {
     match shape {
-        SyntaxShape::Boolean
-        | SyntaxShape::Int
-        | SyntaxShape::Float
-        | SyntaxShape::Number
-        | SyntaxShape::Closure(_)
-        | SyntaxShape::Block
-        | SyntaxShape::Record(_)
-        | SyntaxShape::Table(_)
-        | SyntaxShape::List(_)
-        | SyntaxShape::Binary
-        | SyntaxShape::DateTime
-        | SyntaxShape::Duration
-        | SyntaxShape::Filesize
-        | SyntaxShape::Range
-        | SyntaxShape::Nothing
-        | SyntaxShape::CellPath
-        | SyntaxShape::Signature
-        | SyntaxShape::ExternalSignature
-        | SyntaxShape::ImportPattern
-        | SyntaxShape::MatchBlock
-        | SyntaxShape::Operator
-        | SyntaxShape::VarWithOptType
-        | SyntaxShape::Keyword(_, _)
-        | SyntaxShape::Custom(_) => false,
+        SyntaxShape::Any
+        | SyntaxShape::Directory
+        | SyntaxShape::Error
+        | SyntaxShape::Expression
+        | SyntaxShape::ExternalArgument
+        | SyntaxShape::Filepath
+        | SyntaxShape::FullCellPath
+        | SyntaxShape::GlobPattern
+        | SyntaxShape::MathExpression
+        | SyntaxShape::RowCondition
+        | SyntaxShape::String => true,
         SyntaxShape::OneOf(shapes) => shapes.iter().any(shape_allows_path_fallback),
-        _ => true,
+        _ => false,
     }
 }

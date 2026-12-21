@@ -644,6 +644,13 @@ fn custom_command_non_path_arguments_do_not_complete_files(
     vec![folder("test_a"), folder("test_a_symlink"), folder("test_b")],
     4
 )]
+/// A `oneof` with a string-like member keeps the file fallback
+#[case::oneof_with_string("
+    def my-command [arg: oneof<int, string>] {}",
+    "my-command test", None,
+    vec![folder("test_a"), folder("test_a_symlink"), folder("test_b")],
+    4
+)]
 /// Custom function arguments mixed with subcommands
 #[case::arguments_and_subcommands(r#"
     def foo [i: directory] {}
