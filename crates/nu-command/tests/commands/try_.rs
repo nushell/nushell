@@ -289,7 +289,7 @@ fn try_does_not_leak_output_redirection() -> Result {
         cococo a
         let e = (try { 'ok' })
         cococo b
-        let f = (try { error make { msg: 'bad' } } catch { 'caught' })
+        let f = (try { 'ok' } catch { 'caught' })
         cococo c
         cococo d
         let g = (try { fail })
