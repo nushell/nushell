@@ -1495,29 +1495,11 @@ mod test {
         } else {
             panic!("Expected list");
         }
-    }
 
-    #[test]
-    fn sqlite_table_execute_binds_where_params() {
-        use tempfile::NamedTempFile;
-
-        let temp_file = NamedTempFile::new().unwrap();
-        let db_path = temp_file.path().to_path_buf();
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute("CREATE TABLE test (id INTEGER, name TEXT)", [])
-                .unwrap();
-            conn.execute("INSERT INTO test (id, name) VALUES (1, 'first')", [])
-                .unwrap();
-            conn.execute("INSERT INTO test (id, name) VALUES (2, 'second')", [])
-                .unwrap();
-        }
-
-        let table = SQLiteQueryBuilder::new(db_path, "test".to_string(), Signals::empty())
-            .with_where(
-                "id = ? AND name = ?".to_string(),
-                vec!["2".to_string(), "second".to_string()],
-            );
+        let table = table.with_where(
+            "id = ? AND name = ?".to_string(),
+            vec!["2".to_string(), "second".to_string()],
+        );
         assert_eq!(table.count(Span::test_data()).unwrap(), 1);
 
         let result = table.execute(Span::test_data()).unwrap();
