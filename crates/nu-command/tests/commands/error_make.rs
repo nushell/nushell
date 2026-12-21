@@ -316,8 +316,48 @@ fn error_source_metadata_available_in_caught_error_json() -> Result {
                 }
             }
         } catch {|err|
-            let details = $err.details | to json | from json
+            let details = $err.details
             ($details.src.name == 'example.md') and ($details.src.path == '/path/to/example.md') and (($details.src | columns) == ['name', 'path']) and ($details.labels.0.location.file == 'example.md') and ($details.labels.0.location.start == 0) and ($details.labels.0.location.end == 10)
+        }
+    ";
+
+    test().run(code).expect_value_eq(true)
+}
+
+#[test]
+fn caught_error_details_can_be_reraised() -> Result {
+    let code = "
+        try {
+            error make {
+                msg: m
+                label: { text: t, span: { start: 0, end: 3 } }
+                src: { name: 'a.md', text: 'abc' }
+            }
+        } catch {|err|
+            error make $err.details
+        }
+    ";
+
+    let err = test().run(code).expect_labeled_error()?;
+    assert_eq!(err.msg, "m");
+    Ok(())
+}
+
+#[test]
+fn caught_error_details_keep_inner_src() -> Result {
+    let code = "
+        try {
+            error make {
+                msg: outer
+                inner: [{
+                    msg: inner
+                    label: { text: t, span: { start: 0, end: 3 } }
+                    src: { name: 'a.md', text: 'abc' }
+                }]
+            }
+        } catch {|err|
+            let inner = $err.details.inner.0
+            ($inner.src.name == 'a.md') and ($inner.labels.0.location.file == 'a.md')
         }
     ";
 

@@ -191,18 +191,24 @@ impl LabeledError {
     /// Create a [`LabeledError`] from a [`ShellError`], keeping the source metadata of
     /// external-source errors created by `error make`.
     pub fn from_shell_error(err: &ShellError) -> Self {
-        let mut labeled = Self::from_diagnostic(err);
-        labeled.src = match err {
-            ShellError::OutsideSource { orig_src, .. }
-            | ShellError::OutsideSourceNoUrl { orig_src, .. } => orig_src
-                .as_deref()
-                .filter(|src| src.has_metadata())
-                .cloned()
-                .map(Box::new),
-            ShellError::LabeledError(err) => err.src.clone(),
-            _ => None,
-        };
-        labeled
+        match err {
+            ShellError::LabeledError(err) => (**err).clone(),
+            ShellError::OutsideSource {
+                orig_src, inner, ..
+            }
+            | ShellError::OutsideSourceNoUrl {
+                orig_src, inner, ..
+            } => Self {
+                src: orig_src
+                    .as_deref()
+                    .filter(|src| src.has_metadata())
+                    .cloned()
+                    .map(Box::new),
+                inner: Box::new(inner.clone()),
+                ..Self::from_diagnostic(err)
+            },
+            _ => Self::from_diagnostic(err),
+        }
     }
 }
 
@@ -363,11 +369,7 @@ impl ErrorSource {
 
 impl From<ErrorSource> for NamedSource<String> {
     fn from(value: ErrorSource) -> Self {
-        let name = value
-            .name
-            .clone()
-            .or_else(|| value.path.clone())
-            .unwrap_or_default();
+        let name = value.display_name().unwrap_or_default().to_owned();
         match value {
             ErrorSource {
                 text: Some(text), ..
@@ -406,7 +408,7 @@ impl FromValue for ErrorSource {
 
         // Keep both the inline text and the path when both are supplied; the text is used for
         // rendering and the path is preserved as metadata.
-        if text.is_none() && path.is_none() {
+        if name.is_none() && text.is_none() && path.is_none() {
             return Err(ShellError::CantConvert {
                 to_type: Self::expected_type().to_string(),
                 from_type: v.get_type().to_string(),
@@ -818,6 +820,28 @@ mod tests {
         );
         assert!(src.contains("ERROR"), "should contain the error region");
         assert_eq!(&src[span.start..span.end], "ERROR");
+    }
+
+    #[test]
+    fn outside_source_serializes_src_metadata() {
+        let src = ErrorSource {
+            name: Some("a.md".into()),
+            text: Some("abc".into()),
+            path: Some("/p/a.md".into()),
+        };
+        let err = ShellError::OutsideSourceNoUrl {
+            orig_src: Some(Box::new(src.metadata())),
+            src: src.into(),
+            msg: "m".into(),
+            help: None,
+            labels: vec![],
+            inner: vec![],
+        };
+        let json = serde_json::to_value(&err).expect("serialize");
+        assert_eq!(
+            json["src"],
+            serde_json::json!({"name": "a.md", "path": "/p/a.md"})
+        );
     }
 
     #[test]
