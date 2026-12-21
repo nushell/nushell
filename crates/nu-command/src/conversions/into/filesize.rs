@@ -3,6 +3,7 @@ use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 
 use nu_utils::get_system_locale;
+use num_format::{Grouping, Locale};
 
 #[derive(Clone)]
 pub struct IntoFilesize;
@@ -169,62 +170,89 @@ fn i64_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
             (false, clean_string)
         };
 
-    let Some(byte_size) = parse_byte_size(unsigned_string, locale.decimal(), locale.separator())
-    else {
+    let Some(byte_size) = parse_byte_size(unsigned_string, &locale) else {
         return Err(string_convert_error(span));
     };
 
     i64_from_byte_size(byte_size, is_negative, span)
 }
 
-fn parse_byte_size(
-    input: &str,
-    decimal_separator: &str,
-    grouping_separator: &str,
-) -> Option<bytesize::ByteSize> {
-    // Nushell's numeric syntax always uses `.` as the decimal separator, so
-    // parse that form first regardless of the system locale.
-    if let Ok(byte_size) = input.parse::<bytesize::ByteSize>() {
-        return Some(byte_size);
+fn parse_byte_size(input: &str, locale: &Locale) -> Option<bytesize::ByteSize> {
+    // Try the locale's formatted representation first, such as `1,234.5kB` in
+    // en_US or `1.234,5kB` in de_DE. A grouping separator only counts as one
+    // when it forms a valid group, so ambiguous strings like `425,1528kB` are
+    // rejected instead of being silently rescaled.
+    if let Some(grouped) = remove_grouping_separators(input, locale)
+        .as_deref()
+        .filter(|s| *s != input)
+    {
+        return grouped.replace(locale.decimal(), ".").parse().ok();
     }
 
-    // Otherwise try the system locale's formatted representation, such as
-    // `1,234.5kB` in en_US or `1.234,5kB` in de_DE. Only strip grouping
-    // separators that appear in valid three-digit groups so ambiguous strings
-    // like `425,1528kB` are rejected instead of being silently rescaled.
-    let without_grouping = remove_grouping_separators(input, grouping_separator)?;
-    let normalized = if decimal_separator == "." {
-        without_grouping
-    } else {
-        without_grouping.replace(decimal_separator, ".")
-    };
-
-    normalized.parse::<bytesize::ByteSize>().ok()
+    // Otherwise parse nushell's own numeric syntax, where `.` is the decimal
+    // separator, then the locale's decimal representation.
+    input
+        .parse()
+        .ok()
+        .or_else(|| input.replace(locale.decimal(), ".").parse().ok())
 }
 
-fn remove_grouping_separators(input: &str, separator: &str) -> Option<String> {
+fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
+    let separator = locale.separator();
     if separator.is_empty() || !input.contains(separator) {
         return Some(input.to_owned());
     }
 
+    let grouping = locale.grouping();
     let bytes = input.as_bytes();
+    let mut valid_separators = Vec::new();
+
     for (index, _) in input.match_indices(separator) {
+        // A separator with no digit after it sits before the unit; leave it
+        // in the string instead of treating it as a group separator.
+        let after = &bytes[index + separator.len()..];
+        if after.first().is_none_or(|byte| !byte.is_ascii_digit()) {
+            continue;
+        }
+
         let digits_before = bytes[..index]
             .iter()
             .rev()
             .take_while(|byte| byte.is_ascii_digit())
             .count();
-        let digits_after = bytes[index + separator.len()..]
+        let digits_after = after
             .iter()
             .take_while(|byte| byte.is_ascii_digit())
             .count();
 
-        if digits_before == 0 || digits_before > 3 || digits_after != 3 {
-            return None;
+        match grouping {
+            Grouping::Posix => return Some(input.replace(separator, "")),
+            Grouping::Standard => {
+                if digits_before == 0 || digits_before > 3 || digits_after != 3 {
+                    return None;
+                }
+            }
+            Grouping::Indian => {
+                // The last group holds three digits; every preceding group
+                // holds two, except the leading group which may hold one or two.
+                let valid = matches!(digits_after, 2 | 3) && (1..=2).contains(&digits_before);
+                if !valid {
+                    return None;
+                }
+            }
         }
+        valid_separators.push(index);
     }
 
-    Some(input.replace(separator, ""))
+    // Remove only the separators that passed the grouping check.
+    let mut result = String::with_capacity(input.len());
+    let mut last = 0;
+    for index in valid_separators {
+        result.push_str(&input[last..index]);
+        last = index + separator.len();
+    }
+    result.push_str(&input[last..]);
+    Some(result)
 }
 
 fn i64_from_byte_size(
