@@ -208,32 +208,23 @@ fn join_list(
 ) -> Result<Value, ShellError> {
     let path: Result<PathBuf, ShellError> = parts.iter().map(Value::coerce_string).collect();
 
-    match path {
-        Ok(ref path) => Ok(join_single(path, head, args)),
-        Err(_) => {
-            let records: Result<Vec<_>, ShellError> = parts.iter().map(Value::as_record).collect();
-            match records {
-                Ok(vals) => {
-                    let vals = vals
-                        .iter()
-                        .map(|r| join_record(r, head, span, args))
-                        .collect::<Result<Vec<_>, _>>()?;
-
-                    Ok(Value::list(vals, span))
-                }
-                Err(ShellError::CantConvert { from_type, .. }) => {
-                    Err(ShellError::OnlySupportsThisInputType {
-                        exp_input_type: "string or record".into(),
-                        wrong_type: from_type,
-                        dst_span: head,
-                        src_span: span,
-                    })
-                }
-                Err(_) => Err(ShellError::NushellFailed {
-                    msg: "failed to join path".into(),
+    if let Ok(path) = path {
+        Ok(join_single(&path, head, args))
+    } else {
+        let vals = parts
+            .iter()
+            .map(|part| match part {
+                Value::Record { val, .. } => join_record(&val, head, span, args),
+                _ => Err(ShellError::OnlySupportsThisInputType {
+                    exp_input_type: "string or record".into(),
+                    wrong_type: part.get_type().to_string(),
+                    dst_span: head,
+                    src_span: span,
                 }),
-            }
-        }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Value::list(vals, span))
     }
 }
 

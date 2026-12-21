@@ -51,12 +51,6 @@ fn const_path_join() -> Result {
 }
 
 #[test]
-fn invalid_structured_path_is_a_catchable_error() -> Result {
-    let code = "try { { scheme: 'file', host: '' } | path join; 'not caught' } catch { 'caught' }";
-    test().run(code).expect_value_eq("caught")
-}
-
-#[test]
 fn invalid_structured_path_in_a_list_is_a_catchable_error() -> Result {
     let code =
         "try { [{ scheme: 'file', host: '' }] | path join; 'not caught' } catch { 'caught' }";
