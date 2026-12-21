@@ -14,6 +14,10 @@ pub struct LaunchArgs {
     pub args: Vec<String>,
     #[serde(default)]
     pub stop_on_entry: bool,
+    /// Run Without Debugging: run the script straight through, with no stops
+    /// of any kind and nothing recorded for time travel. Output still goes out.
+    #[serde(default)]
+    pub no_debug: bool,
     /// Record every executed line for time-travel (Step Back / Reverse
     /// Continue). Default true. When false, only pause points are recorded.
     #[serde(default)]
@@ -126,6 +130,10 @@ pub struct StackFrame {
     pub source: Option<Source>,
     pub line: i64,
     pub column: i64,
+    /// `"label"` for a frame with no source to open, such as the call nu-dap
+    /// synthesizes to run `main`, so a client shows it without trying to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation_hint: Option<&'static str>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -529,43 +529,42 @@ fn flatten_expression_into(
                 output.push((Span::new(last_end, outer_span.end), FlatShape::List));
             }
         }
-        Expr::StringInterpolation(exprs) => {
+        Expr::StringInterpolation(exprs) | Expr::GlobInterpolation(exprs, _) => {
+            // The glob flag is `no_expand`, which is false for `$"..."` too, so find the quotes
+            // the same way for both.
+            let shape = match expr.expr {
+                Expr::GlobInterpolation(..) => FlatShape::GlobInterpolation,
+                _ => FlatShape::StringInterpolation,
+            };
+            // An empty subexpression such as `()` produces no shapes of its own, so give it a
+            // block shape to keep the interpolation's shapes contiguous.
             let mut flattened = vec![];
-            for expr in exprs {
-                flatten_expression_into(working_set, expr, &mut flattened);
+            for inner in exprs {
+                let start = flattened.len();
+                flatten_expression_into(working_set, inner, &mut flattened);
+                if flattened.len() == start && !inner.span.is_empty() {
+                    flattened.push((inner.span, FlatShape::Block));
+                }
             }
 
-            if let Some(first) = flattened.first()
-                && first.0.start != expr.span.start
-            {
-                // If we aren't a bare word interpolation, also highlight the outer quotes
-                output.push((
-                    Span::new(expr.span.start, expr.span.start + 2),
-                    FlatShape::StringInterpolation,
-                ));
-                flattened.push((
-                    Span::new(expr.span.end - 1, expr.span.end),
-                    FlatShape::StringInterpolation,
-                ));
-            }
-            output.extend(flattened);
-        }
-        Expr::GlobInterpolation(exprs, quoted) => {
-            let mut flattened = vec![];
-            for expr in exprs {
-                flatten_expression_into(working_set, expr, &mut flattened);
-            }
-
-            if *quoted {
-                // If we aren't a bare word interpolation, also highlight the outer quotes
-                output.push((
-                    Span::new(expr.span.start, expr.span.start + 2),
-                    FlatShape::GlobInterpolation,
-                ));
-                flattened.push((
-                    Span::new(expr.span.end - 1, expr.span.end),
-                    FlatShape::GlobInterpolation,
-                ));
+            if let Some(first) = flattened.first() {
+                if first.0.start != expr.span.start {
+                    // If we aren't a bare word interpolation, also highlight the outer quotes
+                    output.push((
+                        Span::new(expr.span.start, expr.span.start + 2),
+                        shape.clone(),
+                    ));
+                    if flattened
+                        .last()
+                        .is_some_and(|last| last.0.end < expr.span.end)
+                    {
+                        flattened.push((Span::new(expr.span.end - 1, expr.span.end), shape));
+                    }
+                }
+            } else {
+                // An empty interpolation like `$""` has no inner expressions to flatten, so
+                // highlight the whole token instead of leaving it without any shape.
+                output.push((expr.span, shape));
             }
             output.extend(flattened);
         }

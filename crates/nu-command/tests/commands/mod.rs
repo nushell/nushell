@@ -16,6 +16,7 @@ mod compact;
 mod complete;
 mod config_env_default;
 mod config_nu_default;
+mod config_reset;
 mod continue_;
 mod conversions;
 #[cfg(feature = "sqlite")]

@@ -666,3 +666,9 @@ fn empty_stream_with_explicit_columns_still_writes_header() -> Result {
 
     test().run(code).expect_value_eq("[a]")
 }
+
+#[test]
+fn uses_runtime_filesize_precision() -> Result {
+    let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to csv";
+    test().run(code).expect_value_eq("size\n10.123 MB\n")
+}

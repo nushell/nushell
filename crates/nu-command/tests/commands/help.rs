@@ -725,22 +725,28 @@ fn help_keeps_alias_of_redefined_custom_subcommand() -> Result {
     tester.run("fb").expect_value_eq("old")
 }
 
-#[test]
-fn help_keeps_alias_of_hidden_builtin_under_custom_parent() -> Result {
-    let outcome: String = test().run(
+#[rstest]
+#[case::plain("update cells")]
+#[case::forced_builtin("%update cells")]
+fn help_keeps_alias_of_hidden_builtin_under_custom_parent(#[case] target: &str) -> Result {
+    let outcome: String = test().run(format!(
         r#"
-        module m { export alias uc = update cells }
+        module m {{ export alias uc = {target} }}
         use m *
-        def update [] {}
+        def update [] {{}}
         hide "update cells"
         help update | ansi strip
-        "#,
-    )?;
+        "#
+    ))?;
     assert_contains("uc (alias)", &outcome);
     Ok(())
 }
 
 #[rstest]
+#[case::alias_prefix(
+    r#"module lib { export def "foo bar" [] {} }; use lib *; def foo [] {}; alias f = foo; alias fb = f bar"#,
+    "fb (alias)"
+)]
 #[case::custom(
     r#"module m { export def "foo bar" [] {} }; use m *; def foo [] {}; alias fb = foo bar"#,
     "fb (alias)"
@@ -825,6 +831,9 @@ fn help_keeps_glob_imported_children_after_redefinition(#[case] help: &str) -> R
 
 #[rstest]
 #[case::local(r#"def a [] {}; def "a foo" [] {}; def "a foo own" [] {}"#)]
+#[case::local_child(
+    r#"module m { export def a [] {}; export def "a foo" [] {} }; use m *; def "a foo own" [] {}"#
+)]
 #[case::imported(
     r#"module m { export def a [] {}; export def "a foo" [] {}; export def "a foo own" [] {} }; use m *"#
 )]

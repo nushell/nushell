@@ -109,6 +109,29 @@ pub enum ShellError {
         src_span: Span,
     },
 
+    /// A `null` was piped into a command that expects a list or a table.
+    ///
+    /// Same as [`ShellError::OnlySupportsThisInputType`], but with a hint on how to replace the
+    /// `null`, which usually comes from an optional access such as `$x.a?`.
+    ///
+    /// ## Resolution
+    ///
+    /// Replace the `null` first with a value the command takes, for example with `default []`.
+    #[error("Input type not supported.")]
+    #[diagnostic(
+        code(nu::shell::only_supports_this_input_type),
+        help(
+            "The input is null, for example from an optional access like `$x.a?`. Replace it first with a value this command takes, for example `... | default [] | ...`"
+        )
+    )]
+    NothingInputNotSupported {
+        exp_input_type: String,
+        #[label("only {exp_input_type} input data is supported")]
+        dst_span: Span,
+        #[label("input type: nothing")]
+        src_span: Span,
+    },
+
     /// No input value was piped into the command.
     ///
     /// ## Resolution
@@ -188,7 +211,7 @@ pub enum ShellError {
     /// `CompileError::AssignmentRequiresVar`. Kept for compatibility, and will be removed in a
     /// future release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresVar`"
     )]
     #[error("Assignment operations require a variable.")]
@@ -208,7 +231,7 @@ pub enum ShellError {
     /// `CompileError::AssignmentRequiresMutableVar`. Kept for compatibility, and will be removed in
     /// a future release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresMutableVar`"
     )]
     #[error("Assignment to an immutable variable.")]
@@ -540,7 +563,7 @@ pub enum ShellError {
     /// `CompileError::CannotReplaceEnv`. Kept for compatibility, and will be removed in a future
     /// release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::CannotReplaceEnv`"
     )]
     #[error("Cannot replace environment.")]

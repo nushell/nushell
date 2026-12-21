@@ -1,4 +1,4 @@
-use super::{LineBuffer, Utf8StreamOutcome, binary_type_error, stream_utf8_chunks};
+use super::{LineBuffer, Utf8StreamOutcome, finish_utf8_stream, stream_utf8_chunks};
 use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
@@ -187,15 +187,9 @@ fn stream_str_len(
         stream_utf8_chunks(stream, false, |chunk| total += chunk.len() as u64)?
     };
 
-    match outcome {
-        Utf8StreamOutcome::Valid => {
-            Ok(Value::int(total as i64, head).into_pipeline_data_with_metadata(metadata))
-        }
-        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
-        Utf8StreamOutcome::InvalidTaggedString(failure) => {
-            Err(failure.into_shell_error(stream_span))
-        }
-    }
+    finish_utf8_stream(outcome, head, stream_span, metadata, || {
+        Value::int(total as i64, head)
+    })
 }
 
 fn action(input: &Value, arg: &Arguments, head: Span) -> Value {

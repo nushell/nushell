@@ -568,11 +568,14 @@ pub fn truncated_source_window(input: &str, byte_span: Span, context: usize) -> 
         };
     }
 
+    // If the span doesn't fit, show where it starts instead of highlighting the whole window.
+    if byte_span.start < window_start || byte_span.end > window_end {
+        let start = byte_span.start.min(input.len());
+        return truncated_source_window(input, Span::new(start, start), context);
+    }
+
     let truncated = input[window_start..window_end].to_string();
-    let adjusted_span = Span::new(
-        byte_span.start.saturating_sub(window_start),
-        byte_span.end.saturating_sub(window_start),
-    );
+    let adjusted_span = Span::new(byte_span.start - window_start, byte_span.end - window_start);
     (truncated, adjusted_span)
 }
 
@@ -758,5 +761,20 @@ mod tests {
         );
         assert!(src.contains("ERROR"), "should contain the error region");
         assert_eq!(&src[span.start..span.end], "ERROR");
+    }
+
+    #[test]
+    fn truncated_source_window_wide_span_points_to_start() {
+        let input = format!("[{}", "x".repeat(20_000));
+        let (src, span) =
+            truncated_source_window(&input, Span::new(0, 10_000), DEFAULT_ERROR_CONTEXT);
+        assert_eq!(span, Span::new(0, 0));
+        assert!(src.starts_with('['));
+
+        let input = format!("prefix\n[{}", "x\n".repeat(10_000));
+        let (src, span) =
+            truncated_source_window(&input, Span::new(7, input.len()), DEFAULT_ERROR_CONTEXT);
+        assert_eq!(span, Span::new(7, 7));
+        assert!(src[span.start..].starts_with('['));
     }
 }

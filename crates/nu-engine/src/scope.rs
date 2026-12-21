@@ -697,7 +697,7 @@ impl<'e, 's> ScopeData<'e, 's> {
                 "submodules" => Value::list(export_submodules, span),
                 "constants" => Value::list(export_consts, span),
                 "type_aliases" => Value::list(export_type_aliases, span),
-                "has_env_block" => Value::bool(module.env_block.is_some(), span),
+                "has_env_block" => Value::bool(!module.env_blocks.is_empty(), span),
                 "description" => Value::string(module_desc, span),
                 "extra_description" => Value::string(module_extra_desc, span),
                 "module_id" => Value::int(module_id.get() as i64, span),

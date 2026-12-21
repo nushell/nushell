@@ -161,6 +161,25 @@ fn errors_if_attempting_to_delete_two_dot_as_argument(playground: Playground) ->
 }
 
 #[test]
+fn suggests_spread_operator_for_a_list_of_paths(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("let files = [a.txt b.txt]; rm $files")
+        .expect_parse_error()?;
+
+    match err {
+        ParseError::TypeMismatchHelp(_, _, _, help) => {
+            assert_contains("spread operator", help);
+        }
+        other => panic!("expected a type mismatch with a help message, got: {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
 fn removes_multiple_directories(playground: Playground) -> Result {
     playground.at("src", |src| {
         src.empty_file("a.rs")?;

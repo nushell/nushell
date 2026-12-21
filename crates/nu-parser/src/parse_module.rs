@@ -227,6 +227,7 @@ pub fn parse_export_in_module(
                     redirection: lite_command.redirection.clone(),
                     attribute_idx: vec![],
                 };
+                let starting_error_count = working_set.parse_errors.len();
                 let mut pipeline = parse_alias(working_set, &lite_command, Some(module_name));
 
                 if !warp_export_call(working_set, &mut pipeline, "export alias", spans) {
@@ -235,18 +236,19 @@ pub fn parse_export_in_module(
 
                 let mut result = vec![];
 
-                let alias_name = match spans.get(2) {
-                    Some(span) => working_set.get_span_contents(*span),
-                    None => &[],
+                // `parse_alias` already reported the missing name
+                let Some(alias_name) = spans.get(2) else {
+                    return (pipeline, result);
                 };
-                let alias_name = trim_quotes(alias_name);
+                let alias_name = trim_quotes(working_set.get_span_contents(*alias_name));
 
                 if let Some(alias_id) = working_set.find_decl(alias_name) {
                     result.push(Exportable::Decl {
                         name: alias_name.to_vec(),
                         id: alias_id,
                     });
-                } else {
+                } else if working_set.parse_errors.len() == starting_error_count {
+                    // otherwise `parse_alias` already reported why it added no alias
                     working_set.error(ParseError::InternalError(
                         "failed to find added alias".into(),
                         Span::concat(&spans[1..]),

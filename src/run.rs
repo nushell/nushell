@@ -279,7 +279,7 @@ pub(crate) fn run_lsp(
     start_time: nu_utils::time::Instant,
 ) -> Result<(), miette::ErrReport> {
     if parsed_nu_cli_args.no_config_file.is_none() {
-        let mut stack = nu_protocol::engine::Stack::new();
+        let mut stack = config_files::server_startup_stack();
         config_files::setup_config(&mut engine_state, &mut stack, false);
         // The server discards this stack and evaluates on new ones.
         engine_state.clear_runtime_overlays();

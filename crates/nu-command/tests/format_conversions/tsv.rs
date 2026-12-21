@@ -318,3 +318,9 @@ fn streaming_heterogeneous_table_reports_tsv_specific_error() -> Result {
     assert!(!message.contains("csv"));
     Ok(())
 }
+
+#[test]
+fn uses_runtime_filesize_precision() -> Result {
+    let code = "$env.config.filesize.precision = 3; [[size]; [10.1234MB]] | to tsv";
+    test().run(code).expect_value_eq("size\n10.123 MB\n")
+}
