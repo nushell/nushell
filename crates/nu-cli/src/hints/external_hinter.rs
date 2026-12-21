@@ -5,9 +5,10 @@ use nu_protocol::{
     PipelineData, Record, Signals, Span, Value,
     engine::{Closure, EngineState, Stack},
 };
+use nu_utils::time::Instant;
 use reedline::{Hinter, History, RepaintSignal};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The result of evaluating the external hinter closure.
@@ -130,10 +131,7 @@ impl ExternalHinter {
 
     fn wait_for_current_answer(&mut self) {
         let deadline = Instant::now() + HINT_WAIT;
-        loop {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             let received = self
                 .worker
                 .as_ref()
