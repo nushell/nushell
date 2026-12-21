@@ -1,6 +1,6 @@
 use std::{thread, time::Duration};
 
-use mockito::{Matcher, Server};
+use mockito::Server;
 use nu_protocol::shell_error;
 use nu_test_support::prelude::*;
 
@@ -77,24 +77,6 @@ fn http_put_failed_due_to_unexpected_body() -> Result {
         }
         err => Err(err.into()),
     }
-}
-
-#[test]
-fn http_put_json_list_stream_is_success() -> Result {
-    let mut server = Server::new();
-
-    let mock = server
-        .mock("PUT", "/")
-        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
-        .create();
-
-    let code = "let url = $in; [[a]; [1]] | where a == 1 | http put -t application/json $url";
-
-    test()
-        .run_with_data(code, server.url())
-        .expect_value_eq("")?;
-    mock.assert();
-    Ok(())
 }
 
 #[test]

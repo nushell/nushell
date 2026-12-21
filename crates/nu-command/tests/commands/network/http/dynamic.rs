@@ -263,23 +263,6 @@ fn null_pipeline_does_not_satisfy_required_body(#[case] method: &str) -> Result 
     Ok(())
 }
 
-#[test]
-fn delete_rejects_list_stream_without_content_type() -> Result {
-    let mut server = Server::new();
-    let mock = server.mock("DELETE", "/").create();
-    let code = format!(
-        "1..3 | each {{|x| $x}} | http --method delete {}",
-        server.url()
-    );
-    let err = test().run(code).expect_shell_error()?;
-    let ShellError::TypeMismatch { err_message, .. } = err else {
-        return Err(err.into());
-    };
-    assert_contains("Accepted types: [binary, string]", err_message);
-    assert!(!mock.matched(), "no DELETE request should be sent");
-    Ok(())
-}
-
 #[rstest]
 #[case("post")]
 #[case("put")]

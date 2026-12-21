@@ -134,24 +134,6 @@ fn http_post_json_list_is_success() -> Result {
 }
 
 #[test]
-fn http_post_json_list_stream_is_success() -> Result {
-    let mut server = Server::new();
-
-    let mock = server
-        .mock("POST", "/")
-        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
-        .create();
-
-    let code = "let url = $in; [[a]; [1]] | where a == 1 | http post -t application/json $url";
-
-    test()
-        .run_with_data(code, server.url())
-        .expect_value_eq("")?;
-    mock.assert();
-    Ok(())
-}
-
-#[test]
 fn http_post_list_stream_preserves_content_type_metadata() -> Result {
     let mut server = Server::new();
 

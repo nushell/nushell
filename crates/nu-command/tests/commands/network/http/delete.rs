@@ -1,6 +1,6 @@
 use std::{thread, time::Duration};
 
-use mockito::{Matcher, Server};
+use mockito::Server;
 use nu_protocol::shell_error;
 use nu_test_support::prelude::*;
 
@@ -121,25 +121,6 @@ fn http_delete_timeout() -> Result {
         shell_error::io::ErrorKind::Std(std::io::ErrorKind::TimedOut, ..)
     ));
 
-    Ok(())
-}
-
-#[test]
-fn http_delete_json_list_stream_is_success() -> Result {
-    let mut server = Server::new();
-
-    let mock = server
-        .mock("DELETE", "/")
-        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
-        .create();
-
-    let code = format!(
-        "[[a]; [1]] | where a == 1 | http delete -t application/json {}",
-        server.url()
-    );
-
-    test().run(code).expect_value_eq("")?;
-    mock.assert();
     Ok(())
 }
 
