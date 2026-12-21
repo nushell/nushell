@@ -211,7 +211,7 @@ pub enum ShellError {
     /// `CompileError::AssignmentRequiresVar`. Kept for compatibility, and will be removed in a
     /// future release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresVar`"
     )]
     #[error("Assignment operations require a variable.")]
@@ -231,7 +231,7 @@ pub enum ShellError {
     /// `CompileError::AssignmentRequiresMutableVar`. Kept for compatibility, and will be removed in
     /// a future release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresMutableVar`"
     )]
     #[error("Assignment to an immutable variable.")]
@@ -563,7 +563,7 @@ pub enum ShellError {
     /// `CompileError::CannotReplaceEnv`. Kept for compatibility, and will be removed in a future
     /// release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::CannotReplaceEnv`"
     )]
     #[error("Cannot replace environment.")]
@@ -695,7 +695,7 @@ pub enum ShellError {
     CantFindColumn {
         col_name: String,
         #[label = "column '{col_name}' is missing in one or more values"]
-        span: Option<Span>,
+        span: Span,
         #[label = "value originates here"]
         src_span: Span,
     },

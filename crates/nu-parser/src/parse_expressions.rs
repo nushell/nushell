@@ -1791,6 +1791,7 @@ pub fn parse_math_expression(
 /// Command heads that `parse_expression` treats specially when they appear in a pipeline.
 enum HeadKind {
     Builtin,
+    Source,
     Assign,
     Overlay,
     Where,
@@ -1872,8 +1873,9 @@ pub fn parse_expression(
         // need an owned name.
         let head = working_set.get_span_contents(spans[pos]);
         let head_kind = match head {
-            b"def" | b"extern" | b"for" | b"module" | b"type" | b"use" | b"source" | b"alias"
-            | b"export" | b"export-env" | b"hide" => HeadKind::Builtin,
+            b"def" | b"extern" | b"for" | b"module" | b"type" | b"use" | b"alias" | b"export"
+            | b"export-env" | b"hide" => HeadKind::Builtin,
+            b"source" => HeadKind::Source,
             b"const" | b"mut" => HeadKind::Assign,
             b"overlay" => HeadKind::Overlay,
             b"where" => HeadKind::Where,
@@ -1892,6 +1894,10 @@ pub fn parse_expression(
                     spans[0],
                 ));
 
+                parse_call(working_set, &spans[pos..], spans[0], input_type)
+            }
+            HeadKind::Source => {
+                working_set.error(ParseError::SourceInPipeline(spans[0]));
                 parse_call(working_set, &spans[pos..], spans[0], input_type)
             }
             HeadKind::Assign => {
