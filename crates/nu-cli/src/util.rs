@@ -22,7 +22,7 @@ use nu_protocol::{
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
 use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
-use std::{io::Read, path::Path};
+use std::{io::Read, path::Path, sync::Arc};
 
 // This will collect environment variables from std::env and adds them to a stack.
 //
@@ -393,9 +393,47 @@ pub(crate) fn evaluate_source(
         (output, working_set.render())
     };
 
+    // Names this source rebinds to new variables, with the variables they had before. The new
+    // bindings become visible when the delta is merged, before the source runs.
+    let current: &EngineState = engine_state;
+    let rebound: Vec<_> = delta.scope[0]
+        .overlays
+        .iter()
+        .flat_map(|(overlay_name, frame)| {
+            frame.vars.iter().filter_map(move |(name, &new_id)| {
+                let old_id = current
+                    .scope
+                    .overlays
+                    .iter()
+                    .find(|(name, _)| name == overlay_name)
+                    .and_then(|(_, overlay)| overlay.vars.get(name).copied())?;
+                (old_id != new_id).then(|| (overlay_name.clone(), name.clone(), new_id, old_id))
+            })
+        })
+        .collect();
+
     engine_state.merge_delta(delta)?;
 
-    evaluate_parsed_block(engine_state, stack, &block, input, allow_return)
+    let result = evaluate_parsed_block(engine_state, stack, &block, input, allow_return);
+
+    // A failed source can leave a name bound to a variable that never got a value, as when
+    // `let x = <fails>` runs after an earlier `let x`. Point such a name back to the variable
+    // it had, so the earlier value stays reachable (#11799).
+    if result.is_err() {
+        for (overlay_name, name, new_id, old_id) in rebound {
+            if stack.get_var(new_id, Span::unknown()).is_ok() {
+                continue;
+            }
+            let scope = Arc::make_mut(&mut engine_state.scope);
+            if let Some((_, overlay)) = scope.overlays.iter_mut().find(|(n, _)| *n == overlay_name)
+                && overlay.vars.get(&name) == Some(&new_id)
+            {
+                overlay.vars.insert(name, old_id);
+            }
+        }
+    }
+
+    result
 }
 
 /// Evaluate a parsed block: run it, apply variable deletions, optionally store interactive
