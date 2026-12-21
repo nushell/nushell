@@ -904,6 +904,41 @@ mod test {
         Ok(())
     }
 
+    /// A `let` whose value fails must not hide an earlier binding of the same name on the
+    /// next REPL line (issue #11799).
+    #[test]
+    fn failed_let_keeps_previous_binding() -> Result<(), ShellError> {
+        let mut stack = Stack::new();
+        let mut engine_state = {
+            let default_context = nu_cmd_lang::create_default_context();
+            let mut state = nu_command::add_shell_command_context(default_context);
+            let cwd = env::current_dir().unwrap().into_string().unwrap();
+            state.add_env_var("PWD".into(), Value::test_string(cwd));
+            state
+        };
+        let mut run = |source: &str| {
+            evaluate_source(
+                &mut engine_state,
+                &mut stack,
+                source.as_bytes(),
+                "test",
+                PipelineData::empty(),
+                false,
+            )
+        };
+
+        run(r#"let foo = "valid string""#)?;
+        assert!(run(r#"let foo = (error make {msg: "boom"})"#).is_err());
+        run("$env.SEEN = $foo")?;
+
+        let seen = stack.get_env_var(&engine_state, "SEEN").cloned();
+        assert_eq!(
+            seen.as_ref().and_then(|v| v.as_str().ok()),
+            Some("valid string")
+        );
+        Ok(())
+    }
+
     const ROOMY_BUDGET: usize = 1024 * 1024;
 
     /// `$ans.last` as currently stored, if any.
