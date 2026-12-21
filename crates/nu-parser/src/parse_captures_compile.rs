@@ -765,21 +765,17 @@ fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bo
     let Some(span) = block.span else {
         return true;
     };
-    // Match the file's span exactly: an empty file has a zero-width span that the next file can
-    // share the start of, and `find_file_by_span` would return that later file instead.
-    let Some(file) = working_set
+    // Match the file's span exactly. Empty files have zero-width spans, and empty files added
+    // back to back share one, so check every file with this span.
+    working_set
         .files()
-        .rev()
-        .find(|file| file.covered_span == span)
-    else {
-        return true;
-    };
-    match std::fs::read(file.name.as_ref()) {
-        Ok(contents) => contents == *file.content,
-        // Virtual files and already-removed files aren't on disk to compare; leave those to
-        // their normal handling.
-        Err(_) => true,
-    }
+        .filter(|file| file.covered_span == span)
+        .all(|file| match std::fs::read(file.name.as_ref()) {
+            Ok(contents) => contents == *file.content,
+            // Virtual files and already-removed files aren't on disk to compare; leave those to
+            // their normal handling.
+            Err(_) => true,
+        })
 }
 
 fn parser_info_import_module_id(call: &Call) -> Option<ModuleId> {
@@ -798,13 +794,12 @@ fn module_source_matches_disk(
         return true;
     }
     let module = working_set.get_module(module_id);
-    if let Some((path, file_id)) = &module.file {
-        if let Some(cached) = working_set.get_contents_of_file(*file_id)
-            && let Some(contents) = path.read(working_set)
-            && contents != cached
-        {
-            return false;
-        }
+    if let Some((path, file_id)) = &module.file
+        && let Some(cached) = working_set.get_contents_of_file(*file_id)
+        && let Some(contents) = path.read(working_set)
+        && contents != cached
+    {
+        return false;
     }
     module
         .submodules

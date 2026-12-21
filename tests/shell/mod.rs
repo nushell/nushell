@@ -1008,8 +1008,9 @@ fn source_reloads_changed_nested_file(playground: Playground) -> Result {
 
 #[test]
 fn source_reloads_nested_file_that_started_empty(playground: Playground) -> Result {
-    playground.file("a.nu", "source b.nu")?;
+    playground.file("a.nu", "source b.nu; source c.nu")?;
     playground.file("b.nu", "")?;
+    playground.file("c.nu", "")?;
 
     let mut tester = test().cwd(playground.path());
     let () = tester.run("source a.nu")?;
