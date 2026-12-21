@@ -4532,7 +4532,7 @@ fn filecompletions_for_redirection_target() {
 
     // An incomplete redirection target still completes file paths.
     let sep = std::path::MAIN_SEPARATOR;
-    let expected = vec![format!("`dir with space{sep}`"), format!("path{sep}")];
+    let expected = [format!("`dir with space{sep}`"), format!("path{sep}")];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     let command = "echo 'foo' o> ";
     let suggestions = completer.complete_blocking(command, command.len());
