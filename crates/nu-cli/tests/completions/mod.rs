@@ -2099,6 +2099,29 @@ fn external_argument_completes_path_after_assignment(#[case] input: &str) {
     );
 }
 
+#[test]
+fn external_argument_prefers_full_token_over_assignment(playground: Playground) -> Result {
+    playground.empty_file("foo=1.log")?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+
+    let suggestions = run_external_completion_within_pwd("{|input| null}", "foo foo=1", pwd);
+    match_suggestions_by_string(&["foo=1.log"], &suggestions);
+    Ok(())
+}
+
+#[test]
+fn external_argument_does_not_complete_after_equals_inside_quote(playground: Playground) -> Result {
+    playground.empty_file("world.txt")?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+
+    let suggestions = run_external_completion_within_pwd("{|input| null}", "foo \"hello=wo", pwd);
+    assert!(
+        suggestions.is_empty(),
+        "unexpected suggestions: {suggestions:?}"
+    );
+    Ok(())
+}
+
 #[rstest]
 /// A returned `span` is byte offsets; ends beyond what was shown clamp.
 #[case::happy("{ start: 7, end: 20 }", (7, 20))]
