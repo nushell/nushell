@@ -945,3 +945,105 @@ fn http_get_allow_errors_post_echo_type_mismatch() -> Result {
     );
     Ok(())
 }
+
+/// A Content-Type whose subtype is not a file extension still names a format nushell can
+/// read: the full MIME type is mapped back to its file extensions, and the first one with
+/// a `from <ext>` command converts the response. Failing that, a `+json` structured-syntax
+/// suffix (RFC 6839) parses with `from json` (#19662).
+#[rstest::rstest]
+#[case::tsv(
+    "text/tab-separated-values",
+    "a\tb\nx\ty",
+    "http get {url}/data | get 0.a",
+    "x"
+)]
+#[case::markdown("text/markdown", "# hi", "http get {url}/data | get 0.content", "hi")]
+#[case::json_suffix(
+    "application/ld+json",
+    r#"{"a": "x"}"#,
+    "http get {url}/data | get a",
+    "x"
+)]
+fn http_get_content_type_mapped_to_a_converter(
+    #[case] content_type: &str,
+    #[case] body: &str,
+    #[case] pipeline: &str,
+    #[case] expected: &str,
+) -> Result {
+    let mut server = Server::new();
+
+    let _mock = server
+        .mock("GET", "/data")
+        .with_status(200)
+        .with_header("content-type", content_type)
+        .with_body(body)
+        .create();
+
+    let code = pipeline.replace("{url}", &server.url());
+
+    test().run(code).expect_value_eq(expected)
+}
+
+/// The vendor spreadsheet types map back to `from xlsx` / `from ods` through their file
+/// extensions (#19662). They take the binary path: a typed string response is retyped to
+/// `ByteStreamType::Unknown` before the converter runs.
+#[rstest::rstest]
+#[case::xlsx(
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "sample_data.xlsx"
+)]
+#[case::ods("application/vnd.oasis.opendocument.spreadsheet", "sample_data.ods")]
+fn http_get_vendor_spreadsheet_types_parse(
+    #[case] content_type: &str,
+    #[case] fixture: &str,
+) -> Result {
+    let body = std::fs::read(FIXTURES.join("formats").join(fixture))?;
+
+    let mut server = Server::new();
+
+    let _mock = server
+        .mock("GET", "/data")
+        .with_status(200)
+        .with_header("content-type", content_type)
+        .with_body(body)
+        .create();
+
+    let code = format!("http get {url}/data | columns | get 0", url = server.url());
+
+    test().run(code).expect_value_eq("Instructions")
+}
+
+/// A Content-Type nushell has no converter for keeps returning the raw byte stream (#19662).
+/// So does a `+xml` suffix: `from xml` rejects documents with a DTD, so mapping it would make
+/// SVG and XHTML downloads error. And so does a `*`, which is only valid in `Accept`:
+/// `mime_guess` reads it as "every extension" and would run a converter the body does not
+/// match (#19664).
+#[rstest::rstest]
+#[case::vendor("application/vnd.custom+zipx", "a,b\nc,d")]
+#[case::atom("application/atom+xml", "<feed><title>t</title></feed>")]
+#[case::svg("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>")]
+#[case::xhtml(
+    "application/xhtml+xml",
+    "<html xmlns='http://www.w3.org/1999/xhtml'/>"
+)]
+#[case::json_lines("application/stream+json", "{\"a\":1}\n{\"a\":2}\n")]
+#[case::text_wildcard_subtype("text/*", "a,b\nc,d")]
+#[case::full_wildcard("*/*", "a,b\nc,d")]
+#[case::application_wildcard_subtype("application/*", "a,b\nc,d")]
+fn http_get_content_type_without_converter_stays_a_byte_stream(
+    #[case] content_type: &str,
+    #[case] body: &str,
+) -> Result {
+    let mut server = Server::new();
+
+    let _mock = server
+        .mock("GET", "/data")
+        .with_status(200)
+        .with_header("content-type", content_type)
+        .with_body(body)
+        .create();
+
+    let code = format!("http get {url}/data | describe", url = server.url());
+
+    test().run(code).expect_value_eq("byte stream")
+}

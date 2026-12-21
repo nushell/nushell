@@ -996,6 +996,13 @@ fn is_json_content_type(content_type: &str) -> bool {
     })
 }
 
+/// Returns true when a `from <ext>` command exists for the given extension.
+fn converter_exists(engine_state: &EngineState, ext: &str) -> bool {
+    engine_state
+        .find_decl(format!("from {ext}").as_bytes(), &[])
+        .is_some()
+}
+
 fn handle_status_error(span: Span, requested_url: &str, response: &mut Response) -> ShellError {
     let reason = response.status().canonical_reason().unwrap_or("");
     let msg = if response
@@ -1130,7 +1137,41 @@ fn transform_response_using_content_type(
             }),
         _ => {
             let subtype = content_type.subtype().as_str();
-            Some(subtype.strip_prefix("x-").unwrap_or(subtype).to_string())
+            let subtype = subtype.strip_prefix("x-").unwrap_or(subtype).to_string();
+            if converter_exists(engine_state, &subtype) {
+                Some(subtype)
+            } else {
+                // The subtype is not a nushell file extension (`text/tab-separated-values`,
+                // `text/markdown`, vendor spreadsheet types). Map the full MIME type back
+                // to its file extensions, as `open` maps them forward, and take the first
+                // one that has a `from <ext>` command (#19662). A `*` is only valid in
+                // `Accept`: `get_extensions` would read it as "every extension" and run a
+                // converter the body does not match, so leave those alone (#19664).
+                content_type
+                    .essence_str()
+                    .split_once('/')
+                    .filter(|(type_, subtype)| *type_ != "*" && *subtype != "*")
+                    .and_then(|(type_, subtype)| mime_guess::get_extensions(type_, subtype))
+                    .and_then(|extensions| {
+                        extensions
+                            .iter()
+                            .map(|&ext| ext.to_string())
+                            .find(|ext| converter_exists(engine_state, ext))
+                    })
+                    // A `+json` suffix (RFC 6839) names the format when the full subtype
+                    // does not. `+xml` is deliberately not mapped: `from xml` rejects
+                    // documents with a DTD, so SVG and XHTML downloads would error
+                    // instead of returning the body. `stream+json` is newline-delimited
+                    // JSON, which `from json` rejects, so it keeps returning the stream.
+                    .or_else(|| {
+                        content_type
+                            .suffix()
+                            .filter(|suffix| {
+                                suffix.as_str() == "json" && content_type.subtype() != "stream"
+                            })
+                            .map(|suffix| suffix.as_str().to_string())
+                    })
+            }
         }
     };
 
@@ -1139,11 +1180,9 @@ fn transform_response_using_content_type(
     if flags.raw {
         return Ok((output, tracker));
     }
-    let needs_converter = ext.as_ref().is_some_and(|ext| {
-        engine_state
-            .find_decl(format!("from {ext}").as_bytes(), &[])
-            .is_some()
-    });
+    let needs_converter = ext
+        .as_deref()
+        .is_some_and(|ext| converter_exists(engine_state, ext));
     // A `charset=utf-8` response is typed as a string, but a converter picked by the
     // URL's extension, like `from xlsx`, may want binary. Hand it the bytes untyped,
     // as `open` does. Do this once so it covers both the `-e` and non-`-e` paths.
