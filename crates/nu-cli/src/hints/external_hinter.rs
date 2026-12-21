@@ -135,6 +135,15 @@ impl ExternalHinter {
     }
 }
 
+#[cfg(test)]
+impl ExternalHinter {
+    /// Whether the hint on display is the answer to the query being shown,
+    /// rather than a suffix carried over from the previous one.
+    pub(crate) fn answers_current_query(&self) -> bool {
+        self.answered_query.is_some() && self.answered_query == self.last_query
+    }
+}
+
 impl Hinter for ExternalHinter {
     fn handle(
         &mut self,
@@ -165,6 +174,10 @@ impl Hinter for ExternalHinter {
                 .unwrap_or_default()
                 .to_string();
             self.current_next_token = None;
+            #[cfg(test)]
+            {
+                self.answered_query = None;
+            }
 
             let query = (line.to_string(), pos, cwd.to_string());
             self.last_query = Some(query.clone());
@@ -277,7 +290,7 @@ mod tests {
         let deadline = nu_utils::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let hint = hinter.handle(line, pos, history, colored, cwd);
-            if hinter.answered_query == hinter.last_query {
+            if hinter.answers_current_query() {
                 return hint;
             }
             assert!(
