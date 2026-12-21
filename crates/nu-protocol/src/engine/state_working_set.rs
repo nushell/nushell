@@ -501,7 +501,10 @@ impl<'a> StateWorkingSet<'a> {
             }
         }
 
-        None
+        self.importer_scopes.last()?;
+        let id = self.lookup_type_alias(name, self.module_and_importer_frames(), false)?;
+        self.last_overlay_mut().visibility.hide_type_alias_id(&id);
+        Some(id)
     }
 
     pub fn hide_type_aliases(&mut self, type_aliases: &[Vec<u8>]) {

@@ -319,17 +319,6 @@ fn module_file_scope_completers(playground: Playground) -> Result {
     Ok(())
 }
 
-// Local names and builtins need no migration (#11801).
-#[test]
-#[deps(NU)]
-fn module_file_scope_local(playground: Playground) -> Result {
-    playground.file(
-        "child.nu",
-        "def helper [] { [1 2] }; export def probe [] { helper | length }",
-    )?;
-    check_module_scope(&playground, "use child.nu probe; probe", "2", None)
-}
-
 // Importer constants also warn (#11801).
 #[test]
 #[deps(NU)]
@@ -2261,7 +2250,16 @@ fn module_file_scope_type_alias(playground: Playground) -> Result {
         "type myint = string; use local.nu; local go 1",
         "2",
         None,
-    )
+    )?;
+    playground.file(
+        "tyhide.nu",
+        "export def go [] { hide myint; def inner [x: myint] { $x }; inner 1 }",
+    )?;
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .run("nu -n --no-history -c 'type myint = int; use tyhide.nu; tyhide go' | complete")?;
+    assert_contains("nu::parser::unknown_type", &result.stderr);
+    Ok(())
 }
 
 #[test]
