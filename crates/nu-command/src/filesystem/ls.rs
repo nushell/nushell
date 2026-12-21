@@ -315,7 +315,7 @@ impl Command for Ls {
                 // Reject invalid literal paths before yielding anything, like the eager loop
                 // did. Glob patterns are still checked as each one is reached.
                 for pat in &pattern {
-                    validate_literal_pattern(pat, &cwd)?;
+                    validate_literal_pattern(pat, &cwd, args.directory)?;
                 }
 
                 let signals = engine_state.signals().clone();
@@ -575,17 +575,75 @@ fn empty_pattern_error(path: &Spanned<NuGlob>) -> ShellError {
     ))
 }
 
-fn validate_literal_pattern(pattern: &Spanned<NuGlob>, cwd: &Path) -> Result<(), ShellError> {
+fn no_matches_error(pattern: &NuGlob, span: Span) -> ShellError {
+    let pattern_str = pattern.as_ref();
+    // A string (as opposed to a glob) is taken literally, so `ls '*.rs'` looks for a file
+    // named `*.rs`. Say so instead of making it look like the pattern matched nothing.
+    let (label, help) = if !pattern.is_expand()
+        && nu_glob::is_glob_with_backend(pattern_str)
+        && nu_glob::Pattern::new(pattern_str).is_ok()
+    {
+        // Backtick strings have no escapes, so only offer one when the pattern has no backtick.
+        let backticks = if pattern_str.contains('`') {
+            String::new()
+        } else {
+            format!(" or backticks, as in ls `{pattern_str}`")
+        };
+        (
+            "File or folder not found",
+            format!(
+                "Strings are not expanded as glob patterns. If you meant a glob, use \
+                `into glob`{backticks}"
+            ),
+        )
+    } else {
+        (
+            "Pattern, file or folder not found",
+            "no matches found".to_string(),
+        )
+    };
+    ShellError::Generic(
+        GenericError::new(format!("No matches found for '{pattern_str}'"), label, span)
+            .with_help(help),
+    )
+}
+
+fn validate_literal_pattern(
+    pattern: &Spanned<NuGlob>,
+    cwd: &Path,
+    directory: bool,
+) -> Result<(), ShellError> {
     if pattern.item.as_ref().is_empty() {
         return Err(empty_pattern_error(pattern));
     }
     // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
     let item = pattern.item.clone().strip_ansi_string_unlikely();
-    if !nu_glob::is_glob_with_backend(item.as_ref()) {
-        let path = expand_path_with(item.as_ref(), cwd, item.is_expand());
-        if let Err(err) = std::fs::symlink_metadata(&path) {
-            return Err(IoError::new(err, pattern.span, path).into());
+    let is_glob = nu_glob::is_glob_with_backend(item.as_ref());
+    if item.is_expand() && is_glob {
+        return Ok(());
+    }
+
+    let path = expand_path_with(item.as_ref(), cwd, item.is_expand());
+    if let Err(err) = std::fs::symlink_metadata(&path) {
+        // Quoted strings containing glob syntax are still literal paths. Keep the regular
+        // `No matches found` error (including the `into glob` hint) for them.
+        if !item.is_expand()
+            && is_glob
+            && (matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) || (cfg!(windows) && err.kind() == std::io::ErrorKind::InvalidFilename))
+        {
+            return Err(no_matches_error(&item, pattern.span));
         }
+        return Err(IoError::new(err, pattern.span, path).into());
+    }
+
+    // A literal directory is opened eagerly by `ls_for_one_pattern`; open it here too so
+    // permission errors on a later literal path still fail before any entries are yielded.
+    if !directory && path.is_dir() {
+        path.read_dir()
+            .map_err(|err| IoError::new(err, pattern.span, path.clone()))?;
     }
     Ok(())
 }
@@ -768,40 +826,7 @@ fn ls_for_one_pattern(
             let no_matches = paths_peek.peek().is_none();
             signals.check(&call_span)?;
             if no_matches {
-                let pattern_str = path.item.as_ref();
-                // A string (as opposed to a glob) is taken literally, so `ls '*.rs'` looks for a file
-                // named `*.rs`. Say so instead of making it look like the pattern matched nothing.
-                let (label, help) = if !path.item.is_expand()
-                    && nu_glob::is_glob_with_backend(pattern_str)
-                    && nu_glob::Pattern::new(pattern_str).is_ok()
-                {
-                    // Backtick strings have no escapes, so only offer one when the pattern has no backtick.
-                    let backticks = if pattern_str.contains('`') {
-                        String::new()
-                    } else {
-                        format!(" or backticks, as in ls `{pattern_str}`")
-                    };
-                    (
-                        "File or folder not found",
-                        format!(
-                            "Strings are not expanded as glob patterns. If you meant a glob, use \
-                            `into glob`{backticks}"
-                        ),
-                    )
-                } else {
-                    (
-                        "Pattern, file or folder not found",
-                        "no matches found".to_string(),
-                    )
-                };
-                return Err(ShellError::Generic(
-                    GenericError::new(
-                        format!("No matches found for '{pattern_str}'"),
-                        label,
-                        p_tag,
-                    )
-                    .with_help(help),
-                ));
+                return Err(no_matches_error(&path.item, p_tag));
             }
             (
                 false,
