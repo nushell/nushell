@@ -338,8 +338,11 @@ fn caught_error_details_can_be_reraised() -> Result {
         }
     ";
 
-    let err = test().run(code).expect_labeled_error()?;
-    assert_eq!(err.msg, "m");
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::OutsideSourceNoUrl { msg, .. } = err else {
+        return Err(err.into());
+    };
+    assert_eq!(msg, "m");
     Ok(())
 }
 
