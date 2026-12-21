@@ -87,6 +87,7 @@ impl<'e, 's> ScopeData<'e, 's> {
             visibility.push(&frame.visibility);
             if let Some(decl_id) = frame.decls.get(name)
                 && visibility.is_decl_id_visible(decl_id)
+                && !self.alias_defined_after(*decl_id, frame, at)
             {
                 return Some(*decl_id);
             }
@@ -100,6 +101,18 @@ impl<'e, 's> ScopeData<'e, 's> {
             }
         }
         None
+    }
+
+    /// Whether `decl_id` is an alias written in `frame`'s block after `at`. Aliases aren't
+    /// hoisted, so code before the `alias` line can't call it yet.
+    fn alias_defined_after(&self, decl_id: DeclId, frame: &ScopeBindings, at: Span) -> bool {
+        self.engine_state
+            .get_decl(decl_id)
+            .as_alias()
+            .is_some_and(|alias| {
+                let def = alias.wrapped_call.span;
+                def.start > at.start && frame.span.is_some_and(|block| block.contains_span(def))
+            })
     }
 
     /// Find a module by name as seen from the running block, including modules defined or
