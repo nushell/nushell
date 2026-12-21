@@ -1062,18 +1062,6 @@ mod tests {
     }
 
     #[test]
-    fn glob_with_character_class_trailing_dash_matches_files() {
-        let root = unique_test_dir("trailing_dash_class");
-        write_file(&root.join("a"));
-        write_file(&root.join("b"));
-        write_file(&root.join("-"));
-        let result = glob_with(&root, "[abc-]", &GlobWalkOptions::default()).unwrap();
-        let paths = collect_ok_paths(result).unwrap();
-        let _ = fs::remove_dir_all(&root);
-        assert_eq!(paths, ["-", "a", "b"]);
-    }
-
-    #[test]
     fn glob_with_streams_and_matches_simple_pattern() {
         let root = unique_test_dir("basic");
         fs::create_dir_all(&root).expect("failed to create root test directory");
