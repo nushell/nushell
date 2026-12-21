@@ -1264,43 +1264,25 @@ mod tests {
         .expect("symlink-parent glob should traverse");
         assert_eq!(paths, vec![expected_path(&["link", "..", "correct.txt"])]);
 
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// A `..` after an exact symlink must be resolved through the symlink by the
-    /// filesystem, even when a case-folded sibling directory exists.
-    #[cfg(unix)]
-    #[test]
-    fn glob_with_ignore_case_parent_after_symlink_prefers_exact_spelling() {
-        let root = unique_test_dir("ignore_case_symlink_folded_sibling");
-        write_file(&root.join("wrong.txt"));
-        write_file(&root.join("target/correct.txt"));
-        fs::create_dir_all(root.join("target/child")).expect("failed to create symlink target");
-        std::os::unix::fs::symlink(root.join("target/child"), root.join("link"))
-            .expect("failed to create directory symlink");
+        // With `-i`, the exact `link` must still win over a folded `Link`
+        // directory, which only a case-sensitive filesystem can hold next to it.
         fs::create_dir_all(root.join("Link")).expect("failed to create folded sibling");
-        // Only a case-sensitive filesystem can hold `link` and `Link` together.
-        let separate_names = fs::symlink_metadata(root.join("link"))
-            .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            && fs::symlink_metadata(root.join("Link")).is_ok_and(|metadata| metadata.is_dir());
-        if !separate_names {
-            let _ = fs::remove_dir_all(&root);
-            return;
+        if fs::read_dir(&root).expect("read root").count() == 4 {
+            let options = GlobWalkOptions {
+                ignore_case: true,
+                ..GlobWalkOptions::default()
+            };
+            let paths = collect_ok_paths(
+                glob_with(&root, "link/../*.txt", &options)
+                    .expect("ignore-case glob should compile"),
+            )
+            .expect("ignore-case glob should traverse");
+            assert_eq!(
+                paths,
+                vec![expected_path(&["link", "..", "correct.txt"])],
+                "exact symlink spelling must be preserved"
+            );
         }
-
-        let options = GlobWalkOptions {
-            ignore_case: true,
-            ..GlobWalkOptions::default()
-        };
-        let paths = collect_ok_paths(
-            glob_with(&root, "link/../*.txt", &options).expect("ignore-case glob should compile"),
-        )
-        .expect("ignore-case glob should traverse");
-        assert_eq!(
-            paths,
-            vec![expected_path(&["link", "..", "correct.txt"])],
-            "exact symlink spelling must be preserved"
-        );
 
         let _ = fs::remove_dir_all(&root);
     }
