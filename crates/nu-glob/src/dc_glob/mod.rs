@@ -1009,37 +1009,27 @@ mod tests {
         // skips the ambiguous-pair checks where the two names fold together.
         fs::create_dir_all(root.join("docs")).expect("create docs");
         fs::create_dir_all(root.join("Docs")).expect("create Docs");
-        let mut names: Vec<_> = fs::read_dir(&root)
-            .expect("read root")
-            .flatten()
-            .map(|entry| entry.file_name())
-            .collect();
-        names.sort_by(|left, right| left.as_encoded_bytes().cmp(right.as_encoded_bytes()));
-        if names.len() != 2 {
+        if fs::read_dir(&root).expect("read root").count() != 2 {
             let _ = fs::remove_dir_all(&root);
             return;
         }
-        let first = names[0].to_string_lossy().into_owned();
-        let second = names[1].to_string_lossy().into_owned();
-        write_file(&root.join(&second).join("sub/x.md"));
+        write_file(&root.join("docs/sub/x.md"));
 
         let options = GlobWalkOptions {
             ignore_case: true,
             ..GlobWalkOptions::default()
         };
-        // An exact spelling must win over any folded sibling, whichever name
-        // the directory listing happens to return first. The walked file is
-        // under `second`, so the exact `first` spelling resolves to no results.
+        // An exact spelling must win over any folded sibling. The walked file is
+        // under `docs`, so the exact `Docs` spelling resolves to no results.
         for (pattern, expected) in [
             (
-                format!("{second}/sub/../sub/*.md"),
-                vec![expected_path(&[&second, "sub", "..", "sub", "x.md"])],
+                "docs/sub/../sub/*.md",
+                vec![expected_path(&["docs", "sub", "..", "sub", "x.md"])],
             ),
-            (format!("{first}/sub/../sub/*.md"), vec![]),
+            ("Docs/sub/../sub/*.md", vec![]),
         ] {
             let paths = collect_ok_paths(
-                glob_with(&root, pattern.as_str(), &options)
-                    .expect("ignore-case glob should compile"),
+                glob_with(&root, pattern, &options).expect("ignore-case glob should compile"),
             )
             .unwrap_or_else(|err| panic!("{pattern}: {err:?}"));
             assert_eq!(paths, expected, "pattern {pattern}");
@@ -1049,18 +1039,16 @@ mod tests {
         // depending on read_dir order: the smallest name of the pair is chosen.
         // Put `sub/x.md` under that name too, so this is a positive match rather
         // than an ordinary non-match that any fallback spelling would satisfy.
-        write_file(&root.join(&first).join("sub/x.md"));
-        let mut mixed = String::from("dO");
-        mixed.push_str(&second[2..]);
-        let pattern = format!("{mixed}/sub/../sub/*.md");
+        write_file(&root.join("Docs/sub/x.md"));
+        let pattern = "dOcs/sub/../sub/*.md";
         // `dOcs` folds to both `Docs` and `docs`; the smaller spelling wins.
         let paths = collect_ok_paths(
-            glob_with(&root, pattern.as_str(), &options).expect("ignore-case glob should compile"),
+            glob_with(&root, pattern, &options).expect("ignore-case glob should compile"),
         )
         .unwrap_or_else(|err| panic!("{pattern}: {err:?}"));
         assert_eq!(
             paths,
-            vec![expected_path(&[&first, "sub", "..", "sub", "x.md"])],
+            vec![expected_path(&["Docs", "sub", "..", "sub", "x.md"])],
             "pattern {pattern}"
         );
 
@@ -1075,18 +1063,11 @@ mod tests {
         // skips the ambiguous-pair checks where the two names fold together.
         fs::create_dir_all(root.join("docs")).expect("create docs");
         fs::create_dir_all(root.join("Docs")).expect("create Docs");
-        let mut names: Vec<_> = fs::read_dir(&root)
-            .expect("read root")
-            .flatten()
-            .map(|entry| entry.file_name())
-            .collect();
-        names.sort_by(|left, right| left.as_encoded_bytes().cmp(right.as_encoded_bytes()));
-        if names.len() != 2 {
+        if fs::read_dir(&root).expect("read root").count() != 2 {
             let _ = fs::remove_dir_all(&root);
             return;
         }
-        let second = names[1].to_string_lossy().into_owned();
-        write_file(&root.join(&second).join("sub/x.md"));
+        write_file(&root.join("docs/sub/x.md"));
 
         let options = GlobWalkOptions {
             ignore_case: true,
@@ -1111,7 +1092,7 @@ mod tests {
         .expect("ignore-case glob should traverse");
         assert_eq!(
             paths,
-            vec![expected_path(&[&second, "sub", ".."])],
+            vec![expected_path(&["docs", "sub", ".."])],
             "dynamic-prefix pattern must find the differently cased directory"
         );
 

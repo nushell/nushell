@@ -324,15 +324,13 @@ fn case_insensitive_component(dir: &Path, component: &str) -> Option<OsString> {
         if bytes == component.as_bytes() {
             return Some(name);
         }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
+        // `is_dir` follows symlinks, so a link to a directory can carry a `..`
+        // too. Broken links and loops are left to the walk, which reports them.
+        let current = if dir.join(&name).is_dir() {
+            &mut folded_dir
+        } else {
+            &mut folded
         };
-        // A symlink to a directory can carry a `..` component too. Broken links
-        // and loops are left to the walk, which reports their errors.
-        let is_dir = file_type.is_dir()
-            || (file_type.is_symlink()
-                && fs::metadata(dir.join(&name)).is_ok_and(|metadata| metadata.is_dir()));
-        let current = if is_dir { &mut folded_dir } else { &mut folded };
         if current
             .as_ref()
             .is_none_or(|best| bytes < best.as_encoded_bytes())
