@@ -39,7 +39,7 @@ impl Command for Http {
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of the request body.")
                     .completion(Completion::new_list(&[
                         "application/json",

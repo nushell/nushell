@@ -41,7 +41,7 @@ impl Command for HttpPut {
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of content to put.")
                     .completion(Completion::new_list(&[
                         "application/json",

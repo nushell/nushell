@@ -41,7 +41,7 @@ impl Command for HttpPost {
             .param(
                 Flag::new("content-type")
                     .short('t')
-                    .arg(SyntaxShape::Any)
+                    .arg(SyntaxShape::String)
                     .desc("The MIME type of content to post.")
                     .completion(Completion::new_list(&[
                         "application/json",
