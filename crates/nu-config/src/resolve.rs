@@ -4,7 +4,7 @@ use crate::overrides::CliOverrides;
 use crate::paths::{ConfigPath, NushellConfigDirs};
 #[cfg(unix)]
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// One-shot entry point for resolving all Nushell configuration paths.
 ///
@@ -70,19 +70,26 @@ pub fn resolve_paths(
     // set but unusable (relative / non-absolute). Do not warn when CLI
     // `--config-home` simply took priority over a valid XDG value.
     if matches!(config_home_source, ConfigHomeSource::PlatformDefault)
-        && let Some(xdg_raw) = env.var("XDG_CONFIG_HOME")
+        && let Some(xdg_raw) = env.var_os("XDG_CONFIG_HOME")
         && !xdg_raw.is_empty()
     {
         warnings.push(ConfigWarning::XdgConfigIgnored {
-            xdg: xdg_raw,
+            xdg: xdg_raw.to_string_lossy().into_owned(),
             resolved: config_home.clone(),
         });
     }
 
     // If XDG_CONFIG_HOME was used but the old dir still has files while
     // the new one is empty, warn about the migration.
+    // On XDG-honoring Unix, dirs::config_dir() already returns the XDG base,
+    // so it cannot serve as the old platform default; use the home/.config
+    // fallback that dirs uses instead.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    let old_config_dir = env.home_dir().map(|h| h.join(".config").join("nushell"));
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios")))))]
+    let old_config_dir = env.config_dir().map(|p| p.join("nushell"));
     if matches!(config_home_source, ConfigHomeSource::Xdg)
-        && let Some(old_config) = env.config_dir().map(|p| p.join("nushell"))
+        && let Some(old_config) = old_config_dir
     {
         let new_config_empty = config_home
             .read_dir()
@@ -152,11 +159,11 @@ fn resolve_config_home_with_source(
     }
 
     // 2. XDG_CONFIG_HOME env var.
-    if let Some(xdg) = env.var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-        && Path::new(&xdg).is_absolute()
+    if let Some(xdg) = env.var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        && !xdg.as_os_str().is_empty()
+        && xdg.is_absolute()
     {
-        let mut home = PathBuf::from(xdg);
+        let mut home = xdg;
         home.push("nushell");
         return Ok((home, ConfigHomeSource::Xdg));
     }
@@ -172,11 +179,11 @@ fn resolve_xdg_base<E: EnvAccess>(
     var_name: &str,
     fallback: impl FnOnce(&E) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if let Some(val) = env.var(var_name)
-        && !val.is_empty()
-        && Path::new(&val).is_absolute()
+    if let Some(val) = env.var_os(var_name).map(PathBuf::from)
+        && !val.as_os_str().is_empty()
+        && val.is_absolute()
     {
-        return Some(PathBuf::from(val));
+        return Some(val);
     }
     fallback(env)
 }
@@ -468,6 +475,58 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_non_utf8_xdg_homes_are_honored() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let xdg_config = OsString::from_vec(b"/tmp/xdg-\xff".to_vec());
+        let xdg_data = OsString::from_vec(b"/tmp/data-\xff".to_vec());
+        let xdg_cache = OsString::from_vec(b"/tmp/cache-\xff".to_vec());
+
+        let mut vars = HashMap::new();
+        vars.insert("XDG_CONFIG_HOME".into(), xdg_config.clone());
+        vars.insert("XDG_DATA_HOME".into(), xdg_data.clone());
+        vars.insert("XDG_CACHE_HOME".into(), xdg_cache.clone());
+
+        let env = TestEnv::with_os_vars(vars)
+            .with_config_dir(abs_path(&["nu-config-test-config"]))
+            .with_data_dir(abs_path(&["nu-config-test-data"]))
+            .with_cache_dir(abs_path(&["nu-config-test-cache"]))
+            .with_home_dir(abs_path(&["nu-config-test-home"]));
+        let (dirs, warnings) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+
+        assert_eq!(dirs.config_home, PathBuf::from(xdg_config).join("nushell"));
+        assert_eq!(dirs.data_home, PathBuf::from(xdg_data).join("nushell"));
+        assert_eq!(dirs.cache_home, PathBuf::from(xdg_cache).join("nushell"));
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_non_utf8_xdg_relative_config_emits_warning() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut vars = HashMap::new();
+        vars.insert(
+            "XDG_CONFIG_HOME".into(),
+            OsString::from_vec(b"relative-\xff".to_vec()),
+        );
+        let env = TestEnv::with_os_vars(vars)
+            .with_config_dir(abs_path(&["nu-config-test-config"]))
+            .with_data_dir(abs_path(&["nu-config-test-data"]))
+            .with_cache_dir(abs_path(&["nu-config-test-cache"]))
+            .with_home_dir(abs_path(&["nu-config-test-home"]));
+        let (_dirs, warnings) = resolve_paths(&env, &CliOverrides::default()).unwrap();
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                ConfigWarning::XdgConfigIgnored { xdg, .. } if xdg.starts_with("relative-")
+            )),
+            "relative non-UTF-8 XDG_CONFIG_HOME should be reported: {warnings:?}"
+        );
+    }
+
     #[test]
     fn test_resolve_paths_missing_config_dir_errors() {
         let env = TestEnv::new(HashMap::new()).with_home_dir(abs_path(&["home"]));
@@ -665,6 +724,58 @@ mod tests {
         assert_eq!(
             config_path_from_cli(Some(&custom), PathBuf::from("/unused")),
             ConfigPath::Override(custom)
+        );
+    }
+
+    // On Linux `dirs::config_dir()` honors XDG_CONFIG_HOME, so the old
+    // platform default (`~/.config/nushell`) must not be derived from it.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    #[test]
+    fn test_xdg_migration_warning_on_linux() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = TempDir(std::env::temp_dir().join(format!(
+            "nu_config_xdg_migration_{}_{nanos}",
+            std::process::id()
+        )));
+        let home = tmp.0.join("home");
+        let xdg = tmp.0.join("xdg");
+        let old_config = home.join(".config").join("nushell");
+        let new_config = xdg.join("nushell");
+
+        fs::create_dir_all(&old_config).expect("old config dir should be created");
+        fs::write(old_config.join("config.nu"), "").expect("config.nu should be written");
+        fs::create_dir_all(&new_config).expect("new config dir should be created");
+
+        let mut vars = HashMap::new();
+        vars.insert("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned());
+        let env = TestEnv::new(vars)
+            // dirs::config_dir() on Linux returns the XDG base itself.
+            .with_config_dir(xdg.clone())
+            .with_home_dir(home)
+            .with_data_dir(tmp.0.join("data"))
+            .with_cache_dir(tmp.0.join("cache"));
+
+        let (_dirs, warnings) =
+            resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::OldConfigDirHasFiles {
+                old: old_config,
+                new: new_config,
+            }]
         );
     }
 
