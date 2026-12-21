@@ -562,7 +562,7 @@ mod test {
 
     #[rstest]
     #[case(MatchAlgorithm::Prefix, "test-t")]
-    #[case(MatchAlgorithm::Substring, "test-t")]
+    #[case(MatchAlgorithm::Substring, "-t")]
     fn unscored_sort_prefers_case_sensitive_match(
         #[case] match_algorithm: MatchAlgorithm,
         #[case] needle: &str,
