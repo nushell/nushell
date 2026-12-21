@@ -1065,7 +1065,9 @@ fn stream_collect_abbreviated(
     // `head` ends up with `size` rows, the `...` row and the tail, so reserve that final length.
     let hint = stream.size_hint().0;
     let mut head = Vec::with_capacity(hint.min(size.saturating_mul(2).saturating_add(1)));
-    let mut tail = VecDeque::with_capacity(hint.saturating_sub(size).min(size));
+    // Keep one extra row when an ellipsis would take just as much space.
+    let tail_limit = size.saturating_add(1);
+    let mut tail = VecDeque::with_capacity(hint.saturating_sub(size).min(tail_limit));
 
     if size == 0 {
         return (vec![], None, false);
@@ -1076,7 +1078,7 @@ fn stream_collect_abbreviated(
 
         if read <= size {
             head.push(item);
-        } else if tail.len() < size {
+        } else if tail.len() < tail_limit {
             tail.push_back(item);
         } else {
             let _ = tail.pop_front();
@@ -1087,6 +1089,10 @@ fn stream_collect_abbreviated(
             end = false;
             break;
         }
+    }
+
+    if read > head.len() + tail.len() {
+        tail.pop_front();
     }
 
     let omitted = head.len()..read - tail.len();

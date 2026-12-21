@@ -445,11 +445,21 @@ fn table_abbreviation_huge_count_list() -> Result {
     Ok(())
 }
 
-#[test]
-fn table_abbreviation_exact_fit_has_no_ellipsis() -> Result {
-    let expected: String = test().run("0..3 | table --width=80")?;
+#[rstest]
+#[case::no_gap("0..3")]
+#[case::one_row("0..4")]
+fn table_abbreviation_exact_fit_has_no_ellipsis(#[case] input: &str) -> Result {
+    let expected: String = test().run(format!("{input} | table --width=80"))?;
     test()
-        .run("0..3 | table --width=80 -a 2")
+        .run(format!("{input} | table --width=80 -a 2"))
+        .expect_value_eq(expected)
+}
+
+#[test]
+fn table_abbreviation_two_hidden_rows() -> Result {
+    let expected: String = test().run("[0 1 '...' 4 5] | table --width=80 -i false")?;
+    test()
+        .run("0..5 | table --width=80 -a 2 -i false")
         .expect_value_eq(expected)
 }
 
