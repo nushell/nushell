@@ -270,7 +270,7 @@ mod tests {
         playground.file("top_level.nu", r#""hello" | into binary"#)?;
         playground.file(
             "stream.nu",
-            r#"def main [] { [0x[68 65] 0x[6c 6c 6f]] | bytes collect }"#,
+            "def main [] { [0x[68 65] 0x[6c 6c 6f]] | bytes collect }",
         )?;
 
         test()
