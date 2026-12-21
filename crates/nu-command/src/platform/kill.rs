@@ -115,6 +115,14 @@ impl Command for Kill {
                 .stderr(Stdio::null());
         }
 
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // A console of its own makes taskkill write in the OEM code page that
+            // `decode_system_output` expects, whatever code page `chcp` set.
+            cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+        }
+
         let output = cmd.output().map_err(|e| {
             ShellError::Generic(GenericError::new(
                 "failed to execute shell command",
@@ -126,21 +134,12 @@ impl Command for Kill {
         if !quiet && !output.status.success() {
             return Err(ShellError::Generic(GenericError::new(
                 "process didn't terminate successfully",
-                decode_stderr(&output.stderr),
+                decode_system_output(&output.stderr).trim_end().to_owned(),
                 call.head,
             )));
         }
 
-        #[cfg(windows)]
         let mut output = decode_system_output(&output.stdout);
-        #[cfg(not(windows))]
-        let mut output = String::from_utf8(output.stdout).map_err(|e| {
-            ShellError::Generic(GenericError::new(
-                "failed to convert output to string",
-                e.to_string(),
-                call.head,
-            ))
-        })?;
 
         output.truncate(output.trim_end().len());
 
@@ -187,12 +186,14 @@ fn inferred_signal_number(raw: &[u8], pid: i64) -> Option<u64> {
     stripped.parse().ok()
 }
 
+/// Decode a subprocess's output bytes into a string.
+///
+/// On Windows the bytes are first accepted as UTF-8; anything else is decoded
+/// with the OEM code page (`CP_OEMCP`), the code page taskkill writes into when
+/// started with `CREATE_NO_WINDOW`. On non-Windows platforms the bytes are
+/// decoded as lossy UTF-8.
 #[cfg(windows)]
 fn decode_system_output(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_owned();
     }
@@ -200,6 +201,8 @@ fn decode_system_output(bytes: &[u8]) -> String {
     decode_windows_output(bytes, windows::Win32::Globalization::CP_OEMCP)
 }
 
+/// Decode Windows bytes with the given console code page (for example
+/// `CP_OEMCP`), falling back to lossy UTF-8 if the conversion fails.
 #[cfg(windows)]
 fn decode_windows_output(bytes: &[u8], codepage: u32) -> String {
     use windows::Win32::Globalization::{MB_PRECOMPOSED, MultiByteToWideChar};
@@ -219,13 +222,10 @@ fn decode_windows_output(bytes: &[u8], codepage: u32) -> String {
     String::from_utf16_lossy(&wide)
 }
 
+/// Decode a subprocess's output bytes into a string using lossy UTF-8.
 #[cfg(not(windows))]
 fn decode_system_output(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn decode_stderr(bytes: &[u8]) -> String {
-    decode_system_output(bytes)
 }
 
 #[cfg(test)]
