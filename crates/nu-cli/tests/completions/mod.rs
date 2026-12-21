@@ -2105,7 +2105,7 @@ fn external_argument_prefers_full_token_over_assignment(playground: Playground) 
     let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
 
     let suggestions = run_external_completion_within_pwd("{|input| null}", "foo foo=1", pwd);
-    match_suggestions_by_string(&["foo=1.log"], &suggestions);
+    match_suggestions(&vec!["foo=1.log"], &suggestions);
     Ok(())
 }
 
