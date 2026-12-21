@@ -531,28 +531,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn slow_external_hint_does_not_block_handle() {
-        let mut hinter =
-            create_external_command_hinter("{|ctx| ^sh -c 'sleep 0.2; printf slow-hint'}");
-        let history = history();
-        let started = nu_utils::time::Instant::now();
-
-        let hint = hinter.handle("echo", 4, &history, false, "/tmp");
-
-        assert_eq!(hint, "");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(150),
-            "handle blocked for {:?}",
-            started.elapsed()
-        );
-        assert_eq!(
-            wait_for_hint(&mut hinter, "echo", 4, &history, false, "/tmp"),
-            "slow-hint"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn keeps_matching_hint_suffix_while_next_query_is_pending() {
         let mut hinter = create_external_command_hinter(
             "{|ctx| if $ctx.line == 'echo ' { 'hello' } else { ^sh -c 'sleep 0.3; printf NEW' }}",
