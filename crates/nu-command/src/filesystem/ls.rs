@@ -312,8 +312,13 @@ impl Command for Ls {
                 .set_metadata(Some(metadata)))
             }
             Some(pattern) => {
+                // Reject invalid literal paths before yielding anything, like the eager loop
+                // did. Glob patterns are still checked as each one is reached.
+                for pat in &pattern {
+                    validate_literal_pattern(pat, &cwd)?;
+                }
+
                 let signals = engine_state.signals().clone();
-                let call_span = args.call_span;
                 let stream_signals = signals.clone();
 
                 // Create each pattern's iterator lazily when the previous one has been
@@ -321,18 +326,15 @@ impl Command for Ls {
                 // handles alive at once, which can hit the OS open file limit when `ls`
                 // receives a large list of paths.
                 let entries = pattern.into_iter().flat_map(move |pat| {
-                    let entries: Box<dyn Iterator<Item = Value> + Send> = match ls_for_one_pattern(
+                    ls_for_one_pattern(
                         Some(pat),
                         args,
                         signals.clone(),
                         cwd.clone(),
                         local_tz.clone(),
                         path_metadata_cache.clone(),
-                    ) {
-                        Ok(data) => Box::new(data.into_iter()),
-                        Err(err) => Box::new(std::iter::once(Value::error(err, call_span))),
-                    };
-                    entries
+                    )
+                    .unwrap_or_else(|err| PipelineData::value(Value::error(err, call_span), None))
                 });
 
                 Ok(entries.into_pipeline_data_with_metadata(call_span, stream_signals, metadata))
@@ -564,6 +566,28 @@ fn should_skip_hidden(entry: &LsEntry, hidden_dirs: &mut Vec<PathBuf>) -> bool {
     false
 }
 
+fn empty_pattern_error(path: &Spanned<NuGlob>) -> ShellError {
+    ShellError::Io(IoError::new_with_additional_context(
+        shell_error::io::ErrorKind::from_std(std::io::ErrorKind::NotFound),
+        path.span,
+        PathBuf::from(path.item.to_string()),
+        "empty string('') directory or file does not exist",
+    ))
+}
+
+fn validate_literal_pattern(pattern: &Spanned<NuGlob>, cwd: &Path) -> Result<(), ShellError> {
+    if pattern.item.as_ref().is_empty() {
+        return Err(empty_pattern_error(pattern));
+    }
+    if !nu_glob::is_glob_with_backend(pattern.item.as_ref()) {
+        let path = expand_path_with(pattern.item.as_ref(), cwd, pattern.item.is_expand());
+        if let Err(err) = std::fs::symlink_metadata(&path) {
+            return Err(IoError::new(err, pattern.span, path).into());
+        }
+    }
+    Ok(())
+}
+
 fn ls_for_one_pattern(
     pattern_arg: Option<Spanned<NuGlob>>,
     args: Args,
@@ -596,12 +620,7 @@ fn ls_for_one_pattern(
     let pattern_arg = if let Some(path) = pattern_arg {
         // it makes no sense to list an empty string.
         if path.item.as_ref().is_empty() {
-            return Err(ShellError::Io(IoError::new_with_additional_context(
-                shell_error::io::ErrorKind::from_std(std::io::ErrorKind::NotFound),
-                path.span,
-                PathBuf::from(path.item.to_string()),
-                "empty string('') directory or file does not exist",
-            )));
+            return Err(empty_pattern_error(&path));
         }
         Some(path.map(NuGlob::strip_ansi_string_unlikely))
     } else {

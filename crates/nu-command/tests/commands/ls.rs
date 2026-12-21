@@ -25,6 +25,27 @@ fn lists_multiple_directory_arguments(playground: Playground) -> Result {
         .expect_value_eq("a.txt,b.txt")
 }
 
+#[test]
+fn later_glob_error_is_only_reported_when_reached(playground: Playground) -> Result {
+    // `*.nope` matches nothing. Its error only comes once `one` is consumed.
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one *.nope | first | get name | path basename")
+        .expect_value_eq("a.txt")
+}
+
+#[test]
+fn missing_literal_later_path_is_rejected_up_front(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one missing | first | get name | path basename")
+        .expect_error_code_eq("nu::shell::io::not_found")
+}
+
 fn assert_ls_prunes_directory_cycle(playground: Playground) -> Result {
     playground.empty_file("a/first.txt")?;
     playground.empty_file("z/last.txt")?;
