@@ -167,7 +167,9 @@ $env.config.edit_mode = "emacs"
 
 # buffer_editor (string|list|null): Command to edit the current line buffer with Ctrl+O.
 # The editor must block until editing is finished; commands that return immediately (such as
-# `"code"` without `--wait`) won't work. Pass arguments as a list.
+# `"code"` without `--wait`) won't work. Pass arguments as a list. $env.VISUAL and $env.EDITOR
+# are read the same way, so an EDITOR="code --wait" inherited from another shell won't work
+# either; set buffer_editor to ["code", "--wait"] instead.
 # null: Uses $env.VISUAL, then $env.EDITOR, then falls back to default.
 # string: Command name to invoke (e.g., "vim", "nano").
 # list: Command with arguments as a list (e.g., ["vim", "-p"], ["code", "--wait"]).
