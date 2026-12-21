@@ -62,6 +62,10 @@ pub struct StateWorkingSet<'a> {
     /// these names in scope, because an example calls a command by its public name. Commands
     /// from `export use` and `export alias` join the list when their line is parsed.
     pub module_example_decls: Vec<(Vec<u8>, DeclId)>,
+    /// Modules imported while parsing the body of a module, including `use` statements inside
+    /// command bodies. The innermost module being parsed is last; its imports are moved onto the
+    /// module when parsing finishes so reload checks can follow them.
+    pub module_imports_stack: Vec<Vec<ModuleId>>,
     /// The `@example`s of the module being parsed that had errors while some of its public names
     /// were still unknown. The parser checks them again at the end of the module.
     pub module_example_rechecks: Vec<ExampleRecheck>,
@@ -180,6 +184,7 @@ impl<'a> StateWorkingSet<'a> {
             def_body_span: None,
             module_example_decls: vec![],
             module_example_rechecks: vec![],
+            module_imports_stack: vec![],
             last_file_hit: FileHint::default(),
             custom_types: CustomTypeNames::default(),
         }
