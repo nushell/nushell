@@ -68,7 +68,7 @@ fn reedline_hint_closers_pty() {
     send_and_wait(&mut cwd_whole, b"\r", "__REEDLINE_RESULT__(gstat).branch");
     cwd_whole.wait_success();
 
-// A hint from the external closure continues the text before the cursor, so it can replace
+    // A hint from the external closure continues the text before the cursor, so it can replace
     // an auto-paired closer after it and insert its own closing quote instead. The external
     // hinter answers on a background thread, so each step waits for the frame carrying the
     // answer to that query before asserting on the hint or sending the next key.
