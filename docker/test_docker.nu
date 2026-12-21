@@ -71,7 +71,7 @@ def format_error [error: string] {
         # Get the value for the text key in a partly non-json error message
         | parse --regex ".+text: \"(.+)\""
         | first
-        | get capture0
+        | get capture1
         | str replace --all --regex "\\\\n" " "
         | str replace --all --regex " +" " "
 }
@@ -143,7 +143,7 @@ def "test config initialised" [] {
     let files = ls ~/.config/nushell
         | select name size
         | where name ends-with '.nu'
-        | insert file { |row| $row.name | parse --regex ".+/(.+\\.nu)" | first | get capture0 }
+        | insert file { |row| $row.name | parse --regex ".+/(.+\\.nu)" | first | get capture1 }
 
     let env_size = $files | where file == "env.nu" | get size | first
     let config_size = $files | where file == "config.nu" | get size | first
