@@ -55,7 +55,7 @@ pub fn table_to_query_string(
         .map(|val| {
             let val_span = val.span();
             match val {
-                Value::Record { val, .. } => key_value_from_record(val, val_span),
+                Value::Record { val, .. } => key_value_from_record(val, head, val_span),
                 _ => Err(ShellError::UnsupportedInput {
                     msg: "expected a table".into(),
                     input: "not a table, contains non-record values".into(),
@@ -76,13 +76,14 @@ pub fn table_to_query_string(
 
 fn key_value_from_record(
     record: &Record,
+    head: Span,
     span: Span,
 ) -> Result<(Cow<'_, str>, Cow<'_, str>), ShellError> {
     let key = record
         .get("key")
         .ok_or_else(|| ShellError::CantFindColumn {
             col_name: "key".into(),
-            span: None,
+            span: head,
             src_span: span,
         })?
         .coerce_str()?;
@@ -90,7 +91,7 @@ fn key_value_from_record(
         .get("value")
         .ok_or_else(|| ShellError::CantFindColumn {
             col_name: "value".into(),
-            span: None,
+            span: head,
             src_span: span,
         })?
         .coerce_str()?;

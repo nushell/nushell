@@ -799,6 +799,23 @@ fn use_nested_submodules(playground: Playground) -> Result {
         .expect_value_eq(true)
 }
 
+// A module imported inside a command body is still a dependency of the enclosing module
+// (#13235).
+#[test]
+fn reload_module_used_inside_command_body(playground: Playground) -> Result {
+    playground.file(
+        "animals.nu",
+        "export def main [] {\n    use nested_animals.nu cat\n    cat\n}",
+    )?;
+    playground.file("nested_animals.nu", "export def cat [] { 'meow' }")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("use animals.nu")?;
+    let () = tester.run(r#""export def cat [] { 'woem' }" | save -f nested_animals.nu"#)?;
+    let () = tester.run("use animals.nu")?;
+    tester.run("animals").expect_value_eq("woem")
+}
+
 // `use <name>` reads the module's file again once it has changed, like `use <path>` does.
 #[rstest]
 #[case::prefixed("use spam.nu", "use spam", "spam foo")]

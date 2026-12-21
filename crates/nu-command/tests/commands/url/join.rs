@@ -312,25 +312,20 @@ fn url_join_with_invalid_params() -> Result {
 
 #[test]
 fn url_join_with_port() -> Result {
-    let code = r#"
-            {
-                "scheme": "http",
-                "host": "localhost",
-                "port": "1234",
-            } | url join
-        "#;
-
-    test().run(code).expect_value_eq("http://localhost:1234")?;
-
-    let code = r#"
-            {
-                "scheme": "http",
-                "host": "localhost",
-                "port": 1234,
-            } | url join
-        "#;
-
-    test().run(code).expect_value_eq("http://localhost:1234")
+    for (port, expected) in [
+        (r#""1234""#, "1234"),
+        ("1234", "1234"),
+        (r#""0""#, "0"),
+        ("0", "0"),
+        (r#""65535""#, "65535"),
+        ("65535", "65535"),
+    ] {
+        let code = format!("{{scheme: http, host: localhost, port: {port}}} | url join");
+        test()
+            .run(&code)
+            .expect_value_eq(format!("http://localhost:{expected}"))?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -346,7 +341,7 @@ fn url_join_with_invalid_port() -> Result {
     let err = test().run(code).expect_error()?;
     match err {
         ShellError::IncompatibleParametersSingle { msg, .. } => {
-            assert_eq!(msg, "Port parameter should represent an unsigned int");
+            assert_eq!(msg, "Port parameter should be an integer from 0 to 65535");
         }
         err => return Err(err.into()),
     }
@@ -453,6 +448,21 @@ fn url_join_with_fragment_and_params() -> Result {
     test()
         .run(code)
         .expect_value_eq("http://usr:pwd@localhost:1234?par_1=aaa&par_2=bbb#frag")
+}
+
+#[test]
+fn url_join_with_out_of_range_port() -> Result {
+    for port in [r#""-1""#, r#""65536""#, "-1", "65536"] {
+        let code = format!("{{scheme: http, host: localhost, port: {port}}} | url join");
+        let err = test().run(&code).expect_error()?;
+        match err {
+            ShellError::IncompatibleParametersSingle { msg, .. } => {
+                assert_eq!(msg, "Port parameter should be an integer from 0 to 65535")
+            }
+            err => return Err(err.into()),
+        }
+    }
+    Ok(())
 }
 
 #[test]

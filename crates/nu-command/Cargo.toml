@@ -51,6 +51,7 @@ alphanumeric-sort = { workspace = true }
 base64 = { workspace = true }
 bracoxide = { workspace = true }
 brotli = { workspace = true }
+bytemuck = { workspace = true }
 byteorder = { workspace = true }
 bytesize = { workspace = true }
 calamine = { workspace = true }
@@ -103,7 +104,7 @@ rusqlite = { workspace = true, features = [
 	"backup",
 	"column_decltype",
 ], optional = true }
-rustls = { workspace = true, optional = true, features = ["ring"] }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs"] }
 rustls-native-certs = { workspace = true, optional = true }
 rmp = { workspace = true }
 scopeguard = { workspace = true }
@@ -238,11 +239,7 @@ rustls-tls = [
 	"dep:rustls-native-certs",
 	"dep:rustls",
 	"nu-test-support/rustls-tls",
-	# Not `ureq/rustls`: since ureq 3.6 it also builds aws-lc-rs as ureq's fallback
-	# provider. Nushell passes its own provider (`tls::CRYPTO_PROVIDER`, ring by default)
-	# to every `TlsConfig`, so ureq doesn't need one.
-	"ureq/rustls-no-provider",
-	"ureq/rustls-webpki-roots",
+	"ureq/rustls",
 ]
 
 plugin = ["nu-parser/plugin", "nu-test-support/plugin", "os"]

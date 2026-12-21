@@ -372,14 +372,14 @@ impl WidgetState {
 pub struct ListState {
     /// The highlighted row, by position in the unfiltered list (see
     /// [`Rows::source`]), so a filter cannot move it to another row. A
-    /// tree's rows are its visible nodes, so there it is a position in them.
+    /// tree's unfiltered list is its open nodes; a key opens or closes only
+    /// the highlighted node, which leaves the ones above it in place.
     pub highlight: usize,
     /// The first shown row on screen, by position in the shown rows.
     pub scroll: usize,
     /// Rows toggled with Space on a `--multi` table or select, by position
     /// in the unfiltered list, like the highlight. Always empty on a tree,
-    /// which keeps its checks by node path in [`TreeState::checked`]; the
-    /// session still clamps it there, against a length it never uses.
+    /// which keeps its checks by node path in [`TreeState::checked`].
     pub checked: BTreeSet<usize>,
     /// The chord stored by `--capture-keys`; doubles as this widget's filter.
     pub captured: String,

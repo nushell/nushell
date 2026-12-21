@@ -524,6 +524,18 @@ fn force_rm_suppress_error(playground: Playground) -> Result {
 }
 
 #[test]
+fn force_rm_ignores_path_removed_with_parent(playground: Playground) -> Result {
+    // `rm -f` should ignore a child that is already gone when it gets to it (#12585).
+    // `rm` visits its targets in hash order, so one call removes `dir` before
+    // `dir/file.txt` only about half the time. Ten calls make a miss unlikely.
+    let () = test()
+        .cwd(playground.path())
+        .run("for _ in 1..10 { mkdir dir; touch dir/file.txt; rm -rf dir dir/file.txt }")?;
+    assert!(!playground.path().join("dir").exists());
+    Ok(())
+}
+
+#[test]
 fn rm_verbose_returns_deleted_record(playground: Playground) -> Result {
     playground.empty_file("test_file.txt")?;
 
