@@ -814,6 +814,30 @@ fn job_list_adds_jobs_correctly() -> Result {
     test().run(code).expect_value_eq([true, true, true, true])
 }
 
+#[rstest]
+#[case("exit 42")]
+#[case("exit --abort")]
+#[nu_test_support::test]
+#[cfg_attr(ci, serial)]
+fn exit_in_background_job_does_not_kill_other_jobs(#[case] command: &str) -> Result {
+    let code = r#"
+        let keeper = job spawn { job recv | job send 0 }
+        let exiting = job spawn { EXIT_COMMAND }
+        let deadline = (date now) + 10sec
+        while (job list | where id == $exiting | is-not-empty) {
+            if (date now) > $deadline {
+                error make { msg: "exit job did not finish" }
+            }
+            sleep 10ms
+        }
+        'still running' | job send $keeper
+        job recv --timeout 10sec
+    "#
+    .replace("EXIT_COMMAND", command);
+
+    test().run(code).expect_value_eq("still running")
+}
+
 #[test]
 #[cfg_attr(ci, serial)]
 fn jobs_get_removed_from_list_after_termination() -> Result {
