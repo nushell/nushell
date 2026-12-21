@@ -752,10 +752,6 @@ fn eval_instruction<D: DebugContext>(
         Instruction::DrainIfEnd { src } => {
             let data = ctx.take_reg(*src);
             let res = drain_if_end(ctx, data)?;
-            // `try` only needs the redirection to drain its own output; it must not leak to the
-            // command after the `try`.
-            ctx.redirect_out = None;
-            ctx.redirect_err = None;
             raise_error_value(ctx, *src, res)
         }
         Instruction::LoadVariable {
@@ -2632,9 +2628,10 @@ fn drain_if_end(
     ctx: &mut EvalContext<'_>,
     data: PipelineExecutionData,
 ) -> Result<PipelineData, ShellError> {
+    // Take the redirection so it doesn't leak to the command after the `try`, even on error.
     let stack = &mut ctx
         .stack
-        .push_redirection(ctx.redirect_out.clone(), ctx.redirect_err.clone());
+        .push_redirection(ctx.redirect_out.take(), ctx.redirect_err.take());
     let result = data.body.drain_to_out_dests(ctx.engine_state, stack)?;
 
     let pipefail = nu_experimental::PIPE_FAIL.get();

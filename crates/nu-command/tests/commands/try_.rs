@@ -283,7 +283,7 @@ fn prints_only_if_last_pipeline() -> Result {
 }
 
 #[test]
-#[deps(TESTBIN_COCOCO)]
+#[deps(NU, TESTBIN_COCOCO, TESTBIN_FAIL)]
 fn try_does_not_leak_output_redirection() -> Result {
     let code = "
         cococo a
@@ -291,10 +291,14 @@ fn try_does_not_leak_output_redirection() -> Result {
         cococo b
         let f = (try { error make { msg: 'bad' } } catch { 'caught' })
         cococo c
+        cococo d
+        let g = (try { fail })
+        cococo e
+        cococo f
     ";
     let result: CompleteResult =
         test().run_with_data("let code; nu -n -c $code | complete", code)?;
-    assert_eq!(result.stdout, "a\nb\nc\n");
+    assert_eq!(result.stdout, "a\nb\nc\nd\ne\nf\n");
     Ok(())
 }
 
