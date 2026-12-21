@@ -142,13 +142,21 @@ impl nu_protocol::CustomValue for SemverValue {
         right: &Value,
     ) -> Result<Value, ShellError> {
         match operator {
-            Operator::Comparison(Comparison::In) => {
+            Operator::Comparison(comparison @ (Comparison::In | Comparison::NotIn)) => {
                 if let Value::Custom { val, .. } = right
                     && let Some(range) = val
                         .as_any()
                         .downcast_ref::<super::range::SemverRangeValue>()
                 {
-                    return Ok(Value::bool(range.requirement.matches(&self.version), op));
+                    let matched = range.requirement.matches(&self.version);
+                    return Ok(Value::bool(
+                        if comparison == Comparison::In {
+                            matched
+                        } else {
+                            !matched
+                        },
+                        op,
+                    ));
                 }
                 Err(ShellError::OperatorIncompatibleTypes {
                     op: operator,
@@ -672,6 +680,37 @@ mod tests {
             )
             .unwrap();
 
+        assert!(matches!(result, Value::Bool { val: false, .. }));
+    }
+
+    #[test]
+    fn test_operation_not_in() {
+        use crate::semver::range::SemverRangeValue;
+
+        let version = SemverValue::new(parse_version("1.2.3"));
+
+        let range = SemverRangeValue::new(semver::VersionReq::parse(">=2.0.0").unwrap());
+        let range_val = Value::custom(Box::new(range), Span::test_data());
+        let result = version
+            .operation(
+                Span::test_data(),
+                Operator::Comparison(Comparison::NotIn),
+                Span::test_data(),
+                &range_val,
+            )
+            .unwrap();
+        assert!(matches!(result, Value::Bool { val: true, .. }));
+
+        let range = SemverRangeValue::new(semver::VersionReq::parse(">=1.0.0").unwrap());
+        let range_val = Value::custom(Box::new(range), Span::test_data());
+        let result = version
+            .operation(
+                Span::test_data(),
+                Operator::Comparison(Comparison::NotIn),
+                Span::test_data(),
+                &range_val,
+            )
+            .unwrap();
         assert!(matches!(result, Value::Bool { val: false, .. }));
     }
 

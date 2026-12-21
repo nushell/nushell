@@ -1,4 +1,7 @@
-use nu_protocol::{ShellError, Span, Value};
+use nu_protocol::{
+    CustomValue, ShellError, Span, Value,
+    ast::{Comparison, Operator},
+};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::cmp::Ordering;
@@ -43,6 +46,33 @@ impl nu_protocol::CustomValue for SemverRangeValue {
 
     fn hash_value(&self, mut state: &mut dyn Hasher) {
         self.requirement.hash(&mut state);
+    }
+
+    /// Requirements have no order, so only `==` and `!=` are supported, decided by `partial_cmp`.
+    fn operation(
+        &self,
+        lhs_span: Span,
+        operator: Operator,
+        op: Span,
+        right: &Value,
+    ) -> Result<Value, ShellError> {
+        match operator {
+            Operator::Comparison(Comparison::Equal) => Ok(Value::bool(
+                CustomValue::partial_cmp(self, right) == Some(Ordering::Equal),
+                op,
+            )),
+            Operator::Comparison(Comparison::NotEqual) => Ok(Value::bool(
+                CustomValue::partial_cmp(self, right) != Some(Ordering::Equal),
+                op,
+            )),
+            _ => Err(ShellError::OperatorUnsupportedType {
+                op: operator,
+                unsupported: nu_protocol::Type::Custom(self.type_name().into()),
+                op_span: op,
+                unsupported_span: lhs_span,
+                help: None,
+            }),
+        }
     }
 }
 
@@ -128,5 +158,30 @@ mod tests {
         assert!(a.strict_eq(&b));
         assert_eq!(hash(&a), hash(&b));
         assert!(!a.strict_eq(&range("~1.2")));
+    }
+
+    #[test]
+    fn equal_requirements_compare_with_eq_and_ne() {
+        let range = |req| {
+            Value::custom(
+                Box::new(SemverRangeValue::new(
+                    semver::VersionReq::parse(req).unwrap(),
+                )),
+                Span::test_data(),
+            )
+        };
+        let op = Span::test_data();
+
+        let a = range("^1.2");
+        let b = range("^1.2");
+        let c = range("~1.2");
+        let non_range = Value::string("^1.2", op);
+
+        assert_eq!(a.eq(op, &b, op).unwrap(), Value::bool(true, op));
+        assert_eq!(a.ne(op, &b, op).unwrap(), Value::bool(false, op));
+        assert_eq!(a.eq(op, &c, op).unwrap(), Value::bool(false, op));
+        assert_eq!(a.ne(op, &c, op).unwrap(), Value::bool(true, op));
+        assert_eq!(a.eq(op, &non_range, op).unwrap(), Value::bool(false, op));
+        assert_eq!(a.ne(op, &non_range, op).unwrap(), Value::bool(true, op));
     }
 }
