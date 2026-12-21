@@ -176,14 +176,17 @@ fn menu_with_source<M: Menu + 'static>(
     }
 }
 
-/// Every ASCII punctuation character. As a menu's word characters, they leave
-/// whitespace as the only typed character that ends the word.
-const COMPLETION_WORD_CHARS: &str = r##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"##;
+/// Every ASCII punctuation character but `;` and `|`, which end an argument as
+/// a space does. As a menu's word characters, they leave those two, whitespace
+/// and non-ASCII characters that aren't alphanumeric (`€`, emoji, the
+/// Devanagari virama) as the typed characters that end the word.
+const COMPLETION_WORD_CHARS: &str = r##"!"#$%&'()*+,-./:<=>?@[\]^_`{}~"##;
 
 /// Menu over the line editor's own completer, as the default `completion_menu`
 /// and `ide_completion_menu` are.
 ///
-/// It closes once a typed space ends the word it was opened for. Left open, it
+/// It closes once a typed space, `;` or `|` ends the word it was opened for,
+/// see [`COMPLETION_WORD_CHARS`]. Left open, it
 /// moves on to the next argument, and Enter accepts its first suggestion
 /// instead of running the line: `git merge f<Tab>`, then typing `eature-one `
 /// and Enter, would give `git merge feature-one feature-two`.
@@ -2207,15 +2210,18 @@ mod test {
         assert!(parse_description_position(&Value::test_string("nope"), &config).is_err());
     }
 
-    // Paths, flags, cell paths and closures keep the menu open; only whitespace,
-    // as after `git merge feature-one `, closes it.
+    // Paths, flags, cell paths and closures keep the menu open; whitespace, as
+    // after `git merge feature-one `, and the `;` and `|` that end an argument
+    // the same way close it.
     #[test]
-    fn engine_completer_menu_closes_on_whitespace_only() {
+    fn engine_completer_menu_closes_where_an_argument_ends() {
         let menu = engine_completer_menu(ColumnarMenu::default());
-        for c in [' ', '\t', '\n'] {
+        for c in [' ', '\t', '\n', ';', '|'] {
             assert!(menu.settings().word_ends_at(c), "{c:?} should end the word");
         }
-        for c in ['/', '\\', '.', '-', '_', '~', '$', '|', '"', 'a', '7', 'ö'] {
+        for c in [
+            '/', '\\', '.', '-', '_', '~', '$', '"', ')', '}', 'a', '7', 'ö',
+        ] {
             assert!(!menu.settings().word_ends_at(c), "{c:?} should not end it");
         }
     }
