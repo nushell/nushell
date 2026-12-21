@@ -1,4 +1,3 @@
-use crate::matrix::MatrixValue;
 use crate::matrix::value::{positive_dim, zeros_with_shape};
 use nu_engine::command_prelude::*;
 
@@ -39,13 +38,11 @@ impl Command for MatrixIdentity {
         let head = call.head;
         let size = positive_dim(call.req::<i64>(engine_state, stack, 0)?, head)?;
 
-        let mut array = zeros_with_shape(vec![size, size], head)?;
+        let mut matrix = zeros_with_shape(vec![size, size], head)?;
         for i in 0..size {
-            array[[i, i]] = 1.0;
+            matrix.array[[i, i]] = 1.0;
         }
-        Ok(MatrixValue::new(array)
-            .into_value(head)
-            .into_pipeline_data())
+        Ok(matrix.into_value(head).into_pipeline_data())
     }
 
     fn examples(&self) -> Vec<Example<'static>> {

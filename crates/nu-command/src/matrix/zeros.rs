@@ -1,4 +1,3 @@
-use crate::matrix::MatrixValue;
 use crate::matrix::value::{positive_dim, zeros_with_shape};
 use nu_engine::command_prelude::*;
 
@@ -57,8 +56,7 @@ impl Command for MatrixZeros {
             shape.push(positive_dim(d, head)?);
         }
 
-        let array = zeros_with_shape(shape, head)?;
-        Ok(MatrixValue::new(array)
+        Ok(zeros_with_shape(shape, head)?
             .into_value(head)
             .into_pipeline_data())
     }

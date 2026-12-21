@@ -482,11 +482,11 @@ pub(crate) fn checked_shape_len(shape: &[usize], span: Span) -> Result<usize, Sh
         })
 }
 
-/// Allocate a zero-filled `ArrayD<f64>` with overflow and allocation failure checks.
+/// Allocate a zero-filled matrix with overflow and allocation failure checks.
 ///
 /// Like `ArrayD::zeros`, this doesn't write to the zeroed pages, but it returns an error instead of
 /// panicking or aborting when the allocation fails.
-pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<ArrayD<f64>, ShellError> {
+pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<MatrixValue, ShellError> {
     let len = checked_shape_len(&shape, span)?;
     let data = bytemuck::allocation::try_zeroed_slice_box::<f64>(len).map_err(|()| {
         ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
@@ -496,13 +496,7 @@ pub(crate) fn zeros_with_shape(shape: Vec<usize>, span: Span) -> Result<ArrayD<f
         ))
     })?;
 
-    ArrayD::from_shape_vec(shape, data.into_vec()).map_err(|e| {
-        ShellError::Generic(nu_protocol::shell_error::generic::GenericError::new(
-            "Invalid dimensions",
-            e.to_string(),
-            span,
-        ))
-    })
+    MatrixValue::from_shape_vec(shape, data.into_vec(), span)
 }
 
 fn ndarray_to_value(array: &ArrayD<f64>, span: Span) -> Value {
