@@ -200,35 +200,21 @@ mod tests {
     use super::{LineWriter, Write};
 
     #[test]
-    fn job_partial_line_is_visible_before_eof() {
-        let mut writer = LineWriter::new(Vec::new(), true);
-        writer.write_all(b"a").unwrap();
-        assert_eq!(writer.out, b"a");
-        assert_eq!(writer.write(b"").unwrap(), 0);
-        writer.finish().unwrap();
-        assert_eq!(writer.out, b"a\n");
-    }
-
-    #[test]
-    fn foreground_buffers_partial_lines() {
-        let mut writer = LineWriter::new(Vec::new(), false);
-        writer.write_all(b"a").unwrap();
-        assert!(writer.out.is_empty());
-        assert_eq!(writer.write(b"").unwrap(), 0);
-        writer.finish().unwrap();
-        assert_eq!(writer.out, b"a\n");
-    }
-
-    #[test]
-    fn empty_and_terminated_streams_need_no_extra_newline() {
+    fn line_writer_ends_unfinished_lines_once() {
         for live in [false, true] {
             let mut writer = LineWriter::new(Vec::new(), live);
-            assert_eq!(writer.write(b"").unwrap(), 0);
+            writer.write_all(b"a").unwrap();
+            // A job shows a partial line at once; the foreground holds it until its newline.
+            let shown: &[u8] = if live { b"a" } else { b"" };
+            assert_eq!(writer.out, shown);
+            writer.finish().unwrap();
+            assert_eq!(writer.out, b"a\n");
+
+            // An empty stream, an empty write and a finished line get no newline.
+            let mut writer = LineWriter::new(Vec::new(), live);
             writer.finish().unwrap();
             assert!(writer.out.is_empty());
-
-            writer.write_all(b"a").unwrap();
-            writer.write_all(b"\n").unwrap();
+            writer.write_all(b"a\n").unwrap();
             assert_eq!(writer.write(b"").unwrap(), 0);
             writer.finish().unwrap();
             assert_eq!(writer.out, b"a\n");
