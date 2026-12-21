@@ -1,6 +1,7 @@
 use nu_protocol::shell_error::generic::GenericError;
 use nu_protocol::{ShellError, Span, Spanned, Value, ast::Operator};
 use polars::prelude::{Column as PolarsColumn, DataFrame};
+use std::collections::HashSet;
 
 use crate::PolarsPlugin;
 use crate::values::CustomValueSupport;
@@ -119,7 +120,7 @@ impl NuDataFrame {
     ) -> Result<NuDataFrame, ShellError> {
         match axis {
             Axis::Row => {
-                let mut columns: Vec<&str> = Vec::new();
+                let mut columns: HashSet<String> = HashSet::new();
 
                 let new_cols = self
                     .df
@@ -127,12 +128,11 @@ impl NuDataFrame {
                     .iter()
                     .chain(other.df.columns())
                     .map(|s| {
-                        let name = if columns.contains(&s.name().as_str()) {
-                            format!("{}_{}", s.name(), "x")
-                        } else {
-                            columns.push(s.name());
-                            s.name().to_string()
-                        };
+                        let mut name = s.name().to_string();
+                        while columns.contains(&name) {
+                            name.push_str("_x");
+                        }
+                        columns.insert(name.clone());
 
                         let mut series = s.clone();
                         series.rename(name.into());
@@ -205,5 +205,53 @@ impl NuDataFrame {
                 Ok(NuDataFrame::new(false, df_new))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::Column;
+
+    #[test]
+    fn append_df_row_generates_unique_column_names() -> Result<(), ShellError> {
+        let span = Span::test_data();
+        let left = NuDataFrame::try_from_columns(
+            vec![
+                Column::new("a", vec![Value::test_int(1), Value::test_int(3)]),
+                Column::new("a_x", vec![Value::test_int(5), Value::test_int(6)]),
+            ],
+            None,
+            span,
+        )?;
+        let right = NuDataFrame::try_from_columns(
+            vec![Column::new(
+                "a",
+                vec![Value::test_int(2), Value::test_int(4)],
+            )],
+            None,
+            span,
+        )?;
+
+        let res = left.append_df(&right, Axis::Row, span)?;
+
+        let names = res
+            .as_ref()
+            .get_column_names()
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["a", "a_x", "a_x_x"]);
+
+        let columns = res.columns(span)?;
+        assert_eq!(columns.len(), 3);
+        assert_eq!(columns[0].name().as_str(), "a");
+        assert_eq!(*columns[0], vec![Value::test_int(1), Value::test_int(3)]);
+        assert_eq!(columns[1].name().as_str(), "a_x");
+        assert_eq!(*columns[1], vec![Value::test_int(5), Value::test_int(6)]);
+        assert_eq!(columns[2].name().as_str(), "a_x_x");
+        assert_eq!(*columns[2], vec![Value::test_int(2), Value::test_int(4)]);
+
+        Ok(())
     }
 }
