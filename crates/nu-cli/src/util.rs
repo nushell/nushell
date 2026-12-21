@@ -5,7 +5,7 @@ use nu_engine::{eval_block, eval_block_with_early_return, exit::kill_jobs_and_ex
 use nu_parser::{Token, TokenContents, lex, parse, unescape_unquote_string};
 use nu_protocol::{
     ByteStream, ByteStreamSource, ByteStreamType, ListStream, PipelineData, PipelineMetadata,
-    Reader, ShellError, Signals, Span, Value, ValueIterator,
+    Reader, ShellError, Signals, Span, Type, Value, ValueIterator,
     ast::Block,
     block_is_bare_last_result_with,
     debugger::WithoutDebug,
@@ -243,11 +243,7 @@ pub fn print_pipeline(
     // A script's binary output goes to stdout as raw bytes instead of a hexdump table.
     if engine_state.file.is_some()
         && !std::io::stdout().is_terminal()
-        && match &pipeline {
-            PipelineData::Value(Value::Binary { .. }, _) => true,
-            PipelineData::ByteStream(stream, _) => stream.type_() == ByteStreamType::Binary,
-            _ => false,
-        }
+        && pipeline.get_type() == Type::Binary
     {
         return pipeline.print_raw(engine_state, no_newline, to_stderr);
     }
