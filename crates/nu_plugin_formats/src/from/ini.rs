@@ -72,8 +72,11 @@ impl SimplePluginCommand for FromIni {
             parse_option.enabled_preserve_key_leading_whitespace = true;
         }
 
-        let input_string =
-            normalize_valueless_keys(&input_string, parse_option.enabled_indented_mutiline_value);
+        let input_string = normalize_valueless_keys(
+            &input_string,
+            parse_option.enabled_indented_mutiline_value,
+            parse_option.enabled_quote,
+        );
 
         let ini_config: Result<ini::Ini, ini::ParseError> =
             ini::Ini::load_from_str_opt(&input_string, parse_option);
@@ -119,36 +122,68 @@ impl SimplePluginCommand for FromIni {
     }
 }
 
-fn normalize_valueless_keys(input: &str, indented_multiline_value: bool) -> String {
+/// Appends `=` to bare key lines so rust-ini reads them as keys with an empty value.
+/// Without it, rust-ini reads a bare line as the start of the next key's name (#9272).
+fn normalize_valueless_keys(input: &str, indented_multiline_value: bool, quotes: bool) -> String {
     let mut normalized = String::with_capacity(input.len());
+    // What the previous line left open: a quote char, or '\' for a trailing backslash.
+    let mut carry: Option<char> = None;
 
     for segment in input.split_inclusive('\n') {
-        let line_with_ending = segment
-            .strip_suffix('\n')
-            .map(|line| line.strip_suffix('\r').unwrap_or(line));
-        let (line, ending) = match line_with_ending {
-            Some(line) => (line, &segment[line.len()..]),
-            None => (segment, ""),
-        };
-        let trimmed = line.trim();
-        let is_comment_or_section =
-            trimmed.starts_with(';') || trimmed.starts_with('#') || trimmed.starts_with('[');
+        let line = segment.trim_end();
+        let trimmed = line.trim_start();
+        let is_comment_or_section = trimmed.starts_with([';', '#', '[']);
         let is_indented_continuation = indented_multiline_value && line.starts_with([' ', '\t']);
-        let is_bare_key = !trimmed.is_empty()
+        let is_bare_key = carry.is_none()
+            && !trimmed.is_empty()
             && !is_comment_or_section
             && !is_indented_continuation
-            && !line.contains('=');
-
+            && !line.contains(['=', ':']);
+        normalized.push_str(line);
         if is_bare_key {
-            normalized.push_str(line.trim_end());
             normalized.push('=');
-        } else {
-            normalized.push_str(line);
         }
-        normalized.push_str(ending);
+        normalized.push_str(&segment[line.len()..]);
+
+        carry = if carry.is_none() && is_comment_or_section {
+            None
+        } else {
+            left_open(line, carry, quotes)
+        };
     }
 
     normalized
+}
+
+/// Returns what `line` leaves open for the next line, given what the line before left open:
+/// the quote char of an unclosed quoted value, '\' after a trailing backslash, or `None`.
+fn left_open(line: &str, carry: Option<char>, quotes: bool) -> Option<char> {
+    let (mut quote, text) = match carry {
+        Some('\\') => (None, line),
+        Some(q) => (Some(q), line),
+        None => (None, line[line.find(['=', ':'])? + 1..].trim_start()),
+    };
+    // A quote opens only at the start of a value or right after a closing quote.
+    let mut can_open = carry.is_none();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if chars.next().is_none() && quote.is_none() {
+                    return Some('\\');
+                }
+            }
+            c if Some(c) == quote => {
+                quote = None;
+                can_open = true;
+                continue;
+            }
+            '"' | '\'' if quotes && quote.is_none() && can_open => quote = Some(c),
+            _ => {}
+        }
+        can_open = false;
+    }
+    quote
 }
 
 pub fn examples() -> Vec<Example<'static>> {
@@ -225,16 +260,30 @@ bar=line one
 
 #[test]
 fn normalize_valueless_keys_preserves_comments_and_line_endings() {
-    let input =
-        "[devel]\r\nPgpFetch  \r\n; comment\r\n# another\r\nDevel = -git\r\n  continued\r\n";
+    let input = "[devel]\r\nPgpFetch  \r\n; comment\r\n# another\r\nname: foo\r\nDevel = -git\r\n  continued\r\n";
     assert_eq!(
-        normalize_valueless_keys(input, false),
-        "[devel]\r\nPgpFetch=\r\n; comment\r\n# another\r\nDevel = -git\r\n  continued=\r\n"
+        normalize_valueless_keys(input, false, true),
+        "[devel]\r\nPgpFetch=  \r\n; comment\r\n# another\r\nname: foo\r\nDevel = -git\r\n  continued=\r\n"
     );
     assert_eq!(
-        normalize_valueless_keys(input, true),
-        "[devel]\r\nPgpFetch=\r\n; comment\r\n# another\r\nDevel = -git\r\n  continued\r\n"
+        normalize_valueless_keys(input, true, true),
+        "[devel]\r\nPgpFetch=  \r\n; comment\r\n# another\r\nname: foo\r\nDevel = -git\r\n  continued\r\n"
     );
+}
+
+#[test]
+fn normalize_valueless_keys_preserves_multiline_values() {
+    let quoted = "[s]\na = \"line1\nline2\"\nb = 1\n";
+    assert_eq!(normalize_valueless_keys(quoted, false, true), quoted);
+
+    let single_quoted = "[s]\na = 'line1\nline2'\nb = 1\n";
+    assert_eq!(
+        normalize_valueless_keys(single_quoted, false, true),
+        single_quoted
+    );
+
+    let continued = "[s]\na = foo \\\nbar\nb = 1\n";
+    assert_eq!(normalize_valueless_keys(continued, false, true), continued);
 }
 
 #[test]
