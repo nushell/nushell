@@ -718,6 +718,19 @@ impl EngineState {
                     },
                     &mut referenced_var_ids,
                 );
+                // Environment shorthands on the alias also read variables at invocation time.
+                for (name, value) in &alias.env_vars {
+                    for expr in [name, value] {
+                        expr.flat_map(
+                            &working_set,
+                            &|expr| match expr.expr {
+                                Expr::Var(var_id) => vec![var_id],
+                                _ => vec![],
+                            },
+                            &mut referenced_var_ids,
+                        );
+                    }
+                }
             } else if let Some(block_id) = decl.block_id() {
                 let captures = &self.get_block(block_id).captures;
                 referenced_var_ids.extend(captures.iter().map(|(var_id, _)| *var_id));

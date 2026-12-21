@@ -271,6 +271,7 @@ fn flatten_expression_into(
 
             if let Some(first) = flattened.first()
                 && first.0.start > outer_span.start
+                && (outer_span.end == 0 || first.0.start <= outer_span.end)
             {
                 output.push((
                     Span::new(outer_span.start, first.0.start),
@@ -279,7 +280,11 @@ fn flatten_expression_into(
             }
 
             let last = if let Some(last) = flattened.last() {
-                if last.0.end < outer_span.end {
+                // Expanded aliases can carry spans from the alias definition, outside the
+                // closure's own span; don't fill a range that belongs to other text.
+                if last.0.end < outer_span.end
+                    && (outer_span.start == 0 || last.0.end >= outer_span.start)
+                {
                     Some((Span::new(last.0.end, outer_span.end), FlatShape::Closure))
                 } else {
                     None

@@ -2079,21 +2079,23 @@ pub fn parse_internal_call(
     }
 }
 
-/// Wrap `output` in a `with-env` call for alias environment shorthands.
-fn wrap_with_env(
+/// Wrap `output` in a `with-env` call for environment shorthands.
+pub(crate) fn wrap_with_env(
     working_set: &mut StateWorkingSet,
     output: Expression,
     env_vars: Vec<(Expression, Expression)>,
-    span: Span,
+    record_span: Span,
+    closure_span: Span,
 ) -> Expression {
     let Some(decl_id) = working_set.find_decl(b"with-env") else {
         return output;
     };
 
     let ty = output.ty.clone();
+    let output_span = output.span;
     let mut block = Block {
         pipelines: vec![Pipeline::from_vec(vec![output])],
-        span: Some(span),
+        span: Some(closure_span),
         ..Default::default()
     };
     compile_block(working_set, &mut block);
@@ -2107,13 +2109,13 @@ fn wrap_with_env(
         Argument::Positional(Expression::new(
             working_set,
             Expr::Record(env_vars),
-            span,
+            record_span,
             Type::Any,
         )),
         Argument::Positional(Expression::new(
             working_set,
             Expr::Closure(block_id),
-            span,
+            output_span,
             Type::Closure,
         )),
     ];
@@ -2123,7 +2125,7 @@ fn wrap_with_env(
         arguments,
         parser_info: HashMap::new(),
     }));
-    Expression::new(working_set, expr, span, ty)
+    Expression::new(working_set, expr, closure_span, ty)
 }
 
 pub fn parse_call(
@@ -2268,10 +2270,16 @@ pub fn parse_call(
                 );
 
                 if !alias_env_vars.is_empty() {
+                    let env_span = Span::merge_many(
+                        alias_env_vars
+                            .iter()
+                            .flat_map(|(name, value)| [name.span, value.span]),
+                    );
                     return wrap_with_env(
                         working_set,
                         expression,
                         std::mem::take(&mut alias_env_vars),
+                        env_span,
                         call_span,
                     );
                 }
@@ -2308,7 +2316,12 @@ pub fn parse_call(
         if alias_env_vars.is_empty() {
             expression
         } else {
-            wrap_with_env(working_set, expression, alias_env_vars, call_span)
+            let env_span = Span::merge_many(
+                alias_env_vars
+                    .iter()
+                    .flat_map(|(name, value)| [name.span, value.span]),
+            );
+            wrap_with_env(working_set, expression, alias_env_vars, env_span, call_span)
         }
     } else {
         if call_sigil == Some(b'%') {

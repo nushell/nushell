@@ -254,6 +254,22 @@ pub fn parse_alias(
             };
             let first_bytes = working_set.get_span_contents(command_spans[0]);
 
+            let is_overlay_statement = first_bytes == b"overlay"
+                && command_spans.get(1).is_some_and(|span| {
+                    matches!(
+                        working_set.get_span_contents(*span),
+                        b"use" | b"hide" | b"new"
+                    )
+                });
+            if is_overlay_statement && !env_vars.is_empty() {
+                working_set.error(ParseError::IncorrectValue(
+                    "environment shorthand".into(),
+                    Span::concat(&replacement_spans[..env_len]),
+                    "Environment shorthands cannot be used in aliases of `overlay use`, `overlay hide` or `overlay new` because overlays are handled when the alias body is parsed".into(),
+                ));
+                return garbage_pipeline(working_set, replacement_spans);
+            }
+
             if first_bytes != b"if"
                 && first_bytes != b"match"
                 && is_math_expression_like(working_set, command_spans[0])
@@ -309,6 +325,12 @@ pub fn parse_alias(
             // Aliasing a command that uses env shorthands keeps those shorthands on this alias
             // instead of treating the `with-env` wrapper as the aliased command.
             if let Some((inner, mut inner_env_vars)) = unwrap_with_env(working_set, &expr) {
+                // The outer alias's shorthand overrides a variable set by an inner alias.
+                inner_env_vars.retain(|(name, _)| {
+                    !env_vars
+                        .iter()
+                        .any(|(outer, _)| outer.as_string() == name.as_string())
+                });
                 env_vars.append(&mut inner_env_vars);
                 expr = inner;
             }

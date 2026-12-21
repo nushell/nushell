@@ -5,6 +5,7 @@ use crate::{
     lex::{LexState, is_assignment_operator},
     lex_once::{find_bracket_table, lex_list_items, lex_n_tokens_in, lex_span},
     lite_parser::{LiteCommand, lite_parse},
+    parse_calls::wrap_with_env,
     parse_helpers::{
         PERCENT_FORCED_BUILTIN_PARSER_INFO, earlier_use, extract_spread_list,
         extract_spread_record, garbage, garbage_pipeline,
@@ -1956,51 +1957,16 @@ pub fn parse_expression(
         }
     };
 
-    if !shorthand.is_empty() {
-        let with_env = working_set.find_decl(b"with-env");
-        if let Some(decl_id) = with_env {
-            let mut block = Block::default();
-            let ty = output.ty.clone();
-            block.pipelines = vec![Pipeline::from_vec(vec![output])];
-            block.span = Some(Span::concat(spans));
-
-            compile_block(working_set, &mut block);
-
-            let block_id = working_set.add_block(Arc::new(block));
-
-            let mut env_vars = vec![];
-            for sh in shorthand {
-                env_vars.push(RecordItem::Pair(sh.0, sh.1));
-            }
-
-            let arguments = vec![
-                Argument::Positional(Expression::new(
-                    working_set,
-                    Expr::Record(env_vars),
-                    Span::concat(&spans[..pos]),
-                    Type::Any,
-                )),
-                Argument::Positional(Expression::new(
-                    working_set,
-                    Expr::Closure(block_id),
-                    Span::concat(&spans[pos..]),
-                    Type::Closure,
-                )),
-            ];
-
-            let expr = Expr::Call(Box::new(Call {
-                head: Span::unknown(),
-                decl_id,
-                arguments,
-                parser_info: HashMap::new(),
-            }));
-
-            Expression::new(working_set, expr, Span::concat(spans), ty)
-        } else {
-            output
-        }
-    } else {
+    if shorthand.is_empty() {
         output
+    } else {
+        wrap_with_env(
+            working_set,
+            output,
+            shorthand,
+            Span::concat(&spans[..pos]),
+            Span::concat(spans),
+        )
     }
 }
 
