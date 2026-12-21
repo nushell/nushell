@@ -11,6 +11,7 @@ use super::super::{
 };
 use super::{
     ElementInfo, Layout, View, ViewConfig,
+    binary::report_row_position,
     cursor::{CursorMoveHandler, Position, WindowCursor2D},
     util::{make_styled_string, nu_style_to_tui},
 };
@@ -649,27 +650,6 @@ fn report_cursor_position(mode: UIMode, cursor: WindowCursor2D) -> String {
     }
 }
 
-fn report_row_position(cursor: WindowCursor2D) -> String {
-    if cursor.window_origin().row == 0 {
-        String::from("Top")
-    } else {
-        // The cursor can point past the last row when the window is at the end
-        // and the cursor inside the window is not at its first row.
-        let percent_rows = get_percentage(cursor.row().min(cursor.row_limit()), cursor.row_limit());
-
-        match percent_rows {
-            100 => String::from("All"),
-            value => format!("{value}%"),
-        }
-    }
-}
-
-fn get_percentage(value: usize, max: usize) -> usize {
-    debug_assert!(value <= max, "{value:?} {max:?}");
-
-    ((value as f32 / max as f32) * 100.0).floor() as usize
-}
-
 fn transpose_table(layer: &mut RecordLayer) {
     if layer.was_transposed {
         transpose_from(layer);
@@ -890,7 +870,7 @@ mod tests {
         let mut cursor = WindowCursor2D::new(10, 1).unwrap();
         cursor.set_window_size(3, 1).unwrap();
 
-        // Move the cursor to the second row inside the window, then scroll the
+        // Move the cursor to the last row of the 3-row window, then scroll the
         // window to the last possible start. The absolute cursor row is now
         // past the row limit.
         cursor.next_row();
