@@ -197,7 +197,7 @@ fn run_read_line_child(scenario: &str) {
 
     let mut editor = Reedline::create();
     let test_hinter = if external {
-        TestHinter::External(make_external_hinter(editor.repaint_signal()))
+        TestHinter::External(Box::new(make_external_hinter(editor.repaint_signal())))
     } else {
         TestHinter::Cwd(CwdAwareHinter::default())
     };
@@ -310,7 +310,7 @@ fn parse_closure(engine_state: &mut EngineState, source: &str) -> nu_protocol::e
 }
 
 enum TestHinter {
-    External(ExternalHinter),
+    External(Box<ExternalHinter>),
     Cwd(CwdAwareHinter),
 }
 
