@@ -184,7 +184,7 @@ fn handle_value(v: Value, args: &Arguments, head: Span) -> Result<Value, ShellEr
     let span = v.span();
     match v {
         Value::String { ref val, .. } => Ok(join_single(Path::new(val), head, args)),
-        Value::Record { val, .. } => join_record(&val, head, span, args),
+        Value::Record { val, .. } => join_record(val, head, span, args),
         Value::List { vals, .. } => join_list(&vals, head, span, args),
 
         _ => Err(super::err_from_value(&v, head)),
