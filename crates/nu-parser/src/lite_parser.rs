@@ -92,7 +92,7 @@ impl LiteCommand {
         source: RedirectionSource,
         target: LiteRedirectionTarget,
     ) -> Result<(), ParseError> {
-        let redirection = match (self.redirection.take(), source) {
+        let redirection = match (self.redirection.clone(), source) {
             (None, _) if self.parts.is_empty() => Err(ParseError::UnexpectedRedirection {
                 span: target.connector(),
             }),
@@ -142,6 +142,17 @@ impl LiteCommand {
         self.redirection = Some(redirection);
 
         Ok(())
+    }
+
+    /// Records a redirection operator that has no target, so it stays a
+    /// redirection instead of becoming a command argument.
+    fn add_incomplete_redirection(
+        &mut self,
+        source: RedirectionSource,
+        connector: Span,
+    ) -> Option<ParseError> {
+        let target = LiteRedirectionTarget::Incomplete { connector };
+        self.try_add_redirection(source, target).err()
     }
 
     pub fn parts_including_redirection(&self) -> impl Iterator<Item = Span> + '_ {
@@ -338,27 +349,27 @@ pub fn lite_parse(
                         | TokenContents::OutErrGreaterPipe => {
                             error = error
                                 .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
+                            error = error.or(command.add_incomplete_redirection(source, span));
                             command.pipe = Some(token.span);
                             pipeline.push(&mut command);
                         }
                         TokenContents::Eol => {
                             error = error
                                 .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
+                            error = error.or(command.add_incomplete_redirection(source, span));
                             pipeline.push(&mut command);
                         }
                         TokenContents::Semicolon => {
                             error = error
                                 .or(Some(ParseError::Expected("redirection target", token.span)));
-                            command.push(span);
+                            error = error.or(command.add_incomplete_redirection(source, span));
                             pipeline.push(&mut command);
                             block.push(&mut pipeline);
                         }
                         TokenContents::Comment => {
                             error =
                                 error.or(Some(ParseError::Expected("redirection target", span)));
-                            command.push(span);
+                            error = error.or(command.add_incomplete_redirection(source, span));
                             command.comments.push(token.span);
                             curr_comment = None;
                         }
@@ -503,9 +514,12 @@ pub fn lite_parse(
 
     if let Some((source, _, span)) = file_redirection {
         error = error.or(Some(ParseError::Expected("redirection target", span)));
-        let target = LiteRedirectionTarget::Incomplete { connector: span };
-        if let Err(err) = command.try_add_redirection(source, target) {
+        if let Err(err) = command.try_add_redirection(
+            source,
+            LiteRedirectionTarget::Incomplete { connector: span },
+        ) {
             error = error.or(Some(err));
+            command.push(span);
         }
     }
 

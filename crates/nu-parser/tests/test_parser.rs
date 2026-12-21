@@ -3,7 +3,8 @@ use nu_protocol::{
     DeclId, FilesizeUnit, ParseError, ParseWarning, Signature, Span, SyntaxShape, Type, Unit,
     Value,
     ast::{
-        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember, Range, Traverse,
+        Argument, Expr, Expression, ExternalArgument, Math, Operator, PathMember,
+        PipelineRedirection, Range, RedirectionSource, RedirectionTarget, Traverse,
     },
     engine::{Command, EngineState, Stack, StateWorkingSet},
 };
@@ -2091,6 +2092,105 @@ fn test_redirecting_nothing(#[case] text: &[u8]) {
         working_set.parse_errors.first(),
         Some(ParseError::UnexpectedRedirection { .. })
     ));
+}
+
+#[rstest]
+#[case(b"foo o>", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo e>", RedirectionSource::Stderr, 4, 6)]
+#[case(b"foo o+e>", RedirectionSource::StdoutAndStderr, 4, 8)]
+#[case(b"foo o>>", RedirectionSource::Stdout, 4, 7)]
+#[case(b"foo o>\nbar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o>; bar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o> | bar", RedirectionSource::Stdout, 4, 6)]
+#[case(b"foo o> # c", RedirectionSource::Stdout, 4, 6)]
+fn incomplete_redirection_is_not_a_command_argument(
+    #[case] text: &[u8],
+    #[case] source: RedirectionSource,
+    #[case] connector_start: usize,
+    #[case] connector_end: usize,
+) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, text, true);
+    let connector = Span::new(connector_start, connector_end);
+
+    assert!(
+        working_set
+            .parse_errors
+            .iter()
+            .any(|err| matches!(err, ParseError::Expected("redirection target", _))),
+        "parse errors: {:?}",
+        working_set.parse_errors
+    );
+
+    let element = &block.pipelines[0].elements[0];
+    match &element.expr.expr {
+        Expr::ExternalCall(_, args) => {
+            assert!(
+                args.is_empty(),
+                "the incomplete redirection must not be parsed as an argument: {args:?}"
+            );
+        }
+        other => panic!("expected external call, got {other:?}"),
+    }
+    match element.redirection.as_ref() {
+        Some(PipelineRedirection::Single {
+            source: actual,
+            target: RedirectionTarget::Incomplete { span },
+        }) => {
+            assert_eq!(*actual, source);
+            assert_eq!(*span, connector);
+        }
+        other => panic!("expected incomplete redirection, got {other:?}"),
+    }
+
+    let flat = flatten_block(&working_set, &block);
+    assert!(
+        flat.contains(&(connector, FlatShape::Redirection)),
+        "flattened AST: {flat:?}"
+    );
+    assert_eq!(
+        flat.iter().filter(|(span, _)| *span == connector).count(),
+        1,
+        "the incomplete redirection should only appear once: {flat:?}"
+    );
+}
+
+#[test]
+fn failed_incomplete_redirection_keeps_existing_redirection_and_token() {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"ls o> a.txt o>", true);
+
+    let element = &block.pipelines[0].elements[0];
+    match element.redirection.as_ref() {
+        Some(PipelineRedirection::Single {
+            source: RedirectionSource::Stdout,
+            target: RedirectionTarget::File { span, .. },
+        }) => assert_eq!(*span, Span::new(3, 5)),
+        other => panic!("expected the first redirection to survive, got {other:?}"),
+    }
+
+    let flat = flatten_block(&working_set, &block);
+    assert!(
+        flat.iter().any(|(span, _)| *span == Span::new(3, 5)),
+        "first redirection missing from flattened AST: {flat:?}"
+    );
+    assert!(
+        flat.iter().any(|(span, _)| *span == Span::new(12, 14)),
+        "trailing operator missing from flattened AST: {flat:?}"
+    );
+
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(&mut working_set, None, b"o>", true);
+    let flat = flatten_block(&working_set, &block);
+    assert_eq!(flat.len(), 1, "unexpected flattened AST: {flat:?}");
+    assert_eq!(flat[0].0, Span::new(0, 2));
+    assert!(
+        matches!(flat[0].1, FlatShape::External(_)),
+        "a lone incomplete redirection should still be parsed as an external command: {flat:?}"
+    );
 }
 
 #[test]
