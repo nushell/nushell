@@ -1981,17 +1981,13 @@ pub fn parse_expression(
         }
     };
 
-    if shorthand.is_empty() {
-        output
-    } else {
-        wrap_with_env(
-            working_set,
-            output,
-            shorthand,
-            Span::concat(&spans[..pos]),
-            Span::concat(spans),
-        )
-    }
+    wrap_with_env(
+        working_set,
+        output,
+        shorthand,
+        Span::concat(&spans[..pos]),
+        Span::concat(spans),
+    )
 }
 
 pub fn parse_builtin_commands(

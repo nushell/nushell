@@ -710,26 +710,17 @@ impl EngineState {
         for decl in self.decls.iter() {
             if let Some(alias) = decl.as_alias() {
                 // Walks into subexpressions and blocks too, as in `alias foo = echo ($x + 1)`.
-                alias.wrapped_call.flat_map(
-                    &working_set,
-                    &|expr| match expr.expr {
-                        Expr::Var(var_id) => vec![var_id],
-                        _ => vec![],
-                    },
-                    &mut referenced_var_ids,
-                );
-                // Environment shorthands on the alias also read variables at invocation time.
-                for (name, value) in &alias.env_vars {
-                    for expr in [name, value] {
-                        expr.flat_map(
-                            &working_set,
-                            &|expr| match expr.expr {
-                                Expr::Var(var_id) => vec![var_id],
-                                _ => vec![],
-                            },
-                            &mut referenced_var_ids,
-                        );
-                    }
+                // Shorthand values (`alias f = FOO=$x cmd`) are read when the alias runs.
+                let env_values = alias.env_vars.iter().map(|(_, value)| value);
+                for expr in std::iter::once(&alias.wrapped_call).chain(env_values) {
+                    expr.flat_map(
+                        &working_set,
+                        &|expr| match expr.expr {
+                            Expr::Var(var_id) => vec![var_id],
+                            _ => vec![],
+                        },
+                        &mut referenced_var_ids,
+                    );
                 }
             } else if let Some(block_id) = decl.block_id() {
                 let captures = &self.get_block(block_id).captures;

@@ -295,7 +295,7 @@ fn flatten_expression_into(
             let block = working_set.get_block(*block_id);
             let flattened = flatten_block(working_set, block);
 
-if let Some(inner) = inner_extent(&flattened, outer_span) {
+            if let Some(inner) = inner_extent(&flattened, outer_span) {
                 if inner.start > outer_span.start {
                     output.push((Span::new(outer_span.start, inner.start), FlatShape::Closure));
                 }

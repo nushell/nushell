@@ -13,7 +13,7 @@ use crate::{
 };
 
 use nu_protocol::{
-Alias, ParseError, Span, Type,
+    Alias, ParseError, Span, Type,
     ast::{Argument, Expr, Expression, Pipeline, RecordItem},
     engine::StateWorkingSet,
 };

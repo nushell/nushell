@@ -2087,6 +2087,10 @@ pub(crate) fn wrap_with_env(
     record_span: Span,
     closure_span: Span,
 ) -> Expression {
+    if env_vars.is_empty() {
+        return output;
+    }
+
     let Some(decl_id) = working_set.find_decl(b"with-env") else {
         return output;
     };
@@ -2238,10 +2242,15 @@ pub fn parse_call(
         }
 
         let decl = working_set.get_decl(decl_id);
-        let mut alias_env_vars = decl
+        let alias_env_vars = decl
             .as_alias()
             .map(|alias| alias.env_vars.clone())
             .unwrap_or_default();
+        let env_span = Span::merge_many(
+            alias_env_vars
+                .iter()
+                .flat_map(|(name, value)| [name.span, value.span]),
+        );
 
         let parsed_call = if let Some(alias) = decl.as_alias() {
             if let Expression {
@@ -2269,21 +2278,7 @@ pub fn parse_call(
                     ty.clone(),
                 );
 
-                if !alias_env_vars.is_empty() {
-                    let env_span = Span::merge_many(
-                        alias_env_vars
-                            .iter()
-                            .flat_map(|(name, value)| [name.span, value.span]),
-                    );
-                    return wrap_with_env(
-                        working_set,
-                        expression,
-                        std::mem::take(&mut alias_env_vars),
-                        env_span,
-                        call_span,
-                    );
-                }
-                return expression;
+                return wrap_with_env(working_set, expression, alias_env_vars, env_span, call_span);
             } else {
                 trace!("parsing: alias of internal call");
                 parse_internal_call(
@@ -2313,16 +2308,7 @@ pub fn parse_call(
             call_span,
             parsed_call.output,
         );
-        if alias_env_vars.is_empty() {
-            expression
-        } else {
-            let env_span = Span::merge_many(
-                alias_env_vars
-                    .iter()
-                    .flat_map(|(name, value)| [name.span, value.span]),
-            );
-            wrap_with_env(working_set, expression, alias_env_vars, env_span, call_span)
-        }
+        wrap_with_env(working_set, expression, alias_env_vars, env_span, call_span)
     } else {
         if call_sigil == Some(b'%') {
             working_set.error(ParseError::LabeledErrorWithHelp {
