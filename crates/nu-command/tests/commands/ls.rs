@@ -46,6 +46,17 @@ fn missing_literal_later_path_is_rejected_up_front(playground: Playground) -> Re
         .expect_error_code_eq("nu::shell::io::not_found")
 }
 
+#[test]
+fn literal_path_wrapped_in_ansi_link_is_listed(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+    playground.empty_file("two/b.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one ('two' | ansi link) | get name | each { path basename } | sort | str join ','")
+        .expect_value_eq("a.txt,b.txt")
+}
+
 fn assert_ls_prunes_directory_cycle(playground: Playground) -> Result {
     playground.empty_file("a/first.txt")?;
     playground.empty_file("z/last.txt")?;

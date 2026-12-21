@@ -579,8 +579,10 @@ fn validate_literal_pattern(pattern: &Spanned<NuGlob>, cwd: &Path) -> Result<(),
     if pattern.item.as_ref().is_empty() {
         return Err(empty_pattern_error(pattern));
     }
-    if !nu_glob::is_glob_with_backend(pattern.item.as_ref()) {
-        let path = expand_path_with(pattern.item.as_ref(), cwd, pattern.item.is_expand());
+    // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
+    let item = pattern.item.clone().strip_ansi_string_unlikely();
+    if !nu_glob::is_glob_with_backend(item.as_ref()) {
+        let path = expand_path_with(item.as_ref(), cwd, item.is_expand());
         if let Err(err) = std::fs::symlink_metadata(&path) {
             return Err(IoError::new(err, pattern.span, path).into());
         }
