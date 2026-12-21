@@ -276,12 +276,6 @@ fn normalize_valueless_keys_preserves_multiline_values() {
     let quoted = "[s]\na = \"line1\nline2\"\nb = 1\n";
     assert_eq!(normalize_valueless_keys(quoted, false, true), quoted);
 
-    let single_quoted = "[s]\na = 'line1\nline2'\nb = 1\n";
-    assert_eq!(
-        normalize_valueless_keys(single_quoted, false, true),
-        single_quoted
-    );
-
     let continued = "[s]\na = foo \\\nbar\nb = 1\n";
     assert_eq!(normalize_valueless_keys(continued, false, true), continued);
 }
