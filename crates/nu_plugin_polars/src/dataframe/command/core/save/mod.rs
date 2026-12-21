@@ -4,7 +4,7 @@ mod csv;
 mod ndjson;
 mod parquet;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{
     PolarsPlugin,
@@ -13,6 +13,7 @@ use crate::{
 };
 
 use log::debug;
+use nu_path::expand_path_with;
 use nu_plugin::{EngineInterface, EvaluatedCall, PluginCommand};
 use nu_protocol::{
     Category, DataSource, Example, LabeledError, PipelineData, PipelineMetadata, ShellError,
@@ -20,6 +21,7 @@ use nu_protocol::{
     shell_error::{self, generic::GenericError, io::IoError},
 };
 use polars::error::PolarsError;
+use polars::prelude::PlRefPath;
 
 #[derive(Clone)]
 pub struct SaveDF;
@@ -123,6 +125,7 @@ impl PluginCommand for SaveDF {
         let value = input.into_value(call.head)?;
 
         check_writing_into_source_file(
+            engine,
             metadata.as_ref(),
             &spanned_file.as_ref().map(PathBuf::from),
         )?;
@@ -245,6 +248,7 @@ fn command(
 }
 
 fn check_writing_into_source_file(
+    engine: &EngineInterface,
     metadata: Option<&PipelineMetadata>,
     dest: &Spanned<PathBuf>,
 ) -> Result<(), ShellError> {
@@ -252,11 +256,32 @@ fn check_writing_into_source_file(
         return Ok(());
     };
 
-    if &dest.item == source {
+    let cwd = engine.get_current_dir()?;
+    check_writing_into_source_file_with_cwd(Path::new(&cwd), source, dest)
+}
+
+fn check_writing_into_source_file_with_cwd(
+    cwd: &Path,
+    source: &Path,
+    dest: &Spanned<PathBuf>,
+) -> Result<(), ShellError> {
+    if normalize_path_for_comparison(&dest.item, cwd) == normalize_path_for_comparison(source, cwd)
+    {
         return Err(write_into_source_error(dest.span));
     }
 
     Ok(())
+}
+
+fn normalize_path_for_comparison(path: &Path, cwd: &Path) -> PathBuf {
+    if path
+        .to_str()
+        .is_some_and(|s| PlRefPath::from(s).has_scheme())
+    {
+        path.to_path_buf()
+    } else {
+        expand_path_with(path, cwd, true)
+    }
 }
 
 fn write_into_source_error(span: Span) -> ShellError {
@@ -284,8 +309,10 @@ pub fn unknown_file_save_error(span: Span) -> ShellError {
 
 #[cfg(test)]
 pub(crate) mod test {
+    use super::check_writing_into_source_file_with_cwd;
     use nu_plugin_test_support::PluginTest;
-    use nu_protocol::{Span, Value};
+    use nu_protocol::{Span, Spanned, Value};
+    use std::path::PathBuf;
     use tempfile::TempDir;
     use uuid::Uuid;
 
@@ -359,5 +386,74 @@ pub(crate) mod test {
         }));
 
         Ok(())
+    }
+
+    #[test]
+    fn test_write_to_source_guard_normalized_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let (tmp_dir, mut plugin_test) = tmp_dir_sandbox()?;
+        let mut tmp_file = tmp_dir.path().to_owned();
+        tmp_file.push(format!("{}.{}", Uuid::new_v4(), "parquet"));
+        let file_name = tmp_file
+            .file_name()
+            .expect("should be able to get file name")
+            .to_str()
+            .expect("should be able to get file name");
+
+        plugin_test.eval(&format!(
+            "[1 2 3] | polars into-df | polars save {file_name}"
+        ))?;
+        let original_len = std::fs::metadata(&tmp_file)?.len();
+
+        let eager = plugin_test.eval(&format!(
+            "polars open --eager ./{file_name} | polars save {file_name}"
+        ));
+        assert!(eager.is_err_and(|e| {
+            e.to_string()
+                .contains("Error saving file: attempted to save into source")
+        }));
+
+        let lazy = plugin_test.eval(&format!(
+            "polars open ./{file_name} | polars save {file_name}"
+        ));
+        assert!(lazy.is_err_and(|e| {
+            e.to_string()
+                .contains("Error saving file: attempted to save into source")
+        }));
+        assert_eq!(std::fs::metadata(&tmp_file)?.len(), original_len);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_to_source_guard_cloud_urls_compared_verbatim() {
+        let cwd = std::env::temp_dir();
+        let s3_src = PathBuf::from("s3://bucket/data.parquet");
+        let s3_same = Spanned {
+            item: PathBuf::from("s3://bucket/data.parquet"),
+            span: Span::test_data(),
+        };
+        let s3_other = Spanned {
+            item: PathBuf::from("s3://bucket/other.parquet"),
+            span: Span::test_data(),
+        };
+        let local_dest = Spanned {
+            item: PathBuf::from("data.parquet"),
+            span: Span::test_data(),
+        };
+
+        assert!(
+            check_writing_into_source_file_with_cwd(&cwd, &s3_src, &s3_same)
+                .is_err_and(|e| e.to_string().contains("attempted to save into source"))
+        );
+        assert!(check_writing_into_source_file_with_cwd(&cwd, &s3_src, &s3_other).is_ok());
+        assert!(check_writing_into_source_file_with_cwd(&cwd, &s3_src, &local_dest).is_ok());
+        assert!(
+            check_writing_into_source_file_with_cwd(
+                &cwd,
+                PathBuf::from("./data.parquet").as_path(),
+                &local_dest
+            )
+            .is_err_and(|e| e.to_string().contains("attempted to save into source"))
+        );
     }
 }
