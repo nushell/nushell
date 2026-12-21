@@ -1003,11 +1003,13 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     line_editor = if config.use_ansi_coloring.get(engine_state) && config.show_hints {
         let style = hint_style;
         if let Some(closure) = config.hinter.closure.as_ref() {
+            let repaint = line_editor.repaint_signal();
             line_editor.with_hinter(Box::new(ExternalHinter::new(
                 engine_reference.clone(),
                 stack_arc.clone(),
                 closure.clone(),
                 style,
+                repaint,
             )))
         } else {
             line_editor.with_hinter(Box::new(CwdAwareHinter::default().with_style(style)))

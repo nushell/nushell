@@ -5,8 +5,8 @@ use nu_protocol::{
     PipelineData, Record, Span, Value,
     engine::{Closure, EngineState, Stack},
 };
-use reedline::{Hinter, History};
-use std::sync::Arc;
+use reedline::{Hinter, History, RepaintSignal};
+use std::sync::{Arc, Mutex};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The result of evaluating the external hinter closure.
@@ -22,6 +22,10 @@ struct HintResult {
     next_token: Option<String>,
 }
 
+type Query = (String, usize, String);
+type Answer = (Query, Result<Option<HintResult>, String>);
+
+#[derive(Clone)]
 pub(crate) struct ExternalHinter {
     engine_state: Arc<EngineState>,
     stack: Arc<Stack>,
@@ -29,7 +33,11 @@ pub(crate) struct ExternalHinter {
     style: Style,
     current_hint: String,
     current_next_token: Option<String>,
-    last_query: Option<(String, usize, String)>,
+    last_query: Option<Query>,
+    answers: Arc<Mutex<Vec<Answer>>>,
+    repaint: RepaintSignal,
+    #[cfg(test)]
+    answered_query: Option<Query>,
 }
 
 impl ExternalHinter {
@@ -38,6 +46,7 @@ impl ExternalHinter {
         stack: Arc<Stack>,
         closure: Closure,
         style: Style,
+        repaint: RepaintSignal,
     ) -> Self {
         let mut routed_engine = (*engine_state).clone();
         routed_engine.set_editor_owned_output(true);
@@ -49,6 +58,10 @@ impl ExternalHinter {
             current_hint: String::new(),
             current_next_token: None,
             last_query: None,
+            answers: Arc::default(),
+            repaint,
+            #[cfg(test)]
+            answered_query: None,
         }
     }
 
@@ -138,8 +151,58 @@ impl Hinter for ExternalHinter {
                 last_line == line && *last_pos == pos && last_cwd == cwd
             });
         if !same_query {
-            self.last_query = Some((line.to_string(), pos, cwd.to_string()));
-            match self.evaluate_external_hint(line, pos, cwd) {
+            // Keep the part of the previous hint that still applies while the
+            // closure evaluates in the background.
+            let shown_line = self
+                .last_query
+                .take()
+                .map(|(last_line, _, _)| last_line)
+                .unwrap_or_default();
+            let shown = shown_line + &self.current_hint;
+            self.current_hint = shown
+                .strip_prefix(line)
+                .filter(|_| !line.is_empty())
+                .unwrap_or_default()
+                .to_string();
+            self.current_next_token = None;
+
+            let query = (line.to_string(), pos, cwd.to_string());
+            self.last_query = Some(query.clone());
+            let hinter = self.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("nu-external-hinter".into())
+                .spawn(move || {
+                    // Outside this guard, the process panic hook takes the terminal
+                    // out of raw mode.
+                    let answer = crate::completions::catch_completion_panic(|| {
+                        hinter.evaluate_external_hint(&query.0, query.1, &query.2)
+                    })
+                    .unwrap_or_else(|_| Err("closure evaluation panicked".to_string()));
+                    if let Ok(mut answers) = hinter.answers.lock() {
+                        answers.push((query, answer));
+                    }
+                    hinter.repaint.request_repaint();
+                })
+            {
+                error!("external_hinter: failed to spawn evaluation thread: {err}");
+                self.current_hint.clear();
+                self.current_next_token = None;
+            }
+        }
+
+        let answers = self
+            .answers
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue));
+        for (query, answer) in answers.unwrap_or_default() {
+            if self.last_query.as_ref() != Some(&query) {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.answered_query = Some(query);
+            }
+            match answer {
                 Ok(Some(result)) => {
                     self.current_next_token = result.next_token;
                     self.current_hint = result.hint;
@@ -203,6 +266,28 @@ mod tests {
         FileBackedHistory::new(10).unwrap()
     }
 
+    fn wait_for_hint(
+        hinter: &mut ExternalHinter,
+        line: &str,
+        pos: usize,
+        history: &dyn History,
+        colored: bool,
+        cwd: &str,
+    ) -> String {
+        let deadline = nu_utils::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let hint = hinter.handle(line, pos, history, colored, cwd);
+            if hinter.answered_query == hinter.last_query {
+                return hint;
+            }
+            assert!(
+                nu_utils::time::Instant::now() < deadline,
+                "timed out waiting for external hint for {line:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     fn create_hinter(source: &str) -> ExternalHinter {
         create_hinter_with_engine(source, EngineState::new())
     }
@@ -235,6 +320,7 @@ mod tests {
             Arc::new(Stack::new()),
             closure,
             Style::new(),
+            RepaintSignal::default(),
         )
     }
 
@@ -255,7 +341,7 @@ mod tests {
             r#"{|ctx| ^sh -c 'pgid=$(ps -o pgid= -p $$); if [ "$((pgid))" = "$$" ]; then printf isolated; else printf attached; fi'}"#,
         );
 
-        let hint = hinter.handle("", 0, &history(), false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "", 0, &history(), false, "/tmp");
 
         assert_eq!(hint, "isolated");
         assert!(!hinter.stack.suppress_stdin);
@@ -268,7 +354,7 @@ mod tests {
             r#"{|ctx| 'hint text' | ^sh -c 'pgid=$(ps -o pgid= -p $$); if [ "$((pgid))" = "$$" ]; then cat; else printf attached; fi'}"#,
         );
 
-        let hint = hinter.handle("", 0, &history(), false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "", 0, &history(), false, "/tmp");
 
         assert_eq!(hint.trim_end(), "hint text");
     }
@@ -280,7 +366,10 @@ mod tests {
             "{|ctx| ^sh -c 'if [ /dev/fd/2 -ef /dev/null ]; then printf isolated; else printf attached; fi'}",
         );
 
-        assert_eq!(hinter.handle("", 0, &history(), false, "/tmp"), "isolated");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "", 0, &history(), false, "/tmp"),
+            "isolated"
+        );
     }
 
     #[cfg(unix)]
@@ -290,7 +379,10 @@ mod tests {
             "{|ctx| ^sh -c 'test /dev/fd/1 -ef /dev/null'; $env.LAST_EXIT_CODE | into string}",
         );
 
-        assert_eq!(hinter.handle("", 0, &history(), false, "/tmp"), "0");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "", 0, &history(), false, "/tmp"),
+            "0"
+        );
     }
 
     #[cfg(unix)]
@@ -303,7 +395,7 @@ mod tests {
             let mut hinter = create_external_command_hinter(source);
 
             assert_eq!(
-                hinter.handle("", 0, &history(), false, "/tmp"),
+                wait_for_hint(&mut hinter, "", 0, &history(), false, "/tmp"),
                 "hint-error",
                 "{source}"
             );
@@ -317,7 +409,7 @@ mod tests {
             create_external_command_hinter("{|ctx| try { input; 'read' } catch {|e| $e.msg }}");
 
         assert_eq!(
-            hinter.handle("", 0, &history(), false, "/tmp"),
+            wait_for_hint(&mut hinter, "", 0, &history(), false, "/tmp"),
             "Interactive input is unavailable in this context"
         );
     }
@@ -327,7 +419,7 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| 'hello there'}");
         let history = history();
 
-        let hint = hinter.handle("echo ", 5, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo ", 5, &history, false, "/tmp");
         assert_eq!(hint, "hello there");
         assert_eq!(hinter.complete_hint(), "hello there");
         assert_eq!(hinter.next_hint_token(), "hello");
@@ -338,7 +430,7 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| $ctx.line}");
         let history = history();
 
-        let hint = hinter.handle("echo hello", 10, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo hello", 10, &history, false, "/tmp");
         assert_eq!(hint, "echo hello");
     }
 
@@ -349,7 +441,7 @@ mod tests {
         );
         let history = history();
 
-        let hint = hinter.handle("echo 🎉)", 9, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo 🎉)", 9, &history, false, "/tmp");
 
         assert_eq!(hint, "echo 🎉)@9");
         assert_eq!(hinter.next_hint_token(), "pos=9");
@@ -360,7 +452,7 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| {hint: 'hello there', next_token: 'hello'}}");
         let history = history();
 
-        let hint = hinter.handle("echo ", 5, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo ", 5, &history, false, "/tmp");
         assert_eq!(hint, "hello there");
         assert_eq!(hinter.complete_hint(), "hello there");
         assert_eq!(hinter.next_hint_token(), "hello");
@@ -372,7 +464,7 @@ mod tests {
             create_hinter("{|ctx| {hint: 'hello there friend', next_token: 'hello there'}}");
         let history = history();
 
-        let hint = hinter.handle("echo ", 5, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo ", 5, &history, false, "/tmp");
         assert_eq!(hint, "hello there friend");
         assert_eq!(hinter.next_hint_token(), "hello there");
     }
@@ -382,7 +474,7 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| {hint: 'hello there'}}");
         let history = history();
 
-        let hint = hinter.handle("echo ", 5, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo ", 5, &history, false, "/tmp");
         assert_eq!(hint, "hello there");
         assert_eq!(hinter.next_hint_token(), "hello");
     }
@@ -392,7 +484,7 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| null}");
         let history = history();
 
-        let hint = hinter.handle("echo", 4, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo", 4, &history, false, "/tmp");
         assert_eq!(hint, "");
         assert_eq!(hinter.complete_hint(), "");
         assert_eq!(hinter.next_hint_token(), "");
@@ -403,7 +495,7 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| 42}");
         let history = history();
 
-        let hint = hinter.handle("echo", 4, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo", 4, &history, false, "/tmp");
         assert_eq!(hint, "");
         assert_eq!(hinter.complete_hint(), "");
     }
@@ -413,9 +505,74 @@ mod tests {
         let mut hinter = create_hinter("{|ctx| 1 / 0}");
         let history = history();
 
-        let hint = hinter.handle("echo", 4, &history, false, "/tmp");
+        let hint = wait_for_hint(&mut hinter, "echo", 4, &history, false, "/tmp");
         assert_eq!(hint, "");
         assert_eq!(hinter.complete_hint(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_external_hint_does_not_block_handle() {
+        let mut hinter =
+            create_external_command_hinter("{|ctx| ^sh -c 'sleep 0.2; printf slow-hint'}");
+        let history = history();
+        let started = nu_utils::time::Instant::now();
+
+        let hint = hinter.handle("echo", 4, &history, false, "/tmp");
+
+        assert_eq!(hint, "");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(150),
+            "handle blocked for {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            wait_for_hint(&mut hinter, "echo", 4, &history, false, "/tmp"),
+            "slow-hint"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_matching_hint_suffix_while_next_query_is_pending() {
+        let mut hinter = create_external_command_hinter(
+            "{|ctx| if $ctx.line == 'echo ' { 'hello' } else { ^sh -c 'sleep 0.3; printf NEW' }}",
+        );
+        let history = history();
+        assert_eq!(
+            wait_for_hint(&mut hinter, "echo ", 5, &history, false, "/tmp"),
+            "hello"
+        );
+        let started = nu_utils::time::Instant::now();
+
+        let hint = hinter.handle("echo h", 6, &history, false, "/tmp");
+
+        assert_eq!(hint, "ello");
+        assert!(started.elapsed() < std::time::Duration::from_millis(150));
+        assert_eq!(
+            wait_for_hint(&mut hinter, "echo h", 6, &history, false, "/tmp"),
+            "NEW"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_external_hint_is_discarded() {
+        let mut hinter = create_external_command_hinter(
+            "{|ctx| if $ctx.line == 'a' { ^sh -c 'sleep 0.3; printf old' } else { 'new' } }",
+        );
+        let history = history();
+
+        assert_eq!(hinter.handle("a", 1, &history, false, "/tmp"), "");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "ab", 2, &history, false, "/tmp"),
+            "new"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(
+            wait_for_hint(&mut hinter, "ab", 2, &history, false, "/tmp"),
+            "new"
+        );
     }
 
     #[test]
@@ -459,27 +616,42 @@ mod tests {
         job_output.hold_for_test();
         let history = history();
 
-        assert_eq!(hinter.handle("a", 1, &history, false, "/tmp"), "ok");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "a", 1, &history, false, "/tmp"),
+            "ok"
+        );
         assert_eq!(job_output.drain().as_deref(), Some("hint:a\n"));
 
         // Immediate repaint with the same (line, pos, cwd) hits the memo and prints nothing,
         // while still applying use_ansi_coloring changes.
-        assert_eq!(hinter.handle("a", 1, &history, false, "/tmp"), "ok");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "a", 1, &history, false, "/tmp"),
+            "ok"
+        );
         assert_eq!(job_output.drain(), None);
         assert_eq!(
-            hinter.handle("a", 1, &history, true, "/tmp"),
+            wait_for_hint(&mut hinter, "a", 1, &history, true, "/tmp"),
             nu_ansi_term::Color::Red.paint("ok").to_string()
         );
         assert_eq!(job_output.drain(), None);
 
         // Changing line, pos, or cwd each re-evaluates once.
-        assert_eq!(hinter.handle("ab", 1, &history, false, "/tmp"), "ok");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "ab", 1, &history, false, "/tmp"),
+            "ok"
+        );
         assert_eq!(job_output.drain().as_deref(), Some("hint:ab\n"));
 
-        assert_eq!(hinter.handle("ab", 2, &history, false, "/tmp"), "ok");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "ab", 2, &history, false, "/tmp"),
+            "ok"
+        );
         assert_eq!(job_output.drain().as_deref(), Some("hint:ab\n"));
 
-        assert_eq!(hinter.handle("ab", 2, &history, false, "/var"), "ok");
+        assert_eq!(
+            wait_for_hint(&mut hinter, "ab", 2, &history, false, "/var"),
+            "ok"
+        );
         assert_eq!(job_output.drain().as_deref(), Some("hint:ab\n"));
     }
 }

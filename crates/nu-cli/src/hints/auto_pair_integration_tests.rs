@@ -189,14 +189,15 @@ fn run_read_line_child(scenario: &str) {
             .expect("seed history");
     }
 
+    let mut editor = Reedline::create();
     let hinter: Box<dyn Hinter> = if external {
-        Box::new(make_external_hinter())
+        Box::new(make_external_hinter(editor.repaint_signal()))
     } else {
         Box::new(CwdAwareHinter::default())
     };
     let hinter = RecordingHinter { inner: hinter };
 
-    let mut editor = Reedline::create()
+    let mut editor = editor
         .with_edit_mode(Box::<Emacs>::default())
         .with_history(Box::new(history))
         .with_auto_pairs(AutoPairs::new(PAIRS))
@@ -258,7 +259,7 @@ fn quote_case(quote: char) -> (String, usize, String, bool) {
     (source, cursor, candidate, false)
 }
 
-fn make_external_hinter() -> ExternalHinter {
+fn make_external_hinter(repaint: reedline::RepaintSignal) -> ExternalHinter {
     let mut engine_state = nu_cmd_lang::create_default_context();
     let closure = parse_closure(
         &mut engine_state,
@@ -277,6 +278,7 @@ fn make_external_hinter() -> ExternalHinter {
         Arc::new(Stack::new()),
         closure,
         Style::new(),
+        repaint,
     )
 }
 
