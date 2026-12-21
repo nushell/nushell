@@ -145,6 +145,7 @@ better_default = "1.0.5"
 bracoxide = "0.2.0"
 brotli = "9.0.0"
 bstr = "1.13.1"
+bytemuck = { version = "1.25.0", features = ["extern_crate_alloc"] }
 byteorder = "1.5"
 bytes = "1.12.1"
 bytesize = "2.3.1"

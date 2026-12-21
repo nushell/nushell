@@ -212,7 +212,7 @@ pub fn parse_completer(
                         .get("value")
                         .ok_or(ShellError::CantFindColumn {
                             col_name: "value".into(),
-                            span: None,
+                            span,
                             src_span: span,
                         })
                         .and_then(Value::coerce_str)

@@ -288,6 +288,19 @@ pub enum ParseError {
     )]
     BuiltinCommandInPipeline(String, #[label("not allowed in pipeline")] Span),
 
+    /// `source` is used inside a pipeline.
+    ///
+    /// Separate from [`ParseError::BuiltinCommandInPipeline`] so that the help can point
+    /// at `run`, which runs a script as part of a pipeline.
+    #[error("Statement used in pipeline.")]
+    #[diagnostic(
+        code(nu::parser::unexpected_keyword),
+        help(
+            "'source' keyword is not allowed in pipeline. Use 'source' by itself, outside of a pipeline, or use 'run <file>' to run a script as part of a pipeline, in an isolated scope."
+        )
+    )]
+    SourceInPipeline(#[label("not allowed in pipeline")] Span),
+
     #[error("{0} statement used in pipeline.")]
     #[diagnostic(
         code(nu::parser::unexpected_keyword),
@@ -949,6 +962,7 @@ impl ParseError {
             ParseError::CantAliasKeyword(_, s) => *s,
             ParseError::CantAliasExpression(_, s) => *s,
             ParseError::BuiltinCommandInPipeline(_, s) => *s,
+            ParseError::SourceInPipeline(s) => *s,
             ParseError::AssignInPipeline(_, _, _, s) => *s,
             ParseError::NameIsBuiltinVar(_, s) => *s,
             ParseError::NameIsKeyword(_, _, s) => *s,

@@ -166,12 +166,12 @@ $env.config.clip.default_raw = false
 $env.config.edit_mode = "emacs"
 
 # buffer_editor (string|list|null): Command to edit the current line buffer with Ctrl+O.
-# The editor must block until editing is finished; commands that return immediately (such as
-# `"code"` without `--wait`) won't work. Pass arguments as a list. $env.VISUAL and $env.EDITOR
-# are read the same way, so an EDITOR="code --wait" inherited from another shell won't work
-# either; set buffer_editor to ["code", "--wait"] instead.
-# null: Uses $env.VISUAL, then $env.EDITOR, then falls back to default.
-# string: Command name to invoke (e.g., "vim", "nano").
+# The editor must not exit until editing is finished (for example, `code` needs `--wait`).
+# Commands that return immediately won't work. $env.VISUAL and $env.EDITOR are read the same
+# way, so an EDITOR="code --wait" inherited from another shell won't work either; set
+# buffer_editor to ["code", "--wait"] instead.
+# null: Uses $env.VISUAL, then $env.EDITOR. With neither set, there is no editor.
+# string: Command name to invoke (e.g., "vim", "nano", "hx").
 # list: Command with arguments as a list (e.g., ["vim", "-p"], ["code", "--wait"]).
 # Default: null
 $env.config.buffer_editor = null
@@ -267,13 +267,17 @@ $env.config.show_hints = true
 
 # hinter.closure (closure|null): Custom hint closure.
 # Closure input: one record argument {|ctx| ... } where
-#   $ctx.line (string): current line buffer
+#   $ctx.line (string): current line buffer. When only closing characters of
+#     auto_pairs follow the cursor, as in `f(gs|)`, it holds just the text
+#     before the cursor (`f(gs`).
 #   $ctx.pos (int): current cursor position
 #   $ctx.cwd (string): current working directory
 # Return:
 #   string -> hint suffix to render and accept
 #   record -> {hint: string, next_token?: string} for custom token splitting
 #   null   -> no hint (equivalent to "")
+# With the cursor before such closers, the hint is drawn at the cursor and
+# must contain them itself (`tat)` for `f(gs|)`), or it isn't shown.
 # Any closure error or unsupported return type yields no hint.
 # To use the built-in hinter instead, set hinter.closure = null in config.
 # This closure runs frequently while typing, so keep it lightweight.
@@ -925,8 +929,8 @@ $env.config.hooks.display_output = "if (term size).columns >= 100 { table -e } e
 
 # hooks.command_not_found (closure|list|null): Hook when a command is not found.
 # Can suggest packages or provide custom error handling.
-# Default: null
-$env.config.hooks.command_not_found = null
+# Default: []
+$env.config.hooks.command_not_found = []
 
 # -----------
 # Keybindings

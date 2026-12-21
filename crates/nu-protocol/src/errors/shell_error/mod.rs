@@ -695,7 +695,7 @@ pub enum ShellError {
     CantFindColumn {
         col_name: String,
         #[label = "column '{col_name}' is missing in one or more values"]
-        span: Option<Span>,
+        span: Span,
         #[label = "value originates here"]
         src_span: Span,
     },

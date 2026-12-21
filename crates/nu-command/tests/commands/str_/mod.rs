@@ -690,6 +690,15 @@ fn str_length_and_stats_child_exit_precedes_errors_pipefail() -> Result {
 }
 
 #[test]
+fn const_grapheme_flags_reject_chars_conflict() -> Result {
+    let err = test()
+        .run("const x = 'hello' | str length -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--chars (-c)", err.to_string());
+    Ok(())
+}
+
+#[test]
 fn str_predicates_stream_byte_streams(playground: Playground) -> Result {
     let content = "Straße 🇯🇵\r\n今天天气真好\n";
     playground.file("unicode.txt", content)?;
@@ -825,6 +834,15 @@ fn str_predicates_stream_byte_streams(playground: Playground) -> Result {
         let err = val.unwrap_error().unwrap_err();
         assert!(matches!(err, ShellError::IncompatiblePathAccess { .. }));
     }
+    Ok(())
+}
+
+#[test]
+fn const_grapheme_flags_name_code_points_in_error() -> Result {
+    let err = test()
+        .run("const x = 'abc' | split chars -g -c; $x")
+        .expect_parse_error()?;
+    assert_contains("--code-points (-c)", err.to_string());
     Ok(())
 }
 

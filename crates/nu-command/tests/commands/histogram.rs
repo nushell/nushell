@@ -133,6 +133,17 @@ fn count_with_normalize_percentage() -> Result {
 }
 
 #[test]
+fn propagates_error_value_in_selected_column() -> Result {
+    let code = "
+        def errval [] { ['nope'] | into int | reduce {|i a| $i } };
+        [[a]; [1] [2]] | update a (errval) | histogram a
+    ";
+    test()
+        .run(code)
+        .expect_error_code_eq("nu::shell::cant_convert")
+}
+
+#[test]
 fn column_name_conflicting_with_reserved_maps_to_value() -> Result {
     let code = "
         1..100

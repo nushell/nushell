@@ -1097,6 +1097,7 @@ pub fn parse_attributes_external_alias() {
 #[case::head_word_is_a_filesize("1kb 2")]
 #[case::escaped_number("0x\\u{31}0")]
 #[case::binary_literal("0x[FF]")]
+#[case::boolean("true")]
 pub fn parse_rejects_uncallable_command_names(#[case] name: &str) {
     // https://github.com/nushell/nushell/issues/15539
     // https://github.com/nushell/nushell/issues/16815
@@ -6233,4 +6234,42 @@ fn invalid_name_error_label_and_help(
     };
     assert_eq!(actual_label, label);
     assert_eq!(actual_help, help);
+}
+
+#[rstest::rstest]
+#[case::plain(r#"$"a)""#)]
+#[case::after_subexpression(r#"$"(1 + 1))""#)]
+#[case::after_escaped_backslash(r#"$"a\\)""#)]
+#[case::extra_after_escaped_pair(r#"$"\(a))""#)]
+#[case::env_shorthand(r#"FOO=$"a)" nu"#)]
+#[case::env_shorthand_alone(r#"FOO=$"a)""#)]
+fn unescaped_closing_paren_in_interpolated_string_errors(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    let Some(ParseError::LabeledErrorWithHelp { error, help, .. }) =
+        working_set.parse_errors.first()
+    else {
+        panic!(
+            "expected an unescaped `)` error, got {:?}",
+            working_set.parse_errors
+        );
+    };
+    assert!(error.contains("Unescaped `)`"), "unexpected error: {error}");
+    assert!(help.contains("\\)"), "expected an escape hint, got: {help}");
+}
+
+#[rstest::rstest]
+#[case::escaped(r#"$"a\)""#)]
+#[case::single_quoted("$'a)'")]
+fn literal_closing_paren_in_interpolated_string_parses(#[case] source: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+    assert!(
+        working_set.parse_errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        working_set.parse_errors
+    );
 }
