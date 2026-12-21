@@ -23,8 +23,8 @@ impl Command for Explain {
         Signature::build("explain")
             .required(
                 "closure",
-                SyntaxShape::Closure(Some(vec![SyntaxShape::Any])),
-                "The closure to run.",
+                SyntaxShape::Closure(None),
+                "The closure to explain.",
             )
             .input_output_types(vec![(Type::Any, Type::Any), (Type::Nothing, Type::Any)])
             .allow_variants_without_examples(true)

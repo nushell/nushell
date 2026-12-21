@@ -934,6 +934,7 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
     let mut delimiter_stack: Vec<(u8, ())> = vec![];
 
     let mut consecutive_backslashes: usize = 0;
+    let mut literal_paren_depth: usize = 0;
 
     let mut b = start;
 
@@ -949,6 +950,22 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
             } else {
                 0
             };
+
+            // `b < token_start` is the `)` that just closed a subexpression.
+            if double_quote && b >= token_start {
+                let escaped = !preceding_consecutive_backslashes.is_multiple_of(2);
+                match current_byte {
+                    b'(' if escaped => literal_paren_depth += 1,
+                    b')' if literal_paren_depth > 0 => literal_paren_depth -= 1,
+                    b')' if !escaped => working_set.error(ParseError::LabeledErrorWithHelp {
+                        error: "Unescaped `)` in interpolated string".into(),
+                        label: "this `)` does not close a subexpression".into(),
+                        help: "To use a literal `)`, escape it as `\\)`.".into(),
+                        span: Span::new(b, b + 1),
+                    }),
+                    _ => {}
+                }
+            }
 
             if current_byte == b'('
                 && (!double_quote || preceding_consecutive_backslashes.is_multiple_of(2))

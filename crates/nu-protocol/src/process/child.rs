@@ -141,10 +141,7 @@ impl ExitStatusFuture {
                         status @ ExitStatus::Signaled {
                             core_dumped: true, ..
                         },
-                    )) => {
-                        check_ok(status, false, span)?;
-                        Ok(status)
-                    }
+                    )) => check_ok(status, false, span).map(|()| status),
                     Ok(Ok(status)) => Ok(status),
                     Ok(Err(err)) => Err(ShellError::Io(IoError::new_with_additional_context(
                         err,
@@ -766,5 +763,27 @@ mod tests {
         let output = child.wait_with_output().expect("wait_with_output");
         assert_eq!(output.stdout.as_deref(), Some(&b"out"[..]));
         assert_eq!(output.stderr.as_deref(), Some(&b"err"[..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_caches_core_dump_error() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok::<ExitStatus, io::Error>(ExitStatus::Signaled {
+            signal: 6,
+            core_dumped: true,
+        }))
+        .expect("send exit status");
+        drop(tx);
+
+        let mut future = ExitStatusFuture::Running(rx);
+        let span = Span::test_data();
+
+        let first = future.wait(span).expect_err("core dumped error");
+        assert!(matches!(first, ShellError::CoreDumped { signal: 6, .. }));
+        let second = future.wait(span).expect_err("cached core dumped error");
+        assert_eq!(first, second);
+        assert_eq!(future.try_wait(span).expect_err("cached poll error"), first);
+        assert!(matches!(future, ExitStatusFuture::Finished(Err(_))));
     }
 }

@@ -301,3 +301,14 @@ fn alias_rejects_environment_shorthand_for_overlay(#[case] code: &str) -> Result
     assert_matches!(err, ParseError::IncorrectValue(..));
     Ok(())
 }
+
+/// A subexpression in an alias must read the input from the invocation, even across REPL entries.
+#[test]
+fn alias_subexpression_reads_input_in_later_entry() -> Result {
+    let mut tester = test();
+    let () = tester.run("alias take-input = first ($in | length)")?;
+    tester
+        .run("[1 2 3] | take-input")
+        .expect_value_eq([1, 2, 3])?;
+    tester.run("[4] | take-input").expect_value_eq([4])
+}

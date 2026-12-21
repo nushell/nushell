@@ -13,12 +13,15 @@ use crate::{
 };
 
 use nu_protocol::{
-    Alias, ParseError, Span,
+Alias, ParseError, Span, Type,
     ast::{Argument, Expr, Expression, Pipeline, RecordItem},
     engine::StateWorkingSet,
 };
 
 use crate::ALIASABLE_PARSER_KEYWORDS;
+
+/// Declaration ID of the alias being defined, stored as an `Expr::Int` for highlighting.
+pub(crate) const ALIAS_DECL_ID: &str = "alias_decl_id";
 
 /// Find the first `|` or redirection (`o>`, `e>|`, ...) at the top level of an alias's expansion.
 ///
@@ -192,7 +195,7 @@ pub fn parse_alias(
             .parse_errors
             .split_off(original_starting_error_count);
 
-        let alias_pipeline = Pipeline::from_vec(vec![Expression::new(
+        let mut alias_pipeline = Pipeline::from_vec(vec![Expression::new(
             working_set,
             Expr::Call(alias_call.clone()),
             Span::concat(spans),
@@ -407,7 +410,18 @@ pub fn parse_alias(
                 extra_description,
             };
 
-            working_set.add_decl(Box::new(decl));
+            let decl_id = working_set.add_decl(Box::new(decl));
+
+            // Leave the signature's arguments intact for completion. A copy of the
+            // wrapped call would share blocks with the alias, so rewriting `$in`
+            // in the definition would also rewrite the alias's input.
+            if let Some(element) = alias_pipeline.elements.first_mut()
+                && let Expr::Call(call) = &mut element.expr.expr
+            {
+                let id = Expr::Int(decl_id.get() as i64);
+                let info = Expression::new(working_set, id, call.head, Type::Int);
+                call.set_parser_info(ALIAS_DECL_ID.into(), info);
+            }
         }
 
         if spans.len() == 2 && working_set.get_span_contents(spans[1]).contains(&b'=') {

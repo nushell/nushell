@@ -79,7 +79,12 @@ This command never blocks.
                     nu_protocol::engine::Job::Thread(thread_job) => {
                         // it is ok to send this value while holding the lock, because
                         // mail channels are always unbounded, so this send never blocks
-                        let _ = thread_job.sender.send((tag, input));
+                        thread_job.sender.send((tag, input)).map_err(|_| {
+                            JobError::MailboxClosed {
+                                span: id_arg.span,
+                                id,
+                            }
+                        })?;
                     }
                     nu_protocol::engine::Job::Frozen(_) => {
                         return Err(JobError::AlreadyFrozen {

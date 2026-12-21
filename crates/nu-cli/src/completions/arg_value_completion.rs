@@ -242,21 +242,45 @@ impl<'a> ArgValueCompletion<'a> {
         // Prefer the parsed argument's shape. When the slot is still empty (`cd <tab>`)
         // there is no parsed expression, so fall back to the shape the signature declares
         // for this argument; otherwise a typed positional/flag would lose its type-specific
-        // completion and dump every path instead (issue #18862).
+        // completion and dump every path instead (issue #18862). If the typed text parsed as
+        // another expression, the declared shape still tells us whether paths make sense.
         let shape = match expression {
             Some(Expr::Directory(_, _)) => Some(&SyntaxShape::Directory),
             Some(Expr::Filepath(_, _)) => Some(&SyntaxShape::Filepath),
             Some(Expr::GlobPattern(_, _)) => Some(&SyntaxShape::GlobPattern),
-            Some(_) => None,
-            None => self.declared_shape.as_ref(),
+            _ => self.declared_shape.as_ref(),
         };
 
         match shape {
             Some(SyntaxShape::Directory) => DirectoryCompletion.fetch(completion_context),
             Some(SyntaxShape::Filepath | SyntaxShape::GlobPattern) => complete_file(),
+            // Don't offer paths for arguments that cannot accept a string or path (#13627).
+            Some(shape) if !shape_allows_path_fallback(shape) => Fetched::answering(vec![]),
             // fallback to file completion if necessary
             _ if self.need_fallback => complete_file(),
             _ => Fetched::answering(vec![]),
         }
+    }
+}
+
+/// Whether an argument with this shape may fall back to path completion.
+///
+/// Shapes for numbers, booleans, closures, and other structured values can never be
+/// fulfilled by a path, so their default completion should stay empty.
+fn shape_allows_path_fallback(shape: &SyntaxShape) -> bool {
+    match shape {
+        SyntaxShape::Any
+        | SyntaxShape::Directory
+        | SyntaxShape::Error
+        | SyntaxShape::Expression
+        | SyntaxShape::ExternalArgument
+        | SyntaxShape::Filepath
+        | SyntaxShape::FullCellPath
+        | SyntaxShape::GlobPattern
+        | SyntaxShape::MathExpression
+        | SyntaxShape::RowCondition
+        | SyntaxShape::String => true,
+        SyntaxShape::OneOf(shapes) => shapes.iter().any(shape_allows_path_fallback),
+        _ => false,
     }
 }
