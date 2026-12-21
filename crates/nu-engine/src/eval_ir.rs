@@ -904,7 +904,11 @@ fn eval_instruction<D: DebugContext>(
             });
             Ok(Continue)
         }
-        Instruction::PushNamed { name, src } => {
+        Instruction::PushNamed {
+            name,
+            src,
+            attached,
+        } => {
             // Null may be omitted or passed through depending on the target flag's type;
             // that decision is made in `normalize_call_arguments` once the signature is known.
             let val = ctx.collect_reg(*src, *span)?.with_span(*span);
@@ -915,6 +919,7 @@ fn eval_instruction<D: DebugContext>(
                 short: DataSlice::empty(),
                 span: *span,
                 val,
+                attached: *attached,
             });
             Ok(Continue)
         }
@@ -927,6 +932,7 @@ fn eval_instruction<D: DebugContext>(
                 short: *short,
                 span: *span,
                 val,
+                attached: false,
             });
             Ok(Continue)
         }
