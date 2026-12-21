@@ -2702,7 +2702,13 @@ impl NuCompleter {
 // up suggestions that replace different spans.
 impl ReedlineCompleter for NuCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
-        if self.background {
+        // A request that outlived its wait still runs, and a new one would queue behind it.
+        let worker_behind = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.pending.is_some())
+            && !self.drain_completed();
+        if self.background || worker_behind {
             self.request_completion(line, pos)
         } else {
             self.wait_for_completion(line, pos)
@@ -3249,6 +3255,25 @@ mod completer_tests {
             assert_eq!(values, expected, "after {source}");
             assert!(cache.fresh(&q(line), completer.cache_env).is_none());
         }
+    }
+
+    #[test]
+    fn foreground_completion_does_not_wait_behind_a_pending_request() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        completer.background = false;
+        // Keep both channels open without producing a result, as after a timeout.
+        let (request_tx, request_rx) = mpsc::channel();
+        let (_result_tx, result_rx) = mpsc::channel();
+        completer.worker = Some(CompletionWorker {
+            request_tx,
+            result_rx,
+            pending: Some(CompletionQuery::new("ls | c", 6)),
+        });
+
+        let start = Instant::now();
+        assert!(completer.complete("ls | cd", 7).is_pending());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(request_rx.try_recv().is_ok());
     }
 
     #[test]
