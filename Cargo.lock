@@ -4709,7 +4709,7 @@ dependencies = [
 
 [[package]]
 name = "nu"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "assert_cmd",
  "crossterm",
@@ -4773,7 +4773,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cli"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "crossterm",
  "fancy-regex",
@@ -4817,7 +4817,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-base"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "indexmap 2.14.1",
  "log",
@@ -4829,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-extra"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "fancy-regex",
  "heck",
@@ -4855,7 +4855,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-lang"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "miette 7.6.0",
@@ -4874,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "nu-cmd-plugin"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "nu-engine",
@@ -4885,7 +4885,7 @@ dependencies = [
 
 [[package]]
 name = "nu-color-config"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-ansi-term",
  "nu-engine",
@@ -4897,7 +4897,7 @@ dependencies = [
 
 [[package]]
 name = "nu-command"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "alphanumeric-sort",
  "ansiopt",
@@ -5024,7 +5024,7 @@ dependencies = [
 
 [[package]]
 name = "nu-config"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "derive_more 2.1.1",
  "dirs 7.0.0",
@@ -5036,7 +5036,7 @@ dependencies = [
 
 [[package]]
 name = "nu-dap"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "derive_more 2.1.1",
  "libc",
@@ -5060,7 +5060,7 @@ dependencies = [
 
 [[package]]
 name = "nu-derive-value"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "heck",
  "proc-macro-error3",
@@ -5071,7 +5071,7 @@ dependencies = [
 
 [[package]]
 name = "nu-engine"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "fancy-regex",
  "log",
@@ -5086,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "nu-experimental"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "thiserror 2.0.20",
@@ -5094,7 +5094,7 @@ dependencies = [
 
 [[package]]
 name = "nu-explore"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "ansi-str",
  "anyhow",
@@ -5122,7 +5122,7 @@ dependencies = [
 
 [[package]]
 name = "nu-glob"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "anyhow",
  "doc-comment",
@@ -5133,7 +5133,7 @@ dependencies = [
 
 [[package]]
 name = "nu-heavy-utils"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "base64 0.23.1",
  "better_default",
@@ -5154,7 +5154,7 @@ dependencies = [
 
 [[package]]
 name = "nu-json"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "linked-hash-map",
  "nu-protocol",
@@ -5169,7 +5169,7 @@ dependencies = [
 
 [[package]]
 name = "nu-lsp"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "assert-json-diff",
  "crossbeam-channel",
@@ -5199,7 +5199,7 @@ dependencies = [
 
 [[package]]
 name = "nu-mcp"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "futures",
  "hyper-util",
@@ -5224,7 +5224,7 @@ dependencies = [
 
 [[package]]
 name = "nu-parser"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "jiff 1.1.0",
@@ -5242,7 +5242,7 @@ dependencies = [
 
 [[package]]
 name = "nu-path"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "dirs 7.0.0",
  "omnipath",
@@ -5252,7 +5252,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "log",
  "nix 0.32.0",
@@ -5268,7 +5268,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-core"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "interprocess",
  "log",
@@ -5283,7 +5283,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-engine"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "log",
  "nu-engine",
@@ -5299,7 +5299,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-protocol"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-protocol",
  "nu-utils",
@@ -5311,7 +5311,7 @@ dependencies = [
 
 [[package]]
 name = "nu-plugin-test-support"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-ansi-term",
  "nu-cmd-lang",
@@ -5329,7 +5329,7 @@ dependencies = [
 
 [[package]]
 name = "nu-pretty-hex"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "heapless",
  "nu-ansi-term",
@@ -5338,7 +5338,7 @@ dependencies = [
 
 [[package]]
 name = "nu-protocol"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "brotli 9.1.1",
  "bstr",
@@ -5387,7 +5387,7 @@ dependencies = [
 
 [[package]]
 name = "nu-std"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "log",
  "miette 7.6.0",
@@ -5397,7 +5397,7 @@ dependencies = [
 
 [[package]]
 name = "nu-system"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "itertools 0.15.0",
  "libc",
@@ -5414,7 +5414,7 @@ dependencies = [
 
 [[package]]
 name = "nu-table"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "fancy-regex",
  "nu-ansi-term",
@@ -5427,7 +5427,7 @@ dependencies = [
 
 [[package]]
 name = "nu-term-grid"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-utils",
  "unicode-width 0.2.2",
@@ -5435,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "nu-test-support"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "bytes",
  "derive_more 2.1.1",
@@ -5475,7 +5475,7 @@ dependencies = [
 
 [[package]]
 name = "nu-test-support-macros"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5484,7 +5484,7 @@ dependencies = [
 
 [[package]]
 name = "nu-tui"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "ansi-str",
  "base64 0.23.1",
@@ -5516,7 +5516,7 @@ dependencies = [
 
 [[package]]
 name = "nu-utils"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "crossterm",
  "crossterm_winapi",
@@ -5539,7 +5539,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_custom_values"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-plugin",
  "nu-plugin-test-support",
@@ -5550,7 +5550,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_example"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-cmd-lang",
  "nu-plugin",
@@ -5560,7 +5560,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_formats"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "eml-parser",
  "ical",
@@ -5574,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_gstat"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "git2",
  "nu-plugin",
@@ -5584,7 +5584,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_inc"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-plugin",
  "nu-protocol",
@@ -5593,7 +5593,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_polars"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -5634,7 +5634,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_query"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "gjson",
  "nu-plugin",
@@ -5649,7 +5649,7 @@ dependencies = [
 
 [[package]]
 name = "nu_plugin_stress_internals"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "interprocess",
  "serde",
@@ -5788,7 +5788,7 @@ dependencies = [
 
 [[package]]
 name = "nuon"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "nu-engine",
  "nu-parser",
@@ -9265,7 +9265,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "testbins"
-version = "0.118.0"
+version = "0.118.1"
 dependencies = [
  "indoc",
  "lexopt",
