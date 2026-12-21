@@ -2617,9 +2617,10 @@ fn drain_if_end(
     ctx: &mut EvalContext<'_>,
     data: PipelineExecutionData,
 ) -> Result<PipelineData, ShellError> {
+    // Take the redirection so it doesn't leak to the command after the `try`, even on error.
     let stack = &mut ctx
         .stack
-        .push_redirection(ctx.redirect_out.clone(), ctx.redirect_err.clone());
+        .push_redirection(ctx.redirect_out.take(), ctx.redirect_err.take());
     let result = data.body.drain_to_out_dests(ctx.engine_state, stack)?;
 
     let pipefail = nu_experimental::PIPE_FAIL.get();
