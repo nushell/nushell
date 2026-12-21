@@ -223,16 +223,16 @@ impl Command for UMv {
         // pointing at a path that no longer exists, breaking subsequent commands.
         let canonical_cwd = std::fs::canonicalize(&cwd);
         for src in &source_files {
-            let is_real_dir = std::fs::symlink_metadata(src)
-                .map(|metadata| metadata.is_dir())
-                .unwrap_or(false);
-            if !is_real_dir {
-                continue;
-            }
-            let contains_cwd = match (&canonical_cwd, std::fs::canonicalize(src)) {
-                (Ok(canonical_cwd), Ok(canonical_src)) => canonical_cwd.starts_with(&canonical_src),
-                _ => cwd.starts_with(src),
-            };
+            // `$env.PWD` keeps the symlinks `cd` went through, so compare it as written first.
+            // The canonical check only applies to real directories: moving a symlink leaves
+            // its target where it is.
+            let is_real_dir = std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
+            let contains_cwd = cwd.starts_with(src)
+                || (is_real_dir
+                    && matches!(
+                        (&canonical_cwd, std::fs::canonicalize(src)),
+                        (Ok(cwd), Ok(src)) if cwd.starts_with(&src)
+                    ));
             if contains_cwd {
                 return Err(ShellError::Generic(
                     GenericError::new(
