@@ -203,6 +203,28 @@ fn detect_columns_no_panic_with_multibyte_data() -> Result {
         .expect_value_eq("1.0.0-canar…")
 }
 
+// An ellipsis with no combining marks is one display column wide (but three bytes
+// long). Column boundaries derived from the header must not drift after it.
+#[rstest]
+#[case::match_column("Match", "Tag: rust")]
+#[case::source("Source", "winget")]
+fn detect_columns_columns_stay_aligned_after_narrow_unicode(
+    #[case] column: &str,
+    #[case] expected: &str,
+) -> Result {
+    let input = indoc! {"
+        Name                   Id                                 Version      Match     Source
+        katharsis              arghena.katharsis                  1.0.0-canar… Tag: rust winget
+    "};
+
+    test()
+        .run_with_data(
+            format!("$in | detect columns --ignore-box-chars | get {column} | first"),
+            input,
+        )
+        .expect_value_eq(expected)
+}
+
 // A header such as "Mounted on" can have two words above one value (#17477).
 #[rstest]
 #[case::trailing("2..3")]
