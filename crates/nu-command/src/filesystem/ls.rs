@@ -312,13 +312,13 @@ impl Command for Ls {
                 .set_metadata(Some(metadata)))
             }
             Some(pattern) => {
+                let signals = engine_state.signals().clone();
                 // Reject invalid literal paths before yielding anything, like the eager loop
                 // did. Glob patterns are still checked as each one is reached.
                 for pat in &pattern {
-                    validate_literal_pattern(pat, &cwd, args.directory)?;
+                    validate_literal_pattern(pat, &cwd, args.directory, &signals)?;
                 }
 
-                let signals = engine_state.signals().clone();
                 let stream_signals = signals.clone();
 
                 // Create each pattern's iterator lazily when the previous one has been
@@ -612,40 +612,30 @@ fn validate_literal_pattern(
     pattern: &Spanned<NuGlob>,
     cwd: &Path,
     directory: bool,
+    signals: &Signals,
 ) -> Result<(), ShellError> {
     if pattern.item.as_ref().is_empty() {
         return Err(empty_pattern_error(pattern));
     }
     // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
-    let item = pattern.item.clone().strip_ansi_string_unlikely();
-    let is_glob = nu_glob::is_glob_with_backend(item.as_ref());
-    if item.is_expand() && is_glob {
+    let pattern = pattern.clone().map(NuGlob::strip_ansi_string_unlikely);
+    if pattern.item.is_expand() && nu_glob::is_glob_with_backend(pattern.item.as_ref()) {
         return Ok(());
     }
 
-    let path = expand_path_with(item.as_ref(), cwd, item.is_expand());
-    if let Err(err) = std::fs::symlink_metadata(&path) {
-        // Quoted strings containing glob syntax are still literal paths. Keep the regular
-        // `No matches found` error (including the `into glob` hint) for them.
-        if !item.is_expand()
-            && is_glob
-            && (matches!(
-                err.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) || (cfg!(windows) && err.kind() == std::io::ErrorKind::InvalidFilename))
-        {
-            return Err(no_matches_error(&item, pattern.span));
-        }
-        return Err(IoError::new(err, pattern.span, path).into());
-    }
-
-    // A literal directory is opened eagerly by `ls_for_one_pattern`; open it here too so
-    // permission errors on a later literal path still fail before any entries are yielded.
+    // Resolve the path the way `ls_for_one_pattern` does: open a directory, and look
+    // anything else up with `glob_from`. Neither keeps a handle open.
+    let path = expand_path_with(pattern.item.as_ref(), cwd, pattern.item.is_expand());
     if !directory && path.is_dir() {
         path.read_dir()
             .map_err(|err| IoError::new(err, pattern.span, path.clone()))?;
+        return Ok(());
     }
-    Ok(())
+    let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, None, signals.clone())?;
+    match paths.next() {
+        Some(path) => path.map(drop),
+        None => Err(no_matches_error(&pattern.item, pattern.span)),
+    }
 }
 
 fn ls_for_one_pattern(
