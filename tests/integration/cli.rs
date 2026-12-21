@@ -661,6 +661,32 @@ fn ide_complete_out_of_range_locations() -> TestResult {
 }
 
 #[test]
+fn ide_goto_def_negative_location() -> TestResult {
+    let script_path = unique_temp_script_path("ide_goto_def_negative_location");
+    std::fs::write(&script_path, "let x = 1")?;
+
+    for flag in ["--ide-goto-def", "--ide-hover"] {
+        let query = |position: &str| {
+            let output = Command::new(cargo_bin!())
+                .args(["--no-config-file", "--no-std-lib", flag, position])
+                .arg(&script_path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{flag}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        assert_eq!(query("-1"), query("0"), "{flag}");
+    }
+
+    let _ = std::fs::remove_file(&script_path);
+    Ok(())
+}
+
+#[test]
 fn ide_complete_escapes_suggestion_values() -> TestResult {
     let script_path = unique_temp_script_path("ide_complete_json");
     let script = "def comp [] { ['a\\b' 'a\"b' \"a\\nb\"] }; def cmd [x: string@comp] {}; cmd a";
