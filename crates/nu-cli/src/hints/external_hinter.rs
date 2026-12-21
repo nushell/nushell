@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn closure_receives_the_full_buffer_and_absolute_byte_position() {
+    fn closure_receives_the_supplied_buffer_and_absolute_byte_position() {
         let mut hinter = create_hinter(
             r#"{|ctx| {hint: $"($ctx.line)@($ctx.pos)", next_token: $"pos=($ctx.pos)"}}"#,
         );

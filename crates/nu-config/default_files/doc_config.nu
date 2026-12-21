@@ -263,13 +263,17 @@ $env.config.show_hints = true
 
 # hinter.closure (closure|null): Custom hint closure.
 # Closure input: one record argument {|ctx| ... } where
-#   $ctx.line (string): current line buffer
+#   $ctx.line (string): current line buffer. When only closing characters of
+#     auto_pairs follow the cursor, as in `f(gs|)`, it holds just the text
+#     before the cursor (`f(gs`).
 #   $ctx.pos (int): current cursor position
 #   $ctx.cwd (string): current working directory
 # Return:
 #   string -> hint suffix to render and accept
 #   record -> {hint: string, next_token?: string} for custom token splitting
 #   null   -> no hint (equivalent to "")
+# With the cursor before such closers, the hint is drawn at the cursor and
+# must contain them itself (`tat)` for `f(gs|)`), or it isn't shown.
 # Any closure error or unsupported return type yields no hint.
 # To use the built-in hinter instead, set hinter.closure = null in config.
 # This closure runs frequently while typing, so keep it lightweight.
