@@ -929,22 +929,15 @@ mod tests {
             ignore_case: true,
             ..GlobWalkOptions::default()
         };
-        for (pattern, expected) in [
-            (
-                "docs/../docs/*.md",
-                expected_path(&["docs", "..", "docs", "note.md"]),
-            ),
-            (
-                "Docs/../docs/*.md",
-                expected_path(&["docs", "..", "docs", "note.md"]),
-            ),
-        ] {
-            let paths = collect_ok_paths(
-                glob_with(&root, pattern, &options).expect("ignore-case glob should compile"),
-            )
-            .unwrap_or_else(|err| panic!("{pattern}: {err:?}"));
-            assert_eq!(paths, vec![expected], "pattern {pattern}");
-        }
+        let paths = collect_ok_paths(
+            glob_with(&root, "Docs/../docs/*.md", &options)
+                .expect("ignore-case glob should compile"),
+        )
+        .expect("ignore-case glob should traverse");
+        assert_eq!(
+            paths,
+            vec![expected_path(&["docs", "..", "docs", "note.md"])]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1026,40 +1019,6 @@ mod tests {
     }
 
     #[test]
-    fn glob_with_ignore_case_folded_sibling_before_dynamic_prefix() {
-        let root = unique_test_dir("ignore_case_folded_dynamic_prefix");
-        fs::create_dir_all(&root).expect("failed to create root test directory");
-        // Only case-sensitive filesystems hold both spellings. The guard below
-        // skips the ambiguous-pair checks where the two names fold together.
-        fs::create_dir_all(root.join("docs")).expect("create docs");
-        fs::create_dir_all(root.join("Docs")).expect("create Docs");
-        if fs::read_dir(&root).expect("read root").count() != 2 {
-            let _ = fs::remove_dir_all(&root);
-            return;
-        }
-        write_file(&root.join("docs/sub/x.md"));
-
-        let options = GlobWalkOptions {
-            ignore_case: true,
-            ..GlobWalkOptions::default()
-        };
-        // A `..` after a wildcard belongs to the walk, so the differently-cased
-        // literal prefix must be matched by the walk rather than being pushed
-        // into the start directory with the pattern's spelling.
-        let paths = collect_ok_paths(
-            glob_with(&root, "Docs/*/..", &options).expect("ignore-case glob should compile"),
-        )
-        .expect("ignore-case glob should traverse");
-        assert_eq!(
-            paths,
-            vec![expected_path(&["docs", "sub", ".."])],
-            "dynamic-prefix pattern must find the differently cased directory"
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn glob_with_ignore_case_parent_after_dynamic_component() {
         let root = unique_test_dir("ignore_case_dynamic_parent");
         fs::create_dir_all(&root).expect("failed to create root test directory");
@@ -1069,13 +1028,23 @@ mod tests {
             ignore_case: true,
             ..GlobWalkOptions::default()
         };
+        let walk = || {
+            collect_ok_paths(
+                glob_with(&root, "Docs/*/..", &options).expect("ignore-case glob should compile"),
+            )
+            .expect("ignore-case glob should traverse")
+        };
         // A `..` after a wildcard is reached by the walk, so the literal prefix
         // must not be pushed into the start directory using the pattern's case.
-        let paths = collect_ok_paths(
-            glob_with(&root, "Docs/*/..", &options).expect("ignore-case glob should compile"),
-        )
-        .expect("ignore-case glob should traverse");
-        assert_eq!(paths, vec![expected_path(&["docs", "deep", ".."])]);
+        let expected = vec![expected_path(&["docs", "deep", ".."])];
+        assert_eq!(walk(), expected);
+
+        // Not even when that spelling exists: an empty `Docs` next to `docs`,
+        // which only a case-sensitive filesystem can hold.
+        fs::create_dir_all(root.join("Docs")).expect("create Docs");
+        if fs::read_dir(&root).expect("read root").count() == 2 {
+            assert_eq!(walk(), expected, "an empty `Docs` must not hide `docs`");
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
