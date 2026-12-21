@@ -393,8 +393,9 @@ pub(crate) fn evaluate_source(
         (output, working_set.render())
     };
 
-    // Names this source rebinds to new variables, with the variables they had before. The new
-    // bindings become visible when the delta is merged, before the source runs.
+    // Names this source binds to new variables, with the variables they had before in the same
+    // overlay, if any. The new bindings become visible when the delta is merged, before the
+    // source runs.
     let current: &EngineState = engine_state;
     let rebound: Vec<_> = delta.scope[0]
         .overlays
@@ -406,8 +407,9 @@ pub(crate) fn evaluate_source(
                     .overlays
                     .iter()
                     .find(|(name, _)| name == overlay_name)
-                    .and_then(|(_, overlay)| overlay.vars.get(name).copied())?;
-                (old_id != new_id).then(|| (overlay_name.clone(), name.clone(), new_id, old_id))
+                    .and_then(|(_, overlay)| overlay.vars.get(name).copied());
+                (old_id != Some(new_id))
+                    .then(|| (overlay_name.clone(), name.clone(), new_id, old_id))
             })
         })
         .collect();
@@ -418,17 +420,23 @@ pub(crate) fn evaluate_source(
 
     // A failed source can leave a name bound to a variable that never got a value, as when
     // `let x = <fails>` runs after an earlier `let x`. Point such a name back to the variable
-    // it had, so the earlier value stays reachable (#11799).
+    // it had, or drop it so lookup falls through to lower overlays, so the earlier value stays
+    // reachable (#11799). Constants keep their value in the engine state, not on the stack.
     if result.is_err() {
         for (overlay_name, name, new_id, old_id) in rebound {
-            if stack.get_var(new_id, Span::unknown()).is_ok() {
+            if stack.get_var(new_id, Span::unknown()).is_ok()
+                || engine_state.get_constant(new_id).is_some()
+            {
                 continue;
             }
             let scope = Arc::make_mut(&mut engine_state.scope);
             if let Some((_, overlay)) = scope.overlays.iter_mut().find(|(n, _)| *n == overlay_name)
                 && overlay.vars.get(&name) == Some(&new_id)
             {
-                overlay.vars.insert(name, old_id);
+                match old_id {
+                    Some(old_id) => overlay.vars.insert(name, old_id),
+                    None => overlay.vars.remove(&name),
+                };
             }
         }
     }
@@ -954,26 +962,42 @@ mod test {
             state.add_env_var("PWD".into(), Value::test_string(cwd));
             state
         };
-        let mut run = |source: &str| {
-            evaluate_source(
-                &mut engine_state,
-                &mut stack,
-                source.as_bytes(),
-                "test",
-                PipelineData::empty(),
-                false,
-            )
+        let mut check = |setup: &str, failing: &str, expected: &str| -> Result<(), ShellError> {
+            let mut run = |source: &str| {
+                evaluate_source(
+                    &mut engine_state,
+                    &mut stack,
+                    source.as_bytes(),
+                    "test",
+                    PipelineData::empty(),
+                    false,
+                )
+            };
+            run(setup)?;
+            assert!(run(failing).is_err(), "{failing} should fail");
+            run("$env.SEEN = $foo")?;
+            let seen = stack.get_env_var(&engine_state, "SEEN").cloned();
+            assert_eq!(seen.as_ref().and_then(|v| v.as_str().ok()), Some(expected));
+            Ok(())
         };
 
-        run(r#"let foo = "valid string""#)?;
-        assert!(run(r#"let foo = (error make {msg: "boom"})"#).is_err());
-        run("$env.SEEN = $foo")?;
-
-        let seen = stack.get_env_var(&engine_state, "SEEN").cloned();
-        assert_eq!(
-            seen.as_ref().and_then(|v| v.as_str().ok()),
-            Some("valid string")
-        );
+        check(
+            r#"let foo = "valid string""#,
+            r#"let foo = (error make {msg: "boom"})"#,
+            "valid string",
+        )?;
+        // A `const` that succeeded keeps its value when the line fails later.
+        check(
+            r#"let foo = "let""#,
+            r#"const foo = "const"; error make {msg: "boom"}"#,
+            "const",
+        )?;
+        // An earlier binding in a lower overlay stays reachable.
+        check(
+            r#"let foo = "zero"; overlay new spam"#,
+            r#"let foo = (error make {msg: "boom"})"#,
+            "zero",
+        )?;
         Ok(())
     }
 
