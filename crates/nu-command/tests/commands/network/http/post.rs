@@ -134,6 +134,56 @@ fn http_post_json_list_is_success() -> Result {
 }
 
 #[test]
+fn http_post_json_list_stream_is_success() -> Result {
+    let mut server = Server::new();
+
+    let mock = server
+        .mock("POST", "/")
+        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
+        .create();
+
+    let code = "let url = $in; [[a]; [1]] | where a == 1 | http post -t application/json $url";
+
+    test()
+        .run_with_data(code, server.url())
+        .expect_value_eq("")?;
+    mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_post_list_stream_preserves_content_type_metadata() -> Result {
+    let mut server = Server::new();
+
+    let mock = server
+        .mock("POST", "/")
+        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
+        .create();
+
+    let code = "let url = $in; [[a]; [1]] | where a == 1 | metadata set --content-type application/json | http post $url";
+
+    test()
+        .run_with_data(code, server.url())
+        .expect_value_eq("")?;
+    mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_post_list_stream_propagates_stream_error() -> Result {
+    let mut server = Server::new();
+    let mock = server.mock("POST", "/").create();
+
+    let code = r#"let url = $in; 1..3 | each {|x| if $x == 2 { error make {msg: "boom"} } else { $x }} | http post -t application/json $url"#;
+    let err = test()
+        .run_with_data(code, server.url())
+        .expect_shell_error()?;
+    assert_eq!(err.to_string(), "boom");
+    assert!(!mock.matched(), "no POST request should be sent");
+    Ok(())
+}
+
+#[test]
 fn http_post_json_int_is_success() -> Result {
     let mut server = Server::new();
 

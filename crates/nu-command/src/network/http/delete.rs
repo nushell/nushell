@@ -6,7 +6,6 @@ use crate::network::http::client::{
     request_set_timeout, send_request, send_request_no_body, transport_error_response,
 };
 use nu_engine::command_prelude::*;
-use nu_protocol::shell_error::generic::GenericError;
 
 #[derive(Clone)]
 pub struct HttpDelete;
@@ -184,24 +183,8 @@ fn run_delete(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
-    let data_flag = call.get_flag::<Value>(engine_state, stack, "data")?;
-    if data_flag.is_none() && matches!(&input, PipelineData::ListStream(..)) {
-        return Err(ShellError::Generic(GenericError::new(
-            "HTTP DELETE cannot send a list stream as a request body",
-            "Convert the stream to text, JSON, or bytes before piping it to HTTP DELETE",
-            input.span().unwrap_or(call.head),
-        )));
-    }
-
-    let (data, maybe_metadata) = data_flag
-        .map(|v| (Some(HttpBody::Value(v)), None))
-        .unwrap_or_else(|| match input {
-            PipelineData::Value(v, metadata) => (Some(HttpBody::Value(v)), metadata),
-            PipelineData::ByteStream(byte_stream, metadata) => {
-                (Some(HttpBody::ByteStream(byte_stream)), metadata)
-            }
-            _ => (None, None),
-        });
+    let (data, maybe_metadata) =
+        HttpBody::from_input(call.get_flag(engine_state, stack, "data")?, input)?;
     let content_type = call
         .get_flag(engine_state, stack, "content-type")?
         .or_else(|| maybe_metadata.and_then(|m| m.content_type));

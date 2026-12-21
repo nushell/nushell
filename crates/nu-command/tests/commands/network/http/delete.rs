@@ -1,6 +1,6 @@
 use std::{thread, time::Duration};
 
-use mockito::Server;
+use mockito::{Matcher, Server};
 use nu_protocol::shell_error;
 use nu_test_support::prelude::*;
 
@@ -125,12 +125,34 @@ fn http_delete_timeout() -> Result {
 }
 
 #[test]
-fn http_delete_rejects_list_stream_instead_of_dropping_it() -> Result {
+fn http_delete_json_list_stream_is_success() -> Result {
+    let mut server = Server::new();
+
+    let mock = server
+        .mock("DELETE", "/")
+        .match_body(Matcher::Json(serde_json::json!([{"a": 1}])))
+        .create();
+
+    let code = format!(
+        "[[a]; [1]] | where a == 1 | http delete -t application/json {}",
+        server.url()
+    );
+
+    test().run(code).expect_value_eq("")?;
+    mock.assert();
+    Ok(())
+}
+
+#[test]
+fn http_delete_rejects_list_stream_without_content_type() -> Result {
     let mut server = Server::new();
     let mock = server.mock("DELETE", "/").create();
     let code = format!("1..3 | each {{|x| $x}} | http delete {}", server.url());
-    let err = test().run(code).expect_shell_error()?.generic_error()?;
-    assert_contains("list stream", err);
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::TypeMismatch { err_message, .. } = err else {
+        return Err(err.into());
+    };
+    assert_contains("Accepted types: [binary, string]", err_message);
     assert!(!mock.matched(), "no DELETE request should be sent");
     Ok(())
 }

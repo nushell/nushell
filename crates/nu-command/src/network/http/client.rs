@@ -473,6 +473,29 @@ pub enum HttpBody {
     ByteStream(ByteStream),
 }
 
+impl HttpBody {
+    /// Resolve an HTTP request body from an explicit argument (`data` positional or `--data` flag)
+    /// or pipeline input, collecting a piped [`PipelineData::ListStream`] into a list [`Value`].
+    pub fn from_input(
+        explicit: Option<Value>,
+        input: PipelineData,
+    ) -> Result<(Option<Self>, Option<PipelineMetadata>), ShellError> {
+        if let Some(v) = explicit {
+            return Ok((Some(Self::Value(v)), None));
+        }
+        match input {
+            PipelineData::Value(v, metadata) => Ok((Some(Self::Value(v)), metadata)),
+            PipelineData::ListStream(stream, metadata) => {
+                Ok((Some(Self::Value(stream.into_value()?)), metadata))
+            }
+            PipelineData::ByteStream(byte_stream, metadata) => {
+                Ok((Some(Self::ByteStream(byte_stream)), metadata))
+            }
+            PipelineData::Empty => Ok((None, None)),
+        }
+    }
+}
+
 pub fn send_request_no_body(
     request: RequestBuilder<WithoutBody>,
     request_span: Span,
