@@ -4650,8 +4650,8 @@ fn exact_match_case_insensitive(playground: Playground) -> Result {
     let target = format!("open {}", folder(dir.join("aa")));
     match_suggestions(
         &vec![
-            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aa").join("foo")).as_str(),
+            folder(dir.join("AA").join("foo")).as_str(),
             folder(dir.join("aaa").join("foo")).as_str(),
         ],
         &completer.complete_blocking(&target, target.len()),

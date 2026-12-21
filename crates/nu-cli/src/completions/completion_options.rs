@@ -37,6 +37,8 @@ pub struct NuMatcher<'a, T> {
     /// Trim quotes around each haystack, as `new` does to the needle. `literal` keeps them.
     strip_quotes: bool,
     needle: String,
+    /// The needle as written, used to rank case-sensitive matches ahead of folded ones.
+    raw_needle: String,
     state: State<T>,
 }
 
@@ -101,6 +103,7 @@ impl<T> NuMatcher<'_, T> {
                     should_sort,
                     strip_quotes: false,
                     needle: lowercase_needle,
+                    raw_needle: needle.to_owned(),
                     state: State::Unscored(Vec::new()),
                 }
             }
@@ -121,6 +124,7 @@ impl<T> NuMatcher<'_, T> {
                     should_sort,
                     strip_quotes: false,
                     needle: needle.to_owned(),
+                    raw_needle: needle.to_owned(),
                     state: State::Fuzzy {
                         matcher: Matcher::new({
                             let mut cfg = Config::DEFAULT;
@@ -273,21 +277,29 @@ impl<T> NuMatcher<'_, T> {
     }
 
     fn sort(&mut self) {
+        let options = self.options;
+        let raw_needle = self.raw_needle.as_str();
         match &mut self.state {
             State::Unscored(matches) => {
+                let exact_case = |haystack: &str| match options.match_algorithm {
+                    MatchAlgorithm::Prefix => haystack.starts_with(raw_needle),
+                    MatchAlgorithm::Substring => haystack.contains(raw_needle),
+                    MatchAlgorithm::Fuzzy => false,
+                };
                 matches.sort_by(|a, b| {
                     let cmp_sensitive = a.haystack.cmp(&b.haystack);
-                    if self.options.case_sensitive {
+                    if options.case_sensitive {
                         cmp_sensitive
                     } else {
                         a.haystack
                             .to_folded_case()
                             .cmp(&b.haystack.to_folded_case())
+                            .then_with(|| exact_case(&b.haystack).cmp(&exact_case(&a.haystack)))
                             .then(cmp_sensitive)
                     }
                 });
             }
-            State::Fuzzy { matches, .. } => match self.options.sort {
+            State::Fuzzy { matches, .. } => match options.sort {
                 CompletionSort::Alphabetical => {
                     matches.sort_by(|a, b| a.haystack.cmp(&b.haystack));
                 }
@@ -546,5 +558,29 @@ mod test {
                 );
             }
         }
+    }
+
+    #[rstest]
+    #[case(MatchAlgorithm::Prefix, "test-t")]
+    #[case(MatchAlgorithm::Substring, "test-t")]
+    fn unscored_sort_prefers_case_sensitive_match(
+        #[case] match_algorithm: MatchAlgorithm,
+        #[case] needle: &str,
+    ) {
+        let options = CompletionOptions {
+            case_sensitive: false,
+            match_algorithm,
+            ..Default::default()
+        };
+        let mut matcher = NuMatcher::new(needle, &options, true);
+        matcher.add("test-Test", "test-Test");
+        matcher.add("test-test", "test-test");
+
+        let results: Vec<_> = matcher
+            .results()
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect();
+        assert_eq!(results, vec!["test-test", "test-Test"]);
     }
 }
