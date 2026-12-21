@@ -320,6 +320,11 @@ pub fn parse_alias(
                     working_set
                         .parse_errors
                         .truncate(original_starting_error_count);
+                } else if matches!(e, ParseError::ExtraPositional(..)) {
+                    // Mid-typing subcommands (`str repl`) parse as an extra positional.
+                    // Keep the enriched alias call so completion can still descend into
+                    // the replacement expression, while retaining the parse error.
+                    return alias_pipeline;
                 } else {
                     return garbage_pipeline(working_set, replacement_spans);
                 }
