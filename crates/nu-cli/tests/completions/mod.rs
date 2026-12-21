@@ -227,6 +227,8 @@ fn fuzzy_alpha_sort_completer() -> NuCompleter {
 #[rstest]
 #[case::uppercase_subcommand_head("STR up", None, vec!["str upcase", "str uppercase"])]
 #[case::double_dash_long_flag("tst --", None, vec!["--help", "--mod"])]
+#[case::flags_in_alias_with_env_prefix("alias foo = E=ENV tst --", None, vec!["--help", "--mod"])]
+#[case::subcommand_in_alias_with_env_prefix("alias foo = E=ENV str repl", None, vec!["str replace"])]
 #[case::single_dash_all_flags("tst -", None, vec!["--help", "--mod", "-h", "-s"])]
 #[case::flags_after_cursor("tst -h", Some(5), vec!["--help", "--mod", "-h", "-s"])]
 #[case::flags_after_cursor_piped("tst -h | ls", Some(5), vec!["--help", "--mod", "-h", "-s"])]
