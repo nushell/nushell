@@ -228,30 +228,23 @@ fn ir_call_to_extern_call(
                 // `--flag` and `value`.
                 if *attached {
                     let combined = match val {
-                        Value::Glob { val, no_expand, .. } => {
-                            Value::glob(format!("{flag}={val}"), *no_expand, *span)
+                        // `run-external` expands `~` only at the start of a word, so expand the
+                        // value before the `--flag=` prefix goes on.
+                        Value::Glob {
+                            val,
+                            no_expand: false,
+                            ..
+                        } => {
+                            let val = nu_path::dots::expand_ndots_safe(nu_path::expand_tilde(val));
+                            Value::string(format!("{flag}={}", val.to_string_lossy()), *span)
                         }
                         val => Value::string(format!("{flag}={}", val.coerce_string()?), *span),
                     };
-                    let span = combined.span();
-                    extern_call.add_argument(
-                        stack,
-                        engine::Argument::Positional {
-                            span,
-                            val: combined,
-                        },
-                    );
+                    extern_call.add_positional(stack, *span, combined);
                 } else {
-                    let name_arg = engine::Argument::Positional {
-                        span: *span,
-                        val: Value::string(flag, *span),
-                    };
-                    let val_arg = engine::Argument::Positional {
-                        span: *span,
-                        val: val.clone(),
-                    };
-                    extern_call.add_argument(stack, name_arg);
-                    extern_call.add_argument(stack, val_arg);
+                    let (span, val) = (*span, val.clone());
+                    extern_call.add_positional(stack, span, Value::string(flag, span));
+                    extern_call.add_positional(stack, span, val);
                 }
             }
             a @ (engine::Argument::Positional { .. }

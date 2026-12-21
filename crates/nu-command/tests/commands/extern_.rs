@@ -151,6 +151,18 @@ fn extern_preserves_flag_value_equals_syntax() -> Result {
 }
 
 #[test]
+#[deps(TESTBIN_COCOCO)]
+fn extern_expands_tilde_in_glob_attached_flag_value() -> Result {
+    let stderr: String =
+        test().run("extern cococo [--file: glob]; cococo --file=~/x | complete | get stderr")?;
+    assert!(
+        !stderr.contains("--file=~/x"),
+        "tilde was not expanded: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
 fn strict_extern_checks_the_type_of_an_attached_value() -> Result {
     let err = test()
         .run("extern --strict foo [-j: int, ...rest]; foo -jabc")
