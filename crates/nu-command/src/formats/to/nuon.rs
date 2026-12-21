@@ -72,21 +72,14 @@ impl Command for ToNuon {
         let list_of_records = call.has_flag(engine_state, stack, "list-of-records")?;
         let no_commas = call.has_flag(engine_state, stack, "no-commas")?;
         let pretty = call.has_flag(engine_state, stack, "pretty")?;
-        // `--raw` drops the space after the comma and `--no-commas` drops the comma, so the
+        // `--raw` (and zero-width `--indent 0` / `--tabs 0`, which the NUON spec defines as
+        // `--raw`) drops the space after the comma and `--no-commas` drops the comma, so the
         // two compose by subtraction into no separator at all: `[1 2 3]` is written `[123]`
         // and reads back as one integer, and a table loses its column boundaries. The
         // written form is still valid nuon, so nothing downstream can detect the loss.
         // Rejecting the pair costs nothing, because emitting a space instead would produce
         // output the same size as `--raw` alone.
         let raw = call.has_flag(engine_state, stack, "raw")?;
-        if raw && no_commas {
-            return Err(ShellError::IncompatibleParameters {
-                left_message: "this with".into(),
-                left_span: call.get_flag_span(stack, "raw").unwrap_or(call.head),
-                right_message: "`--no-commas` drops the separator `--raw` keeps, so the pair writes no separator at all".into(),
-                right_span: call.get_flag_span(stack, "no-commas").unwrap_or(call.head),
-            });
-        }
         let style = if raw {
             nuon::ToStyle::Raw
         } else if let Some(t) = call.get_flag(engine_state, stack, "tabs")? {
@@ -98,6 +91,23 @@ impl Command for ToNuon {
         } else {
             nuon::ToStyle::Default
         };
+        if no_commas
+            && let Some((flag_name, flag_label)) = match style {
+                nuon::ToStyle::Raw => Some(("raw", "`--raw`")),
+                nuon::ToStyle::Tabs(0) => Some(("tabs", "`--tabs 0`")),
+                nuon::ToStyle::Spaces(0) => Some(("indent", "`--indent 0`")),
+                _ => None,
+            }
+        {
+            return Err(ShellError::IncompatibleParameters {
+                left_message: "this with".into(),
+                left_span: call.get_flag_span(stack, flag_name).unwrap_or(call.head),
+                right_message: format!(
+                    "`--no-commas` drops the separator {flag_label} keeps, so the pair writes no separator at all"
+                ),
+                right_span: call.get_flag_span(stack, "no-commas").unwrap_or(call.head),
+            });
+        }
 
         let span = call.head;
         let metadata = input

@@ -46,7 +46,9 @@ use nu_protocol::{
 };
 use nu_utils::location::Location;
 use regex::{Captures, Regex};
-use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle, StrInput, StructureStyle, Tag};
+use serde_saphyr::granit_parser::{
+    Event, Parser, ScalarStyle, StrInput, StructureStyle, Tag, YamlVersion,
+};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -82,8 +84,10 @@ pub struct ParseOptions {
     /// Configure how multiple documents in a YAML stream are handled.
     pub multiple: ParseMultiple,
 
-    /// Configure which YAML spec to follow.
-    pub spec: Spec,
+    /// Force one YAML spec for every document.
+    ///
+    /// `None` follows each document's `%YAML` directive, and YAML 1.2 without one.
+    pub spec: Option<Spec>,
 
     /// Ignore any tags found during parsing.
     ///
@@ -119,8 +123,8 @@ impl ParseOptions {
 
     /// Sets [`spec`](Self::spec).
     #[must_use]
-    pub fn with_spec(mut self, value: Spec) -> Self {
-        self.spec = value;
+    pub fn with_spec(mut self, value: impl Into<Option<Spec>>) -> Self {
+        self.spec = value.into();
         self
     }
 
@@ -204,6 +208,7 @@ pub fn parse(yaml: Spanned<&str>, span: Span, options: ParseOptions) -> Result<V
         parser_span: span,
         yaml_span: yaml.span,
         anchors: HashMap::new(),
+        spec: options.spec.unwrap_or_default(),
         options: &options,
     };
 
@@ -216,7 +221,7 @@ pub fn parse(yaml: Spanned<&str>, span: Span, options: ParseOptions) -> Result<V
     let mut documents = Vec::new();
     loop {
         match ctx.next_event()? {
-            Event::DocumentStart { .. } => documents.push(parse_document(ctx)?),
+            Event::DocumentStart { version, .. } => documents.push(parse_document(ctx, version)?),
             Event::StreamEnd { .. } => break,
             Event::Comment { .. } => continue,
             event => return Err(ctx.unexpected_event(event).into()),
@@ -243,6 +248,7 @@ struct ParseCtx<'i> {
     parser_span: Span,
     yaml_span: Span,
     anchors: HashMap<NonZeroUsize, Value>,
+    spec: Spec,
     options: &'i ParseOptions,
 }
 
@@ -326,8 +332,19 @@ impl<'i> ParseCtx<'i> {
     }
 }
 
-fn parse_document<'i>(ctx: &mut ParseCtx<'i>) -> Result<Value, ShellError> {
-    // TODO: if document version directive gets exposed, read it and override the spec version locally
+fn parse_document<'i>(
+    ctx: &mut ParseCtx<'i>,
+    version: Option<YamlVersion>,
+) -> Result<Value, ShellError> {
+    // An explicit spec wins. Otherwise a `%YAML` directive picks the spec for its document.
+    // `granit-parser` already rejects major versions other than 1. A later 1.x minor is read as
+    // 1.2 (YAML 1.2 §6.8.1), and 1.0 as 1.1.
+    ctx.spec = match (ctx.options.spec, version) {
+        (Some(spec), _) => spec,
+        (None, None) => Spec::default(),
+        (None, Some(YamlVersion { minor: 0 | 1, .. })) => Spec::V1_1,
+        (None, Some(_)) => Spec::V1_2,
+    };
 
     // Anchors are scoped to a single document, not the whole YAML stream.
     ctx.anchors.clear();
@@ -409,7 +426,7 @@ fn parse_scalar_untagged<'i>(
 
     use Spec::{V1_1, V1_2};
     #[deny(non_snake_case, reason = "ensure we don't suddenly wildcard match")]
-    Ok(match (ctx.options.spec, value) {
+    Ok(match (ctx.spec, value) {
         (_, s) if let Some(()) = v1_x::maybe_parse_null(ctx, s) => Value::nothing(span),
         (V1_1, s) if let Some(b) = v1_1::maybe_parse_bool(ctx, s) => Value::bool(b, span),
         (V1_2, s) if let Some(b) = v1_2::maybe_parse_bool(ctx, s) => Value::bool(b, span),
@@ -429,7 +446,7 @@ fn parse_scalar_tagged<'i>(
 ) -> Result<Value, ShellError> {
     use Spec::{V1_1, V1_2};
     #[deny(non_snake_case, reason = "ensure we don't suddenly wildcard match")]
-    Ok(match (tag, ctx.options.spec) {
+    Ok(match (tag, ctx.spec) {
         (KnownTag::Str, _) => Value::string(value, ctx.parser_span),
         (KnownTag::Null, _) => v1_x::maybe_parse_null(ctx, value)
             .map(|()| Value::nothing(ctx.parser_span))
@@ -1123,9 +1140,11 @@ mod v1_x {
 
         let nano = match caps.name("fraction") {
             None => 0,
+            // The regex allows a trailing dot with no digits, which is not a valid float.
+            Some(fraction) if fraction.as_str() == "." => 0,
             Some(fraction) => {
                 let fraction = f64::from_str(fraction.as_str())
-                    .expect("valid fraction, only 1 dot followed by digits");
+                    .map_err(|_| issue(TimestampIssue::InvalidTime))?;
                 Duration::from_secs_f64(fraction).subsec_nanos() as i32
             }
         };
@@ -1733,6 +1752,65 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn parse_document_version_directive_overrides_spec_locally() -> Result {
+        let yaml = indoc! {"
+            %YAML 1.1
+            ---
+            yes
+            ...
+            ---
+            yes
+            ...
+            %YAML 1.2
+            ---
+            yes
+        "}
+        .into_spanned(SPAN);
+        let parsed = parse(yaml, SPAN, ParseOptions::default())?;
+        assert_eq!(parsed, test_list![true, "yes", "yes"].into_value(SPAN));
+
+        let yaml_under_1_1 = indoc! {"
+            %YAML 1.2
+            ---
+            yes
+            ...
+            ---
+            yes
+        "}
+        .into_spanned(SPAN);
+        let parsed_under_1_1 = parse(
+            yaml_under_1_1,
+            SPAN,
+            ParseOptions::default().with_spec(Spec::V1_1),
+        )?;
+        assert_eq!(parsed_under_1_1, test_list![true, true].into_value(SPAN));
+
+        let parsed_under_1_2 = parse(
+            "%YAML 1.1\n---\n010\n".into_spanned(SPAN),
+            SPAN,
+            ParseOptions::default().with_spec(Spec::V1_2),
+        )?;
+        assert_eq!(parsed_under_1_2, Value::test_int(10));
+
+        let tagged_1_1 = "%YAML 1.1\n---\n!duration 1_000\n".into_spanned(SPAN);
+        let parsed_tagged = parse(tagged_1_1, SPAN, ParseOptions::default())?;
+        assert_eq!(parsed_tagged, Value::test_duration(1000));
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::yaml_1_0_as_1_1("%YAML 1.0\n---\nyes\n", Value::test_bool(true))]
+    #[case::yaml_1_3_as_1_2("%YAML 1.3\n---\nyes\n", Value::test_string("yes"))]
+    fn parse_other_minor_versions(#[case] input: &str, #[case] expected: Value) -> Result {
+        assert_eq!(
+            parse(input.into_spanned(SPAN), SPAN, ParseOptions::default())?,
+            expected
+        );
+        Ok(())
+    }
+
     #[rstest]
     #[case::yaml_1_1_decimal(Spec::V1_1, "-9223372036854775808")]
     #[case::yaml_1_1_underscores(Spec::V1_1, "-9_223_372_036_854_775_808")]
@@ -2123,6 +2201,18 @@ mod tests {
             "2016-12-31T23:59:59.5Z".parse::<DateTime>().unwrap()
         );
         assert!(parse_yaml_v1_1::<Record>("late: 2016-12-31T23:59:61Z").is_err());
+        Ok(())
+    }
+
+    /// The timestamp grammar allows a trailing dot with no fractional digits.
+    #[test]
+    fn parse_timestamp_empty_fraction() -> Result {
+        let record: Record = parse_yaml_v1_1(
+            "implicit: 2001-12-15T02:59:43.\nexplicit: !!timestamp 2001-12-15T02:59:43.Z",
+        )?;
+        let expected = "2001-12-15T02:59:43Z".parse::<DateTime>().unwrap();
+        assert_eq!(record["implicit"].as_date()?, expected);
+        assert_eq!(record["explicit"].as_date()?, expected);
         Ok(())
     }
 }

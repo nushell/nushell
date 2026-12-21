@@ -1,5 +1,8 @@
+use super::length::string_type_error;
+use crate::strings::{ChunkWriter, Utf8Validator};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
+use nu_protocol::{ByteStream, ByteStreamType, PipelineMetadata};
 
 struct Arguments {
     pattern: Vec<u8>,
@@ -79,6 +82,12 @@ impl Command for BytesIndexOf {
             all: call.has_flag(engine_state, stack, "all")?,
             cell_paths,
         };
+
+        if arg.cell_paths.is_none()
+            && let PipelineData::ByteStream(stream, metadata) = input
+        {
+            return stream_index_of(stream, metadata, &arg, call.head);
+        }
 
         operate(index_of, arg, input, call.head, engine_state.signals())
     }
@@ -207,12 +216,519 @@ fn search_all_index(input: &[u8], pattern: &[u8], from_end: bool, span: Span) ->
     }
 }
 
+/// Find the pattern in a [`ByteStream`] without ever buffering the full payload.
+///
+/// The stream is always drained with [`ByteStream::write_to`], so Ctrl-C checks and child
+/// process exit errors behave like `ByteStream::into_value()`. UTF-8 validation decides whether
+/// an [`ByteStreamType::Unknown`] stream is a string (type error) or binary (match result).
+fn stream_index_of(
+    stream: ByteStream,
+    metadata: Option<PipelineMetadata>,
+    arg: &Arguments,
+    head: Span,
+) -> Result<PipelineData, ShellError> {
+    let span = stream.span();
+    let stream_type = stream.type_();
+
+    let mut matcher = StreamMatcher::new(arg);
+    let mut validator = Utf8Validator::new();
+
+    stream.write_to(ChunkWriter(|bytes: &[u8]| {
+        if stream_type != ByteStreamType::Binary {
+            validator.feed(bytes, |_| ());
+        }
+        matcher.feed(bytes);
+    }))?;
+
+    match (stream_type, validator.finish()) {
+        (ByteStreamType::Binary, _) | (ByteStreamType::Unknown, Err(_)) => {
+            let value = matcher.finish(span);
+            Ok(value.into_pipeline_data_with_metadata(metadata))
+        }
+        (_, Ok(())) => Ok(string_type_error(head, span, metadata)),
+        (ByteStreamType::String, Err(failure)) => Err(failure.into_shell_error(span)),
+    }
+}
+
+/// An arithmetic progression of absolute match positions, in increasing order.
+///
+/// `step == 0` means a singleton run (`first == last`). Positions in a run are
+/// `first, first + step, ..., last`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MatchRun {
+    first: u64,
+    last: u64,
+    step: u64,
+}
+
+impl MatchRun {
+    fn singleton(pos: u64) -> Self {
+        Self {
+            first: pos,
+            last: pos,
+            step: 0,
+        }
+    }
+}
+
+/// KMP carries the matched prefix length across reads without retaining input bytes.
+struct StreamMatcher<'a> {
+    pattern: &'a [u8],
+    end: bool,
+    all: bool,
+    fallback: Vec<usize>,
+    matched: usize,
+    offset: u64,
+    found: Option<u64>,
+    matches: Vec<u64>,
+    runs: Vec<MatchRun>,
+}
+
+impl<'a> StreamMatcher<'a> {
+    fn new(arg: &'a Arguments) -> Self {
+        let pattern = &arg.pattern;
+        // Each entry gives the longest proper prefix that also ends here.
+        let mut fallback = vec![0; pattern.len()];
+        let mut len = 0;
+        for i in 1..pattern.len() {
+            while len > 0 && pattern[i] != pattern[len] {
+                len = fallback[len - 1];
+            }
+            len += usize::from(pattern[i] == pattern[len]);
+            fallback[i] = len;
+        }
+        Self {
+            pattern,
+            end: arg.end,
+            all: arg.all,
+            fallback,
+            matched: 0,
+            offset: 0,
+            found: None,
+            matches: Vec::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.found.is_some() && !self.end {
+            return;
+        }
+        let mut read = 0;
+        while read < bytes.len() {
+            if self.matched == 0 {
+                let Some(skip) = memchr::memchr(self.pattern[0], &bytes[read..]) else {
+                    break;
+                };
+                read += skip;
+            }
+            let byte = bytes[read];
+            read += 1;
+            while self.matched > 0 && self.pattern[self.matched] != byte {
+                self.matched = self.fallback[self.matched - 1];
+            }
+            self.matched += usize::from(self.pattern[self.matched] == byte);
+            if self.matched != self.pattern.len() {
+                continue;
+            }
+            let pos = self.offset + read as u64 - self.pattern.len() as u64;
+            // Reverse searches need overlaps. Forward --all starts after this match.
+            self.matched = self.fallback[self.matched - 1];
+            match (self.all, self.end) {
+                (false, false) => {
+                    self.found = Some(pos);
+                    return;
+                }
+                (false, true) => self.found = Some(pos),
+                (true, false) => {
+                    self.matches.push(pos);
+                    self.matched = 0;
+                }
+                (true, true) => self.push_run(pos),
+            }
+        }
+        self.offset += bytes.len() as u64;
+    }
+
+    /// Record a raw match for `--all --end` as an arithmetic progression, so dense
+    /// overlapping matches use space proportional to the number of runs, not offsets.
+    fn push_run(&mut self, pos: u64) {
+        if let Some(run) = self.runs.last_mut() {
+            if run.step == 0 {
+                run.step = pos - run.last;
+                run.last = pos;
+                return;
+            }
+            if pos - run.last == run.step {
+                run.last = pos;
+                return;
+            }
+        }
+        self.runs.push(MatchRun::singleton(pos));
+    }
+
+    fn finish(self, span: Span) -> Value {
+        if self.all {
+            let offsets: Vec<u64> = if self.end {
+                // `search_all_index(..., from_end = true)` walks windows right-to-left,
+                // jumping back by the pattern length after each match. Expand each run
+                // backwards lazily, keeping only the selected offsets.
+                let m = self.pattern.len() as u64;
+                let mut selected = Vec::new();
+                let mut last_selected: Option<u64> = None;
+                for run in self.runs.iter().rev() {
+                    let mut pos = run.last;
+                    loop {
+                        if last_selected.is_none_or(|prev| pos + m <= prev) {
+                            selected.push(pos);
+                            last_selected = Some(pos);
+                        }
+                        if pos == run.first {
+                            break;
+                        }
+                        pos -= run.step;
+                    }
+                }
+                selected
+            } else {
+                self.matches
+            };
+            Value::list(
+                offsets
+                    .into_iter()
+                    .map(|pos| Value::int(pos as i64, span))
+                    .collect(),
+                span,
+            )
+        } else {
+            Value::int(self.found.map_or(-1, |pos| pos as i64), span)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::{DataSource, Signals};
+    use std::io::{self, Read};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    struct FailingReader;
+
+    impl Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "read failed"))
+        }
+    }
+
+    fn args(pattern: &[u8], end: bool, all: bool) -> Arguments {
+        Arguments {
+            pattern: pattern.to_vec(),
+            end,
+            all,
+            cell_paths: None,
+        }
+    }
+
+    fn chunked_stream(
+        data: &[u8],
+        chunk_size: usize,
+        ty: ByteStreamType,
+        span: Span,
+    ) -> ByteStream {
+        let chunks: Vec<Vec<u8>> = data.chunks(chunk_size).map(<[u8]>::to_vec).collect();
+        ByteStream::from_iter(chunks, span, Signals::empty(), ty)
+    }
+
+    fn streaming_value(data: &[u8], chunk_size: usize, arg: &Arguments, span: Span) -> Value {
+        let stream = chunked_stream(data, chunk_size, ByteStreamType::Binary, span);
+        let out = stream_index_of(stream, None, arg, span).unwrap();
+        out.into_value(span).unwrap()
+    }
+
+    fn sample_metadata() -> Option<PipelineMetadata> {
+        Some(PipelineMetadata {
+            data_source: DataSource::FilePath("sample.bin".into()),
+            content_type: Some("application/octet-stream".into()),
+            ..Default::default()
+        })
+    }
+
+    fn assert_string_type_error(
+        out: PipelineData,
+        head: Span,
+        src_span: Span,
+        md: Option<&PipelineMetadata>,
+    ) {
+        assert_eq!(out.metadata_ref(), md);
+        match out {
+            PipelineData::Value(Value::Error { error, .. }, _) => {
+                assert!(matches!(
+                    *error,
+                    ShellError::OnlySupportsThisInputType {
+                        ref exp_input_type,
+                        ref wrong_type,
+                        dst_span,
+                        src_span: s,
+                    } if exp_input_type == "binary"
+                        && wrong_type == "string"
+                        && dst_span == head
+                        && s == src_span
+                ));
+            }
+            other => panic!("expected Value::Error, got {other:?}"),
+        }
+    }
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(BytesIndexOf)
+    }
+
+    #[test]
+    fn stream_index_of_matches_index_of_impl_across_chunk_sizes_and_flags() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"", &[0xaa, 0x55]),
+            (b"abc", &[0xaa, 0xbb, 0xcc, 0xdd]),
+            (
+                &[0x33, 0x44, 0x55, 0x10, 0x01, 0x13, 0x44, 0x55],
+                &[0x44, 0x55],
+            ),
+            (
+                &[0x33, 0x44, 0x55, 0x10, 0x01, 0x33, 0x44, 0x33, 0x44],
+                &[0x33, 0x44],
+            ),
+            (&[0xaa, 0xaa, 0xaa], &[0xaa, 0xaa]),
+            (&[0xaa, 0xaa, 0xaa, 0xaa], &[0xaa, 0xaa]),
+            (&[0xaa, 0xaa, 0xaa, 0xaa, 0xaa], &[0xaa, 0xaa]),
+            (&[0x12, 0x34, 0x12, 0x34, 0x12], &[0x12, 0x34]),
+            (&[0x12, 0x34, 0x12, 0x34, 0x12], &[0x34, 0x12]),
+            (&[0xaa; 11], &[0xaa, 0xaa]),
+            (b"aaa", b"a"),
+            (b"hello world", b"world"),
+            (&[0xff, 0x12, 0x34, 0xff], &[0x12, 0x34]),
+        ];
+        let span = Span::new(7, 17);
+
+        for &(payload, pattern) in cases {
+            for (end, all) in [(false, false), (true, false), (false, true), (true, true)] {
+                let arg = args(pattern, end, all);
+                let expected = index_of_impl(payload, &arg, span);
+                for chunk_size in [1, 2, 3, 7, 64, 8192] {
+                    let val = streaming_value(payload, chunk_size, &arg, span);
+                    assert_eq!(
+                        val, expected,
+                        "payload={payload:?} pattern={pattern:?} end={end} all={all} chunk_size={chunk_size}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_index_of_all_end_reproduces_reverse_greedy_matches() {
+        let cases: &[(&[u8], &[u8], &[i64])] = &[
+            (&[0x33, 0x33, 0x33], &[0x33, 0x33], &[1]),
+            (&[0xaa, 0xaa, 0xaa, 0xaa], &[0xaa, 0xaa], &[2, 0]),
+            (&[0xaa, 0xaa, 0xaa, 0xaa, 0xaa], &[0xaa, 0xaa], &[3, 1]),
+            (&[0x12, 0x34, 0x12, 0x34, 0x12], &[0x12, 0x34], &[2, 0]),
+        ];
+        let span = Span::new(2, 9);
+
+        for &(payload, pattern, expected) in cases {
+            let arg = args(pattern, true, true);
+            let reference = index_of_impl(payload, &arg, span);
+            let want: Vec<Value> = expected.iter().map(|&pos| Value::int(pos, span)).collect();
+            assert_eq!(reference, Value::list(want, span));
+            let val = streaming_value(payload, 2, &arg, span);
+            assert_eq!(val, reference);
+        }
+    }
+
+    #[test]
+    fn stream_index_of_all_end_compresses_dense_overlapping_matches() {
+        let span = Span::test_data();
+        // 8 MiB of one repeated byte with a 1 KiB pattern: every window matches.
+        let payload = vec![0xaa; 8 * 1024 * 1024];
+        let pattern = vec![0xaa; 1024];
+        let arg = args(&pattern, true, true);
+
+        // The raw matches form exactly one run with step 1.
+        let mut matcher = StreamMatcher::new(&arg);
+        for chunk in payload.chunks(8192) {
+            matcher.feed(chunk);
+        }
+        let last_match = (payload.len() - pattern.len()) as u64;
+        assert_eq!(
+            matcher.runs,
+            vec![MatchRun {
+                first: 0,
+                last: last_match,
+                step: 1,
+            }]
+        );
+
+        // Reverse greedy selection jumps back by the pattern length on each match.
+        let val = matcher.finish(span);
+        let mut expected = Vec::new();
+        let mut pos = last_match;
+        while pos >= 1024 {
+            expected.push(Value::int(pos as i64, span));
+            pos -= 1024;
+        }
+        expected.push(Value::int(0, span));
+        assert_eq!(val, Value::list(expected, span));
+    }
+
+    #[test]
+    fn stream_index_of_all_end_multi_run_periodic_matches_reference() {
+        let span = Span::test_data();
+        // Periodic clusters break the arithmetic progression into several runs.
+        let mut payload = Vec::new();
+        for _ in 0..64 {
+            payload.extend([0xaa; 7]);
+            payload.extend([0xbb; 3]);
+        }
+        let pattern = vec![0xaa; 3];
+        let arg = args(&pattern, true, true);
+        let reference = index_of_impl(&payload, &arg, span);
+
+        for chunk_size in [1, 2, 3, 7, 64, 1024, 8192] {
+            let mut matcher = StreamMatcher::new(&arg);
+            for chunk in payload.chunks(chunk_size) {
+                matcher.feed(chunk);
+            }
+            assert!(matcher.runs.len() > 1, "expected multiple compressed runs");
+            assert_eq!(matcher.finish(span), reference, "chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
+    fn stream_index_of_matches_on_large_payload_across_chunk_boundaries() {
+        let mut payload: Vec<u8> = (0u8..=255).cycle().take(20_000).collect();
+        // Straddle the 8192-byte `copy_with_signals` chunk boundary.
+        payload[8191..8193].copy_from_slice(&[0x12, 0x34]);
+        let pattern = [0x12, 0x34];
+        let src_span = Span::new(10, 20);
+        let head = Span::new(30, 40);
+        let md = sample_metadata();
+
+        for ty in [ByteStreamType::Binary, ByteStreamType::Unknown] {
+            for (end, all) in [(false, false), (true, false), (false, true), (true, true)] {
+                let arg = args(&pattern, end, all);
+                let expected = index_of_impl(&payload, &arg, src_span);
+                for chunk_size in [1, 2, 3, 7, 64, 8192] {
+                    let stream = chunked_stream(&payload, chunk_size, ty, src_span);
+                    let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
+                    assert_eq!(out.metadata_ref(), md.as_ref());
+                    let val = out.into_value(head).unwrap();
+                    assert_eq!(val.span(), src_span);
+                    assert_eq!(
+                        val, expected,
+                        "ty={ty:?} end={end} all={all} chunk_size={chunk_size}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_index_of_classifies_string_and_unknown_streams() {
+        let src_span = Span::new(1, 2);
+        let head = Span::new(3, 4);
+        let md = sample_metadata();
+        let arg = args(&[0x68, 0x65], true, true);
+
+        // Valid UTF-8 String and Unknown streams are strings, even when empty.
+        for payload in [b"".as_slice(), b"hello"] {
+            for ty in [ByteStreamType::String, ByteStreamType::Unknown] {
+                for chunk_size in [1, 2, 3, 7, 64, 8192] {
+                    let stream = chunked_stream(payload, chunk_size, ty, src_span);
+                    let out = stream_index_of(stream, md.clone(), &arg, head).unwrap();
+                    assert_string_type_error(out, head, src_span, md.as_ref());
+                }
+            }
+        }
+
+        // Invalid UTF-8 in a tagged String stream is a direct NonUtf8 error at the stream span.
+        let bad_string = vec![b'a', 0xe0, 0x80, 0xaf];
+        let expected_msg = String::from_utf8(bad_string.clone())
+            .unwrap_err()
+            .to_string();
+        let stream = chunked_stream(&bad_string, 1, ByteStreamType::String, src_span);
+        let err = stream_index_of(stream, md, &arg, head).unwrap_err();
+        assert!(matches!(
+            err,
+            ShellError::NonUtf8Custom { span, ref msg } if span == src_span && msg == &expected_msg
+        ));
+    }
+
+    #[test]
+    fn stream_index_of_respects_interrupt_signal() {
+        let arg = args(&[0u8], false, false);
+
+        // The stream's own signals are checked by `write_to` between chunks.
+        let interrupted = Arc::new(AtomicBool::new(true));
+        let signals = Signals::new(interrupted);
+        let stream = ByteStream::read(
+            io::Cursor::new(vec![0u8; 64]),
+            Span::test_data(),
+            signals.clone(),
+            ByteStreamType::Binary,
+        );
+        let err = stream_index_of(stream, None, &arg, Span::test_data()).unwrap_err();
+        assert!(matches!(err, ShellError::Interrupted { .. }));
+        assert!(signals.interrupted());
+    }
+
+    #[test]
+    fn stream_index_of_propagates_reader_io_error() {
+        let arg = args(&[0xaa], false, false);
+        let stream = ByteStream::read(
+            FailingReader,
+            Span::test_data(),
+            Signals::empty(),
+            ByteStreamType::Binary,
+        );
+        let err = stream_index_of(stream, None, &arg, Span::test_data()).unwrap_err();
+        assert!(matches!(err, ShellError::Io(..)));
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn stream_index_of_child_exit_precedes_match_and_type_errors() {
+        use nu_protocol::{ByteStreamSource, process::ChildProcess};
+        use nu_system::ExitStatus;
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        // The first byte already matches, so `!all && !end` stops scanning early.
+        for (payload, ty) in [
+            (b"\x33\x44hello".as_slice(), ByteStreamType::Binary),
+            (b"\x33\x44hello".as_slice(), ByteStreamType::Unknown),
+            (b"hello".as_slice(), ByteStreamType::String),
+            (b"hello".as_slice(), ByteStreamType::Unknown),
+        ] {
+            for (end, all) in [(false, false), (true, false), (false, true), (true, true)] {
+                let arg = args(&[0x33], end, all);
+                let (reader, mut writer) = os_pipe::pipe().unwrap();
+                writer.write_all(payload).unwrap();
+                drop(writer);
+                let (tx, rx) = mpsc::channel();
+                tx.send(Ok(ExitStatus::Exited(7))).unwrap();
+                let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+                let stream = ByteStream::new(
+                    ByteStreamSource::Child(Box::new(child)),
+                    Span::test_data(),
+                    Signals::empty(),
+                    ty,
+                );
+                let err = stream_index_of(stream, None, &arg, Span::test_data()).unwrap_err();
+                assert!(matches!(
+                    err,
+                    ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7
+                ));
+            }
+        }
     }
 }

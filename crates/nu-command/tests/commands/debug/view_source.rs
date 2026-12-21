@@ -1,9 +1,22 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn view_source_returns_string() -> Result {
     let source = "def foo [] { echo hi }";
     let code = format!("{source}; view source foo");
+    test().run(code).expect_value_eq(source)
+}
+
+#[rstest]
+#[case::spaces(r#"s: string = "a b" r: record = {msg: "c d"}"#)]
+#[case::globs(r#"p: list<glob> = [`*.rs`, "*.txt"]"#)]
+#[case::glob_with_backtick(r#"p: glob = a"`"*.rs"#)]
+#[case::datetime("d: datetime = (2020-01-01T10:00:00+02:00)")]
+#[case::duration("d: duration = 1sec")]
+fn default_values_round_trip(#[case] params: &str) -> Result {
+    let source = format!("def f [ {params} ] {{ 1 }}");
+    let code = format!("{source}; view source f");
     test().run(code).expect_value_eq(source)
 }
 

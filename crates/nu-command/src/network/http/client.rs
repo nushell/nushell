@@ -922,16 +922,18 @@ pub fn request_add_custom_headers<B>(
         };
 
         for (k, v) in custom_headers {
-            if let Ok(s) = v.coerce_into_string() {
-                // ureq refuses a request with two Host or Content-Length headers,
-                // so for those the last value given replaces the earlier one.
-                if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
-                    && let Some(headers) = request.headers_mut()
-                {
-                    headers.remove(k.as_str());
-                }
-                request = request.header(&k, &s);
+            if v.is_nothing() {
+                continue;
             }
+            let s = v.coerce_into_string()?;
+            // ureq refuses a request with two Host or Content-Length headers,
+            // so for those the last value given replaces the earlier one.
+            if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
+                && let Some(headers) = request.headers_mut()
+            {
+                headers.remove(k.as_str());
+            }
+            request = request.header(&k, &s);
         }
     }
 

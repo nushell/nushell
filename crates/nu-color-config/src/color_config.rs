@@ -151,6 +151,11 @@ mod tests {
     }
 
     #[test]
+    fn test_lookup_ansi_color_style_non_ascii_hex() {
+        assert_eq!(lookup_ansi_color_style("#€abc"), Style::default());
+    }
+
+    #[test]
     fn test_parse_map_entry() {
         let mut hm = HashMap::new();
         let key = "test_key".to_owned();
