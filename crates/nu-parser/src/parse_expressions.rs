@@ -54,11 +54,18 @@ pub fn is_math_expression_like(working_set: &mut StateWorkingSet, span: Span) ->
 }
 
 /// Whether the token reads as a literal value: a number, a filesize, a duration, a datetime, a
-/// binary literal or a range.
+/// binary literal, a range, or a boolean/nothing keyword.
 ///
 /// The call site reads the head word this way before it looks it up as a command, so a name
 /// that this accepts can never be called: the value wins at the call site.
 pub(crate) fn is_literal_like(working_set: &mut StateWorkingSet, span: Span) -> bool {
+    if matches!(
+        working_set.get_span_contents(span),
+        b"true" | b"false" | b"null"
+    ) {
+        return true;
+    }
+
     let starting_error_count = working_set.parse_errors.len();
 
     // A token that a literal parser accepts is a value. So is one it rejects as an invalid
@@ -1115,15 +1122,20 @@ pub fn parse_value(
         SyntaxShape::Boolean | SyntaxShape::Any if bytes == b"false" => {
             Expression::new(working_set, Expr::Bool(false), span, Type::Bool)
         }
+        // A `string` parameter should accept keyword-like bare words as text. `null`
+        // stays reserved so it can still mean an omitted/absent flag value.
+        SyntaxShape::String if matches!(bytes, b"true" | b"false") => {
+            parse_string(working_set, span)
+        }
         SyntaxShape::Filepath
         | SyntaxShape::Directory
         | SyntaxShape::GlobPattern
+        | SyntaxShape::String
         // TODO: this serves for backward compatibility.
-        // As a consequence, for commands like `def foo [foo: string] {}`,
+        // As a consequence, for commands like `def foo [foo: path] {}`,
         // it forbids usage like `foo true`, have to call it explicitly with `foo "true"`.
         // On the other hand, given current `SyntaxShape` based `parse_value`, `foo 10.0` doesn't raise any error.
         // We want to fix this discrepancy in the future.
-        | SyntaxShape::String
             if matches!(bytes, b"true" | b"false" | b"null") =>
         {
             working_set.error(ParseError::ExpectedWithStringMsg(shape.to_string(), span));
