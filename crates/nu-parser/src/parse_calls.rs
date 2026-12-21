@@ -694,8 +694,9 @@ fn parse_short_flags(
                     unmatched_short_flags.push(short_flag_span);
                 }
             }
-            // With an attached value, the rest of the word is that value, not part of a flag.
-            if attached_value.is_none()
+            // With an attached value, the rest of the word is that value, not part of a flag,
+            // unless an unknown flag makes the caller drop the value.
+            if (attached_value.is_none() || !unmatched_short_flags.is_empty())
                 && let Some((_, span)) = found_short_flags.last_mut()
             {
                 span.end = arg_span.end;

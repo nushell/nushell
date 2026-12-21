@@ -852,6 +852,29 @@ fn extern_checks_the_type_of_an_attached_value() {
     assert_eq!(working_set.get_span_contents(err.span()), b"abc");
 }
 
+/// An unknown flag makes `extern --strict` drop the attached value, so the flags before it cover
+/// the rest of the word and completion still sees all of it (#12925).
+#[test]
+fn extern_strict_flag_spans_cover_a_dropped_attached_value() {
+    let engine_state = engine_with_def_and_extern();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    let block = parse(
+        &mut working_set,
+        None,
+        b"extern --strict cmd [--jobs(-j): int, --verbose(-v)]; cmd -vzj8",
+        false,
+    );
+
+    let Expr::Call(call) = &block.pipelines[1].elements[0].expr.expr else {
+        panic!("expected a call");
+    };
+    let spans: Vec<_> = call
+        .named_iter()
+        .map(|(long, _, _)| working_set.get_span_contents(long.span))
+        .collect();
+    assert_eq!(spans, [b"-vzj8"]);
+}
+
 /// `-inf` with a value flag `-i` is that flag and its value, as the program reads it, even where
 /// a number could go.
 #[test]
