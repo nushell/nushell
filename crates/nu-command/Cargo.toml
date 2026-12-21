@@ -173,6 +173,7 @@ workspace = true
 [target.'cfg(windows)'.dependencies.windows]
 features = [
 	"Win32_Foundation",
+	"Win32_Globalization",
 	"Win32_Networking_WinSock",
 	"Win32_NetworkManagement_IpHelper",
 	"Win32_Security",

@@ -126,11 +126,14 @@ impl Command for Kill {
         if !quiet && !output.status.success() {
             return Err(ShellError::Generic(GenericError::new(
                 "process didn't terminate successfully",
-                String::from_utf8(output.stderr).unwrap_or_default(),
+                decode_stderr(&output.stderr),
                 call.head,
             )));
         }
 
+        #[cfg(windows)]
+        let mut output = decode_system_output(&output.stdout);
+        #[cfg(not(windows))]
         let mut output = String::from_utf8(output.stdout).map_err(|e| {
             ShellError::Generic(GenericError::new(
                 "failed to convert output to string",
@@ -184,6 +187,47 @@ fn inferred_signal_number(raw: &[u8], pid: i64) -> Option<u64> {
     stripped.parse().ok()
 }
 
+#[cfg(windows)]
+fn decode_system_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+
+    decode_windows_output(bytes, windows::Win32::Globalization::CP_OEMCP)
+}
+
+#[cfg(windows)]
+fn decode_windows_output(bytes: &[u8], codepage: u32) -> String {
+    use windows::Win32::Globalization::{MB_PRECOMPOSED, MultiByteToWideChar};
+
+    let len = unsafe { MultiByteToWideChar(codepage, MB_PRECOMPOSED, bytes, None) };
+    if len <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+
+    let mut wide = vec![0u16; len as usize];
+    let written = unsafe { MultiByteToWideChar(codepage, MB_PRECOMPOSED, bytes, Some(&mut wide)) };
+    if written <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+
+    wide.truncate(written as usize);
+    String::from_utf16_lossy(&wide)
+}
+
+#[cfg(not(windows))]
+fn decode_system_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn decode_stderr(bytes: &[u8]) -> String {
+    decode_system_output(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +244,17 @@ mod tests {
         assert_eq!(inferred_signal_number(b"-9", -9), Some(9));
         assert_eq!(inferred_signal_number(b"0", 0), None);
         assert_eq!(inferred_signal_number(b"9", 9), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decodes_taskkill_output_in_oem_codepage() {
+        // "成功" encoded as Shift-JIS (Windows code page 932)
+        assert_eq!(
+            decode_windows_output(&[0x90, 0xAC, 0x8C, 0xF7], 932),
+            "成功"
+        );
+        assert_eq!(decode_system_output("成功".as_bytes()), "成功");
+        assert_eq!(decode_system_output(b""), "");
     }
 }
