@@ -80,9 +80,9 @@ fn nu_highlight_aliased_external_unresolved() -> Result {
 }
 
 #[rstest]
-#[case::alias("alias foo = E=ENV ^env", "external", "E=ENV")]
+#[case::alias("alias foo = E=ENV ^env", "external", "env")]
 #[case::no_args("alias foo = E=ENV", "external", "E=ENV")]
-#[case::export_alias("export alias foo = E=ENV ^env", "external", "E=ENV")]
+#[case::export_alias("export alias foo = E=ENV ^env", "external", "env")]
 #[case::env_shorthand("E=ENV ^env", "external", "env")]
 #[case::command_defined_later("alias foo = bar 1; def bar [a] {}", "external", "bar")]
 #[case::equals_argument("alias foo = ^echo a = b", "externalarg", "=")]
