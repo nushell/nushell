@@ -5,7 +5,7 @@ use nu_engine::{eval_block, eval_block_with_early_return, exit::kill_jobs_and_ex
 use nu_parser::{Token, TokenContents, lex, parse, unescape_unquote_string};
 use nu_protocol::{
     ByteStream, ByteStreamSource, ByteStreamType, ListStream, PipelineData, PipelineMetadata,
-    Reader, ShellError, Signals, Span, Value, ValueIterator,
+    Reader, ShellError, Signals, Span, Type, Value, ValueIterator,
     ast::Block,
     block_is_bare_last_result_with,
     debugger::WithoutDebug,
@@ -22,7 +22,10 @@ use nu_protocol::{
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
 use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
-use std::{io::Read, path::Path};
+use std::{
+    io::{IsTerminal, Read},
+    path::Path,
+};
 
 // This will collect environment variables from std::env and adds them to a stack.
 //
@@ -236,6 +239,14 @@ pub fn print_pipeline(
     no_newline: bool,
 ) -> Result<(), ShellError> {
     let to_stderr = engine_state.is_mcp || engine_state.is_lsp || engine_state.is_dap;
+
+    // A script's binary output goes to stdout as raw bytes instead of a hexdump table.
+    if engine_state.file.is_some()
+        && !std::io::stdout().is_terminal()
+        && pipeline.get_type() == Type::Binary
+    {
+        return pipeline.print_raw(engine_state, no_newline, to_stderr);
+    }
 
     if let Some(hook) = stack.get_config(engine_state).hooks.display_output.clone() {
         let pipeline = eval_hook(
