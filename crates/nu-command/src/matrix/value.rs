@@ -101,7 +101,7 @@ impl CustomValue for MatrixValue {
             "size" => Ok(Value::int(self.array.len() as i64, path_span)),
             _ => Err(ShellError::CantFindColumn {
                 col_name: col,
-                span: Some(path_span),
+                span: path_span,
                 src_span: self_span,
             }),
         }
