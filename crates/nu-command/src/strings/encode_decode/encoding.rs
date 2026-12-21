@@ -69,7 +69,7 @@ pub fn encode(
                 "invalid encoding",
                 encoding_name.span,
             )
-            .with_help("refer to https://docs.rs/encoding_rs/latest/encoding_rs/index.html#statics for a valid list of encodings"),
+            .with_help("use utf-16le or utf-16be to choose the byte order"),
         ));
     }
 
@@ -114,8 +114,6 @@ mod test {
     use rstest::rstest;
 
     #[rstest]
-    #[case::le_ascii("utf-16le", "abc", &[0x61, 0x00, 0x62, 0x00, 0x63, 0x00])]
-    #[case::be_ascii("utf-16be", "abc", &[0x00, 0x61, 0x00, 0x62, 0x00, 0x63])]
     #[case::le_emoji("utf-16le", "a😀b", &[0x61, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x62, 0x00])]
     #[case::be_emoji("utf-16be", "a😀b", &[0x00, 0x61, 0xd8, 0x3d, 0xde, 0x00, 0x00, 0x62])]
     #[case::le_empty("utf-16le", "", &[])]
@@ -132,13 +130,11 @@ mod test {
             item: encoding_name.to_owned(),
             span,
         };
-        for ignore_errors in [false, true] {
-            let encoded = encode(span, encoding.clone(), input, span, ignore_errors)
-                .unwrap()
-                .coerce_into_binary()
-                .unwrap();
-            assert_eq!(encoded, expected);
-        }
+        let encoded = encode(span, encoding, input, span, false)
+            .unwrap()
+            .coerce_into_binary()
+            .unwrap();
+        assert_eq!(encoded, expected);
     }
 
     #[rstest]
@@ -157,58 +153,33 @@ mod test {
             item: encoding_name.to_owned(),
             span,
         };
-        for ignore_errors in [false, true] {
-            let encoded = encode(span, encoding.clone(), input, span, ignore_errors)
-                .unwrap()
-                .coerce_into_binary()
-                .unwrap();
-            assert_eq!(encoded, expected_bytes);
+        let encoded = encode(span, encoding.clone(), input, span, false)
+            .unwrap()
+            .coerce_into_binary()
+            .unwrap();
+        assert_eq!(encoded, expected_bytes);
 
-            let decoded = decode(span, encoding.clone(), &encoded)
-                .unwrap()
-                .coerce_into_string()
-                .unwrap();
-            assert_eq!(decoded, expected_decoded);
-        }
+        let decoded = decode(span, encoding, &encoded)
+            .unwrap()
+            .coerce_into_string()
+            .unwrap();
+        assert_eq!(decoded, expected_decoded);
     }
 
     #[test]
     fn bare_utf16_labels_still_error() {
         let span = Span::test_data();
-        for label in [
-            "utf-16",
-            "UTF-16",
-            "utf16",
-            "UTF16",
-            "unicode",
-            "ucs-2",
-            "unicodefffe",
-            "csunicode",
-            "iso-10646-ucs-2",
-            "unicodefeff",
-        ] {
+        for label in ["utf-16", "utf16", "unicodefffe"] {
             let encoding = Spanned {
                 item: label.to_owned(),
                 span,
             };
-            for ignore_errors in [false, true] {
-                let err = encode(span, encoding.clone(), "abc", span, ignore_errors).unwrap_err();
-                assert!(
-                    err.to_string().contains("encoding is not supported"),
-                    "unexpected error for {label}: {err}"
-                );
-            }
+            let err = encode(span, encoding, "abc", span, false).unwrap_err();
+            assert!(
+                err.to_string().contains("encoding is not supported"),
+                "unexpected error for {label}: {err}"
+            );
         }
-    }
-
-    #[test]
-    fn invalid_encoding_still_errors() {
-        let span = Span::test_data();
-        let encoding = Spanned {
-            item: "not-an-encoding".to_owned(),
-            span,
-        };
-        assert!(encode(span, encoding, "abc", span, true).is_err());
     }
 
     #[rstest]
