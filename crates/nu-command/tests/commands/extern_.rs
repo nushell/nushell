@@ -153,12 +153,11 @@ fn extern_preserves_flag_value_equals_syntax() -> Result {
 #[test]
 #[deps(TESTBIN_COCOCO)]
 fn extern_expands_tilde_in_glob_attached_flag_value() -> Result {
+    // cococo's error shows the value only for `--help`; for other options it names just the option.
     let stderr: String =
-        test().run("extern cococo [--file: glob]; cococo --file=~/x | complete | get stderr")?;
-    assert!(
-        !stderr.contains("--file=~/x"),
-        "tilde was not expanded: {stderr}"
-    );
+        test().run("extern cococo [--help: glob]; cococo --help=~/x | complete | get stderr")?;
+    assert_contains("unexpected argument for option '--help'", &stderr);
+    assert_contains_not("~/x", stderr);
     Ok(())
 }
 
