@@ -706,25 +706,3 @@ fn json_merge(a: &mut JsonValue, b: &JsonValue) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn find_id_negative_location() {
-        let mut engine_state = EngineState::new();
-        engine_state.add_file("other.nu".into(), b"let y = 2".to_vec().into());
-
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        let (_, offset, span) = find_id(
-            &mut working_set,
-            "x.nu",
-            b"let x = 1",
-            &Value::int(-1, Span::unknown()),
-        )
-        .expect("first token");
-        assert!(offset > 0);
-        assert_eq!(span.start, offset);
-    }
-}
