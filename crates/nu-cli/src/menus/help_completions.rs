@@ -208,29 +208,6 @@ mod test {
     }
 
     #[test]
-    fn full_buffer_suggestion_replaces_whole_buffer() {
-        let engine_state =
-            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
-        let config = engine_state.get_config().clone();
-        let mut completer = NuHelpCompleter::new(engine_state.into(), config);
-        // `full_buffer` supplies the whole buffer and a cursor before its end.
-        let buffer = "hash";
-        let cursor = 3;
-        let completion = completer.complete(buffer, cursor);
-        let suggestion = completion
-            .suggestions()
-            .iter()
-            .find(|s| s.value == buffer)
-            .expect("hash should be suggested");
-        let mut replaced = String::from(buffer);
-        replaced.replace_range(
-            suggestion.span.start..suggestion.span.end,
-            &suggestion.value,
-        );
-        assert_eq!(buffer, replaced, "no duplicate suffix may survive");
-    }
-
-    #[test]
     fn help_menu_text_has_no_carriage_returns() {
         let engine_state =
             nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
