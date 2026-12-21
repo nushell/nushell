@@ -241,6 +241,7 @@ fn fuzzy_alpha_sort_completer() -> NuCompleter {
 #[case::dynamic_1st_positional("fake-cmd -f flag:0 ", None, vec!["arg0:0"])]
 #[case::dynamic_2nd_positional("fake-cmd -f flag:0 foo --unknown ", None, vec!["arg1:0", "arg1:1"])]
 #[case::dynamic_plugin_config("fake-cmd --plugin-config ", None, vec!["from fake-cmd plugin config"])]
+#[case::env_shorthand_interpolation(r#"FOO=$"(str upc"#, None, vec!["str upcase"])]
 fn misc_command_argument_completions(
     mut completer: NuCompleter,
     #[case] input: &str,

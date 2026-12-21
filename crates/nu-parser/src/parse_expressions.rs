@@ -1826,6 +1826,8 @@ pub fn parse_expression(
 
         let point = equals + 1;
         let rhs_starts_with_dollar = name[point..].starts_with(b"$");
+        let rhs_is_interpolation =
+            name[point..].starts_with(b"$\"") || name[point..].starts_with(b"$'");
         let starting_error_count = working_set.parse_errors.len();
 
         let rhs = if spans[pos].start + point < spans[pos].end {
@@ -1847,11 +1849,15 @@ pub fn parse_expression(
         let lhs_span = Span::new(spans[pos].start, spans[pos].start + point - 1);
         let lhs = parse_string_strict(working_set, lhs_span);
 
-        if starting_error_count == working_set.parse_errors.len() {
+        if starting_error_count == working_set.parse_errors.len()
+            || (rhs_is_interpolation && pos + 1 < spans.len())
+        {
             shorthand.push((lhs, rhs));
             pos += 1;
         } else {
-            working_set.parse_errors.truncate(starting_error_count);
+            if !rhs_is_interpolation {
+                working_set.parse_errors.truncate(starting_error_count);
+            }
             break;
         }
     }
