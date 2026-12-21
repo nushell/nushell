@@ -1613,19 +1613,15 @@ pub fn parse_use(
 
     import_pattern.constants = constants.iter().map(|(_, id)| *id).collect();
 
-    if let Some(m) = parent_module {
-        m.track_imported_modules(&imported_modules);
-        m.bare_imports
+    if let Some(parent) = parent_module {
+        parent
+            .bare_imports
             .extend(definitions.decls.iter().filter_map(|(name, id)| {
                 (name == working_set.get_decl(*id).name().as_bytes()).then_some(*id)
             }));
     }
     if let Some(imports) = working_set.module_imports_stack.last_mut() {
-        for id in &imported_modules {
-            if !imports.contains(id) {
-                imports.push(*id);
-            }
-        }
+        imports.extend(imported_modules);
     }
     working_set.use_decls(definitions.decls);
     working_set.use_modules(definitions.modules);
