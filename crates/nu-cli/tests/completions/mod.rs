@@ -1794,6 +1794,29 @@ fn overlay_hide_flag_completions(#[case] line: &str, #[case] expected: Vec<&str>
 }
 
 #[test]
+fn hide_completes_defined_names_not_files() {
+    let (_, _, mut engine, mut stack) = new_engine();
+    support::merge_input(
+        b"alias zzq = echo hi; def zzcommand [] {}",
+        &mut engine,
+        &mut stack,
+    )
+    .unwrap();
+    let mut completer = NuCompleter::new(Arc::new(engine), Arc::new(stack));
+
+    let suggestions = completer.complete_blocking("hide zz", "hide zz".len());
+    match_suggestions(&vec!["zzcommand", "zzq"], &suggestions);
+
+    let suggestions = completer.complete_blocking("hide ", "hide ".len());
+    assert!(!suggestions.is_empty());
+    assert!(
+        suggestions
+            .iter()
+            .all(|suggestion| !suggestion.value.contains("test_a"))
+    );
+}
+
+#[test]
 fn dotnu_completions() {
     // Create a new engine
     let (_, _, engine, stack) = new_dotnu_engine();
