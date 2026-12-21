@@ -6341,6 +6341,31 @@ fn invalid_name_error_label_and_help(
 }
 
 #[rstest::rstest]
+#[case::let_binding("(let x = 10\n$x)", "after the value of `let`")]
+#[case::mut_binding("(\n mut x = 10\n $x\n)", "after the value of `mut`")]
+#[case::const_binding("(const x = 10\n$x)", "after the value of `const`")]
+#[case::if_else_after_binding(
+    "(let x = 10\nif true { 1 }\nelse { 2 })",
+    "after the value of `let`"
+)]
+#[case::else_on_new_line("(let x = if false { 1 }\nelse { 2 }; $x)", "ElseOnNewLine")]
+#[case::unknown_variable("(let x = $nope\n$x)", "VariableNotFound")]
+fn first_error_of_binding_in_subexpression(#[case] source: &str, #[case] expected: &str) {
+    let engine_state = EngineState::new();
+    let mut working_set = StateWorkingSet::new(&engine_state);
+    working_set.add_decl(Box::new(Let));
+    working_set.add_decl(Box::new(Mut));
+    working_set.add_decl(Box::new(Const));
+    let _ = parse(&mut working_set, None, source.as_bytes(), false);
+
+    let first = format!("{:?}", working_set.parse_errors.first());
+    assert!(
+        first.contains(expected),
+        "expected the first error to contain {expected}, got {first}"
+    );
+}
+
+#[rstest::rstest]
 #[case::plain(r#"$"a)""#)]
 #[case::after_subexpression(r#"$"(1 + 1))""#)]
 #[case::after_escaped_backslash(r#"$"a\\)""#)]
