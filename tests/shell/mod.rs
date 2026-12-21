@@ -1007,6 +1007,34 @@ fn source_reloads_changed_nested_file(playground: Playground) -> Result {
 }
 
 #[test]
+fn source_reloads_nested_file_that_started_empty(playground: Playground) -> Result {
+    playground.file("a.nu", "source b.nu")?;
+    playground.file("b.nu", "")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("source a.nu")?;
+
+    playground.file("b.nu", "let foo = 20")?;
+    let () = tester.run("source a.nu")?;
+    tester.run("$foo").expect_value_eq(20)
+}
+
+#[test]
+fn source_reloads_changed_used_module(playground: Playground) -> Result {
+    playground.file("a.nu", "use m.nu")?;
+    playground.file("m.nu", "export def foo [] { 10 }")?;
+
+    let mut tester = test().cwd(playground.path());
+    let out: i64 = tester.run("source a.nu; m foo")?;
+    assert_eq!(out, 10);
+
+    playground.file("m.nu", "export def foo [] { 20 }")?;
+    let out: i64 = tester.run("source a.nu; m foo")?;
+    assert_eq!(out, 20);
+    Ok(())
+}
+
+#[test]
 fn source_redeclared_let_visible_through_nested_source(playground: Playground) -> Result {
     // Wrapper files that only `source` a child with free vars must not reuse a
     // stale child block after `let` is redeclared.

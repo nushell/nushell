@@ -4,7 +4,7 @@ use crate::{
 };
 use log::trace;
 use nu_protocol::{
-    BlockId, IN_VARIABLE_ID, LAST_VARIABLE_ID, ParseError, Span, Type, VarId, ast::*,
+    BlockId, IN_VARIABLE_ID, LAST_VARIABLE_ID, ModuleId, ParseError, Span, Type, VarId, ast::*,
     engine::StateWorkingSet,
 };
 use rustc_hash::FxBuildHasher;
@@ -753,7 +753,7 @@ fn cached_block_captures_still_valid(working_set: &StateWorkingSet, block: &Bloc
     {
         return false;
     }
-    nested_source_blocks_still_valid(working_set, block, &mut HashSet::new())
+    nested_source_blocks_still_valid(working_set, block, &mut HashSet::new(), &mut HashSet::new())
 }
 
 /// Whether a nested block's source file still has the contents it was parsed from.
@@ -765,7 +765,13 @@ fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bo
     let Some(span) = block.span else {
         return true;
     };
-    let Some(file) = working_set.find_file_by_span(span) else {
+    // Match the file's span exactly: an empty file has a zero-width span that the next file can
+    // share the start of, and `find_file_by_span` would return that later file instead.
+    let Some(file) = working_set
+        .files()
+        .rev()
+        .find(|file| file.covered_span == span)
+    else {
         return true;
     };
     match std::fs::read(file.name.as_ref()) {
@@ -776,14 +782,51 @@ fn block_source_matches_disk(working_set: &StateWorkingSet, block: &Block) -> bo
     }
 }
 
+fn parser_info_import_module_id(call: &Call) -> Option<ModuleId> {
+    match &call.get_parser_info("import_pattern")?.expr {
+        Expr::ImportPattern(import_pattern) => import_pattern.head.id,
+        _ => None,
+    }
+}
+
+fn module_source_matches_disk(
+    working_set: &StateWorkingSet,
+    module_id: ModuleId,
+    visited: &mut HashSet<ModuleId>,
+) -> bool {
+    if !visited.insert(module_id) {
+        return true;
+    }
+    let module = working_set.get_module(module_id);
+    if let Some((path, file_id)) = &module.file {
+        if let Some(cached) = working_set.get_contents_of_file(*file_id)
+            && let Some(contents) = path.read(working_set)
+            && contents != cached
+        {
+            return false;
+        }
+    }
+    module
+        .submodules
+        .values()
+        .chain(module.imported_modules.iter())
+        .all(|id| module_source_matches_disk(working_set, *id, visited))
+}
+
 fn nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     block: &Block,
     visited: &mut HashSet<BlockId>,
+    visited_modules: &mut HashSet<ModuleId>,
 ) -> bool {
     for pipeline in &block.pipelines {
         for element in &pipeline.elements {
-            if !expr_nested_source_blocks_still_valid(working_set, &element.expr, visited) {
+            if !expr_nested_source_blocks_still_valid(
+                working_set,
+                &element.expr,
+                visited,
+                visited_modules,
+            ) {
                 return false;
             }
         }
@@ -795,9 +838,15 @@ fn expr_nested_source_blocks_still_valid(
     working_set: &StateWorkingSet,
     expr: &Expression,
     visited: &mut HashSet<BlockId>,
+    visited_modules: &mut HashSet<ModuleId>,
 ) -> bool {
     match &expr.expr {
         Expr::Call(call) => {
+            if let Some(module_id) = parser_info_import_module_id(call)
+                && !module_source_matches_disk(working_set, module_id, visited_modules)
+            {
+                return false;
+            }
             if let Some(block_id) = parser_info_block_id(call)
                 && visited.insert(block_id)
             {
@@ -812,7 +861,8 @@ fn expr_nested_source_blocks_still_valid(
                 {
                     return false;
                 }
-                if !nested_source_blocks_still_valid(working_set, nested, visited) {
+                if !nested_source_blocks_still_valid(working_set, nested, visited, visited_modules)
+                {
                     return false;
                 }
             }
@@ -824,7 +874,12 @@ fn expr_nested_source_blocks_still_valid(
                     | Argument::Spread(expr) => Some(expr),
                 };
                 if let Some(inner) = inner
-                    && !expr_nested_source_blocks_still_valid(working_set, inner, visited)
+                    && !expr_nested_source_blocks_still_valid(
+                        working_set,
+                        inner,
+                        visited,
+                        visited_modules,
+                    )
                 {
                     return false;
                 }
@@ -840,16 +895,17 @@ fn expr_nested_source_blocks_still_valid(
                     working_set,
                     working_set.get_block(*block_id),
                     visited,
+                    visited_modules,
                 )
             } else {
                 true
             }
         }
         Expr::AttributeBlock(ab) => {
-            expr_nested_source_blocks_still_valid(working_set, &ab.item, visited)
+            expr_nested_source_blocks_still_valid(working_set, &ab.item, visited, visited_modules)
         }
         Expr::Collect(_, inner) => {
-            expr_nested_source_blocks_still_valid(working_set, inner, visited)
+            expr_nested_source_blocks_still_valid(working_set, inner, visited, visited_modules)
         }
         _ => true,
     }
