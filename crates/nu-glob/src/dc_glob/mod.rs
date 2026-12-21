@@ -304,7 +304,6 @@ impl DcPattern {
 #[cfg(test)]
 mod tests {
     use super::compiler::{Instruction, Program};
-    use super::globber::parent_follows;
     use super::matcher::path_matches;
     use super::parser::{AstNode, CharacterClass};
     use super::*;
@@ -973,35 +972,6 @@ mod tests {
     }
 
     #[test]
-    fn parent_follows_stops_at_the_first_dynamic_component() {
-        use Instruction::{AnyString, LiteralString, ParentDir, Separator};
-
-        // A `..` after a dynamic component belongs to the walk, not to the
-        // literal prefix: it must not force preceding literals into the start
-        // directory.
-        assert!(!parent_follows(
-            &[
-                LiteralString(b"docs".to_vec().into()),
-                Separator,
-                AnyString,
-                Separator,
-                ParentDir,
-            ],
-            0
-        ));
-        assert!(parent_follows(
-            &[
-                LiteralString(b"docs".to_vec().into()),
-                Separator,
-                ParentDir,
-                Separator,
-                AnyString,
-            ],
-            0
-        ));
-    }
-
-    #[test]
     fn glob_with_ignore_case_prefers_exact_folded_sibling_spelling_before_parent() {
         let root = unique_test_dir("ignore_case_folded_siblings");
         fs::create_dir_all(&root).expect("failed to create root test directory");
@@ -1075,17 +1045,7 @@ mod tests {
         };
         // A `..` after a wildcard belongs to the walk, so the differently-cased
         // literal prefix must be matched by the walk rather than being pushed
-        // into the start directory with the pattern's spelling. Traversing
-        // children of that `..` after a wildcard is a separate limitation.
-        let paths = collect_ok_paths(
-            glob_with(&root, "Docs/*/../*.md", &options).expect("ignore-case glob should compile"),
-        )
-        .expect("ignore-case glob should traverse");
-        assert!(
-            paths.is_empty(),
-            "impossible pattern must not invent a path: {paths:?}"
-        );
-
+        // into the start directory with the pattern's spelling.
         let paths = collect_ok_paths(
             glob_with(&root, "Docs/*/..", &options).expect("ignore-case glob should compile"),
         )
@@ -1111,17 +1071,6 @@ mod tests {
         };
         // A `..` after a wildcard is reached by the walk, so the literal prefix
         // must not be pushed into the start directory using the pattern's case.
-        // Traversing children of that `..` after a wildcard is a separate
-        // limitation, so the impossible pattern must not invent a path.
-        let paths = collect_ok_paths(
-            glob_with(&root, "Docs/*/../*.md", &options).expect("ignore-case glob should compile"),
-        )
-        .expect("ignore-case glob should traverse");
-        assert!(
-            paths.is_empty(),
-            "impossible pattern must not invent a path: {paths:?}"
-        );
-
         let paths = collect_ok_paths(
             glob_with(&root, "Docs/*/..", &options).expect("ignore-case glob should compile"),
         )

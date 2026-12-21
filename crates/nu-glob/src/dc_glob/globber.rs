@@ -279,7 +279,7 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
 /// has to carry the `..` for the walk to reach the parent. A `..` after a
 /// wildcard component is reached by the walk instead, so it does not force the
 /// literals of the prefix into the start directory.
-pub(super) fn parent_follows(instructions: &[Instruction], start: usize) -> bool {
+fn parent_follows(instructions: &[Instruction], start: usize) -> bool {
     for instruction in &instructions[start..] {
         match instruction {
             Instruction::ParentDir => return true,
