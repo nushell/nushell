@@ -4833,6 +4833,7 @@ version = "0.118.0"
 dependencies = [
  "fancy-regex",
  "heck",
+ "indexmap 2.14.1",
  "itertools 0.15.0",
  "mime",
  "nu-ansi-term",
