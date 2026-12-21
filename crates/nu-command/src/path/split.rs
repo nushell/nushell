@@ -79,6 +79,14 @@ impl Command for PathSplit {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
+                description: "Split a drive-relative path into parts.",
+                example: "'C:Desktop' | path split",
+                result: Some(Value::test_list(vec![
+                    Value::test_string("C:"),
+                    Value::test_string("Desktop"),
+                ])),
+            },
+            Example {
                 description: "Split a path into parts.",
                 example: r"'C:\Users\viking\spam.txt' | path split",
                 result: Some(Value::list(
@@ -156,51 +164,21 @@ impl Command for PathSplit {
     }
 }
 
-#[cfg(windows)]
-fn split_components(path: &Path) -> Vec<String> {
+fn split(path: &Path, span: Span, _: &Arguments) -> Value {
     let mut components = path.components().peekable();
     let mut parts = Vec::new();
-
     while let Some(component) = components.next() {
-        match component {
-            Component::Prefix(_) => {
-                let mut prefix = component.as_os_str().to_string_lossy().to_string();
-                if matches!(components.peek(), Some(Component::RootDir)) {
-                    prefix.push('\\');
-                    components.next();
-                }
-                parts.push(prefix);
-            }
-            Component::RootDir => {}
-            component => parts.push(component.as_os_str().to_string_lossy().to_string()),
+        let mut part = component.as_os_str().to_string_lossy().into_owned();
+        // Only join a root to an immediately preceding prefix. This keeps
+        // C:\ rooted, C: drive-relative, and a standalone root intact.
+        if matches!(component, Component::Prefix(_))
+            && let Some(root) = components.next_if_eq(&Component::RootDir)
+        {
+            part.push_str(&root.as_os_str().to_string_lossy());
         }
+        parts.push(Value::string(part, span));
     }
-
-    parts
-}
-
-fn split(path: &Path, span: Span, _: &Arguments) -> Value {
-    #[cfg(windows)]
-    let parts = split_components(path);
-
-    #[cfg(not(windows))]
-    let parts = path
-        .components()
-        .filter_map(process_component)
-        .collect::<Vec<_>>();
-
-    Value::list(
-        parts
-            .into_iter()
-            .map(|part| Value::string(part, span))
-            .collect(),
-        span,
-    )
-}
-
-#[cfg(not(windows))]
-fn process_component(comp: Component) -> Option<String> {
-    Some(comp.as_os_str().to_string_lossy().to_string())
+    Value::list(parts, span)
 }
 
 #[cfg(test)]
@@ -214,22 +192,21 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn keeps_drive_relative_prefix_without_root_separator() {
-        assert_eq!(split_components(Path::new("C:Desktop")), ["C:", "Desktop"]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn keeps_root_separator_for_absolute_drive_path() {
-        assert_eq!(split_components(Path::new(r"C:\\Users")), [r"C:\", "Users"]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn keeps_unc_share_as_rooted_prefix() {
-        assert_eq!(
-            split_components(Path::new(r"\\server\share\some\path")),
-            [r"\\server\share\", "some", "path"]
-        );
+    fn windows_roots_and_prefixes() {
+        for (path, expected) in [
+            ("C:Desktop", vec!["C:", "Desktop"]),
+            (r"C:\Users", vec![r"C:\", "Users"]),
+            (r"\Users", vec![r"\", "Users"]),
+            (
+                r"\\server\share\some\path",
+                vec![r"\\server\share\", "some", "path"],
+            ),
+        ] {
+            assert_eq!(
+                split(Path::new(path), Span::test_data(), &Arguments),
+                Value::test_list(expected.into_iter().map(Value::test_string).collect()),
+                "{path}"
+            );
+        }
     }
 }
