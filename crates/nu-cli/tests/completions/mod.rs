@@ -2135,6 +2135,49 @@ fn external_completer_fallback() {
     match_suggestions(&expected, &suggestions);
 }
 
+/// `--flag=path` / `key=path` external arguments complete the path after `=` (#10783).
+#[rstest]
+#[case::flag_assignment("foo --config=test")]
+#[case::key_assignment("foo config=test")]
+fn external_argument_completes_path_after_assignment(#[case] input: &str) {
+    let suggestions = run_external_completion("{|input| null}", input);
+    let expected = [folder("test_a"), folder("test_a_symlink"), folder("test_b")];
+    match_suggestions_by_string(&expected, &suggestions);
+
+    let value_start = input.find('=').expect("assignment") + 1;
+    assert!(!suggestions.is_empty());
+    assert!(
+        suggestions
+            .iter()
+            .all(|suggestion| suggestion.span.start == value_start
+                && suggestion.span.end == input.len()),
+        "unexpected spans: {suggestions:?}"
+    );
+}
+
+#[test]
+fn external_argument_prefers_full_token_over_assignment(playground: Playground) -> Result {
+    playground.empty_file("foo=1.log")?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+
+    let suggestions = run_external_completion_within_pwd("{|input| null}", "foo foo=1", pwd);
+    match_suggestions(&vec!["foo=1.log"], &suggestions);
+    Ok(())
+}
+
+#[test]
+fn external_argument_does_not_complete_after_equals_inside_quote(playground: Playground) -> Result {
+    playground.empty_file("world.txt")?;
+    let pwd: AbsolutePathBuf = playground.path().try_into().unwrap();
+
+    let suggestions = run_external_completion_within_pwd("{|input| null}", "foo \"hello=wo", pwd);
+    assert!(
+        suggestions.is_empty(),
+        "unexpected suggestions: {suggestions:?}"
+    );
+    Ok(())
+}
+
 #[rstest]
 /// A returned `span` is byte offsets; ends beyond what was shown clamp.
 #[case::happy("{ start: 7, end: 20 }", (7, 20))]

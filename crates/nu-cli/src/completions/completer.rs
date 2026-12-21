@@ -1089,6 +1089,29 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Re-target a context at the value after `=` in an external argument such as
+/// `--config=path` or `key=path`.
+fn context_after_external_assignment<'a>(context: &Context<'a>) -> Option<Context<'a>> {
+    let eq = context.prefix.iter().rposition(|&byte| byte == b'=')?;
+    let name = &context.prefix[..eq];
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|&byte| matches!(byte, b'/' | b'\\' | b'"' | b'\'' | b'`'))
+    {
+        return None;
+    }
+    let start = context.span.start.checked_add(eq + 1)?;
+    if start > context.span.end {
+        return None;
+    }
+    Some(Context {
+        span: Span::new(start, context.span.end),
+        prefix: &context.prefix[eq + 1..],
+        ..*context
+    })
+}
+
 impl<'engine> CompletionEngine<'engine> {
     /// A completer for one synchronous query; only the stack is copied.
     pub fn new(engine_state: &'engine EngineState, stack: &Stack) -> Self {
@@ -1502,7 +1525,15 @@ impl<'engine> CompletionEngine<'engine> {
         let wants_file = subcommands.is_empty()
             && (!dispatched.answered() || (!external_answered && dispatched.is_empty()));
         if wants_file {
-            dispatched.merge(self.suggestions_at(&mut FileCompletion, completion_context));
+            let mut files = self.suggestions_at(&mut FileCompletion, completion_context);
+            if files.is_empty()
+                && let Some(assigned_context) =
+                    context_after_external_assignment(completion_context)
+            {
+                files = self.suggestions_at(&mut FileCompletion, &assigned_context);
+            }
+            // External tools commonly use `--config=path` / `key=path`; complete the path part.
+            dispatched.merge(files);
         }
 
         // An unresolved bare head may be a typo, not an external command. Offer
