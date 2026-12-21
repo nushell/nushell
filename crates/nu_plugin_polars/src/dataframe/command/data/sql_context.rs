@@ -267,116 +267,55 @@ mod tests {
         ctx
     }
 
-    fn column_values(out: &DataFrame, name: &str) -> Vec<i64> {
-        out.column(name)
-            .unwrap()
-            .as_materialized_series()
-            .i64()
-            .unwrap()
-            .into_no_null_iter()
-            .collect()
-    }
-
-    #[test]
-    fn group_by_ordinal_uses_first_projection_column() {
+    /// Runs `sql`, sorts the result by `key` and compares it with `expected`, column names included.
+    fn assert_query(sql: &str, key: &str, expected: DataFrame) {
         let out = context()
-            .execute("select a, sum(b) as s from df group by 1")
+            .execute(sql)
             .unwrap()
             .collect()
             .unwrap()
-            .sort(["a"], Default::default())
+            .sort([key], Default::default())
             .unwrap();
-        assert_eq!(
-            out.get_column_names()
-                .into_iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>(),
-            ["a", "s"]
+        assert!(
+            out.equals(&expected),
+            "{sql}\ngot {out}\nexpected {expected}"
         );
-        assert_eq!(out.height(), 2);
-        assert_eq!(column_values(&out, "a"), [1, 2]);
-        assert_eq!(column_values(&out, "s"), [3, 4]);
     }
 
     #[test]
     fn group_by_ordinal_preserves_first_column_alias() {
-        let out = context()
-            .execute("select a as k, sum(b) as s from df group by 1")
-            .unwrap()
-            .collect()
-            .unwrap()
-            .sort(["k"], Default::default())
-            .unwrap();
-        assert_eq!(
-            out.get_column_names()
-                .into_iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>(),
-            ["k", "s"]
+        assert_query(
+            "select a as k, sum(b) as s from df group by 1",
+            "k",
+            df!("k" => [1i64, 2], "s" => [3i64, 4]).unwrap(),
         );
-        assert_eq!(out.height(), 2);
-        assert_eq!(column_values(&out, "k"), [1, 2]);
-        assert_eq!(column_values(&out, "s"), [3, 4]);
     }
 
     #[test]
     fn group_by_ordinal_with_non_first_position() {
-        let out = context()
-            .execute("select sum(b) as s, a as k from df group by 2")
-            .unwrap()
-            .collect()
-            .unwrap()
-            .sort(["k"], Default::default())
-            .unwrap();
-        assert_eq!(
-            out.get_column_names()
-                .into_iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>(),
-            ["s", "k"]
+        assert_query(
+            "select sum(b) as s, a as k from df group by 2",
+            "k",
+            df!("s" => [3i64, 4], "k" => [1i64, 2]).unwrap(),
         );
-        assert_eq!(out.height(), 2);
-        assert_eq!(column_values(&out, "k"), [1, 2]);
-        assert_eq!(column_values(&out, "s"), [3, 4]);
     }
 
     #[test]
     fn group_by_ordinal_with_single_projection_does_not_panic() {
-        let out = context()
-            .execute("select a from df group by 1")
-            .unwrap()
-            .collect()
-            .unwrap()
-            .sort(["a"], Default::default())
-            .unwrap();
-        assert_eq!(
-            out.get_column_names()
-                .into_iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>(),
-            ["a"]
+        assert_query(
+            "select a from df group by 1",
+            "a",
+            df!("a" => [1i64, 2]).unwrap(),
         );
-        assert_eq!(column_values(&out, "a"), [1, 2]);
     }
 
     #[test]
     fn group_by_expression_still_groups_and_aggregates() {
-        let out = context()
-            .execute("select a, sum(b) as s from df group by a")
-            .unwrap()
-            .collect()
-            .unwrap()
-            .sort(["a"], Default::default())
-            .unwrap();
-        assert_eq!(
-            out.get_column_names()
-                .into_iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>(),
-            ["a", "s"]
+        assert_query(
+            "select a, sum(b) as s from df group by a",
+            "a",
+            df!("a" => [1i64, 2], "s" => [3i64, 4]).unwrap(),
         );
-        assert_eq!(column_values(&out, "a"), [1, 2]);
-        assert_eq!(column_values(&out, "s"), [3, 4]);
     }
 
     #[test]
