@@ -722,9 +722,6 @@ fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
     let mut column = 0;
 
     for c in header_line.chars() {
-        if c == '\n' || c == '\r' {
-            continue;
-        }
         if c.is_whitespace() {
             if in_word {
                 // End of a word
@@ -740,7 +737,7 @@ fn find_header_positions(header_line: &str) -> Vec<(usize, String)> {
             }
             current_word.push(c);
         }
-        column += c.width().unwrap_or(0);
+        column += c.width().unwrap_or(1);
     }
 
     // Don't forget the last word if the line doesn't end with whitespace
@@ -762,7 +759,9 @@ fn display_col_to_byte(line: &str, target: usize, forward: bool) -> usize {
         if column == target {
             return byte_idx;
         }
-        let width = c.width().unwrap_or(0);
+        // Control characters have no width; count them as one column like
+        // `main` did by counting bytes, so tab-separated rows keep splitting.
+        let width = c.width().unwrap_or(1);
         if column + width > target {
             return if forward {
                 byte_idx + c.len_utf8()
@@ -773,27 +772,6 @@ fn display_col_to_byte(line: &str, target: usize, forward: bool) -> usize {
         column += width;
     }
     line.len()
-}
-
-/// Given header-derived display column `start`/`end` positions, compute a safe
-/// byte (start, end) pair for `line`, clamped to `prev_end` to avoid overlap.
-fn safe_slice_range(
-    line: &str,
-    start_col: usize,
-    end_col: usize,
-    prev_end: usize,
-) -> (usize, usize) {
-    let mut safe_start = display_col_to_byte(line, start_col, false);
-    if safe_start < prev_end {
-        safe_start = prev_end;
-    }
-
-    let mut safe_end = display_col_to_byte(line, end_col, true);
-    if safe_end < safe_start {
-        safe_end = safe_start;
-    }
-
-    (safe_start, safe_end)
 }
 
 /// Split a data line into columns based on header positions.
@@ -810,15 +788,15 @@ fn split_line_by_positions(line: &str, positions: &[(usize, String)]) -> Vec<Str
 
     let mut prev_end = 0;
     for (i, (start, _)) in positions.iter().enumerate() {
-        let start = *start;
-        let end = positions.get(i + 1).map_or(usize::MAX, |(col, _)| *col);
-
-        let start_byte = display_col_to_byte(line, start, false);
-        if start_byte < line_len {
-            let (safe_start, safe_end) = safe_slice_range(line, start, end, prev_end);
-            let value = &line[safe_start..safe_end];
+        let start = display_col_to_byte(line, *start, false);
+        if start < line_len {
+            // Clamp to the previous column's end so a wide char isn't counted twice.
+            let start = start.max(prev_end);
+            let end = positions.get(i + 1).map_or(usize::MAX, |(col, _)| *col);
+            let end = display_col_to_byte(line, end, true).max(start);
+            let value = &line[start..end];
             values.push(value.trim().to_string());
-            prev_end = safe_end;
+            prev_end = end;
         } else {
             values.push(String::new());
         }
@@ -1059,24 +1037,6 @@ mod test {
         // column begins at the byte boundary after it. result should be
         // ["a…", "b"].
         assert_eq!(cols, vec!["a…".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn split_line_by_positions_aligns_after_narrow_ellipsis() {
-        let header = "Name                   Id                                 Version      Match     Source";
-        let line = "katharsis              arghena.katharsis                  1.0.0-canar… Tag: rust winget";
-
-        let positions = find_header_positions(header);
-        assert_eq!(
-            split_line_by_positions(line, &positions),
-            vec![
-                "katharsis".to_string(),
-                "arghena.katharsis".to_string(),
-                "1.0.0-canar…".to_string(),
-                "Tag: rust".to_string(),
-                "winget".to_string(),
-            ]
-        );
     }
 
     #[test]

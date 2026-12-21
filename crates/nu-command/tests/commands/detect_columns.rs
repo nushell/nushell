@@ -225,6 +225,27 @@ fn detect_columns_columns_stay_aligned_after_narrow_unicode(
         .expect_value_eq(expected)
 }
 
+// Control characters such as tab have no terminal width; counting them as one
+// column keeps tab-separated rows splitting where they did before display-width
+// alignment was introduced.
+#[rstest]
+#[case("ID\tNAME\n123\tfoo", test_table![
+    ["ID", "NAME"];
+    ["123", "foo"]
+])]
+#[case("A\tBB\tC\nxx\tyy\tz", test_table![
+    ["A", "BB", "C"];
+    ["xx", "yy", "z"]
+])]
+fn detect_columns_tab_separated_input(
+    #[case] input: &str,
+    #[case] expected: impl IntoValue,
+) -> Result {
+    test()
+        .run_with_data("$in | detect columns --ignore-box-chars", input)
+        .expect_value_eq(expected)
+}
+
 // A header such as "Mounted on" can have two words above one value (#17477).
 #[rstest]
 #[case::trailing("2..3")]
