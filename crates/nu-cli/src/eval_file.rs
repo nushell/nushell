@@ -268,6 +268,10 @@ mod tests {
             r#"def main []: nothing -> binary { "hello" | into binary }"#,
         )?;
         playground.file("top_level.nu", r#""hello" | into binary"#)?;
+        playground.file(
+            "stream.nu",
+            r#"def main [] { [0x[68 65] 0x[6c 6c 6f]] | bytes collect }"#,
+        )?;
 
         test()
             .cwd(playground.path())
@@ -276,6 +280,10 @@ mod tests {
         test()
             .cwd(playground.path())
             .run("nu top_level.nu | decode")
+            .expect_value_eq("hello")?;
+        test()
+            .cwd(playground.path())
+            .run("nu stream.nu | decode")
             .expect_value_eq("hello")
     }
 

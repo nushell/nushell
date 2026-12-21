@@ -22,7 +22,10 @@ use nu_protocol::{
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
 use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
-use std::{io::Read, path::Path};
+use std::{
+    io::{IsTerminal, Read},
+    path::Path,
+};
 
 // This will collect environment variables from std::env and adds them to a stack.
 //
@@ -239,7 +242,12 @@ pub fn print_pipeline(
 
     // A script's binary output goes to stdout as raw bytes instead of a hexdump table.
     if engine_state.file.is_some()
-        && matches!(&pipeline, PipelineData::Value(Value::Binary { .. }, _))
+        && !std::io::stdout().is_terminal()
+        && match &pipeline {
+            PipelineData::Value(Value::Binary { .. }, _) => true,
+            PipelineData::ByteStream(stream, _) => stream.type_() == ByteStreamType::Binary,
+            _ => false,
+        }
     {
         return pipeline.print_raw(engine_state, no_newline, to_stderr);
     }
