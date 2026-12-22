@@ -512,7 +512,7 @@ fn expand_glob(
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
     // A path given from the root or the home directory stays absolute, like in other shells.
     // A relative one could point somewhere else, for example in a link made by `ln -s`.
-    let is_rooted = expand_tilde(arg).has_root();
+    let is_rooted = Path::new(arg).has_root() || Path::new(arg).starts_with("~");
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
 
@@ -958,6 +958,21 @@ mod test {
             let actual = expand_glob(&pattern, cwd, Span::test_data(), Signals::empty()).unwrap();
             assert_eq!(actual, [home.join(name).into_os_string()]);
         }
+
+        // `~*.txt` doesn't start at the home directory
+        playground.empty_file("~a.txt")?;
+        let actual = expand_glob("~*.txt", cwd, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, ["~a.txt"]);
+
+        // An absolute pattern gives absolute paths, a relative one paths from `cwd`
+        let sub = playground.dir("sub")?;
+        let pattern = cwd.join("[ab].txt");
+        let pattern = pattern.to_string_lossy();
+        let actual = expand_glob(&pattern, &sub, Span::test_data(), Signals::empty()).unwrap();
+        assert_eq!(actual, [cwd.join("a.txt"), cwd.join("b.txt")]);
+        let actual = expand_glob("../[ab].txt", &sub, Span::test_data(), Signals::empty()).unwrap();
+        let parent = Path::new("..");
+        assert_eq!(actual, [parent.join("a.txt"), parent.join("b.txt")]);
 
         Ok(())
     }
