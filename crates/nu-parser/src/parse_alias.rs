@@ -330,6 +330,7 @@ pub fn parse_alias(
             };
 
             working_set.add_decl(Box::new(decl));
+            working_set.alias_blocks_end = working_set.num_blocks();
         }
 
         if spans.len() == 2 && working_set.get_span_contents(spans[1]).contains(&b'=') {
