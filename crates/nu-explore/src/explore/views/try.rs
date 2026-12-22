@@ -1,6 +1,6 @@
 use super::super::{
     config::ExploreConfig,
-    nu_common::{collect_pipeline, run_command_with_value},
+    nu_common::{base_pipeline, collect_pipeline, run_command_with_value},
     pager::{Frame, Transition, ViewInfo, report::Report},
 };
 use super::{Layout, View, ViewConfig, record::RecordView, util::nu_style_to_tui};
@@ -319,7 +319,7 @@ fn run_command(
     stack: &mut Stack,
     config: &ExploreConfig,
 ) -> Result<RecordView> {
-    let pipeline = run_command_with_value(command, input, engine_state, stack)?;
+    let pipeline = base_pipeline(run_command_with_value(command, input, engine_state, stack)?)?;
 
     let is_record = matches!(pipeline, PipelineData::Value(Value::Record { .. }, ..));
     // Collected into one row with the output and the exit code.

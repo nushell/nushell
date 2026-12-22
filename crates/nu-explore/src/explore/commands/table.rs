@@ -1,5 +1,5 @@
 use super::super::{
-    nu_common::collect_input,
+    nu_common::{base_value, collect_input},
     views::{Orientation, RecordView, ViewConfig},
 };
 use super::ViewCommand;
@@ -51,7 +51,7 @@ impl ViewCommand for TableCmd {
         value: Option<Value>,
         config: &ViewConfig,
     ) -> Result<Self::View> {
-        let value = value.unwrap_or_default();
+        let value = base_value(value.unwrap_or_default())?;
         let is_record = matches!(value, Value::Record { .. });
 
         let (columns, data) = collect_input(value)?;

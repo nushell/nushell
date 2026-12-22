@@ -3,7 +3,7 @@ mod table_widget;
 use self::table_widget::{TableWidget, TableWidgetState};
 use super::super::{
     config::ExploreConfig,
-    nu_common::{NuSpan, NuText, collect_input, lscolorize},
+    nu_common::{NuSpan, NuText, base_value, collect_input, lscolorize},
     pager::{
         Frame, Transition, ViewInfo,
         report::{Report, Severity},
@@ -518,8 +518,9 @@ impl CursorMoveHandler for RecordView {
                     return Ok(Transition::None);
                 }
 
+                let value = base_value(value.clone())?;
                 let is_record = matches!(value, Value::Record { .. });
-                let next_layer = create_layer(value.clone())?;
+                let next_layer = create_layer(value)?;
                 push_layer(self, next_layer);
 
                 if is_record {
@@ -752,7 +753,8 @@ fn strip_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{Value, record, span::Span};
+    use nu_protocol::{CustomValue, ShellError, Value, record, span::Span};
+    use serde::{Deserialize, Serialize};
 
     // Helper to create a simple test Value::Record
     fn create_test_record() -> Value {
@@ -874,8 +876,36 @@ mod tests {
         assert!(!layer.was_transposed);
     }
 
+    /// A custom value that holds a record, like an opened SQLite database.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct CustomRecord;
+
+    #[typetag::serde(name = "nu_explore::tests::CustomRecord")]
+    impl CustomValue for CustomRecord {
+        fn clone_value(&self, span: Span) -> Value {
+            Value::custom(Box::new(self.clone()), span)
+        }
+        fn type_name(&self) -> String {
+            "CustomRecord".into()
+        }
+        fn to_base_value(&self, _: Span) -> Result<Value, ShellError> {
+            Ok(create_test_record())
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_mut_any(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn custom_record() -> Value {
+        Value::test_custom_value(Box::new(CustomRecord))
+    }
+
     /// Opens a value the way the pager does.
     fn view_of(value: &Value) -> RecordView {
+        let value = base_value(value.clone()).unwrap();
         let (columns, records) = collect_input(value.clone()).unwrap();
         let mut view = RecordView::new(columns, records, ExploreConfig::default());
         if matches!(value, Value::Record { .. }) {
@@ -907,6 +937,17 @@ mod tests {
 
             assert_eq!(view.exit(), Some(nested));
         }
+    }
+
+    #[test]
+    fn exit_returns_a_custom_value_as_the_record_it_holds() {
+        assert_eq!(view_of(&custom_record()).exit(), Some(create_test_record()));
+
+        let mut view = view_of(&Value::test_record(record! { "nested" => custom_record() }));
+        view.set_cursor_mode();
+        view.handle_enter().unwrap();
+        view.set_view_mode();
+        assert_eq!(view.exit(), Some(create_test_record()));
     }
 
     #[test]

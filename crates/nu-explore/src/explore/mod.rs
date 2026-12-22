@@ -16,7 +16,7 @@ pub use command::Explore;
 use commands::{ExpandCmd, HelpCmd, NuCmd, QuitCmd, TableCmd, TryCmd};
 pub use config::ExploreConfig;
 use crossterm::terminal::size;
-use nu_common::{collect_pipeline, has_simple_value};
+use nu_common::{base_pipeline, collect_pipeline, has_simple_value};
 use nu_protocol::{
     PipelineData, Value,
     engine::{EngineState, Stack},
@@ -34,6 +34,7 @@ pub(crate) fn run_pager(
     let mut p = Pager::new(config.clone());
     let commands = create_command_registry();
 
+    let input = base_pipeline(input)?;
     let is_record = matches!(input, PipelineData::Value(Value::Record { .. }, ..));
     let is_binary = matches!(
         input,
