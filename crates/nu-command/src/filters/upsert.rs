@@ -13,8 +13,8 @@ impl Command for Upsert {
 
     fn signature(&self) -> Signature {
         Signature::build("upsert")
-            .handed(Handed::Row)
-            .follows(Follows::Upsert)
+            .hands_rows()
+            .follows(Follows::Set)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

@@ -11,7 +11,7 @@ impl Command for Default {
 
     fn signature(&self) -> Signature {
         Signature::build("default")
-            .follows(Follows::Input)
+            .follows(Follows::Fill)
             // TODO: Give more specific type signature?
             .input_output_types(vec![(Type::Any, Type::Any)])
             .required(

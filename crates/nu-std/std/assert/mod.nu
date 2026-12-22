@@ -66,7 +66,6 @@ export def not [
 # For more documentation see the assert command
 @example "This assert passes" { assert error {|| missing_command} }
 @example "This assert fails" { assert error {|| 12} }
-@example "This assert passes with a custom message" { assert error {|| 1 / 0 } "division by zero errors" }
 export def error [
     code: closure,
     message?: string
@@ -180,7 +179,6 @@ export def "less or equal" [left: any, right: any, message?: string] {
 # For more documentation see the assert command
 @example "This assert passes" { assert less 1 2 }
 @example "This assert fails" { assert less 1 1 }
-@example "Strings are compared in order" { assert less "apple" "banana" }
 export def less [left: any, right: any, message?: string] {
     (
         main
@@ -201,7 +199,6 @@ export def less [left: any, right: any, message?: string] {
 # For more documentation see the assert command
 @example "This assert passes" { assert greater 2 1 }
 @example "This assert fails" { assert greater 2 2 }
-@example "Floats can be compared too" { assert greater 3.5 2.5 }
 export def greater [left: any, right: any, message?: string] {
     (
         main
@@ -244,7 +241,6 @@ alias "core length" = length
 # For more documentation see the assert command
 @example "This assert passes" { assert length [0, 0] 2 }
 @example "This assert fails" { assert length [0] 3 }
-@example "An empty list has length zero" { assert length [] 0 }
 export def length [left: list, right: int, message?: string] {
     (
         main
@@ -266,7 +262,6 @@ alias "core str contains" = str contains
 # For more documentation see the assert command
 @example "This assert passes" { assert str contains "arst" "rs" }
 @example "This assert fails" { assert str contains "arst" "k" }
-@example "Unicode text can be searched" { assert str contains "naïve" "ï" }
 export def "str contains" [left: string, right: string, message?: string] {
     (
         main

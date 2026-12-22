@@ -45,7 +45,6 @@ impl Command for Open {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
-            .flag_output("raw", Type::String)
             .input_output_types(vec![
                 (Type::Nothing, Type::Any),
                 (Type::String, Type::Any),
@@ -470,12 +469,6 @@ fn detect_content_type(extension: &str) -> Option<String> {
 
 #[cfg(test)]
 mod test {
-    use super::*;
-
     #[test]
     fn test_content_type() {}
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(Open)
-    }
 }

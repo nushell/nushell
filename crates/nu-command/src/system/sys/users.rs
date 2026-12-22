@@ -49,14 +49,11 @@ impl Command for SysUsers {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::plain("Show info about the system users", "sys users"),
-            Example::plain(
-                "Show the name and groups of each user",
-                "sys users | select name groups",
-            ),
-            Example::plain("Count the users known to the system", "sys users | length"),
-        ]
+        vec![Example {
+            description: "Show info about the system users",
+            example: "sys users",
+            result: None,
+        }]
     }
 }
 

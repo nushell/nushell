@@ -11,7 +11,7 @@ impl Command for All {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .handed(Handed::Row)
+            .hands_rows()
             .input_output_types(vec![(Type::List(Box::new(Type::Any)), Type::Bool)])
             .required(
                 "predicate",

@@ -71,16 +71,10 @@ impl Command for JobList {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::plain("List all background jobs.", "job list"),
-            Example::plain(
-                "List only the background jobs that run as threads.",
-                "job list | where type == thread",
-            ),
-            Example::plain(
-                "Collect the ids of all background jobs.",
-                "job list | get id",
-            ),
-        ]
+        vec![Example {
+            example: "job list",
+            description: "List all background jobs.",
+            result: None,
+        }]
     }
 }

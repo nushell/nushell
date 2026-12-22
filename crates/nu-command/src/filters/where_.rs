@@ -34,7 +34,7 @@ Row conditions cannot be stored in a variable. To pass a condition with a variab
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("where")
-            .handed(Handed::Row)
+            .hands_rows()
             .follows(Follows::Input)
             .input_output_types(vec![
                 (

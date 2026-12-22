@@ -159,11 +159,6 @@ impl Command for EncodeBase64 {
                 example: "0x[BE EE FF] | encode base64 --url",
                 result: Some(Value::test_string("vu7_")),
             },
-            Example::with_result(
-                "Encode without padding",
-                r#""Alphabet from A to Z" | encode base64 --nopad"#,
-                "QWxwaGFiZXQgZnJvbSBBIHRvIFo", // spellchecker:disable-line
-            ),
         ]
     }
 

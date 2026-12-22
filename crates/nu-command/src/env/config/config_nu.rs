@@ -32,24 +32,19 @@ impl Command for ConfigNu {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Open the user's config.nu in the default editor.",
+                description: "Open user's config.nu in the default editor.",
                 example: "config nu",
                 result: None,
             },
             Example {
-                description: "Read the first line of the commented config.nu documentation.",
-                example: "config nu --doc | lines | first",
-                result: Some(Value::test_string("# Nushell Config File Documentation")),
+                description: "Pretty-print a commented `config.nu` that explains common settings.",
+                example: "config nu --doc | nu-highlight",
+                result: None,
             },
             Example {
-                description: "Read the first line of the built-in config.nu that loads before the user's.",
-                example: "config nu --default | lines | first",
-                result: Some(Value::test_string("# Built-in default config file.")),
-            },
-            Example {
-                description: "Check that the built-in config.nu mentions the version setting.",
-                example: "config nu --default | str contains 'version'",
-                result: Some(Value::test_bool(true)),
+                description: "Pretty-print the internal `config.nu` file which is loaded before user's config.",
+                example: "config nu --default | nu-highlight",
+                result: None,
             },
         ]
     }

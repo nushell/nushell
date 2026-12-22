@@ -1,6 +1,4 @@
-use crate::{
-    AttachedCompletion, CollectionColumns, Completion, Sequence, SequenceBuiltin, Type, TypeAliasId,
-};
+use crate::{AttachedCompletion, CollectionColumns, Completion, Sequence, Type, TypeAliasId};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
@@ -129,14 +127,15 @@ pub enum SyntaxShape {
 
     /// A variable with optional type, `x` or `x: int`
     VarWithOptType,
+
     /// A completion-language sequence `[ … ]` or alternatives `[a] | [b]`.
     Sequence(Box<Sequence>),
 
     /// A reference to a `type` alias kept by id (allows forward and recursive sequence types).
     TypeRef(TypeAliasId),
 
-    /// A completion-language text builtin (`ws`, `text`, `quoted`).
-    SequenceBuiltin(SequenceBuiltin),
+    /// The completion language's `text`: any characters of a word, up to what follows them.
+    Text,
 
     /// A shape annotated with a completion `@source` (`string@hosts`, `int@procs.pid`).
     WithCompletion(Box<SyntaxShape>, Box<AttachedCompletion>),
@@ -193,9 +192,7 @@ impl SyntaxShape {
             SyntaxShape::String => Type::String,
             SyntaxShape::Table(columns) => Type::Table(columns.map(SyntaxShape::to_type)),
             SyntaxShape::VarWithOptType => Type::Any,
-            SyntaxShape::Sequence(_)
-            | SyntaxShape::TypeRef(_)
-            | SyntaxShape::SequenceBuiltin(_) => Type::String,
+            SyntaxShape::Sequence(_) | SyntaxShape::TypeRef(_) | SyntaxShape::Text => Type::String,
             SyntaxShape::WithCompletion(inner, _) => inner.to_type(),
         }
     }
@@ -248,13 +245,10 @@ impl SyntaxShape {
         }
     }
 
-    /// Whether this shape uses completion-language syntax (a sequence, sequence builtin,
-    /// `TypeRef`, or `@source`).
+    /// Whether this shape uses completion-language syntax: a sequence, `text`, a type reference
+    /// or a `@source`.
     pub fn has_completion_syntax(&self) -> bool {
-        if let Self::Sequence(_)
-        | Self::TypeRef(_)
-        | Self::SequenceBuiltin(_)
-        | Self::WithCompletion(_, _) = self
+        if let Self::Sequence(_) | Self::TypeRef(_) | Self::Text | Self::WithCompletion(_, _) = self
         {
             return true;
         }
@@ -337,7 +331,7 @@ impl Display for SyntaxShape {
             SyntaxShape::Nothing => write!(f, "nothing"),
             SyntaxShape::Sequence(_) => f.write_str("sequence"),
             SyntaxShape::TypeRef(id) => write!(f, "type#{}", id.get()),
-            SyntaxShape::SequenceBuiltin(builtin) => write!(f, "{builtin}"),
+            SyntaxShape::Text => f.write_str("text"),
             SyntaxShape::WithCompletion(inner, _) => write!(f, "{inner}"),
         }
     }

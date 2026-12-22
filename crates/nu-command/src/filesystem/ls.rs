@@ -210,31 +210,31 @@ impl Command for Ls {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("ls")
-            .flag_output(
-                "long",
-                Type::Table(
-                    [
-                        ("name", Type::String), ("type", Type::String), ("target", Type::String),
-                        ("readonly", Type::Bool), ("mode", Type::String),
-                        ("num_links", Type::Int), ("inode", Type::Int), ("user", Type::String),
-                        ("group", Type::String), ("size", Type::Filesize),
-                        ("created", Type::Date), ("accessed", Type::Date),
-                        ("modified", Type::Date),
-                    ]
-                    .into(),
-                ),
+            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("name", Type::String),
+                    ("type", Type::String),
+                    ("size", Type::Filesize),
+                    ("modified", Type::Date),
+                ],
             )
-            // `--long` adds columns that depend on the platform.
-            .input_output_types(vec![(
-                Type::Nothing,
-                Type::Table(
-                    [
-                        ("name", Type::String), ("type", Type::String), ("size", Type::Filesize),
-                        ("modified", Type::Date),
-                    ]
-                    .into(),
-                ),
-            )])
+            // On Unix. Elsewhere those the platform doesn't have are not there.
+            .columns(
+                Some("long"),
+                [
+                    ("target", Type::String),
+                    ("readonly", Type::Bool),
+                    ("mode", Type::String),
+                    ("num_links", Type::Int),
+                    ("inode", Type::Int),
+                    ("user", Type::String),
+                    ("group", Type::String),
+                    ("created", Type::Date),
+                    ("accessed", Type::Date),
+                ],
+            )
             // LsGlobPattern is similar to string, it won't auto-expand
             // and we use it to track if the user input is quoted.
             .param(
@@ -422,20 +422,8 @@ impl Command for Ls {
                 result: None,
             },
             Example::plain(
-                "Inspect the largest five entries in a directory, using the long form for sizes.",
-                "ls --long | sort-by size --reverse | first 5",
-            ),
-            Example::plain(
-                "Collect just the names of the entries, for scripting.",
-                "ls --short-names | get name",
-            ),
-            Example::plain(
                 "Show the disk usage and MIME type of each entry.",
                 "ls --du --mime-type | select name size type",
-            ),
-            Example::plain(
-                "List using multiple threads (the output order is non-deterministic).",
-                "ls --threads",
             ),
         ]
     }

@@ -91,12 +91,6 @@ impl<'r, 's> Spreads<'r, 's> {
         }
     }
 
-    /// Mark `id` as already open, so a spread of it inside its own sequence is not followed.
-    pub fn inside(mut self, id: TypeAliasId) -> Self {
-        self.open.push(id);
-        self
-    }
-
     /// Enter the sequence a spread of `id` stands for, unless the alias is no sequence, the walk
     /// is inside it already, or the budget is spent. [`Self::leave`] it once walked.
     pub fn enter(&mut self, id: TypeAliasId) -> Option<&'s Sequence> {
@@ -238,38 +232,13 @@ pub struct Hole {
 }
 
 impl Hole {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_ref().map(|name| name.item.as_str())
+    }
+
     /// Table join key: explicit hole name, falling back to an attached `@source.column`.
     pub fn join_key(&self) -> Option<&str> {
-        self.name
-            .as_ref()
-            .map(|n| n.item.as_str())
-            .or_else(|| self.shape.table_column())
-    }
-}
-
-/// A part of a word nushell has no type for: `text`, any characters up to what follows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SequenceBuiltin {
-    Text,
-}
-
-impl SequenceBuiltin {
-    const ALL: [(Self, &'static str); 1] = [(Self::Text, "text")];
-
-    pub fn from_name(name: &[u8]) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find_map(|(b, s)| (s.as_bytes() == name).then_some(b))
-    }
-
-    pub fn name(self) -> &'static str {
-        Self::ALL[self as usize].1
-    }
-}
-
-impl fmt::Display for SequenceBuiltin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
+        self.name().or_else(|| self.shape.table_column())
     }
 }
 
@@ -317,7 +286,7 @@ impl FlagSpec {
             .map(|part| match part {
                 SpellingPart::Text(text) => text.item.clone(),
                 SpellingPart::Hole(hole) => {
-                    format!("<{}>", hole.name.as_ref().map_or("", |n| &n.item))
+                    format!("<{}>", hole.name().unwrap_or_default())
                 }
             })
             .collect()
@@ -671,6 +640,12 @@ impl ExternDecl {
         self.readings.iter().flat_map(ExternReading::flags)
     }
 
+    /// Whether a call may write only what the readings declare: one says `extern --strict`, and
+    /// calls are checked against those that do.
+    pub fn is_strict(&self) -> bool {
+        self.readings.iter().any(|reading| reading.strict)
+    }
+
     /// The externs this one hands words to: the commands its `@(argv-of …)` sources name,
     /// which may be another module's.
     pub fn handed_to(&self) -> Vec<String> {
@@ -912,4 +887,54 @@ pub enum Delegation {
     Remote {
         destination: Option<Spanned<String>>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many elements a walk from `types[from]` meets, and whether it was cut short, when
+    /// `types[i]` spreads the types it lists.
+    fn walk(types: &[&[usize]], from: usize) -> (usize, bool) {
+        let span = Span::unknown();
+        let sequences: Vec<_> = types
+            .iter()
+            .map(|spread| {
+                let elements = spread.iter().map(|id| Element {
+                    kind: ElementKind::Spread(Spanned {
+                        item: TypeAliasId::new(*id),
+                        span,
+                    }),
+                    span,
+                    description: String::new(),
+                });
+                let elements = elements.collect();
+                Sequence {
+                    branches: vec![Branch { elements, span }],
+                    pipes: vec![],
+                    span,
+                    words: true,
+                }
+            })
+            .collect();
+        let resolve = |id: TypeAliasId| sequences.get(id.get());
+        let mut spreads = Spreads::new(&resolve);
+        let mut met = 0;
+        sequences[from].visit_with(&mut spreads, &mut |_| met += 1);
+        (met, spreads.cut())
+    }
+
+    #[test]
+    fn a_walk_follows_spreads_to_the_end_but_no_cycle_and_no_doubling() {
+        // A spread of the type a walk is inside is met and not followed, one beside it is again.
+        assert_eq!(walk(&[&[], &[0, 0], &[1, 0, 2]], 2), (3 + 2 + 3 + 2, false));
+        // Each type spreads the one before it twice, which would be 2^40 elements.
+        let doubling: Vec<Vec<usize>> = (0..40usize)
+            .map(|i| i.checked_sub(1).map_or(vec![], |before| vec![before; 2]))
+            .collect();
+        let doubling: Vec<&[usize]> = doubling.iter().map(Vec::as_slice).collect();
+        let (met, cut) = walk(&doubling, 39);
+        assert!(cut);
+        assert!(met <= 2 * Spreads::BUDGET + 2, "{met}");
+    }
 }

@@ -70,14 +70,14 @@ If a message is received while this command is executing, it may also be discard
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            Example::plain("Clear the mailbox of the current job.", "job flush"),
+            Example {
+                example: "job flush",
+                description: "Clear the mailbox of the current job.",
+                result: None,
+            },
             Example::plain(
                 "Discard only the messages of the current job that carry tag 1.",
                 "job flush --tag 1",
-            ),
-            Example::plain(
-                "Clear the mailbox of a background job from inside the job.",
-                "job spawn { job flush }",
             ),
         ]
     }

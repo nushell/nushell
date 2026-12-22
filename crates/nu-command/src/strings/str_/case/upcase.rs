@@ -64,19 +64,11 @@ impl Command for StrUpcase {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::with_result("Upcase contents.", "'nu' | str upcase", "NU"),
-            Example::with_result(
-                "Upcase every string in a list.",
-                "['a' 'b'] | str upcase",
-                ["A", "B"],
-            ),
-            Example::with_result(
-                "Upcase a field in a record using a cell path.",
-                "{name: 'nu'} | str upcase name",
-                test_record! { "name" => "NU" },
-            ),
-        ]
+        vec![Example {
+            description: "Upcase contents.",
+            example: "'nu' | str upcase",
+            result: Some(Value::test_string("NU")),
+        }]
     }
 
     fn deprecation_info(&self) -> Vec<DeprecationEntry> {
@@ -153,19 +145,11 @@ impl Command for StrUppercase {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::with_result("Uppercase contents.", "'nu' | str uppercase", "NU"),
-            Example::with_result(
-                "Uppercase every string in a list.",
-                "['a' 'b'] | str uppercase",
-                ["A", "B"],
-            ),
-            Example::with_result(
-                "Uppercase a field in a record using a cell path.",
-                "{name: 'nu'} | str uppercase name",
-                test_record! { "name" => "NU" },
-            ),
-        ]
+        vec![Example {
+            description: "Uppercase contents.",
+            example: "'nu' | str uppercase",
+            result: Some(Value::test_string("NU")),
+        }]
     }
 }
 

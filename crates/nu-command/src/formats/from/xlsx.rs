@@ -46,18 +46,18 @@ impl Command for FromXlsx {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Read every sheet of a workbook into a record of tables.",
-                example: "open --raw sample_data.xlsx | from xlsx",
+                description: "Convert binary .xlsx data to a table.",
+                example: "open --raw test.xlsx | from xlsx",
                 result: None,
             },
             Example {
-                description: "Read a single named sheet.",
-                example: "open --raw sample_data.xlsx | from xlsx --sheets [SalesOrders]",
+                description: "Convert binary .xlsx data to a table, specifying the tables.",
+                example: "open --raw test.xlsx | from xlsx --sheets [Spreadsheet1]",
                 result: None,
             },
             Example {
-                description: "Keep the first row as data instead of using it for column names.",
-                example: "open --raw sample_data.xlsx | from xlsx --sheets [SalesOrders] --noheaders",
+                description: "Convert binary .xlsx data to a table, specifying the tables and specifying no header row.",
+                example: "open --raw test.xlsx | from xlsx --sheets [Spreadsheet1] --noheaders",
                 result: None,
             },
             Example {

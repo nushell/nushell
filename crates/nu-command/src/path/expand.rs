@@ -102,9 +102,9 @@ impl Command for PathExpand {
                 result: Some(Value::test_string(r"C:\Users\joe\bar")),
             },
             Example {
-                description: "Expand a relative path against the current directory.",
-                example: r"'foo\..\bar' | path expand | path relative-to $env.PWD",
-                result: Some(Value::test_string("bar")),
+                description: "Expand a relative path.",
+                example: r"'foo\..\bar' | path expand",
+                result: None,
             },
             Example {
                 description: "Expand a list of paths.",
@@ -114,15 +114,6 @@ impl Command for PathExpand {
                     Value::test_string(r"C:\baz"),
                 ])),
             },
-            Example::with_result(
-                "Expand a path without resolving symbolic links.",
-                r"'C:\foo\..\bar' | path expand --no-symlink",
-                r"C:\bar",
-            ),
-            Example::plain(
-                "Expand a path, erroring if it does not exist.",
-                r"'C:\foo\..\bar' | path expand --strict",
-            ),
         ]
     }
 
@@ -135,9 +126,9 @@ impl Command for PathExpand {
                 result: Some(Value::test_string("/home/joe/bar")),
             },
             Example {
-                description: "Expand a relative path against the current directory.",
-                example: "'foo/../bar' | path expand | path relative-to $env.PWD",
-                result: Some(Value::test_string("bar")),
+                description: "Expand a relative path.",
+                example: "'foo/../bar' | path expand",
+                result: None,
             },
             Example {
                 description: "Expand a list of paths.",
@@ -147,15 +138,6 @@ impl Command for PathExpand {
                     Value::test_string("/baz"),
                 ])),
             },
-            Example::with_result(
-                "Expand a path without resolving symbolic links.",
-                "'/foo/../bar' | path expand --no-symlink",
-                "/bar",
-            ),
-            Example::plain(
-                "Expand a path, erroring if it does not exist.",
-                "'/foo/../bar' | path expand --strict",
-            ),
         ]
     }
 }

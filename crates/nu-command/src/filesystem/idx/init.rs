@@ -66,10 +66,6 @@ Filesystem watching is enabled by default so the index stays warm and `idx watch
                 "Initialize idx without indexing file contents.",
                 "idx init . --no-content-indexing",
             ),
-            Example::plain(
-                "Initialize idx, following symbolic links.",
-                "idx init . --follow-symlinks",
-            ),
         ]
     }
 
