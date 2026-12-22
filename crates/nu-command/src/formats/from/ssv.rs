@@ -1,5 +1,8 @@
 use indexmap::IndexMap;
+use itertools::Either;
 use nu_engine::command_prelude::*;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
 pub struct FromSsv;
@@ -31,6 +34,10 @@ impl Command for FromSsv {
 
     fn description(&self) -> &str {
         "Parse text as space-separated values and create a table. The default minimum number of spaces counted as a separator is 2."
+    }
+
+    fn extra_description(&self) -> &str {
+        "Rows are streamed as they arrive. With both --aligned-columns and --noheaders, all rows are needed to determine column positions."
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
@@ -73,205 +80,128 @@ impl Command for FromSsv {
     }
 }
 
-enum HeaderOptions<'a> {
-    WithHeaders(&'a str),
-    WithoutHeaders,
+// Preserve insertion order and the last value of a repeated column name.
+type Row = IndexMap<String, String>;
+
+enum Columns {
+    Numbered,
+    Named(Vec<String>),
+    Aligned(Vec<(String, usize)>),
 }
 
-fn parse_aligned_columns<'a>(
-    lines: impl Iterator<Item = &'a str>,
-    headers: HeaderOptions,
-    separator: &str,
-) -> Vec<Vec<(String, String)>> {
-    fn construct<'a>(
-        lines: impl Iterator<Item = &'a str>,
-        headers: Vec<(String, usize)>,
-    ) -> Vec<Vec<(String, String)>> {
-        lines
-            .map(|l| {
+impl Columns {
+    fn parse_row(&self, l: &str, separator: &str) -> Row {
+        match self {
+            Self::Aligned(headers) => {
+                // Column starts are sorted. Advance once per row and keep graphemes within each field intact.
+                // Splitting after each space keeps a leading combining mark in its own field.
+                let mut graphemes = l.split_inclusive(' ').flat_map(|s| s.graphemes(true));
+                let (mut width, mut byte) = (0, 0);
+                let mut byte_at_column = |column: usize| {
+                    while width < column
+                        && let Some(grapheme) = graphemes.next()
+                    {
+                        width += grapheme.width();
+                        byte += grapheme.len();
+                    }
+                    byte
+                };
                 headers
                     .iter()
                     .enumerate()
                     .map(|(i, (header_name, start_position))| {
-                        let char_index_start = match l.char_indices().nth(*start_position) {
-                            Some(idx) => idx.0,
-                            None => *start_position,
-                        };
-                        let val = match headers.get(i + 1) {
-                            Some((_, end)) => {
-                                if *end < l.len() {
-                                    let char_index_end = match l.char_indices().nth(*end) {
-                                        Some(idx) => idx.0,
-                                        None => *end,
-                                    };
-                                    l.get(char_index_start..char_index_end)
-                                } else {
-                                    l.get(char_index_start..)
-                                }
-                            }
-                            None => l.get(char_index_start..),
-                        }
-                        .unwrap_or("")
-                        .trim()
-                        .into();
-                        (header_name.clone(), val)
+                        let start = byte_at_column(*start_position);
+                        let end = headers
+                            .get(i + 1)
+                            .map_or(l.len(), |(_, column)| byte_at_column(*column));
+                        (header_name.clone(), l[start..end].trim().to_owned())
                     })
                     .collect()
-            })
-            .collect()
+            }
+            Self::Named(headers) => headers
+                .iter()
+                .zip(fields(l, separator))
+                .map(|(name, value)| (name.clone(), value.to_owned()))
+                .collect(),
+            Self::Numbered => fields(l, separator)
+                .enumerate()
+                .map(|(i, value)| (format!("column{i}"), value.to_owned()))
+                .collect(),
+        }
     }
+}
 
+fn fields<'a>(line: &'a str, separator: &'a str) -> impl Iterator<Item = &'a str> {
+    line.split(separator)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_ssv(
+    lines: impl Iterator<Item = Result<String, ShellError>>,
+    noheaders: bool,
+    aligned_columns: bool,
+    split_at: usize,
+) -> Result<impl Iterator<Item = Result<Row, ShellError>>, ShellError> {
+    let mut lines = lines.filter(|line| match line {
+        Ok(line) => {
+            let line = line.trim_start();
+            !line.is_empty() && !line.starts_with('#')
+        }
+        Err(_) => true,
+    });
+    let separator = " ".repeat(split_at.max(1));
+
+    // Measure each gap and field once, using the same widths as parse_row.
+    let width = |s: &str| s.graphemes(true).map(UnicodeWidthStr::width).sum::<usize>();
     let find_indices = |line: &str| {
-        let values = line
-            .split(&separator)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        values
-            .fold(
-                (0, vec![]),
-                |(current_pos, mut indices), value| match line[current_pos..].find(value) {
-                    None => (current_pos, indices),
-                    Some(index) => {
-                        let absolute_index = current_pos + index;
-                        indices.push(absolute_index);
-                        (absolute_index + value.len(), indices)
-                    }
-                },
-            )
-            .1
+        let mut indices = Vec::new();
+        let mut cursor = 0;
+        let mut column = 0;
+        for value in fields(line, &separator) {
+            if let Some(offset) = line[cursor..].find(value) {
+                let start = cursor + offset;
+                column += width(&line[cursor..start]);
+                indices.push(column);
+                column += width(value);
+                cursor = start + value.len();
+            }
+        }
+        indices
     };
 
-    let parse_with_headers = |lines, headers_raw: &str| {
-        let indices = find_indices(headers_raw);
-        let headers = headers_raw
-            .split(&separator)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .zip(indices);
-
-        let columns = headers.collect::<Vec<(String, usize)>>();
-
-        construct(lines, columns)
-    };
-
-    let parse_without_headers = |ls: Vec<&str>| {
-        let mut indices = ls
+    let (lines, columns) = if noheaders && aligned_columns {
+        // A later row can reveal a column that was empty in all earlier rows.
+        let rows = lines.collect::<Result<Vec<_>, _>>()?;
+        let mut indices = rows
             .iter()
-            .flat_map(|s| find_indices(s))
-            .collect::<Vec<usize>>();
-
+            .flat_map(|line| find_indices(line))
+            .collect::<Vec<_>>();
         indices.sort_unstable();
         indices.dedup();
-
-        let headers: Vec<(String, usize)> = indices
-            .iter()
+        let headers = indices
+            .into_iter()
             .enumerate()
-            .map(|(i, position)| (format!("column{i}"), *position))
+            .map(|(i, position)| (format!("column{i}"), position))
             .collect();
-
-        construct(ls.iter().map(|s| s.to_owned()), headers)
-    };
-
-    match headers {
-        HeaderOptions::WithHeaders(headers_raw) => parse_with_headers(lines, headers_raw),
-        HeaderOptions::WithoutHeaders => parse_without_headers(lines.collect()),
-    }
-}
-
-fn parse_separated_columns<'a>(
-    lines: impl Iterator<Item = &'a str>,
-    headers: HeaderOptions,
-    separator: &str,
-) -> Vec<Vec<(String, String)>> {
-    fn collect<'a>(
-        headers: Vec<String>,
-        rows: impl Iterator<Item = &'a str>,
-        separator: &str,
-    ) -> Vec<Vec<(String, String)>> {
-        rows.map(|r| {
-            headers
-                .iter()
-                .zip(r.split(separator).map(str::trim).filter(|s| !s.is_empty()))
-                .map(|(a, b)| (a.to_owned(), b.to_owned()))
-                .collect()
-        })
-        .collect()
-    }
-
-    let parse_with_headers = |lines, headers_raw: &str| {
-        let headers = headers_raw
-            .split(&separator)
-            .map(str::trim)
-            .map(str::to_owned)
-            .filter(|s| !s.is_empty())
-            .collect();
-        collect(headers, lines, separator)
-    };
-
-    let parse_without_headers = |ls: Vec<&str>| {
-        let num_columns = ls.iter().map(|r| r.len()).max().unwrap_or(0);
-
-        let headers = (0..=num_columns)
-            .map(|i| format!("column{i}"))
-            .collect::<Vec<String>>();
-        collect(headers, ls.into_iter(), separator)
-    };
-
-    match headers {
-        HeaderOptions::WithHeaders(headers_raw) => parse_with_headers(lines, headers_raw),
-        HeaderOptions::WithoutHeaders => parse_without_headers(lines.collect()),
-    }
-}
-
-fn string_to_table(
-    s: &str,
-    noheaders: bool,
-    aligned_columns: bool,
-    split_at: usize,
-) -> Vec<Vec<(String, String)>> {
-    let mut lines = s
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
-    let separator = " ".repeat(std::cmp::max(split_at, 1));
-
-    let (ls, header_options) = if noheaders {
-        (lines, HeaderOptions::WithoutHeaders)
+        (
+            Either::Left(rows.into_iter().map(Ok)),
+            Columns::Aligned(headers),
+        )
+    } else if noheaders {
+        (Either::Right(lines), Columns::Numbered)
     } else {
-        match lines.next() {
-            Some(header) => (lines, HeaderOptions::WithHeaders(header)),
-            None => return vec![],
-        }
+        let header = lines.next().transpose()?.unwrap_or_default();
+        let names = fields(&header, &separator).map(str::to_owned);
+        let columns = if aligned_columns {
+            Columns::Aligned(names.zip(find_indices(&header)).collect())
+        } else {
+            Columns::Named(names.collect())
+        };
+        (Either::Right(lines), columns)
     };
 
-    let f = if aligned_columns {
-        parse_aligned_columns
-    } else {
-        parse_separated_columns
-    };
-
-    f(ls, header_options, &separator)
-}
-
-fn from_ssv_string_to_value(
-    s: &str,
-    noheaders: bool,
-    aligned_columns: bool,
-    split_at: usize,
-    span: Span,
-) -> Value {
-    let rows = string_to_table(s, noheaders, aligned_columns, split_at)
-        .into_iter()
-        .map(|row| {
-            let mut dict = IndexMap::new();
-            for (col, entry) in row {
-                dict.insert(col, Value::string(entry, span));
-            }
-            Value::record(dict.into_iter().collect(), span)
-        })
-        .collect();
-
-    Value::list(rows, span)
+    Ok(lines.map(move |line| line.map(|row| columns.parse_row(&row, &separator))))
 }
 
 fn from_ssv(
@@ -287,24 +217,117 @@ fn from_ssv(
     let minimum_spaces: Option<Spanned<usize>> =
         call.get_flag(engine_state, stack, "minimum-spaces")?;
 
-    let (concat_string, _span, metadata) = input.collect_string_strict(name)?;
-    let split_at = match minimum_spaces {
-        Some(number) => number.item,
-        None => DEFAULT_MINIMUM_SPACES,
+    let signals = engine_state.signals().clone();
+    let (stream, metadata) = match input {
+        PipelineData::ByteStream(stream, metadata) if stream.type_().is_string_coercible() => {
+            (stream, metadata)
+        }
+        input => {
+            // Keep the strict input type check, including rejection of binary streams.
+            let (text, span, metadata) = input.collect_string_strict(name)?;
+            (
+                ByteStream::read_string(text, span, signals.clone()),
+                metadata,
+            )
+        }
     };
-
-    Ok(
-        from_ssv_string_to_value(&concat_string, noheaders, aligned_columns, split_at, name)
-            .into_pipeline_data_with_metadata(metadata),
-    )
+    let lines = stream.lines_with_exit_check().strict(true);
+    let split_at = minimum_spaces.map_or(DEFAULT_MINIMUM_SPACES, |n| n.item);
+    let rows = parse_ssv(lines, noheaders, aligned_columns, split_at)?;
+    Ok(rows
+        .map(move |row| match row {
+            Ok(row) => Value::record(
+                row.into_iter()
+                    .map(|(col, entry)| (col, Value::string(entry, name)))
+                    .collect(),
+                name,
+            ),
+            Err(err) => Value::error(err, name),
+        })
+        .into_pipeline_data_with_metadata(name, signals, metadata))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn string_to_table(
+        s: &str,
+        noheaders: bool,
+        aligned_columns: bool,
+        split_at: usize,
+    ) -> Vec<Vec<(String, String)>> {
+        let lines = s.lines().map(|line| Ok(line.to_owned()));
+        parse_ssv(lines, noheaders, aligned_columns, split_at)
+            .unwrap()
+            .map(|row| row.unwrap().into_iter().collect())
+            .collect()
+    }
+
     fn owned(x: &str, y: &str) -> (String, String) {
         (String::from(x), String::from(y))
+    }
+
+    #[test]
+    fn aligned_columns_leading_combining_mark() {
+        let result = string_to_table("a  b\n1  \u{301}", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "1"), owned("b", "\u{301}")]]);
+    }
+
+    #[test]
+    fn aligned_columns_arabic() {
+        let result = string_to_table("لالالا  b\n123456  x", false, true, 2);
+        assert_eq!(result, vec![vec![owned("لالالا", "123456"), owned("b", "x")]]);
+
+        let result = string_to_table("الاسم  الإجمالي  العلامة  الآن", true, true, 2);
+        assert_eq!(result[0][3], owned("column3", "الآن"));
+    }
+
+    #[test]
+    fn aligned_columns_multibyte_header() {
+        let result = string_to_table("é  b\n1  2  3", false, true, 2);
+        assert_eq!(result, vec![vec![owned("é", "1"), owned("b", "2  3")]]);
+    }
+
+    #[test]
+    fn aligned_columns_multibyte_without_headers() {
+        let result = string_to_table("é  b\n1  2  3", true, true, 2);
+        assert_eq!(
+            result,
+            vec![
+                vec![
+                    owned("column0", "é"),
+                    owned("column1", "b"),
+                    owned("column2", "")
+                ],
+                vec![
+                    owned("column0", "1"),
+                    owned("column1", "2"),
+                    owned("column2", "3")
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn aligned_columns_short_multibyte_row() {
+        let result = string_to_table("a    b\néééé", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "éééé"), owned("b", "")]]);
+    }
+
+    #[test]
+    fn aligned_columns_wide_and_joined_emoji() {
+        let result = string_to_table("aa  x\n😀  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("aa", "😀"), owned("x", "y")]]);
+
+        let result = string_to_table("aa  x\n👨‍👩‍👧‍👦  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("aa", "👨‍👩‍👧‍👦"), owned("x", "y")]]);
+    }
+
+    #[test]
+    fn aligned_columns_leading_tab() {
+        let result = string_to_table("a   b\n\tx  y", false, true, 2);
+        assert_eq!(result, vec![vec![owned("a", "x"), owned("b", "y")]]);
     }
 
     #[test]

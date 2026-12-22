@@ -3,7 +3,7 @@
 # Warning: This file is intended for documentation purposes only and
 # is not intended to be used as an actual configuration file as-is.
 #
-# version = "0.117.1"
+# version = "0.118.1"
 #
 # A `config.nu` file is used to override default Nushell settings,
 # define (or import) custom commands, or run any other startup tasks.
@@ -166,9 +166,10 @@ $env.config.clip.default_raw = false
 $env.config.edit_mode = "emacs"
 
 # buffer_editor (string|list|null): Command to edit the current line buffer with Ctrl+O.
-# null: Uses $env.VISUAL, then $env.EDITOR, then falls back to default.
-# string: Command name to invoke (e.g., "vim", "nano", "code --wait").
-# list: Command with arguments as a list (e.g., ["vim", "-p"]).
+# The editor must not exit until editing is finished (for example, `code` needs `--wait`).
+# null: Uses $env.VISUAL, then $env.EDITOR. With neither set, there is no editor.
+# string: Command name to invoke (e.g., "vim", "nano", "hx").
+# list: Command with arguments as a list (e.g., ["vim", "-p"], ["code", "--wait"]).
 # Default: null
 $env.config.buffer_editor = null
 
@@ -263,13 +264,17 @@ $env.config.show_hints = true
 
 # hinter.closure (closure|null): Custom hint closure.
 # Closure input: one record argument {|ctx| ... } where
-#   $ctx.line (string): current line buffer
+#   $ctx.line (string): current line buffer. When only closing characters of
+#     auto_pairs follow the cursor, as in `f(gs|)`, it holds just the text
+#     before the cursor (`f(gs`).
 #   $ctx.pos (int): current cursor position
 #   $ctx.cwd (string): current working directory
 # Return:
 #   string -> hint suffix to render and accept
 #   record -> {hint: string, next_token?: string} for custom token splitting
 #   null   -> no hint (equivalent to "")
+# With the cursor before such closers, the hint is drawn at the cursor and
+# must contain them itself (`tat)` for `f(gs|)`), or it isn't shown.
 # Any closure error or unsupported return type yields no hint.
 # To use the built-in hinter instead, set hinter.closure = null in config.
 # This closure runs frequently while typing, so keep it lightweight.
@@ -341,6 +346,13 @@ $env.config.completions.sort = "smart"
 # false: Completions are case-insensitive.
 # Default: false
 $env.config.completions.case_sensitive = false
+
+# completions.background (bool): Controls whether the editor accepts input during completion.
+# true: Keep editing while completions are computed.
+# false: Wait up to 30 seconds for completions before processing the next key.
+# Use false to let Tab finish before a following Enter. Slow completers can delay input.
+# Default: true
+$env.config.completions.background = true
 
 # completions.quick (bool): Controls auto-selection of single completion results.
 # true: Auto-select the completion when only one option remains.
@@ -921,8 +933,8 @@ $env.config.hooks.display_output = "if (term size).columns >= 100 { table -e } e
 
 # hooks.command_not_found (closure|list|null): Hook when a command is not found.
 # Can suggest packages or provide custom error handling.
-# Default: null
-$env.config.hooks.command_not_found = null
+# Default: []
+$env.config.hooks.command_not_found = []
 
 # -----------
 # Keybindings
@@ -1861,7 +1873,10 @@ $env.config.tui.progress_fill = "█"
 # `$env.CMD_DURATION_MS == "0823"` to check if you are in the first prompt/command.
 
 # ENV_CONVERSIONS: Specifies how environment variables are converted.
-# from_string: Convert from string to Nushell value on startup.
+# from_string: Convert from string to Nushell value on startup, when $env.ENV_CONVERSIONS is
+# assigned, and whenever a string is assigned to the variable ($env.NAME = ..., load-env, with-env).
+# If it returns a string, it runs again on that string when the variable or $env.ENV_CONVERSIONS
+# is assigned again, so it should give the same result when run twice.
 # to_string: Convert back to string when running external commands.
 # A key must match the variable's name exactly on Linux and macOS. Windows ignores case.
 # Note: OS Path variable is automatically converted before env.nu loads.

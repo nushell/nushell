@@ -1699,6 +1699,20 @@ impl Stack {
         self
     }
 
+    /// Sends the default stdout of the stack to the process's stderr, for a server whose stdout
+    /// carries a protocol (`nu --lsp`, `--dap`, `--mcp`).
+    ///
+    /// An external that isn't piped anywhere then writes to stderr in every statement, not only
+    /// in the last one, which is all [`collect_value`](Self::collect_value) reaches. When stderr
+    /// can't be duplicated, that output is discarded instead.
+    pub fn stdout_to_stderr(mut self) -> Self {
+        self.out_dest.stdout = match duplicate_stderr() {
+            Ok(file) => OutDest::File(Arc::new(file)),
+            Err(_) => OutDest::Null,
+        };
+        self
+    }
+
     /// Set the PWD environment variable to `path`.
     ///
     /// This method accepts `path` with trailing slashes, but they're removed
@@ -1741,6 +1755,30 @@ impl Stack {
     }
 }
 
+/// A new handle to the process's stderr, for [`Stack::stdout_to_stderr`].
+fn duplicate_stderr() -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        std::io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(File::from)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        std::io::stderr()
+            .as_handle()
+            .try_clone_to_owned()
+            .map(File::from)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// A caller stack's variables, lent to a callee with [`Stack::lend_vars`].
 ///
 /// Dropping it moves the variables back into the caller. Something from the call, such as a
@@ -1772,7 +1810,10 @@ impl Drop for LentVars<'_> {
 
 #[cfg(test)]
 mod test {
-    use std::sync::Arc;
+    use std::{
+        collections::{HashMap, HashSet},
+        sync::Arc,
+    };
 
     use crate::{
         Span, Value, VarId,
@@ -2117,11 +2158,11 @@ mod test {
 
         assert_eq!(
             inner.get_env_vars(&engine_state),
-            [("PATH".to_string(), Value::test_string("/new"))].into()
+            HashMap::from([("PATH".to_string(), Value::test_string("/new"))])
         );
         assert_eq!(
             inner.get_env_var_names(&engine_state),
-            ["PATH".to_string()].into()
+            HashSet::from(["PATH".to_string()])
         );
     }
 
@@ -2134,7 +2175,7 @@ mod test {
 
         assert_eq!(
             Stack::new().get_env_vars(&engine_state),
-            [("PATH".to_string(), Value::test_string("/bin"))].into()
+            HashMap::from([("PATH".to_string(), Value::test_string("/bin"))])
         );
     }
 
@@ -2147,13 +2188,12 @@ mod test {
         inner.add_env_var("FOO".to_string(), Value::test_int(2));
 
         let expected = if cfg!(windows) {
-            [("Foo".to_string(), Value::test_int(2))].into()
+            HashMap::from([("Foo".to_string(), Value::test_int(2))])
         } else {
-            [
+            HashMap::from([
                 ("Foo".to_string(), Value::test_int(1)),
                 ("FOO".to_string(), Value::test_int(2)),
-            ]
-            .into()
+            ])
         };
         assert_eq!(inner.get_stack_env_vars(), expected);
         assert_eq!(

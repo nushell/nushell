@@ -53,11 +53,27 @@ pub(crate) fn compile_call(
 
     let decl = working_set.get_decl(call.decl_id);
 
-    // Check if this call has --help - if so, just redirect to `help`
+    // Check if this call has --help - if so, just redirect to `help`.
+    // Known externs are wrappers around another program, so a matching flag belongs to that
+    // program; their own documentation is available through `help <name>`.
     // FIXME: This `<cmd> --help` -> `help <name>` rewrite is a historical detour that
     // resolves by name again. A future cleanup could theoretically render docs directly from
     // `call.decl_id` while still preserving custom `help` overrides.
-    if call.named_iter().any(|(name, _, _)| name.item == "help") {
+    // An alias that ends in a value flag leaves that value empty when `--help` follows
+    // (`fill_alias_flag_value`), so that call shows nushell's help even for a known extern.
+    let flag_without_value = || {
+        let signature = decl.signature();
+        call.named_iter().any(|(long, short, value)| {
+            let flag = match short.as_ref().and_then(|short| short.item.chars().next()) {
+                Some(short) if long.item.is_empty() => signature.get_short_flag(short),
+                _ => signature.get_long_flag(&long.item),
+            };
+            value.is_none() && flag.is_some_and(|flag| flag.arg.is_some())
+        })
+    };
+    if call.named_iter().any(|(name, _, _)| name.item == "help")
+        && (!decl.is_known_external() || flag_without_value())
+    {
         let resolved_help_decl = Some(call.decl_id);
 
         let decl_name = decl.name();
@@ -232,7 +248,7 @@ pub(crate) fn compile_call(
     // it.
     enum CompiledArg<'a> {
         Positional(RegId, Span),
-        Named(FlagRef<'a>, Option<RegId>, Span),
+        Named(FlagRef<'a>, Option<RegId>, Span, bool),
         Spread(RegId, Span),
     }
 
@@ -274,11 +290,20 @@ pub(crate) fn compile_call(
             Argument::Positional(_) | Argument::Unknown(_) => compiled_args.push(
                 CompiledArg::Positional(arg_reg.expect("expr() None in non-Named"), arg.span()),
             ),
-            Argument::Named((long, short, _)) => compiled_args.push(CompiledArg::Named(
-                FlagRef::from_named(long, short.as_ref()),
-                arg_reg,
-                arg.span(),
-            )),
+            Argument::Named((long, short, expr)) => {
+                let attached = expr.as_ref().is_some_and(|expr| {
+                    working_set.get_span_contents(long.span).starts_with(b"--")
+                        && expr.span.start == long.span.end + 1
+                        && working_set.get_span_contents(Span::new(long.span.end, expr.span.start))
+                            == b"="
+                });
+                compiled_args.push(CompiledArg::Named(
+                    FlagRef::from_named(long, short.as_ref()),
+                    arg_reg,
+                    arg.span(),
+                    attached,
+                ));
+            }
             Argument::Spread(_) => compiled_args.push(CompiledArg::Spread(
                 arg_reg.expect("expr() None in non-Named"),
                 arg.span(),
@@ -293,11 +318,12 @@ pub(crate) fn compile_call(
                 builder.push(Instruction::PushPositional { src: reg }.into_spanned(span))?;
             }
             // The long/short × with-value/bare grid, spelled out once.
-            CompiledArg::Named(flag, reg, span) => {
+            CompiledArg::Named(flag, reg, span, attached) => {
                 let instruction = match (flag, reg) {
                     (FlagRef::Long(name), Some(src)) => Instruction::PushNamed {
                         name: builder.data(name)?,
                         src,
+                        attached,
                     },
                     (FlagRef::Long(name), None) => Instruction::PushFlag {
                         name: builder.data(name)?,

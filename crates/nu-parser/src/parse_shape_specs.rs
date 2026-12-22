@@ -129,7 +129,11 @@ fn type_name(bytes: &[u8]) -> &[u8] {
 fn expand_type_alias(working_set: &mut StateWorkingSet, bytes: &[u8], span: Span) -> SyntaxShape {
     let name = type_name(bytes);
 
-    if let Some(type_alias_id) = working_set.find_type_alias(name) {
+    let name_span = Span::new(span.start, span.start + name.len());
+    if let Some(type_alias_id) = working_set
+        .find_type_alias(name)
+        .or_else(|| working_set.importer_type_alias(name, name_span))
+    {
         if name.len() < bytes.len() {
             working_set.error(ParseError::TypeAliasWithParams(
                 String::from_utf8_lossy(name).into_owned(),
@@ -212,7 +216,7 @@ pub fn parse_completer(
                         .get("value")
                         .ok_or(ShellError::CantFindColumn {
                             col_name: "value".into(),
-                            span: None,
+                            span,
                             src_span: span,
                         })
                         .and_then(Value::coerce_str)
@@ -226,7 +230,7 @@ pub fn parse_completer(
 
         // Command completions
         Value::String { val, .. } => working_set
-            .find_decl(val.as_bytes())
+            .find_command_decl(val.as_bytes(), span, &[])
             .map(Completion::Command)
             .ok_or(ParseError::UnknownCommand(span)),
 
@@ -318,8 +322,8 @@ fn split_generic_params<'a>(
             type_name,
             Some((&params[..(params.len() - 1)]).into_spanned(Span::new(start, end))),
         )
-    } else if let Some(close_delim_pos) = params.iter().position(|it| *it == b'>') {
-        let span = Span::new(span.start + close_delim_pos, span.end);
+    } else if let Some(close_delim_pos) = closing_generic_delim(params) {
+        let span = Span::new((start + close_delim_pos + 1).min(span.end), span.end);
 
         working_set.error(ParseError::LabeledError(
             "Extra characters in the parameter name".into(),
@@ -333,6 +337,35 @@ fn split_generic_params<'a>(
         working_set.error(ParseError::unclosed(">", open, span));
         (bytes, None)
     }
+}
+
+/// Returns where in `params` the `>` that closes the generic's `<` is. Nested `<`/`>` pairs are
+/// counted, and quoted text and `#` comments are skipped the way `lex_signature` skips them, with
+/// backslash escapes only in double quotes.
+fn closing_generic_delim(params: &[u8]) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut comment = false;
+    // `params` starts right after the `<`, so a `#` at its start doesn't open a comment.
+    let mut prev = b'<';
+
+    params.iter().position(|&c| {
+        match (quote, c) {
+            _ if comment => comment = !matches!(c, b'\n' | b'\r'),
+            (Some(_), _) if escaped => escaped = false,
+            (Some(b'"'), b'\\') => escaped = true,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'#') if prev.is_ascii() && char::from(prev).is_whitespace() => comment = true,
+            (None, b'\'' | b'"' | b'`') => quote = Some(c),
+            (None, b'<') => depth += 1,
+            (None, b'>') => depth -= 1,
+            (None, _) => {}
+        }
+        prev = c;
+        quote.is_none() && c == b'>' && depth == 0
+    })
 }
 
 fn parse_named_type_params(
@@ -450,4 +483,37 @@ fn parse_type_params(
     }
 
     sig
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::engine::EngineState;
+
+    #[test]
+    fn extra_characters_error_span_starts_after_closing_angle_bracket() {
+        for (bytes, expected) in [
+            (b"list<int>extra".as_slice(), Span::new(109, 114)),
+            (b"list<list<int>>extra".as_slice(), Span::new(115, 120)),
+            (b"record<\"<\": int>extra".as_slice(), Span::new(116, 121)),
+            (b"record<\">\": int>extra".as_slice(), Span::new(116, 121)),
+            (b"record<a: int # <\n>extra".as_slice(), Span::new(119, 124)),
+        ] {
+            let engine_state = EngineState::new();
+            let mut working_set = StateWorkingSet::new(&engine_state);
+            let span = Span::new(100, 100 + bytes.len());
+            parse_shape_name(&mut working_set, bytes, span);
+            let err = working_set
+                .parse_errors
+                .iter()
+                .find(|err| matches!(err, ParseError::LabeledError(..)))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected a labeled error, got {:?}",
+                        working_set.parse_errors
+                    )
+                });
+            assert_eq!(err.span(), expected);
+        }
+    }
 }

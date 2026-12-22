@@ -11,6 +11,7 @@ use super::super::{
 };
 use super::{
     ElementInfo, Layout, View, ViewConfig,
+    binary::report_row_position,
     cursor::{CursorMoveHandler, Position, WindowCursor2D},
     util::{make_styled_string, nu_style_to_tui},
 };
@@ -400,7 +401,7 @@ fn get_element_info(
 ) -> Option<&ElementInfo> {
     let with_head = with_head as usize;
     let index = match orientation {
-        Orientation::Top => column * (count_rows + with_head) + row + 1,
+        Orientation::Top => column * (count_rows + with_head) + row + with_head,
         Orientation::Left => (column + with_head) * count_rows + row,
     };
 
@@ -623,7 +624,7 @@ fn convert_records_to_string(
                 .map(|value| {
                     let text = value.clone().to_abbreviated_string(cfg);
                     let text = strip_string(&text);
-                    let float_precision = cfg.float_precision as usize;
+                    let float_precision = cfg.float_format_precision();
 
                     make_styled_string(style_computer, text, Some(value), float_precision)
                 })
@@ -647,25 +648,6 @@ fn report_cursor_position(mode: UIMode, cursor: WindowCursor2D) -> String {
         let Position { row, column } = cursor.window_origin();
         format!("{row},{column}")
     }
-}
-
-fn report_row_position(cursor: WindowCursor2D) -> String {
-    if cursor.window_origin().row == 0 {
-        String::from("Top")
-    } else {
-        let percent_rows = get_percentage(cursor.row(), cursor.row_limit());
-
-        match percent_rows {
-            100 => String::from("All"),
-            value => format!("{value}%"),
-        }
-    }
-}
-
-fn get_percentage(value: usize, max: usize) -> usize {
-    debug_assert!(value <= max, "{value:?} {max:?}");
-
-    ((value as f32 / max as f32) * 100.0).floor() as usize
 }
 
 fn transpose_table(layer: &mut RecordLayer) {
@@ -774,6 +756,24 @@ mod tests {
     }
 
     #[test]
+    fn get_element_info_without_head_starts_at_first_cell() {
+        let mut layout = Layout::default();
+        for text in ["a1", "a2", "a3", "b1", "b2", "b3"] {
+            layout.data.push(ElementInfo::new(text, 0, 0, 2, 1));
+        }
+        assert_eq!(
+            get_element_info(&mut layout, 0, 0, 3, Orientation::Top, false)
+                .map(|e| e.text.as_str()),
+            Some("a1")
+        );
+        assert_eq!(
+            get_element_info(&mut layout, 2, 1, 3, Orientation::Top, false)
+                .map(|e| e.text.as_str()),
+            Some("b3")
+        );
+    }
+
+    #[test]
     fn test_create_layer_empty_collection() {
         // Test with empty record
         let empty_record = Value::record(nu_protocol::Record::new(), Span::test_data());
@@ -863,5 +863,21 @@ mod tests {
 
         // Test without header
         assert_eq!(estimate_page_size(area, false), 21); // 24 - 3 (status bar) = 21
+    }
+
+    #[test]
+    fn report_row_position_clamps_cursor_past_last_row() {
+        let mut cursor = WindowCursor2D::new(10, 1).unwrap();
+        cursor.set_window_size(3, 1).unwrap();
+
+        // Move the cursor to the last row of the 3-row window, then scroll the
+        // window to the last possible start. The absolute cursor row is now
+        // past the row limit.
+        cursor.next_row();
+        cursor.next_row();
+        cursor.set_window_start_position(cursor.row_limit(), 0);
+        assert!(cursor.row() > cursor.row_limit());
+
+        assert_eq!(report_row_position(cursor), "All");
     }
 }

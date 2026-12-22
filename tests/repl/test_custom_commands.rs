@@ -58,6 +58,26 @@ fn missing_parameters() -> Result {
     Ok(())
 }
 
+// regression test for https://github.com/nushell/nushell/issues/9737
+#[rstest]
+#[case::typed_param("def foo [] { |x: int| 3 }; foo")]
+#[case::two_params("def foo [] {|a, b| $a }; foo")]
+#[case::empty_params("def foo [] {|| 3 }; foo")]
+#[case::env_flag("def --env foo [] {|x| 3 }; foo")]
+#[case::exported("module m { export def foo [] {|x| 3 } }")]
+fn closure_params_in_def_body_should_fail(#[case] code: &str) -> Result {
+    let err = test().run(code).expect_parse_error()?;
+    assert_matches!(err, ParseError::IncorrectValue(what, ..) if what == "closure parameters");
+    Ok(())
+}
+
+#[test]
+fn closure_returned_from_def_body_keeps_its_params() -> Result {
+    test()
+        .run("def foo [] { {|x| $x + 1 } }; do (foo) 2")
+        .expect_value_eq(3)
+}
+
 #[test]
 fn flag_param_value() -> Result {
     test()

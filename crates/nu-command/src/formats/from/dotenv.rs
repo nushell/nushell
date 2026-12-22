@@ -302,7 +302,7 @@ impl Parser<'_> {
     fn skip_line(&mut self) {
         self.pos = self
             .rest()
-            .find('\n')
+            .find(['\r', '\n'])
             .map_or(self.text.len(), |i| self.pos + i);
     }
 
@@ -623,6 +623,14 @@ mod tests {
     #[test]
     fn examples_work_as_expected() -> nu_test_support::Result {
         nu_test_support::test().examples(FromDotenv)
+    }
+
+    #[test]
+    fn reads_assignments_after_a_cr_only_comment_line() {
+        assert_eq!(
+            values("# note\rA=1\rB=2\r"),
+            pairs(&[("A", "1"), ("B", "2")])
+        );
     }
 
     #[test]

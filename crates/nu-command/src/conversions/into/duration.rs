@@ -426,6 +426,7 @@ fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     let float_to_duration = |f: f64| {
         unit.build_value(1, head)
             .and_then(|val| val.mul(head, &Value::float(f, head), head))
+            .map_err(|_| duration_too_large(head))
             .unwrap_or_else(|e| Value::error(e, head))
     };
 

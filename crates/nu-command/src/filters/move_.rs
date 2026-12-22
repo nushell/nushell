@@ -189,7 +189,10 @@ fn move_record_columns(
     // Find indices of columns to be moved
     for column in columns.iter() {
         if let Some(idx) = record.index_of(column.coerce_string()?) {
-            column_idx.push(idx);
+            // A column listed twice would otherwise be pushed into the output twice.
+            if !column_idx.contains(&idx) {
+                column_idx.push(idx);
+            }
         } else {
             return Err(ShellError::Generic(GenericError::new(
                 "Cannot move columns",
@@ -303,6 +306,22 @@ mod test {
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Move)
+    }
+
+    #[test]
+    fn move_first_with_duplicate_columns() {
+        let test_span = Span::test_data();
+        let test_record = get_test_record(vec!["a", "b"], vec![1, 2]);
+        let columns = ["a", "a"].map(Value::test_string);
+
+        // corresponds to: {a: 1, b: 2} | move a a --first
+        let result = move_record_columns(&test_record, &columns, &Location::First, test_span);
+
+        assert!(result.is_ok());
+        let result_record = result.unwrap().into_record().unwrap();
+        let result_columns = result_record.into_columns().collect::<Vec<String>>();
+
+        assert_eq!(result_columns, ["a", "b"]);
     }
 
     #[test]

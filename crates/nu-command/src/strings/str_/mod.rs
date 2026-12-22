@@ -34,6 +34,10 @@ use nu_protocol::{
     ByteStream, ByteStreamType, IntoPipelineData, PipelineData, PipelineMetadata, ShellError, Span,
     Value,
 };
+use nu_utils::IgnoreCaseExt;
+#[cfg(test)]
+use rand_chacha::ChaCha8Rng;
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 /// Passes each chunk [`ByteStream::write_to`] reads to a closure.
@@ -274,7 +278,31 @@ fn emit_with_trim(pending: &mut PendingNewline, mut chunk: &str, on_chunk: &mut 
     }
 }
 
-pub(super) fn binary_type_error(
+pub(super) fn maybe_fold_case(s: &str, case_insensitive: bool) -> Cow<'_, str> {
+    if case_insensitive {
+        Cow::Owned(s.to_folded_case())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+pub(super) fn finish_utf8_stream(
+    outcome: Utf8StreamOutcome,
+    head: Span,
+    stream_span: Span,
+    metadata: Option<PipelineMetadata>,
+    on_valid: impl FnOnce() -> Value,
+) -> Result<PipelineData, ShellError> {
+    match outcome {
+        Utf8StreamOutcome::Valid => Ok(on_valid().into_pipeline_data_with_metadata(metadata)),
+        Utf8StreamOutcome::TypeMismatchBinary => Ok(binary_type_error(head, stream_span, metadata)),
+        Utf8StreamOutcome::InvalidTaggedString(failure) => {
+            Err(failure.into_shell_error(stream_span))
+        }
+    }
+}
+
+fn binary_type_error(
     head: Span,
     src_span: Span,
     metadata: Option<PipelineMetadata>,
@@ -381,9 +409,136 @@ impl io::Read for ChunkedReader {
 }
 
 #[cfg(test)]
+pub(super) struct AlternatingChunkReader {
+    pub(super) data: io::Cursor<Vec<u8>>,
+    pub(super) sizes: std::iter::Cycle<std::vec::IntoIter<usize>>,
+}
+
+#[cfg(test)]
+impl io::Read for AlternatingChunkReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = buf.len().min(self.sizes.next().unwrap_or(1));
+        io::Read::read(&mut self.data, &mut buf[..n])
+    }
+}
+
+/// Draws a number below `bound` from a fuzz test's seeded RNG.
+#[cfg(test)]
+pub(super) fn next_usize(rng: &mut ChaCha8Rng, bound: usize) -> usize {
+    (rand_chacha::rand_core::Rng::next_u64(rng) as usize) % bound
+}
+
+#[cfg(test)]
+pub(super) const FUZZ_TOKENS: &[&str] = &[
+    "a", "A", "b", "B", "s", "S", "i", "I", "f", "F", "k", "K", "\n", "\r", "\r\n", "ß", "ẞ", "İ",
+    "ı", "Σ", "σ", "ς", "ﬁ", "ﬃ", "ﬆ", "K", "ſ", "ΐ", "Ω", "µ", "é", "É", "😀", "🇯🇵", "\u{0301}",
+    "\u{0307}",
+];
+
+#[cfg(test)]
+pub(super) fn random_unicode_string(rng: &mut ChaCha8Rng, max_tokens: usize) -> String {
+    let count = next_usize(rng, max_tokens + 1);
+    let mut s = String::new();
+    for _ in 0..count {
+        s.push_str(FUZZ_TOKENS[next_usize(rng, FUZZ_TOKENS.len())]);
+    }
+    s
+}
+
+/// The signature `stream_starts_with`, `stream_ends_with` and `stream_contains` share.
+#[cfg(test)]
+pub(super) type StreamPredicateFn =
+    fn(ByteStream, Option<PipelineMetadata>, &str, bool, Span) -> Result<PipelineData, ShellError>;
+
+/// Runs `predicate` on `reader` as a String stream and returns its bool.
+#[cfg(test)]
+pub(super) fn run_stream_predicate(
+    predicate: StreamPredicateFn,
+    reader: impl io::Read + Send + 'static,
+    pattern: &str,
+    case_insensitive: bool,
+) -> bool {
+    let span = Span::test_data();
+    let stream = ByteStream::read(
+        reader,
+        span,
+        nu_protocol::Signals::empty(),
+        ByteStreamType::String,
+    );
+    let out = predicate(stream, None, pattern, case_insensitive, span)
+        .expect("stream predicate should succeed");
+    match out.into_value(span).expect("value should not error") {
+        Value::Bool { val, .. } => val,
+        other => panic!("expected bool, got {other:?}"),
+    }
+}
+
+/// Checks `predicate` against `reference` on each `(haystack, pattern)`, with and without `-i`,
+/// for several chunk sizes and every two-way byte split.
+#[cfg(test)]
+pub(super) fn check_chunks_and_splits(
+    predicate: StreamPredicateFn,
+    reference: fn(&str, &str, bool) -> bool,
+    cases: &[(&str, &str)],
+) {
+    for &(haystack, pattern) in cases {
+        for case_insensitive in [false, true] {
+            let expected = reference(haystack, pattern, case_insensitive);
+            for chunk_size in [1, 2, 3, 7, 13, 64] {
+                let actual = run_stream_predicate(
+                    predicate,
+                    ChunkedReader {
+                        data: haystack.as_bytes().to_vec(),
+                        pos: 0,
+                        chunk_size,
+                    },
+                    pattern,
+                    case_insensitive,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "chunk mismatch: haystack={haystack:?} pattern={pattern:?} ci={case_insensitive} chunk={chunk_size}"
+                );
+            }
+
+            let bytes = haystack.as_bytes();
+            for split_at in 0..=bytes.len() {
+                let (left, right) = bytes.split_at(split_at);
+                let actual = run_stream_predicate(
+                    predicate,
+                    io::Read::chain(
+                        io::Cursor::new(left.to_vec()),
+                        io::Cursor::new(right.to_vec()),
+                    ),
+                    pattern,
+                    case_insensitive,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "split mismatch: haystack={haystack:?} pattern={pattern:?} ci={case_insensitive} split_at={split_at}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod test {
     use super::*;
-    use nu_protocol::Signals;
+    use nu_protocol::{DataSource, Signals};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    type RefPredicateFn = fn(&str, &str) -> bool;
+
+    const STREAM_PREDICATES: [(&str, StreamPredicateFn, RefPredicateFn); 3] = [
+        ("starts_with", starts_with::stream_starts_with, |s, p| {
+            s.starts_with(p)
+        }),
+        ("ends_with", ends_with::stream_ends_with, |s, p| {
+            s.ends_with(p)
+        }),
+        ("contains", contains::stream_contains, |s, p| s.contains(p)),
+    ];
 
     fn trim_end_newline_ref(s: &str) -> &str {
         s.strip_suffix("\r\n")
@@ -554,6 +709,289 @@ mod test {
                     reassembled.push_str(rest);
                 });
                 assert_eq!(reassembled, sample);
+            }
+        }
+    }
+
+    #[test]
+    fn to_folded_case_homomorphism_and_invariants_across_tricky_unicode() {
+        let scalars: &[char] = &[
+            'a', 'A', 'z', 'Z', '0', '\n', '\r', 'İ', 'ı', 'ß', 'ẞ', 'Σ', 'σ', 'ς', 'ﬁ', 'ﬃ', 'ﬆ',
+            'K', 'ſ', 'ΐ', 'Ω', 'µ', '😀', '\u{0301}', '\u{0307}', '\u{0308}', '\u{0345}',
+        ];
+
+        // Every tricky scalar folds to at least 1 UTF-8 byte, and folding commutes with concatenation.
+        for &a in scalars {
+            let sa = a.to_string();
+            let fa = sa.to_folded_case();
+            assert!(!fa.is_empty(), "empty fold for scalar {a:?}");
+            for &b in scalars {
+                let sb = b.to_string();
+                let fb = sb.to_folded_case();
+                let combined = format!("{a}{b}");
+                assert_eq!(
+                    combined.to_folded_case(),
+                    format!("{fa}{fb}"),
+                    "homomorphism failed for ({a:?}, {b:?})"
+                );
+            }
+        }
+
+        // Also check multi-scalar sequences split at every char boundary.
+        let sample = "İıßẞΣσςﬁﬃﬆKſΐΩµ😀e\u{0301}I\u{0307}";
+        let full = sample.to_folded_case();
+        for (idx, _) in sample.char_indices() {
+            let (left, right) = sample.split_at(idx);
+            assert_eq!(
+                format!("{}{}", left.to_folded_case(), right.to_folded_case()),
+                full,
+                "split homomorphism failed at byte {idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn stream_predicates_types_metadata_spans_and_utf8_errors() {
+        let src_span = Span::new(10, 20);
+        let call_span = Span::new(30, 40);
+        let md = Some(PipelineMetadata {
+            data_source: DataSource::FilePath("unicode.txt".into()),
+            content_type: Some("text/plain".into()),
+            ..Default::default()
+        });
+
+        let invalid_cases: &[(&[u8], &str)] = &[
+            (b"hello\xFFworld", "he"),               // invalid UTF-8 after early match
+            (b"hello\xFFworld", "world"),            // invalid UTF-8 before matching suffix
+            (b"hello\xFFworld", "xyz"),              // invalid UTF-8 after mismatch
+            (b"hello\xFFworld", ""),                 // empty pattern on invalid UTF-8
+            (&[b'h', b'e', 0xE0, 0x80, 0xAF], "he"), // overlong 3-byte sequence split across chunks
+            (&[b'h', b'e', 0xE2, 0x82], "he"),       // truncated 3-byte sequence at EOF
+            (&[0xF0, 0x9F, 0x98], ""),               // truncated 4-byte sequence at EOF
+        ];
+
+        for (name, predicate, _) in STREAM_PREDICATES {
+            // Value::Error(OnlySupportsThisInputType) with preserved metadata and spans.
+            let assert_binary_error = |out: PipelineData| {
+                assert_eq!(out.metadata_ref(), md.as_ref(), "{name}");
+                match out {
+                    PipelineData::Value(Value::Error { error, .. }, _) => {
+                        assert!(
+                            matches!(
+                                *error,
+                                ShellError::OnlySupportsThisInputType {
+                                    ref exp_input_type,
+                                    ref wrong_type,
+                                    dst_span,
+                                    src_span: s,
+                                } if exp_input_type == "string"
+                                    && wrong_type == "binary"
+                                    && dst_span == call_span
+                                    && s == src_span
+                            ),
+                            "{name}: unexpected error {error:?}"
+                        );
+                    }
+                    other => panic!("{name}: expected Value::Error, got {other:?}"),
+                }
+            };
+
+            for (payload, pat) in [
+                (b"hello".as_slice(), "he"),
+                (b"hello".as_slice(), ""),
+                (b"\xFFrest".as_slice(), "re"),
+            ] {
+                let bin = ByteStream::read(
+                    io::Cursor::new(payload.to_vec()),
+                    src_span,
+                    Signals::empty(),
+                    ByteStreamType::Binary,
+                );
+                assert_binary_error(predicate(bin, md.clone(), pat, false, call_span).unwrap());
+            }
+
+            // Valid String and Unknown streams preserve metadata and use call_span.
+            for stream_type in [ByteStreamType::String, ByteStreamType::Unknown] {
+                for (input, pat, ci, expected) in [
+                    ("", "", false, true),
+                    ("", "", true, true),
+                    ("🇯🇵ほげ\r\n", "", false, true),
+                    ("Straße", "strasse", true, true),
+                    ("Straße", "strasse", false, false),
+                    ("abc", "xyz", false, false),
+                ] {
+                    let s = ByteStream::read(
+                        io::Cursor::new(input.as_bytes().to_vec()),
+                        src_span,
+                        Signals::empty(),
+                        stream_type,
+                    );
+                    let out = predicate(s, md.clone(), pat, ci, call_span).unwrap();
+                    assert_eq!(out.metadata_ref(), md.as_ref(), "{name}");
+                    let val = out.into_value(call_span).unwrap();
+                    assert_eq!(val.span(), call_span, "{name}");
+                    assert_eq!(val.as_bool().unwrap(), expected, "{name}");
+                }
+            }
+
+            // Invalid UTF-8 cases across chunk sizes for Unknown and tagged String streams.
+            for &(bad, pat) in invalid_cases {
+                let expected_msg = String::from_utf8(bad.to_vec()).unwrap_err().to_string();
+                for chunk_size in [1, 2, 3, 64] {
+                    let unk = ByteStream::read(
+                        ChunkedReader {
+                            data: bad.to_vec(),
+                            pos: 0,
+                            chunk_size,
+                        },
+                        src_span,
+                        Signals::empty(),
+                        ByteStreamType::Unknown,
+                    );
+                    assert_binary_error(predicate(unk, md.clone(), pat, false, call_span).unwrap());
+
+                    let tagged = ByteStream::read(
+                        ChunkedReader {
+                            data: bad.to_vec(),
+                            pos: 0,
+                            chunk_size,
+                        },
+                        src_span,
+                        Signals::empty(),
+                        ByteStreamType::String,
+                    );
+                    let err = predicate(tagged, md.clone(), pat, false, call_span).unwrap_err();
+                    assert!(
+                        matches!(
+                            err,
+                            ShellError::NonUtf8Custom { span, ref msg }
+                                if span == src_span && msg == &expected_msg
+                        ),
+                        "{name}: unexpected error {err:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_predicates_respects_interrupt_signal() {
+        for (name, predicate, _) in STREAM_PREDICATES {
+            for pat in ["hello", ""] {
+                let interrupted = Arc::new(AtomicBool::new(true));
+                let signals = Signals::new(interrupted);
+                let stream = ByteStream::read(
+                    io::Cursor::new(b"hello world".to_vec()),
+                    Span::test_data(),
+                    signals.clone(),
+                    ByteStreamType::String,
+                );
+                let err = predicate(stream, None, pat, false, Span::test_data()).unwrap_err();
+                assert!(
+                    matches!(err, ShellError::Interrupted { .. }),
+                    "{name}: expected Interrupted for pat={pat:?}, got {err:?}"
+                );
+                assert!(signals.interrupted(), "{name}");
+            }
+        }
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn stream_predicates_child_trimming_and_exit_precedence() {
+        use nu_protocol::{ByteStreamSource, process::ChildProcess};
+        use nu_system::ExitStatus;
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        for (name, predicate, ref_predicate) in STREAM_PREDICATES {
+            // Trailing newline trimming on ChildProcess vs non-external Read.
+            for (payload, pattern) in [
+                ("\n", "\n"),
+                ("\r\n", "\r\n"),
+                ("\r\n", "\r"),
+                ("\r", "\r"),
+                ("\n\n", "\n"),
+                ("\n\n", "\n\n"),
+                ("\r\r\n", "\r"),
+                ("\r\r\n", "\r\r"),
+                ("hello\n", "hello"),
+                ("hello\r\n", "hello"),
+                ("hello\r", "hello\r"),
+                ("a\nb\n", "\n"),
+            ] {
+                let expected_child = ref_predicate(trim_end_newline_ref(payload), pattern);
+                let expected_read = ref_predicate(payload, pattern);
+
+                let (reader, mut writer) = os_pipe::pipe().unwrap();
+                writer.write_all(payload.as_bytes()).unwrap();
+                drop(writer);
+                let (tx, rx) = mpsc::channel();
+                tx.send(Ok(ExitStatus::Exited(0))).unwrap();
+                let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+                let stream = ByteStream::new(
+                    ByteStreamSource::Child(Box::new(child)),
+                    Span::test_data(),
+                    Signals::empty(),
+                    ByteStreamType::Unknown,
+                );
+                let val = predicate(stream, None, pattern, false, Span::test_data())
+                    .unwrap()
+                    .into_value(Span::test_data())
+                    .unwrap()
+                    .as_bool()
+                    .unwrap();
+                assert_eq!(
+                    val, expected_child,
+                    "{name}: child trim mismatch for payload={payload:?} pattern={pattern:?}"
+                );
+
+                let read_stream = ByteStream::read(
+                    io::Cursor::new(payload.as_bytes().to_vec()),
+                    Span::test_data(),
+                    Signals::empty(),
+                    ByteStreamType::Unknown,
+                );
+                let read_val = predicate(read_stream, None, pattern, false, Span::test_data())
+                    .unwrap()
+                    .into_value(Span::test_data())
+                    .unwrap()
+                    .as_bool()
+                    .unwrap();
+                assert_eq!(
+                    read_val, expected_read,
+                    "{name}: read trim mismatch for payload={payload:?} pattern={pattern:?}"
+                );
+            }
+
+            // Non-zero exit code takes precedence over early match, mismatch, invalid UTF-8, Binary, and empty pattern.
+            for (payload, ty, pat) in [
+                (b"hello".as_slice(), ByteStreamType::Unknown, "he"),
+                (b"hello".as_slice(), ByteStreamType::Unknown, "xyz"),
+                (b"hello".as_slice(), ByteStreamType::Unknown, ""),
+                (b"hello".as_slice(), ByteStreamType::Binary, "he"),
+                (b"hello".as_slice(), ByteStreamType::Binary, ""),
+                (b"he\xFFrest".as_slice(), ByteStreamType::String, "he"),
+                (b"he\xFFrest".as_slice(), ByteStreamType::Unknown, "he"),
+                (b"\xFFrest".as_slice(), ByteStreamType::String, ""),
+            ] {
+                let (reader, mut writer) = os_pipe::pipe().unwrap();
+                writer.write_all(payload).unwrap();
+                drop(writer);
+                let (tx, rx) = mpsc::channel();
+                tx.send(Ok(ExitStatus::Exited(7))).unwrap();
+                let child = ChildProcess::from_raw(Some(reader), None, Some(rx), Span::test_data());
+                let stream = ByteStream::new(
+                    ByteStreamSource::Child(Box::new(child)),
+                    Span::test_data(),
+                    Signals::empty(),
+                    ty,
+                );
+                let err = predicate(stream, None, pat, false, Span::test_data()).unwrap_err();
+                assert!(
+                    matches!(err, ShellError::NonZeroExitCode { exit_code, .. } if exit_code.get() == 7),
+                    "{name}: expected NonZeroExitCode(7), got {err:?}"
+                );
             }
         }
     }

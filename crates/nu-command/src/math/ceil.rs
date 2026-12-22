@@ -1,4 +1,4 @@
-use crate::math::utils::run_with_elementwise;
+use crate::math::utils::{rounded_float_to_int, run_with_elementwise};
 use nu_engine::command_prelude::*;
 
 #[derive(Clone)]
@@ -148,7 +148,7 @@ fn operate(value: Value, head: Span) -> Value {
     match value {
         // Duration and filesize are already integer units (ns / bytes).
         Value::Int { .. } | Value::Duration { .. } | Value::Filesize { .. } => value,
-        Value::Float { val, .. } => Value::int(val.ceil() as i64, span),
+        Value::Float { val, .. } => rounded_float_to_int(val.ceil(), "ceiling", head, span),
         Value::Error { .. } => value,
         other => Value::error(
             ShellError::OnlySupportsThisInputType {

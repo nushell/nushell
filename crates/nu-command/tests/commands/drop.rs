@@ -62,6 +62,20 @@ fn more_columns_than_table_has() -> Result {
 }
 
 #[test]
+fn more_columns_than_table_has_from_left() -> Result {
+    test()
+        .run("[[a b]; [1 2]] | drop column 3 --left | to nuon")
+        .expect_value_eq("[{}]")
+}
+
+#[test]
+fn more_columns_than_stream_has_from_left() -> Result {
+    test()
+        .run("[[a b]; [1 2] [3 4]] | each {|r| $r} | drop column 3 --left | to nuon")
+        .expect_value_eq("[{}, {}]")
+}
+
+#[test]
 fn rows() -> Result {
     let code = "
         echo [
