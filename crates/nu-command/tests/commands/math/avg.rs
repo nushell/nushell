@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn can_average_numbers() -> Result {
@@ -40,23 +41,55 @@ fn const_avg() -> Result {
         .expect_value_eq(3.0)
 }
 
+#[rstest]
+#[case::int("[9223372036854775807 9223372036854775807]", "9223372036854775807.0")]
+#[case::negative_int(
+    "[-9223372036854775807 -9223372036854775807]",
+    "-9223372036854775807.0"
+)]
+#[case::float("[1e308 1.2e308]", "1.1e308")]
+#[case::largest_floats(
+    "[1.7976931348623157e308 1.7976931348623157e308 1.7976931348623157e308]",
+    "1.7976931348623157e308"
+)]
+#[case::int_and_float(
+    "[9223372036854775807 9223372036854775807 0.0 0.0]",
+    "4611686018427387904.0"
+)]
+#[case::infinity("[9223372036854775807 9223372036854775807 inf]", "inf")]
+#[case::duration(
+    "[9223372036854775801ns 9223372036854775803ns 9223372036854775805ns]",
+    "9223372036854775803ns"
+)]
+#[case::filesize(
+    "[9223372036854775801b 9223372036854775803b 9223372036854775805b]",
+    "9223372036854775803b"
+)]
+fn average_when_the_sum_overflows(#[case] input: &str, #[case] expected: &str) -> Result {
+    let expected: Value = test().run(expected)?;
+    test()
+        .run(format!("{input} | math avg"))
+        .expect_value_eq(expected.clone())?;
+    test()
+        .run(format!("{input} | wrap a | math avg | get a"))
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::nan("[9223372036854775807 9223372036854775807 NaN]")]
+#[case::opposite_infinities("[9223372036854775807 9223372036854775807 inf -inf]")]
+fn average_stays_nan_when_the_sum_overflows(#[case] input: &str) -> Result {
+    test()
+        .run(format!("{input} | math avg | into string"))
+        .expect_value_eq("NaN")
+}
+
 #[test]
-fn overflow_error_is_consistent_between_list_and_table() -> Result {
-    // Large durations that sum beyond i64::MAX nanoseconds
-    let durations = "[618019200000000000ns, 650422800000000000ns, 652579200000000000ns, 657849600000000000ns, 660873600000000000ns, 662342400000000000ns, 664416000000000000ns, 667782000000000000ns, 669855600000000000ns, 673311600000000000ns, 675903600000000000ns, 677462400000000000ns, 681609600000000000ns, 683766000000000000ns]";
-
-    let list_err = test()
-        .run(format!("{durations} | math avg"))
+fn mixed_units_are_rejected_when_the_sum_overflows() -> Result {
+    let input = "[9223372036854775807ns 9223372036854775807ns 1kb]";
+    test()
+        .run(format!("{input} | math avg"))
         .expect_shell_error()?;
-
-    let table_err = test()
-        .run(format!("{durations} | wrap d | math avg"))
-        .expect_shell_error()?;
-
-    assert!(
-        std::mem::discriminant(&list_err) == std::mem::discriminant(&table_err),
-        "list and table paths produced different error variants:\n  list:  {list_err:?}\n  table: {table_err:?}"
-    );
     Ok(())
 }
 

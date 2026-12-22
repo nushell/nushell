@@ -1,6 +1,9 @@
 use crate::math::{
     reducers::{Reduce, reducer_for},
-    utils::{run_with_function_with_cell_paths, run_with_function_with_cell_paths_const},
+    utils::{
+        NumericUnit, run_with_function_with_cell_paths, run_with_function_with_cell_paths_const,
+        to_unit_f64,
+    },
 };
 use nu_engine::command_prelude::*;
 
@@ -112,13 +115,85 @@ impl Command for MathAvg {
 
 pub fn average(values: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let sum = reducer_for(Reduce::Summation);
-    let total = &sum(Value::int(0, head), values.to_vec(), span, head)?;
+    let total = sum(Value::int(0, head), values.to_vec(), span, head);
+    if total_overflowed(&total, values)
+        && let Some(average) = average_without_total(values, head)
+    {
+        return Ok(average);
+    }
+
+    let total = &total?;
     let span = total.span();
     match total {
         Value::Filesize { val, .. } => Ok(Value::filesize(val.get() / values.len() as i64, span)),
         Value::Duration { val, .. } => Ok(Value::duration(val / values.len() as i64, span)),
         _ => total.div(head, &Value::int(values.len() as i64, head), head),
     }
+}
+
+/// Whether the values are fine, but their sum doesn't fit the type.
+fn total_overflowed(total: &Result<Value, ShellError>, values: &[Value]) -> bool {
+    match total {
+        Err(ShellError::OperatorOverflow { .. }) => true,
+        Ok(Value::Float { val, .. }) if val.is_infinite() => values
+            .iter()
+            .all(|value| to_unit_f64(value, Span::unknown()).is_ok_and(|(_, v)| v.is_finite())),
+        _ => false,
+    }
+}
+
+/// Averages values whose sum doesn't fit their type. The average always does, since it lies
+/// between the smallest and the largest value.
+///
+/// Returns `None` if the values can't be averaged together.
+fn average_without_total(values: &[Value], head: Span) -> Option<Value> {
+    // The sum of up to 2^64 `i64` values always fits an `i128`.
+    let exact_total = |integer: fn(&Value) -> Option<i64>| -> Option<i128> {
+        values.iter().map(|v| integer(v).map(i128::from)).sum()
+    };
+    let count = values.len();
+
+    match values.first()? {
+        Value::Duration { .. } => {
+            let total = exact_total(|value| value.as_duration().ok())?;
+            let average = i64::try_from(total / count as i128).ok()?;
+            Some(Value::duration(average, head))
+        }
+        Value::Filesize { .. } => {
+            let total = exact_total(|value| value.as_filesize().ok().map(|size| size.get()))?;
+            let average = i64::try_from(total / count as i128).ok()?;
+            Some(Value::filesize(average, head))
+        }
+        _ => {
+            let average = match exact_total(|value| value.as_int().ok()) {
+                Some(total) => total as f64 / count as f64,
+                None => average_floats(values, head)?,
+            };
+            Some(Value::float(average, head))
+        }
+    }
+}
+
+/// Averages ints and floats by adding up each value's share of the average.
+fn average_floats(values: &[Value], head: Span) -> Option<f64> {
+    let count = values.len() as f64;
+    let mut average = 0.0;
+    let mut smallest = f64::INFINITY;
+    let mut largest = f64::NEG_INFINITY;
+
+    for value in values {
+        let (NumericUnit::Number, value) = to_unit_f64(value, head).ok()? else {
+            return None;
+        };
+        average += value / count;
+        smallest = smallest.min(value);
+        largest = largest.max(value);
+    }
+    if average.is_nan() {
+        return Some(average);
+    }
+    // Rounding the shares can put the result slightly outside of the values.
+    Some(average.max(smallest).min(largest))
 }
 
 #[cfg(test)]
