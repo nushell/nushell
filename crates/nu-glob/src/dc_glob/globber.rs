@@ -5,6 +5,7 @@ use super::matcher::{
 };
 use crate::Pattern;
 use crate::ancestors::{LazyAncestors, WalkAncestors};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -100,8 +101,14 @@ pub fn glob_with_options(
         let has_excludes = !exclude_patterns.is_empty();
         let (absolute_excludes, relative_excludes): (Vec<_>, Vec<_>) = exclude_patterns
             .into_iter()
-            .flat_map(|exclude| exclude.choices)
-            .partition(|choice| Path::new(choice.as_str()).is_absolute());
+            .flat_map(|exclude| {
+                let options = exclude.options;
+                exclude
+                    .choices
+                    .into_iter()
+                    .map(move |choice| (choice, options))
+            })
+            .partition(|(choice, _)| Path::new(choice.as_str()).is_absolute());
         let state = WalkState {
             tx: &tx,
             interrupt: &interrupt,
@@ -233,8 +240,19 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
                 // A `..` after this component has to be resolved by the
                 // filesystem, so the component cannot be left to the matcher
                 // either: the traversal start directory has to carry the `..`
-                // for the walk to reach the parent.
-                out.push(component.as_ref());
+                // for the walk to reach the parent. Under case-insensitive
+                // matching the pattern may spell the component differently
+                // from the directory entry, so push the real spelling instead:
+                // a wrongly-cased `<out>/..` does not exist on a case-sensitive
+                // filesystem and the walk would find nothing.
+                if program.case_insensitive {
+                    match case_insensitive_component(&out, &component) {
+                        Some(name) => out.push(name),
+                        None => out.push(component.as_ref()),
+                    }
+                } else {
+                    out.push(component.as_ref());
+                }
                 i += 1;
             }
             Instruction::CurDir => {
@@ -259,15 +277,74 @@ fn traversal_start_dir(program: &Program, base: &Path) -> (PathBuf, bool, usize)
     (out, false, 0)
 }
 
-/// Whether a `..` component follows the literal at `start`.
+/// Whether a `..` component follows the literal at `start` within the
+/// consecutive literal prefix (before the first pattern component).
 ///
 /// A `..` after a literal component has to be resolved by the filesystem, so
 /// the literal cannot be left to the matcher: the traversal start directory
-/// has to carry the `..` for the walk to reach the parent.
+/// has to carry the `..` for the walk to reach the parent. A `..` after a
+/// wildcard component is reached by the walk instead, so it does not force the
+/// literals of the prefix into the start directory.
 fn parent_follows(instructions: &[Instruction], start: usize) -> bool {
-    instructions[start..]
-        .iter()
-        .any(|instruction| matches!(instruction, Instruction::ParentDir))
+    for instruction in &instructions[start..] {
+        match instruction {
+            Instruction::ParentDir => return true,
+            // The first dynamic instruction ends the consecutive literal
+            // prefix; anything after it belongs to the walk.
+            Instruction::AnyCharacter
+            | Instruction::AnyString
+            | Instruction::Characters { .. }
+            | Instruction::Alternative(_)
+            | Instruction::Jump(_)
+            | Instruction::ComponentBoundary
+            | Instruction::ComponentEnd
+            | Instruction::NotHiddenDir
+            | Instruction::Complete => return false,
+            Instruction::LiteralString(_)
+            | Instruction::Separator
+            | Instruction::CurDir
+            | Instruction::RootDir
+            | Instruction::Prefix(_) => {}
+        }
+    }
+    false
+}
+
+/// Return the real spelling of `component` among the entries of `dir` when it
+/// differs by ASCII case at most. An exact match wins before any folded entry,
+/// including a symlink, so an exact valid path and the filesystem's own `..`
+/// resolution through a symlink are preserved. For an ambiguous folded pair,
+/// prefer a directory whose continuation can be walked (a real directory or a
+/// symlink to one), and among those the smallest name wins, so the choice does
+/// not depend on directory iteration order. `None` means `dir` could not be
+/// read or no entry matches, so callers fall back to the pattern's spelling.
+fn case_insensitive_component(dir: &Path, component: &str) -> Option<OsString> {
+    let mut folded: Option<OsString> = None;
+    let mut folded_dir: Option<OsString> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if !bytes.eq_ignore_ascii_case(component.as_bytes()) {
+            continue;
+        }
+        if bytes == component.as_bytes() {
+            return Some(name);
+        }
+        // `is_dir` follows symlinks, so a link to a directory can carry a `..`
+        // too. Broken links and loops are left to the walk, which reports them.
+        let current = if dir.join(&name).is_dir() {
+            &mut folded_dir
+        } else {
+            &mut folded
+        };
+        if current
+            .as_ref()
+            .is_none_or(|best| bytes < best.as_encoded_bytes())
+        {
+            *current = Some(name);
+        }
+    }
+    folded_dir.or(folded)
 }
 
 /// How many literal path components the matcher has to compare, starting at `start`.
@@ -501,8 +578,8 @@ struct WalkState<'a> {
     interrupt: &'a InterruptFlag,
     match_relative_to: &'a Path,
     options: TraversalOptions,
-    absolute_excludes: &'a [Pattern],
-    relative_excludes: &'a [Pattern],
+    absolute_excludes: &'a [(Pattern, crate::MatchOptions)],
+    relative_excludes: &'a [(Pattern, crate::MatchOptions)],
     has_excludes: bool,
     needs_parent_probe: bool,
     // Case-insensitive literal components are discovered by the matcher. Each
@@ -517,7 +594,7 @@ impl WalkState<'_> {
         if self
             .relative_excludes
             .iter()
-            .any(|p| p.matches_path(match_path))
+            .any(|(p, options)| p.matches_path_with(match_path, *options))
         {
             return true;
         }
@@ -543,7 +620,9 @@ impl WalkState<'_> {
         } else {
             path
         };
-        self.absolute_excludes.iter().any(|p| p.matches_path(path))
+        self.absolute_excludes
+            .iter()
+            .any(|(p, options)| p.matches_path_with(path, *options))
     }
 
     fn match_path<'p>(&self, path: &'p Path) -> &'p Path {
@@ -681,7 +760,12 @@ fn handle_path_candidate<'a>(
     };
 
     let is_symlink = file_type.is_symlink();
-    let symlink_target = if is_symlink && options.follow_symlinks {
+    // A literal prefix left to the matcher under `-i` is still named literally
+    // by the pattern, so follow symlinks there just as `traversal_start_dir`
+    // does without `-i`.
+    let follow_symlink =
+        options.follow_symlinks || (!is_parent && candidate_depth <= state.literal_prefix_depth);
+    let symlink_target = if is_symlink && follow_symlink {
         fs::metadata(path).ok()
     } else {
         None
