@@ -42,6 +42,8 @@ pub struct StateWorkingSet<'a> {
     pub skipped_module_load: bool,
     pub parse_errors: Vec<ParseError>,
     pub parse_warnings: Vec<ParseWarning>,
+    /// Maps an imported or sourced file's covered span to the root file's import span.
+    imported_file_spans: Vec<(Span, Span)>,
     pub compile_errors: Vec<CompileError>,
     /// Whether the lexer records and uses [`bracket_tables`](Self::bracket_tables) to skip over
     /// nested groups. Always on; it only changes how fast the lexer is, never what it produces,
@@ -174,6 +176,7 @@ impl<'a> StateWorkingSet<'a> {
             skipped_module_load: false,
             parse_errors: vec![],
             parse_warnings: vec![],
+            imported_file_spans: vec![],
             compile_errors: vec![],
             lex_once: true,
             bracket_tables: vec![],
@@ -195,6 +198,26 @@ impl<'a> StateWorkingSet<'a> {
 
     pub fn warning(&mut self, parse_warning: ParseWarning) {
         self.parse_warnings.push(parse_warning)
+    }
+
+    /// Records the root file's active import span for `file_span`, if an import chain is active.
+    pub fn record_file_import_span(&mut self, file_span: Span) {
+        if let Some(import_span) = self.files.root_import_span()
+            && !self
+                .imported_file_spans
+                .iter()
+                .any(|(existing, _)| *existing == file_span)
+        {
+            self.imported_file_spans.push((file_span, import_span));
+        }
+    }
+
+    /// Returns the root file's import span that brought in the file containing `span`, if any.
+    pub fn import_span_for(&self, span: Span) -> Option<Span> {
+        self.imported_file_spans
+            .iter()
+            .find(|(file_span, _)| file_span.contains_span(span))
+            .map(|(_, import_span)| *import_span)
     }
 
     pub fn num_files(&self) -> usize {
@@ -616,10 +639,16 @@ impl<'a> StateWorkingSet<'a> {
     #[must_use]
     pub fn add_file(&mut self, filename: &str, contents: &[u8]) -> FileId {
         // First, look for the file to see if we already have it
-        for (idx, cached_file) in self.files().enumerate() {
-            if &*cached_file.name == filename && &*cached_file.content == contents {
-                return FileId::new(idx);
-            }
+        let existing = self
+            .files()
+            .enumerate()
+            .find(|(_, cached_file)| {
+                &*cached_file.name == filename && &*cached_file.content == contents
+            })
+            .map(|(idx, cached_file)| (FileId::new(idx), cached_file.covered_span));
+        if let Some((file_id, covered_span)) = existing {
+            self.record_file_import_span(covered_span);
+            return file_id;
         }
 
         let next_span_start = self.next_span_start();
@@ -632,6 +661,7 @@ impl<'a> StateWorkingSet<'a> {
             content: contents.into(),
             covered_span,
         });
+        self.record_file_import_span(covered_span);
 
         FileId::new(self.num_files() - 1)
     }
@@ -1845,6 +1875,8 @@ struct StackedFile {
     /// What the file is told apart from the other files on the stack by, or `None` for a file
     /// put there by [`FileStack::with_file`] that hasn't been compared with another one yet.
     identity: Option<FileIdentity>,
+    /// Span in the importing file that pushed this entry (`Span::unknown()` for the root file).
+    import_span: Span,
 }
 
 impl StackedFile {
@@ -1936,6 +1968,7 @@ impl FileStack {
         Self(vec![StackedFile {
             path,
             identity: None,
+            import_span: Span::unknown(),
         }])
     }
 
@@ -1980,8 +2013,17 @@ impl FileStack {
         self.0.push(StackedFile {
             path,
             identity: Some(identity),
+            import_span: span,
         });
         Ok(())
+    }
+
+    /// Returns the span in the root file that initiated the active import chain, if any.
+    pub fn root_import_span(&self) -> Option<Span> {
+        self.0
+            .iter()
+            .map(|file| file.import_span)
+            .find(|span| *span != Span::unknown())
     }
 
     /// Removes a file from the stack and returns its path, or None if the stack is empty.

@@ -818,6 +818,7 @@ fn parse_module_file(
             working_set.error(e);
             return None;
         }
+        working_set.record_file_import_span(new_span);
 
         let (block, mut module, module_comments) =
             parse_module_block(working_set, new_span, module_name.as_bytes());
