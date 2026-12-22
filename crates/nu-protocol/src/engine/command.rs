@@ -10,6 +10,7 @@ use std::{
     any::Any,
     borrow::Cow,
     fmt::{Debug, Display},
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,13 +134,8 @@ pub trait Command: Send + Sync + CommandClone + Any {
         None
     }
 
-    /// Return the first-class [`ExternDecl`] for a `KnownExternal` declaration.
-    fn as_extern(&self) -> Option<&ExternDecl> {
-        None
-    }
-
-    /// Return a shared handle to the [`ExternDecl`] of a `KnownExternal` declaration.
-    fn as_extern_arc(&self) -> Option<std::sync::Arc<ExternDecl>> {
+    /// What a `KnownExternal` declares of the program it stands for.
+    fn as_extern(&self) -> Option<&Arc<ExternDecl>> {
         None
     }
 

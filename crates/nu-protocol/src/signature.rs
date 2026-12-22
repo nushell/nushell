@@ -461,54 +461,48 @@ pub fn category_from_string(category: &str) -> Category {
     }
 }
 
-/// How a command's output type relates to its piped input type for static pipeline typing.
+/// How the type a command gives follows from the type it is piped, where `input_output_types` can
+/// only say `table` or `any`.
+///
+/// Completion types a pipeline by it and nothing is rejected for it. `Flow` in `nu-parser` reads
+/// it, and gives up where the input or the arguments don't tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Follows {
-    /// Output type is determined solely by `input_output_types`.
+    /// It doesn't: `input_output_types` says all there is.
     #[default]
     Declared,
-    /// Output keeps the input type (`where`, `sort-by`, `reverse`, `skip`, `take`, `uniq`, `compact`, `tee`).
+    /// The input's own type (`where`, `sort-by`, `take`), for an input that `input_output_types`
+    /// gives back as it is. A range that comes out as a list, or a record as a table, doesn't.
     Input,
-    /// Output is one element/row of the input (`first`, `last`).
+    /// The items of a list or the rows of a table, fewer perhaps (`find`, `compact`), unless
+    /// `--only-matching` takes parts of them. Any other input comes out as `input_output_types`
+    /// says: a record loses columns, a string is split.
+    Items,
+    /// One row of the input, or with a count some of them (`first`, `last`).
     Row,
-    /// Output projects to the cell-path arguments (`select`).
+    /// The columns the arguments name (`select`).
     Select,
-    /// Output drops the cell-path arguments (`reject`).
+    /// All but the columns the arguments name (`reject`).
     Reject,
-    /// Output extracts the value at a cell-path argument (`get`).
+    /// What is at the cell path (`get`).
     Get,
-    /// Output renames columns (`rename`).
+    /// The input under new column names (`rename`).
     Rename,
-    /// Output inserts a column (`insert`).
-    Insert,
-    /// Output updates a column (`update`).
-    Update,
-    /// Output upserts a column (`upsert`).
-    Upsert,
-    /// Output merges a record or table (`merge`).
-    Merge,
-    /// Output wraps rows in `{index: int, item: <row>}` (`enumerate`).
+    /// The input with the second argument at the cell path (`insert`, `update`, `upsert`).
+    Set,
+    /// The input with the columns after the first argument there in every row (`default`).
+    Fill,
+    /// The rows as `item`, each beside its `index` (`enumerate`).
     Enumerate,
-    /// Output is a list of the closure argument's return type (`each`, `par-each`).
-    Each,
-    /// Output is the closure argument's return type (`collect`, `do`, `reduce`).
-    Closure,
 }
 
-/// What value a command pipes into its closure/block argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Handed {
-    /// No special piping into closure arguments.
-    #[default]
-    None,
-    /// Each row/element of the piped input (`each`, `where`, `sort-by`, `group-by`, ...).
-    Row,
-    /// The whole piped input (`collect`, `tee`).
-    Whole,
-    /// `(key, value)` of a record (`items`).
-    Item,
-    /// `(acc, row)` (`reduce`).
-    Fold,
+/// A column of the table a command gives, see [`Signature::columns`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputColumn {
+    pub name: String,
+    pub ty: Type,
+    /// The long name of the switch that adds the column. `None` for one that is always there.
+    pub flag: Option<String>,
 }
 
 /// Signature information of a [`Command`]
@@ -534,15 +528,17 @@ pub struct Signature {
     pub complete: Option<CommandWideCompleter>,
     // Signature category used to classify commands stored in the list of declarations
     pub category: Category,
-    /// How this command transforms its piped input type.
+    /// How the output type follows from the input type.
     #[serde(default)]
     pub follows: Follows,
-    /// What value this command hands into its closure argument.
+    /// Whether a closure argument runs once per row or item of the input, which is its first
+    /// parameter.
     #[serde(default)]
-    pub handed: Handed,
-    /// Flag-dependent output type overrides (flag long name -> output type when set).
+    pub hands_rows: bool,
+    /// The columns of the output table, for a command whose switches decide which there are.
+    /// `input_output_types` holds for every call, so it says `table` there.
     #[serde(default)]
-    pub flag_outputs: Vec<(String, Type)>,
+    pub columns: Vec<OutputColumn>,
 }
 
 impl PartialEq for Signature {
@@ -614,26 +610,35 @@ impl Signature {
             rejects_unknown_flags: false,
             complete: None,
             follows: Follows::Declared,
-            handed: Handed::None,
-            flag_outputs: vec![],
+            hands_rows: false,
+            columns: vec![],
         }
     }
 
-    /// Declare how this command's output type follows its piped input type.
+    /// Declare how the output type follows from the input type.
     pub fn follows(mut self, follows: Follows) -> Signature {
         self.follows = follows;
         self
     }
 
-    /// Declare what value this command hands to its closure argument.
-    pub fn handed(mut self, handed: Handed) -> Signature {
-        self.handed = handed;
+    /// Declare that a closure argument runs once per row of the input.
+    pub fn hands_rows(mut self) -> Signature {
+        self.hands_rows = true;
         self
     }
 
-    /// Declare a flag-dependent output type override (when `--<flag>` is passed).
-    pub fn flag_output(mut self, flag: impl Into<String>, output: Type) -> Signature {
-        self.flag_outputs.push((flag.into(), output));
+    /// Declare columns of the output table: those that are always there, or with `flag` those
+    /// that switch adds.
+    pub fn columns<const N: usize>(
+        mut self,
+        flag: Option<&str>,
+        columns: [(&str, Type); N],
+    ) -> Signature {
+        self.columns.extend(columns.map(|(name, ty)| OutputColumn {
+            name: name.into(),
+            ty,
+            flag: flag.map(Into::into),
+        }));
         self
     }
 

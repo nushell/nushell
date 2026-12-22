@@ -1472,9 +1472,9 @@ impl<'a> StateWorkingSet<'a> {
     /// All visible `KnownExternal` declarations in the active overlays whose family head is
     /// `head` (respecting `hide`, `overlay hide`, `use ... as`, and shadowing by a `def`, which
     /// [`Self::find_decl`] resolves).
-    pub fn extern_family<'s>(&'s self, head: &[u8]) -> Vec<(Vec<u8>, DeclId)> {
+    pub fn extern_family<'s>(&'s self, head: &[u8]) -> Vec<(&'s [u8], DeclId)> {
         let mut removed_overlays = Vec::new();
-        let mut seen: HashSet<&'s [u8]> = HashSet::new();
+        let mut seen: HashSet<&[u8]> = HashSet::new();
         // An extern bound under two names (`git`, and `git-completions git`) is found once.
         let mut found: HashSet<DeclId> = HashSet::new();
         let mut out = Vec::new();
@@ -1484,14 +1484,12 @@ impl<'a> StateWorkingSet<'a> {
                 return;
             };
             for (name, _) in entries {
-                if !seen.insert(name.as_slice()) {
-                    continue;
-                }
-                if let Some(decl_id) = self.find_decl(name.as_slice())
+                if seen.insert(name)
+                    && let Some(decl_id) = self.find_decl(name)
                     && self.get_decl(decl_id).as_extern().is_some()
                     && found.insert(decl_id)
                 {
-                    out.push((name.clone(), decl_id));
+                    out.push((name.as_slice(), decl_id));
                 }
             }
         };
@@ -1510,7 +1508,7 @@ impl<'a> StateWorkingSet<'a> {
             visit(overlay_frame);
         }
 
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.sort_unstable();
         out
     }
 
@@ -2275,7 +2273,7 @@ mod tests {
 
     /// An extern bound under its own name, as the parser's `KnownExternal` is.
     #[derive(Clone)]
-    struct Extern(crate::ExternDecl);
+    struct Extern(Arc<crate::ExternDecl>);
 
     impl Command for Extern {
         fn name(&self) -> &str {
@@ -2300,7 +2298,7 @@ mod tests {
             unreachable!("only parsed")
         }
 
-        fn as_extern(&self) -> Option<&crate::ExternDecl> {
+        fn as_extern(&self) -> Option<&Arc<crate::ExternDecl>> {
             Some(&self.0)
         }
     }
@@ -2318,22 +2316,18 @@ mod tests {
                 span: Span::unknown(),
             })
         };
-        let bound = b"find-completions find".to_vec();
-        let find = working_set.add_decl(Box::new(Extern(crate::ExternDecl::new(
-            "find-completions find".into(),
-            vec![word("find")],
-            vec![],
-        ))));
-        working_set.add_decl(Box::new(Extern(crate::ExternDecl::new(
-            "ps".into(),
-            vec![word("main")],
-            vec![],
-        ))));
+        let declare = |bound: &str, program: &str| {
+            let decl = crate::ExternDecl::new(bound.into(), vec![word(program)], vec![]);
+            Box::new(Extern(Arc::new(decl)))
+        };
+        let find = working_set.add_decl(declare("find-completions find", "find"));
+        working_set.add_decl(declare("ps", "main"));
 
-        assert_eq!(working_set.extern_family(b"find"), [(bound.clone(), find)]);
+        let bound: &[u8] = b"find-completions find";
+        assert_eq!(working_set.extern_family(b"find"), [(bound, find)]);
         assert_eq!(
             working_set.extern_family(b"find-completions"),
-            [(bound.clone(), find)]
+            [(bound, find)]
         );
         working_set.use_decls(vec![(b"find".to_vec(), find)]);
         assert_eq!(working_set.extern_family(b"find").len(), 1);
