@@ -194,7 +194,7 @@ fn ends_at_the_last_date_that_can_be_represented() -> Result {
 #[test]
 fn invalid_output_format_fails_right_away() -> Result {
     let err = test()
-        .run("seq date --days 2 --output-format '%'")
+        .run("seq date --days 2 --output-format '%' | first 0")
         .expect_shell_error()?;
 
     assert_matches!(err, ShellError::Generic(err) if err.error == "Invalid output format");
