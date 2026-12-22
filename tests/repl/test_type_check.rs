@@ -197,17 +197,17 @@ fn collection_supertype_inference(
 fn pipeline_oneof() -> TestResult {
     // Empty is compatible with oneof<nothing, ..>
     run_test(
-        "def f []: [oneof<int, nothing> -> nothing] { describe }; f",
+        "def f []: [oneof<int, nothing> -> string] { describe }; f",
         "nothing",
     )?;
     // ByteStream is compatible with oneof<binary, ..>
     run_test(
-        "def f []: [oneof<int, binary> -> nothing] { describe }; [0x[01]] | bytes collect | f",
+        "def f []: [oneof<int, binary> -> string] { describe }; [0x[01]] | bytes collect | f",
         "binary (stream)",
     )?;
     // ListStream is compatible with oneof<list, ..>>
     run_test(
-        "def f []: [oneof<string, list<int>> -> nothing] { describe }; [1] | each {} | f",
+        "def f []: [oneof<string, list<int>> -> string] { describe }; [1] | each {} | f",
         "list<int> (stream)",
     )
 }
@@ -615,7 +615,7 @@ fn output_type_accepts_matching_values() -> Result {
     let code = "
         def scalar []: nothing -> int { let x: any = 42; $x }
         def rows []: nothing -> table<a: int> { let x: any = [[a]; [1]]; $x }
-        def stream []: nothing -> list<int> { 1..3 }
+        def stream []: nothing -> list<int> { 1..3 | each { $in } }
         [(scalar) (rows | length) (stream | math sum)]
     ";
 
