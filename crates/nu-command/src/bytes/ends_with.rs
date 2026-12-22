@@ -30,10 +30,7 @@ impl Command for BytesEndsWith {
         Signature::build("bytes ends-with")
             .input_output_types(vec![
                 (Type::Binary, Type::Bool),
-                (
-                    Type::List(Box::new(Type::Binary)),
-                    Type::List(Box::new(Type::Bool)),
-                ),
+                (Type::list(Type::Binary), Type::list(Type::Bool)),
                 (Type::table(), Type::table()),
                 (Type::record(), Type::record()),
             ])
