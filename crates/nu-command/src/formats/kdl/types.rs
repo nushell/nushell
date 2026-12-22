@@ -227,20 +227,14 @@ pub(crate) fn kdl_value_to_base_nu(value: &KdlValue, span: Span) -> Result<Value
 }
 
 /// Build a KDL entry (argument or property) from a Nu value, applying type annotations.
-///
-/// Under [`TypeMode::PreserveUnknown`] (used by `--format nodes`), a two-field `{ value, type }`
-/// record is unwrapped as a KDL value with an explicit type annotation. Under [`TypeMode::Strict`]
-/// (used by `--format jik`), the wrapped-annotation shortcut is disabled.
 pub(crate) fn entry_from_nu_value(
     value: &Value,
     prop_name: Option<&str>,
     non_roundtrip: &NonRoundtrip,
     call_span: Span,
-    mode: TypeMode,
 ) -> Result<KdlEntry, ShellError> {
     // Wrapped unknown type: { value, type } (nodes format only)
-    if mode == TypeMode::PreserveUnknown
-        && let Value::Record { val, .. } = value
+    if let Value::Record { val, .. } = value
         && val.len() == 2
         && let (Some(inner), Some(ty_val)) = (val.get("value"), val.get("type"))
     {

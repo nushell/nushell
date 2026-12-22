@@ -217,13 +217,7 @@ fn node_row_to_kdl_node(
     }
 
     for arg in args {
-        node.push(entry_from_nu_value(
-            arg,
-            None,
-            non_roundtrip,
-            call_span,
-            TypeMode::PreserveUnknown,
-        )?);
+        node.push(entry_from_nu_value(arg, None, non_roundtrip, call_span)?);
     }
 
     for (key, value) in props.iter() {
@@ -232,7 +226,6 @@ fn node_row_to_kdl_node(
             Some(key),
             non_roundtrip,
             call_span,
-            TypeMode::PreserveUnknown,
         )?);
     }
 
