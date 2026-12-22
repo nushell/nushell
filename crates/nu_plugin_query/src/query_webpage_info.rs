@@ -457,9 +457,9 @@ impl serde::ser::SerializeTupleVariant for SeqSerializer<'_> {
 mod tests {
     use super::*;
 
-    const HTML: &str = "
+    const HTML: &str = r#"
          <html><head><meta><title>My Title</title></head></html>
-     ";
+     "#;
 
     #[test]
     fn test_basics() {

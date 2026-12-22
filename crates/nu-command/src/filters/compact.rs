@@ -11,7 +11,7 @@ impl Command for Compact {
 
     fn signature(&self) -> Signature {
         Signature::build("compact")
-            .follows(Follows::Input)
+            .follows(Follows::Items)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::list(Type::Any), Type::list(Type::Any)),

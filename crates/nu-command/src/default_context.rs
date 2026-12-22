@@ -588,3 +588,72 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
 
     engine_state
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nu_protocol::{DeclId, Type, engine::Command};
+    use nu_test_support::prelude::*;
+
+    /// Commands that give columns once an index is there, or a key is pressed.
+    const NEEDS_SETUP: &[&str] = &["idx files", "idx watch", "input listen"];
+
+    /// Runs `test` on every command and reports all that fail.
+    fn each_command(mut test: impl FnMut(&dyn Command) -> Result) {
+        let engine = add_shell_command_context(nu_cmd_lang::create_default_context());
+        let failed: Vec<_> = (0..engine.num_decls())
+            .filter_map(|id| test(engine.get_decl(DeclId::new(id))).err())
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// The columns of `ls`, `sys cpu` and the like, whose output no example can pin down.
+    #[test]
+    fn commands_give_the_columns_they_declare() {
+        each_command(|command| {
+            let signature = command.signature();
+            let unpiped = signature.input_output_types.iter();
+            let mut unpiped = unpiped
+                .filter(|(input, _)| *input == Type::Nothing)
+                .peekable();
+            let gives_columns = unpiped.peek().is_some()
+                && (!signature.columns.is_empty()
+                    || unpiped.all(|(_, output)| !output.own_columns().is_empty()));
+            if !gives_columns
+                || !signature.required_positional.is_empty()
+                || NEEDS_SETUP.contains(&command.name())
+            {
+                return Ok(());
+            }
+            let mut switches = vec![None];
+            switches.extend(
+                signature
+                    .columns
+                    .iter()
+                    .map(|column| column.flag.as_deref()),
+            );
+            switches.dedup();
+            switches.into_iter().try_for_each(|switch| {
+                let call = match switch {
+                    Some(switch) => format!("{} --{switch}", command.name()),
+                    None => command.name().to_string(),
+                };
+                test().run::<Value>(&call)?;
+                if signature.columns.is_empty() {
+                    return Ok(());
+                }
+                // The parser goes by `input_output_types` alone: it lets each column through, and
+                // one variable hold the output with the switch and without it.
+                let given = signature.columns.iter();
+                let columns = given
+                    .filter(|column| [None, switch].contains(&column.flag.as_deref()))
+                    .map(|column| (column.name.clone(), column.ty.clone()));
+                let table = Type::Table(columns.collect::<Vec<_>>().into());
+                test().run(format!(
+                    "def f []: {table} -> nothing {{ ignore }}; {call} | f; mut held = {}; $held = {call}",
+                    command.name()
+                ))
+            })
+        });
+    }
+}

@@ -12,7 +12,7 @@ impl Command for TakeUntil {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .handed(Handed::Row)
+            .hands_rows()
             .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::table(), Type::table()),

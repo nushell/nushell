@@ -18,6 +18,7 @@ impl Command for Uniq {
     fn signature(&self) -> Signature {
         Signature::build("uniq")
             .follows(Follows::Input)
+            .columns(Some("count"), [("value", Type::Any), ("count", Type::Int)])
             .input_output_types(vec![(
                 Type::List(Box::new(Type::Any)),
                 Type::List(Box::new(Type::Any)),

@@ -12,7 +12,7 @@ impl Command for SortBy {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("sort-by")
-            .handed(Handed::Row)
+            .hands_rows()
             .follows(Follows::Input)
             .input_output_types(vec![
                 (

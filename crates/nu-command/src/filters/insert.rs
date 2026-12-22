@@ -13,8 +13,8 @@ impl Command for Insert {
 
     fn signature(&self) -> Signature {
         Signature::build("insert")
-            .handed(Handed::Row)
-            .follows(Follows::Insert)
+            .hands_rows()
+            .follows(Follows::Set)
             .input_output_types(vec![
                 (Type::record(), Type::record()),
                 (Type::table(), Type::table()),

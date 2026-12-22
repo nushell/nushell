@@ -14,18 +14,7 @@ impl Command for SysTemp {
         Signature::build("sys temp")
             .filter()
             .category(Category::System)
-            // `critical` is there for the components that report one.
-            .input_output_types(vec![(
-                Type::Nothing,
-                Type::Table(
-                    [
-                        ("unit", Type::String),
-                        ("temp", Type::Float),
-                        ("high", Type::Float),
-                    ]
-                    .into(),
-                ),
-            )])
+            .input_output_types(vec![(Type::Nothing, Type::table())])
     }
 
     fn description(&self) -> &str {
