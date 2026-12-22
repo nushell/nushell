@@ -101,8 +101,14 @@ pub fn glob_with_options(
         let has_excludes = !exclude_patterns.is_empty();
         let (absolute_excludes, relative_excludes): (Vec<_>, Vec<_>) = exclude_patterns
             .into_iter()
-            .flat_map(|exclude| exclude.choices)
-            .partition(|choice| Path::new(choice.as_str()).is_absolute());
+            .flat_map(|exclude| {
+                let options = exclude.options;
+                exclude
+                    .choices
+                    .into_iter()
+                    .map(move |choice| (choice, options))
+            })
+            .partition(|(choice, _)| Path::new(choice.as_str()).is_absolute());
         let state = WalkState {
             tx: &tx,
             interrupt: &interrupt,
@@ -572,8 +578,8 @@ struct WalkState<'a> {
     interrupt: &'a InterruptFlag,
     match_relative_to: &'a Path,
     options: TraversalOptions,
-    absolute_excludes: &'a [Pattern],
-    relative_excludes: &'a [Pattern],
+    absolute_excludes: &'a [(Pattern, crate::MatchOptions)],
+    relative_excludes: &'a [(Pattern, crate::MatchOptions)],
     has_excludes: bool,
     needs_parent_probe: bool,
     // Case-insensitive literal components are discovered by the matcher. Each
@@ -588,7 +594,7 @@ impl WalkState<'_> {
         if self
             .relative_excludes
             .iter()
-            .any(|p| p.matches_path(match_path))
+            .any(|(p, options)| p.matches_path_with(match_path, *options))
         {
             return true;
         }
@@ -614,7 +620,9 @@ impl WalkState<'_> {
         } else {
             path
         };
-        self.absolute_excludes.iter().any(|p| p.matches_path(path))
+        self.absolute_excludes
+            .iter()
+            .any(|(p, options)| p.matches_path_with(path, *options))
     }
 
     fn match_path<'p>(&self, path: &'p Path) -> &'p Path {
@@ -752,7 +760,12 @@ fn handle_path_candidate<'a>(
     };
 
     let is_symlink = file_type.is_symlink();
-    let symlink_target = if is_symlink && options.follow_symlinks {
+    // A literal prefix left to the matcher under `-i` is still named literally
+    // by the pattern, so follow symlinks there just as `traversal_start_dir`
+    // does without `-i`.
+    let follow_symlink =
+        options.follow_symlinks || (!is_parent && candidate_depth <= state.literal_prefix_depth);
+    let symlink_target = if is_symlink && follow_symlink {
         fs::metadata(path).ok()
     } else {
         None

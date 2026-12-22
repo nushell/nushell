@@ -139,7 +139,13 @@ pub fn glob_with(
     let exclude_programs = options
         .excludes
         .iter()
-        .map(|exclude| DcPattern::new(exclude))
+        .map(|exclude| {
+            if options.ignore_case {
+                DcPattern::with_ignore_case(exclude)
+            } else {
+                DcPattern::new(exclude)
+            }
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     Ok(Box::new(globber::glob_with_options(
@@ -998,6 +1004,139 @@ mod tests {
         assert_eq!(
             walk("dOcs/sub/../sub/*.md"),
             vec![expected_path(&["Docs", "sub", "..", "sub", "x.md"])]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn glob_with_ignore_case_applies_to_excludes() {
+        let root = unique_test_dir("ignore_case_excludes");
+        fs::create_dir_all(&root).expect("failed to create root test directory");
+        write_file(&root.join("docs/keep.md"));
+        write_file(&root.join("docs/skip.md"));
+        write_file(&root.join("docs/sub/nested.md"));
+
+        let run = |pattern: &str, excludes: &[&str], ignore_case: bool| {
+            let options = GlobWalkOptions {
+                ignore_case,
+                excludes: excludes.iter().map(|s| (*s).to_string()).collect(),
+                ..GlobWalkOptions::default()
+            };
+            collect_ok_paths(glob_with(&root, pattern, &options).expect("glob should compile"))
+                .unwrap_or_else(|err| panic!("{pattern}: {err:?}"))
+        };
+
+        assert_eq!(
+            run("Docs/../docs/*.md", &["Docs/../docs/skip.md"], true),
+            vec![expected_path(&["docs", "..", "docs", "keep.md"])]
+        );
+        assert_eq!(
+            run("Docs/*.md", &["Docs/skip.md"], true),
+            vec![expected_path(&["docs", "keep.md"])]
+        );
+        assert_eq!(
+            run("Docs/**/*.md", &["DOCS/SUB/**"], true),
+            vec![
+                expected_path(&["docs", "keep.md"]),
+                expected_path(&["docs", "skip.md"]),
+            ]
+        );
+
+        let abs_pattern = root
+            .join("Docs")
+            .join("*.md")
+            .to_string_lossy()
+            .into_owned();
+        let abs_exclude = root
+            .join("DOCS")
+            .join("SKIP.MD")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            run(&abs_pattern, &[&abs_exclude], true),
+            vec![
+                root.join("docs")
+                    .join("keep.md")
+                    .to_string_lossy()
+                    .into_owned()
+            ]
+        );
+
+        // Case-sensitive mode must keep excludes case-sensitive.
+        assert_eq!(
+            run("docs/*.md", &["Docs/skip.md"], false),
+            vec![
+                expected_path(&["docs", "keep.md"]),
+                expected_path(&["docs", "skip.md"]),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_with_ignore_case_enters_literal_prefix_symlink() {
+        let root = unique_test_dir("ignore_case_literal_symlink");
+        write_file(&root.join("target/deep/leaf.txt"));
+        write_file(&root.join("other/hidden.txt"));
+        std::os::unix::fs::symlink(root.join("target"), root.join("link"))
+            .expect("failed to create literal prefix symlink");
+        std::os::unix::fs::symlink(root.join("other"), root.join("target/nested"))
+            .expect("failed to create nested symlink");
+
+        let walk = |pattern: &str, ignore_case: bool| {
+            let options = GlobWalkOptions {
+                ignore_case,
+                follow_symlinks: false,
+                ..GlobWalkOptions::default()
+            };
+            collect_ok_paths(glob_with(&root, pattern, &options).expect("glob should compile"))
+                .unwrap_or_else(|err| panic!("ignore_case={ignore_case}, {pattern}: {err:?}"))
+        };
+
+        for ignore_case in [false, true] {
+            assert_eq!(
+                walk("link/*", ignore_case),
+                vec![
+                    expected_path(&["link", "deep"]),
+                    expected_path(&["link", "nested"]),
+                ],
+                "ignore_case={ignore_case}, link/*"
+            );
+            assert_eq!(
+                walk("link/*/..", ignore_case),
+                vec![expected_path(&["link", "deep", ".."])],
+                "ignore_case={ignore_case}, link/*/.."
+            );
+            assert_eq!(
+                walk("link/*/*", ignore_case),
+                vec![expected_path(&["link", "deep", "leaf.txt"])],
+                "ignore_case={ignore_case}, link/*/* must not enter wildcard-matched symlink"
+            );
+            assert_eq!(
+                walk("link/**", ignore_case),
+                vec![expected_path(&["link", "deep"])],
+                "ignore_case={ignore_case}, link/**"
+            );
+            assert_eq!(
+                walk("link/", ignore_case),
+                vec!["link"],
+                "ignore_case={ignore_case}, link/"
+            );
+        }
+
+        assert_eq!(
+            walk("LINK/*", true),
+            vec![
+                expected_path(&["link", "deep"]),
+                expected_path(&["link", "nested"]),
+            ]
+        );
+        assert_eq!(
+            walk("LINK/*/..", true),
+            vec![expected_path(&["link", "deep", ".."])]
         );
 
         let _ = fs::remove_dir_all(&root);
