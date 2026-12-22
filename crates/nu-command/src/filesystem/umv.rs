@@ -142,7 +142,8 @@ impl Command for UMv {
         } else {
             uu_mv::OverwriteMode::Force
         };
-        let update = if call.has_flag(engine_state, stack, "update")? {
+        let update_if_older = call.has_flag(engine_state, stack, "update")?;
+        let update = if update_if_older {
             UpdateMode::IfOlder
         } else {
             UpdateMode::All
@@ -302,27 +303,6 @@ impl Command for UMv {
             })
             .collect();
 
-        // When moving into a directory, uutils prints the error for each file it can't move, but
-        // still returns `Ok`. It only notes the failure in a process-wide exit code, which can't
-        // tell apart commands that run at the same time, for example in `par-each`. A source that
-        // is still there after the move wasn't moved, so check that instead. Leave out sources that
-        // `--no-clobber` or `--update` don't move, and the target itself: in `mv * dir` the glob
-        // also matches `dir`.
-        let must_move: Vec<PathBuf> = if into_dir {
-            moves
-                .iter()
-                .filter(|(src, dest)| {
-                    let kept = dest.exists()
-                        && (no_clobber || (update == UpdateMode::IfOlder && !is_newer(src, dest)));
-                    !kept && *src != abs_target_path
-                })
-                .map(|(src, _)| src.clone())
-                .collect()
-        } else {
-            // Errors are returned in this case
-            Vec::new()
-        };
-
         if case_only_rename {
             let src = &source_files[0];
             std::fs::rename(src, &abs_target_path).map_err(|err| {
@@ -337,7 +317,7 @@ impl Command for UMv {
             })?;
         } else {
             let mut files_for_mv = source_files;
-            files_for_mv.push(abs_target_path);
+            files_for_mv.push(abs_target_path.clone());
             let files_for_mv = files_for_mv
                 .into_iter()
                 .map(|p| p.into_os_string())
@@ -363,9 +343,30 @@ impl Command for UMv {
                 )));
             }
 
-            let not_moved: Vec<&PathBuf> = must_move
+            // When moving into a directory, uutils prints the error for each file it can't move,
+            // but still returns `Ok`. It only notes the failure in a process-wide exit code, which
+            // can't tell apart commands that run at the same time, for example in `par-each`. A
+            // source that is still there wasn't moved, so check that instead. This has to happen
+            // after the move, because a parallel `mv` can create a destination in the meantime.
+            let not_moved: Vec<&PathBuf> = moves
                 .iter()
-                .filter(|src| src.symlink_metadata().is_ok())
+                .filter(|(src, dest)| {
+                    let skipped = || {
+                        let is_older = || update_if_older && !is_newer(src, dest);
+                        dest.exists() && (no_clobber || is_older())
+                    };
+                    // In `mv * dir` the glob also matches `dir`. Compare canonical paths, since
+                    // the case can differ, but a symlink to `dir` is a source like any other.
+                    let is_target = || {
+                        !src.is_symlink()
+                            && matches!(
+                                (std::fs::canonicalize(src), std::fs::canonicalize(&abs_target_path)),
+                                (Ok(src), Ok(target)) if src == target
+                            )
+                    };
+                    into_dir && src.symlink_metadata().is_ok() && !skipped() && !is_target()
+                })
+                .map(|(src, _)| src)
                 .collect();
             if !not_moved.is_empty() {
                 let label = match not_moved.as_slice() {

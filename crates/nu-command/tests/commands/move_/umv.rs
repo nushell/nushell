@@ -833,22 +833,6 @@ fn mv_exact_verbose_reports_target_as_destination(playground: Playground) -> Res
     Ok(())
 }
 
-#[test]
-fn mv_into_directory_errors_when_nothing_was_moved(playground: Playground) -> Result {
-    playground.empty_file("foo/a.txt")?;
-    playground.empty_file("bar/foo/b.txt")?;
-
-    let err = test()
-        .cwd(playground.path())
-        .run("mv foo bar")
-        .expect_error()?;
-    assert_contains("Not all files were moved", err.to_string());
-
-    assert!(playground.path().join("foo/a.txt").exists());
-    assert!(!playground.path().join("bar/foo/a.txt").exists());
-    Ok(())
-}
-
 #[cfg(unix)]
 #[test]
 fn mv_into_read_only_directory_errors(playground: Playground) -> Result {
@@ -970,4 +954,44 @@ fn mv_errors_are_not_mixed_up_between_threads(playground: Playground) -> Result 
         .cwd(playground.path())
         .run(code)
         .expect_value_eq(true)
+}
+
+#[test]
+fn mv_no_clobber_in_parallel_does_not_error(playground: Playground) -> Result {
+    let code = "
+        mkdir bar
+        for i in 0..99 { mkdir $'src($i)'; touch $'src($i)/x' }
+        0..99 | par-each { |i| mv --no-clobber $'src($i)/x' bar } | ignore
+        ls bar | length
+    ";
+
+    test().cwd(playground.path()).run(code).expect_value_eq(1)
+}
+
+// On a case-insensitive file system, the glob matches the target with a different case.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn mv_glob_that_matches_the_target_in_another_case(playground: Playground) -> Result {
+    playground.dir("dir")?;
+    playground.empty_file("a.txt")?;
+
+    let () = test().cwd(playground.path()).run("mv * Dir")?;
+
+    assert!(playground.path().join("dir/a.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mv_symlink_to_the_target_errors_when_not_moved(playground: Playground) -> Result {
+    playground.dir("bar/link")?;
+    playground.empty_file("bar/link/x")?;
+    std::os::unix::fs::symlink("bar", playground.path().join("link"))?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv link bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
+    Ok(())
 }
