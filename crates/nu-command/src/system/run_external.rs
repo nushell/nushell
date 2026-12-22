@@ -724,7 +724,11 @@ pub fn command_not_found(
         // Whitespace like a non-breaking space looks like a normal space, but the parser
         // doesn't split on it, so it ends up in the command name. Point it out, since the
         // name in the error otherwise looks the same as what the user meant to type (#19122).
-        if let Some(hint) = unusual_whitespace_hint(name) {
+        // Skip it when a file with that exact name exists, so the not-executable hint below
+        // still applies to it.
+        if !cwd.join(name).is_file()
+            && let Some(hint) = unusual_whitespace_hint(name)
+        {
             return hint;
         }
 
@@ -819,8 +823,13 @@ fn unusual_whitespace_hint(name: &str) -> Option<String> {
         "an unusual space character"
     };
     let fixed = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fix = if fixed.is_empty() {
+        "Remove it".to_string()
+    } else {
+        format!("Replace it with a normal space: `{fixed}`")
+    };
     Some(format!(
-        "The command name contains {what} (U+{:04X}). Replace it with a normal space: `{fixed}`",
+        "The command name contains {what} (U+{:04X}). {fix}",
         c as u32
     ))
 }
@@ -1055,6 +1064,10 @@ mod test {
                 "The command name contains an unusual space character (U+2003). \
                  Replace it with a normal space: `git status`"
             )
+        );
+        assert_eq!(
+            unusual_whitespace_hint("\u{a0}").as_deref(),
+            Some("The command name contains a non-breaking space (U+00A0). Remove it")
         );
         assert_eq!(unusual_whitespace_hint("select"), None);
         assert_eq!(unusual_whitespace_hint("my command"), None);
