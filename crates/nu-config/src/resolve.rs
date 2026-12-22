@@ -91,16 +91,15 @@ pub fn resolve_paths(
     if matches!(config_home_source, ConfigHomeSource::Xdg)
         && let Some(old_config) = old_config_dir
     {
-        let new_config_empty = config_home
-            .read_dir()
-            // `nu -c 'plugin add'` can write this file without printing the warning.
-            .map_or(true, |dir| {
+        // `nu -c 'plugin add'` can write `plugin.msgpackz` without printing the warning.
+        let is_empty = |dir: &std::path::Path| {
+            dir.read_dir().map_or(true, |dir| {
                 dir.flatten()
                     .all(|entry| entry.file_name() == "plugin.msgpackz")
-            });
-        let old_config_empty = old_config
-            .read_dir()
-            .map_or(true, |mut dir| dir.next().is_none());
+            })
+        };
+        let new_config_empty = is_empty(&config_home);
+        let old_config_empty = is_empty(&old_config);
         if !old_config_empty && new_config_empty {
             warnings.push(ConfigWarning::OldConfigDirHasFiles {
                 old: old_config,
@@ -783,6 +782,29 @@ mod tests {
         std::fs::write(new_config.join("config.nu"), "").expect("config.nu should be written");
         let (_dirs, warnings) =
             resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
+        assert!(warnings.is_empty());
+
+        // When XDG_CONFIG_HOME points to the default `home/.config` and only
+        // `plugin.msgpackz` is present, do not warn about migrating a directory to itself.
+        let same_home = playground.path().join("same_home");
+        let same_xdg = same_home.join(".config");
+        let same_config = same_xdg.join("nushell");
+        std::fs::create_dir_all(&same_config).expect("same config dir should be created");
+        std::fs::write(same_config.join("plugin.msgpackz"), "")
+            .expect("plugin.msgpackz should be written");
+
+        let mut same_vars = HashMap::new();
+        same_vars.insert(
+            "XDG_CONFIG_HOME".into(),
+            same_xdg.to_string_lossy().into_owned(),
+        );
+        let same_env = TestEnv::new(same_vars)
+            .with_config_dir(same_xdg)
+            .with_home_dir(same_home)
+            .with_data_dir(playground.path().join("data"))
+            .with_cache_dir(playground.path().join("cache"));
+        let (_dirs, warnings) =
+            resolve_paths(&same_env, &CliOverrides::default()).expect("resolve should succeed");
         assert!(warnings.is_empty());
     }
 
