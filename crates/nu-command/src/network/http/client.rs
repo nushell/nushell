@@ -692,6 +692,47 @@ fn send_form_request(
     }
 }
 
+/// Serializes a record into a `multipart/form-data` boundary and raw request body.
+fn build_multipart_body(
+    record: Record,
+    span: Span,
+) -> Result<(String, Vec<u8>), ShellErrorOrRequestError> {
+    let mut builder = MultipartWriter::new();
+
+    let err = |e: std::io::Error| {
+        ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
+    };
+
+    for (col, val) in record {
+        // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
+        let escaped_col = col
+            .replace('"', "%22")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        if let Value::Binary { val, .. } = val {
+            let headers = [
+                "Content-Type: application/octet-stream".to_string(),
+                "Content-Transfer-Encoding: binary".to_string(),
+                format!(
+                    "Content-Disposition: form-data; name=\"{escaped_col}\"; filename=\"{escaped_col}\""
+                ),
+                format!("Content-Length: {}", val.len()),
+            ];
+            builder
+                .add(&mut Cursor::new(val), &headers.join("\r\n"))
+                .map_err(err)?;
+        } else {
+            let headers = format!(r#"Content-Disposition: form-data; name="{escaped_col}""#);
+            builder
+                .add(val.coerce_into_string()?.as_bytes(), &headers)
+                .map_err(err)?;
+        }
+    }
+    builder.finish().map_err(err)?;
+
+    Ok((builder.boundary, builder.data))
+}
+
 fn send_multipart_request(
     request_url: Spanned<&str>,
     body: Value,
@@ -701,35 +742,7 @@ fn send_multipart_request(
 ) -> Result<Response, ShellErrorOrRequestError> {
     let request_fn = match body {
         Value::Record { val, .. } => {
-            let mut builder = MultipartWriter::new();
-
-            let err = |e: std::io::Error| {
-                ShellErrorOrRequestError::ShellError(IoError::new(e, span, None).into())
-            };
-
-            for (col, val) in val.into_owned() {
-                if let Value::Binary { val, .. } = val {
-                    let headers = [
-                        "Content-Type: application/octet-stream".to_string(),
-                        "Content-Transfer-Encoding: binary".to_string(),
-                        format!(
-                            "Content-Disposition: form-data; name=\"{col}\"; filename=\"{col}\""
-                        ),
-                        format!("Content-Length: {}", val.len()),
-                    ];
-                    builder
-                        .add(&mut Cursor::new(val), &headers.join("\r\n"))
-                        .map_err(err)?;
-                } else {
-                    let headers = format!(r#"Content-Disposition: form-data; name="{col}""#);
-                    builder
-                        .add(val.coerce_into_string()?.as_bytes(), &headers)
-                        .map_err(err)?;
-                }
-            }
-            builder.finish().map_err(err)?;
-
-            let (boundary, data) = (builder.boundary, builder.data);
+            let (boundary, data) = build_multipart_body(val.into_owned(), span)?;
             let content_type = format!("multipart/form-data; boundary={boundary}");
 
             move || req.header("Content-Type", &content_type).send(&data)
@@ -2081,5 +2094,34 @@ mod test {
         ]);
 
         assert!(request_add_custom_headers(Some(headers), request).is_err());
+    }
+
+    #[test]
+    fn test_multipart_body_escapes_header_injection_in_field_names() {
+        let mut rec = Record::new();
+        rec.push("a%22b", Value::test_string("hello"));
+        rec.push("field\"\r\nX-Injected: text", Value::test_string("hello"));
+        rec.push(
+            "file\"\r\nX-Injected: bin",
+            Value::test_binary(vec![1, 2, 3]),
+        );
+
+        let (_boundary, data) =
+            build_multipart_body(rec, Span::test_data()).expect("multipart body should serialize");
+        let body = String::from_utf8_lossy(&data);
+
+        assert!(
+            !body.contains("\r\nX-Injected:"),
+            "unexpected injected header in multipart body:\n{body}"
+        );
+        assert!(
+            body.contains(
+                "Content-Disposition: form-data; name=\"field%22%0D%0AX-Injected: text\""
+            )
+        );
+        assert!(body.contains(
+            "Content-Disposition: form-data; name=\"file%22%0D%0AX-Injected: bin\"; filename=\"file%22%0D%0AX-Injected: bin\""
+        ));
+        assert!(body.contains(r#"Content-Disposition: form-data; name="a%22b""#));
     }
 }
