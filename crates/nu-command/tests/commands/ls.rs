@@ -14,6 +14,115 @@ fn lists_regular_files(playground: Playground) -> Result {
         .expect_value_eq(["andres.txt", "jt.txt", "yehuda.txt"])
 }
 
+#[test]
+fn lists_multiple_directory_arguments(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+    playground.empty_file("two/b.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one two | get name | each { path basename } | sort | str join ','")
+        .expect_value_eq("a.txt,b.txt")
+}
+
+#[test]
+fn missing_glob_later_path_is_rejected_up_front(playground: Playground) -> Result {
+    // `*.nope` matches nothing, so the glob is rejected along with the other patterns.
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one *.nope | first | get name | path basename")
+        .expect_error_code_eq("nu::shell::error")
+}
+
+#[test]
+fn missing_literal_later_path_is_rejected_up_front(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one missing | first | get name | path basename")
+        .expect_error_code_eq("nu::shell::io::not_found")
+}
+
+#[test]
+fn missing_quoted_glob_later_path_keeps_literal_error(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("ls one 'missing*' | first | get name | path basename")
+        .expect_shell_error()?;
+    let ShellError::Generic(err) = err else {
+        panic!("expected a generic error, got {err:?}");
+    };
+    assert_eq!(err.error, "No matches found for 'missing*'");
+    assert_eq!(err.msg, "File or folder not found");
+    assert_eq!(
+        err.help.as_deref(),
+        Some(
+            "Strings are not expanded as glob patterns. If you meant a glob, use \
+                `into glob` or backticks, as in ls `missing*`"
+        )
+    );
+
+    Ok(())
+}
+
+#[test]
+fn missing_quoted_glob_variable_later_path_is_caught(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("let p = 'x[1].txt'; try { ls one $p | first | get name } catch { 'caught' }")
+        .expect_value_eq("caught")
+}
+
+#[test]
+#[cfg(unix)]
+fn locked_literal_later_directory_is_rejected_up_front(playground: Playground) -> Result {
+    use nu_protocol::shell_error::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    playground.empty_file("one/a.txt")?;
+    playground.dir("locked")?;
+
+    let is_root = nix::unistd::Uid::effective().is_root();
+    let locked = playground.path().join("locked");
+    let original_permissions = std::fs::metadata(&locked)?.permissions();
+
+    let mut permissions = original_permissions.clone();
+    permissions.set_mode(0o000);
+    std::fs::set_permissions(&locked, permissions)?;
+    let result: Result<Value> = test()
+        .cwd(playground.path())
+        .run("ls one locked | first | get name | path basename");
+    std::fs::set_permissions(&locked, original_permissions)?;
+
+    if !is_root {
+        let err = result.expect_io_error()?;
+        assert_matches!(
+            err.kind,
+            ErrorKind::Std(std::io::ErrorKind::PermissionDenied, ..)
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn literal_path_wrapped_in_ansi_link_is_listed(playground: Playground) -> Result {
+    playground.empty_file("one/a.txt")?;
+    playground.empty_file("two/b.txt")?;
+
+    test()
+        .cwd(playground.path())
+        .run("ls one ('two' | ansi link) | get name | each { path basename } | sort | str join ','")
+        .expect_value_eq("a.txt,b.txt")
+}
+
 fn assert_ls_prunes_directory_cycle(playground: Playground) -> Result {
     playground.empty_file("a/first.txt")?;
     playground.empty_file("z/last.txt")?;

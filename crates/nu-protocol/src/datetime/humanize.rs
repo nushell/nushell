@@ -70,11 +70,6 @@ impl HumanTime {
             Self::from_seconds(years * 365 * DAY as i64)
         }
     }
-
-    /// The span from now to `date`, not rounded.
-    pub fn since_now(date: DateTime) -> Self {
-        Self::from_nanos(date.nanos_since(DateTime::now_utc()))
-    }
 }
 
 impl fmt::Display for HumanTime {

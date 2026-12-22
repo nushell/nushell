@@ -242,7 +242,7 @@ pub fn help_modules(
             long_desc.push_str("\n\n");
         }
 
-        if module.env_block.is_some() {
+        if !module.env_blocks.is_empty() {
             write!(long_desc, "This module {C}exports{RESET} environment.")
                 .expect("writing to a String is infallible");
         } else {

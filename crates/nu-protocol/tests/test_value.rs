@@ -3,8 +3,25 @@ use nu_protocol::{
     engine::{EngineState, Stack},
     record,
 };
+use nu_test_support::prelude::{Result, TestResultExt, test};
 use rstest::rstest;
 use std::cmp::Ordering;
+
+#[rstest]
+#[case("0 ** (2 ** 32)", 0)]
+#[case("1 ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32)", 1)]
+#[case("(-1) ** (2 ** 32 + 1)", -1)]
+fn integer_power_with_large_exponent(#[case] input: &str, #[case] expected: i64) -> Result {
+    test().run(input).expect_value_eq(expected)
+}
+
+#[test]
+fn integer_power_with_large_exponent_overflows() -> Result {
+    test()
+        .run("2 ** (2 ** 32)")
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
 
 #[test]
 fn test_comparison_nothing() {
@@ -148,6 +165,34 @@ fn test_float_infinity_comparison(
 }
 
 #[rstest]
+#[case("1day * 200000.0")]
+#[case("-200000.5 * 1day")]
+#[case("4611686018427387904ns * 2.0")]
+#[case("6148914691236517206ns * -1.5")]
+// Rounding the duration to f64 first puts this overflowing product just below 2^63.
+#[case("89547301328687144ns * 103.0")]
+#[case("1ns * inf")]
+#[case("1day * NaN")]
+fn duration_float_mul_overflow(#[case] input: &str) -> Result {
+    test()
+        .run(input)
+        .expect_error_code_eq("nu::shell::operator_overflow")
+}
+
+#[rstest]
+#[case("9223372036854775807ns * 1.0", i64::MAX)]
+#[case("-2.0 * 4611686018427387904ns", i64::MIN)]
+// The product is less than a nanosecond below i64::MIN before truncation.
+#[case("4611686067019394560ns * -1.9999999789265765", i64::MIN)]
+#[case("6148914691236517204ns * 1.5", i64::MAX - 1)]
+#[case("3ns * 0.5", 1)]
+fn duration_float_mul_in_range(#[case] input: &str, #[case] nanos: i64) -> Result {
+    test()
+        .run(input)
+        .expect_value_eq(Value::test_duration(nanos))
+}
+
+#[rstest]
 #[case(365 * 24 * 3600 * 1_000_000_000, "52wk 1day")]
 #[case( (((((((7 + 2) * 24 + 3) * 60 + 4) * 60) + 5) * 1000 + 6) * 1000 + 7) * 1000 + 8,
 "1wk 2day 3hr 4min 5sec 6ms 7µs 8ns")]
@@ -198,6 +243,12 @@ fn config_with_duration_max_unit(format: DurationMaxUnit) -> Config {
 #[case::mixed_ms_max(MIXED_DURATION_NS, DurationMaxUnit::Millisecond, "788645006ms 7µs 8ns")]
 #[case::mixed_us_max(MIXED_DURATION_NS, DurationMaxUnit::Microsecond, "788645006007µs 8ns")]
 #[case::mixed_ns_max(MIXED_DURATION_NS, DurationMaxUnit::Nanosecond, "788645006007008ns")]
+#[case::minimum_duration(
+    i64::MIN,
+    DurationMaxUnit::Week,
+    "-15250wk 1day 23hr 47min 16sec 854ms 775µs 808ns"
+)]
+#[case::minimum_nanosecond(i64::MIN, DurationMaxUnit::Nanosecond, "-9223372036854775808ns")]
 #[case::wk_max_unchanged(ONE_YEAR_NS, DurationMaxUnit::Week, "52wk 1day")]
 fn test_duration_max_unit_config(
     #[case] in_ns: i64,
@@ -290,4 +341,21 @@ fn test_record_partial_ord_transitivity() {
         "b" => Value::test_float(2.0),
     });
     assert_eq!(r_nan.partial_cmp(&r_num), None);
+}
+
+#[test]
+fn to_parsable_string_escapes_single_quote() {
+    let config = Config::default();
+    assert_eq!(
+        Value::test_string("it's").to_parsable_string(", ", &config),
+        r#""it's""#
+    );
+    let rec = Value::test_record(record! {
+        "it's" => Value::test_string("it's"),
+        "a1" => Value::test_int(1),
+    });
+    assert_eq!(
+        rec.to_parsable_string(", ", &config),
+        r#"{"it's": "it's", a1: 1}"#
+    );
 }

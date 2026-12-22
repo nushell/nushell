@@ -1,6 +1,6 @@
 use nu_config::ConfigFileKind;
 use nu_engine::command_prelude::*;
-use std::io::Write;
+use nu_protocol::shell_error::io::{IoError, NotFound};
 
 #[derive(Clone)]
 pub struct ConfigReset;
@@ -44,67 +44,39 @@ impl Command for ConfigReset {
         let no_backup = call.has_flag(engine_state, stack, "without-backup")?;
         let span = call.head;
         let config_path = &engine_state.config_dirs.config_home;
-        if !only_env {
-            let kind = ConfigFileKind::Config;
-            let mut nu_config = config_path.clone();
-            nu_config.push(kind.path());
-            let config_file = kind.scaffold();
+        // Both "only" switches together mean the same as neither: reset both files.
+        let reset_nu = only_nu || !only_env;
+        let reset_env = only_env || !only_nu;
+        for (reset, kind, backup_prefix) in [
+            (reset_nu, ConfigFileKind::Config, "oldconfig"),
+            (reset_env, ConfigFileKind::Env, "oldenv"),
+        ] {
+            if !reset {
+                continue;
+            }
+            let file_path = config_path.join(kind.path());
             if !no_backup {
-                let mut backup_path = config_path.clone();
-                backup_path.push(format!(
-                    "oldconfig-{}.nu",
+                let backup_path = config_path.join(format!(
+                    "{backup_prefix}-{}.nu",
                     jiff::ZonedDateTime::now().strftime("%F-%H-%M-%S"),
                 ));
-                if let Err(err) = std::fs::rename(nu_config.clone(), &backup_path) {
-                    return Err(ShellError::Io(IoError::new_with_additional_context(
+                std::fs::rename(&file_path, &backup_path).map_err(|err| {
+                    ShellError::Io(IoError::new_with_additional_context(
                         err.not_found_as(NotFound::Directory),
                         span,
                         backup_path,
-                        "config.nu could not be backed up",
-                    )));
-                }
+                        format!("{} could not be backed up", kind.path()),
+                    ))
+                })?;
             }
-            if let Ok(mut file) = std::fs::File::create(&nu_config)
-                && let Err(err) = writeln!(&mut file, "{config_file}")
-            {
-                return Err(ShellError::Io(IoError::new_with_additional_context(
-                    err.not_found_as(NotFound::File),
+            std::fs::write(&file_path, format!("{}\n", kind.scaffold())).map_err(|err| {
+                ShellError::Io(IoError::new_with_additional_context(
+                    err.not_found_as(NotFound::Directory),
                     span,
-                    nu_config,
-                    "config.nu could not be written to",
-                )));
-            }
-        }
-        if !only_nu {
-            let kind = ConfigFileKind::Env;
-            let mut env_config = config_path.clone();
-            env_config.push(kind.path());
-            let config_file = kind.scaffold();
-            if !no_backup {
-                let mut backup_path = config_path.clone();
-                backup_path.push(format!(
-                    "oldenv-{}.nu",
-                    jiff::ZonedDateTime::now().strftime("%F-%H-%M-%S"),
-                ));
-                if let Err(err) = std::fs::rename(env_config.clone(), &backup_path) {
-                    return Err(ShellError::Io(IoError::new_with_additional_context(
-                        err.not_found_as(NotFound::Directory),
-                        span,
-                        backup_path,
-                        "env.nu could not be backed up",
-                    )));
-                }
-            }
-            if let Ok(mut file) = std::fs::File::create(&env_config)
-                && let Err(err) = writeln!(&mut file, "{config_file}")
-            {
-                return Err(ShellError::Io(IoError::new_with_additional_context(
-                    err.not_found_as(NotFound::File),
-                    span,
-                    env_config,
-                    "env.nu could not be written to",
-                )));
-            }
+                    file_path,
+                    format!("{} could not be written to", kind.path()),
+                ))
+            })?;
         }
         Ok(PipelineData::empty())
     }

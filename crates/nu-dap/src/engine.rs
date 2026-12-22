@@ -102,11 +102,18 @@ fn run(
         &engine_state,
     )?);
 
+    // Run Without Debugging leaves the debugger off, so nothing it does can
+    // happen: no stop on entry, at a breakpoint or on an error (the exception
+    // filter may arrive after `launch`, and a restart carries it over), and no
+    // line recorded for time travel. Output still goes out: it comes from the
+    // stdio capture and the `print` shim, not the debugger.
     // Paired with the `deactivate_debugger` further down.
-    let dap_debugger = DapDebugger::new(state, writer.clone());
-    engine_state
-        .activate_debugger(Box::new(dap_debugger))
-        .map_err(|e| format!("activate_debugger: {e:?}"))?;
+    if !launch.no_debug {
+        let dap_debugger = DapDebugger::new(state, writer.clone());
+        engine_state
+            .activate_debugger(Box::new(dap_debugger))
+            .map_err(|e| format!("activate_debugger: {e:?}"))?;
+    }
 
     let mut stack = Stack::new();
     stack.add_env_var(
@@ -141,9 +148,11 @@ impl Target {
         let contents = std::fs::read(&program)
             .map_err(|e| format!("cannot read {}: {e}", program.display()))?;
 
+        // An empty `cwd` is no cwd, not a `$env.PWD` of "".
         let cwd = launch
             .cwd
             .clone()
+            .filter(|cwd| !cwd.trim().is_empty())
             .or_else(|| program.parent().map(|p| p.to_string_lossy().to_string()))
             .unwrap_or_else(|| ".".into());
 
@@ -185,10 +194,9 @@ fn prepare_engine(
     engine_state = register_dap_commands(engine_state, state, writer)?;
 
     // A per-run interrupt flag, not the host's: a flag left raised by one run
-    // would abort the next one instantly on `restart`.
-    engine_state.set_signals(Signals::new(Arc::new(std::sync::atomic::AtomicBool::new(
-        false,
-    ))));
+    // would abort the next one instantly on `restart`. Each run has its own
+    // `DebugState`, and terminate and restart raise this flag through it.
+    engine_state.set_signals(Signals::new(state.run_interrupt.clone()));
 
     engine_state.add_env_var(
         String::from("PWD"),
@@ -377,7 +385,7 @@ fn call_entry(
         let mut working_set = StateWorkingSet::new(engine_state);
         let block = nu_parser::parse(
             &mut working_set,
-            Some("<entry-call>"),
+            Some(crate::source_map::ENTRY_CALL_SOURCE),
             source.as_bytes(),
             false,
         );

@@ -202,3 +202,133 @@ fn detect_columns_no_panic_with_multibyte_data() -> Result {
         )
         .expect_value_eq("1.0.0-canar…")
 }
+
+// A header such as "Mounted on" can have two words above one value (#17477).
+#[rstest]
+#[case::trailing("2..3")]
+#[case::negative("(-2)..(-1)")]
+#[case::open_ended("2..")]
+fn detect_columns_combine_multiword_header(#[case] range: &str) -> Result {
+    let input = indoc! {"
+        Filesystem      Size Mounted on
+        tmpfs           7.7G /dev/shm
+        efivarfs        192K /sys/firmware/efi/efivars
+        /dev/nvme0n1p2 1022M /boot
+    "};
+    test()
+        .run_with_data(
+            format!("$in | detect columns --combine-columns {range}"),
+            input,
+        )
+        .expect_value_eq(test_table![
+            ["Filesystem", "Size", "Mounted"];
+            ["tmpfs", "7.7G", "/dev/shm"],
+            ["efivarfs", "192K", "/sys/firmware/efi/efivars"],
+            ["/dev/nvme0n1p2", "1022M", "/boot"]
+        ])
+}
+
+#[test]
+fn detect_columns_combine_uses_display_width() -> Result {
+    let input = indoc! {"
+        Filesystem          Size  Used Avail Use% Mounted on
+        devtmpfs            787M     0  787M   0% /dev
+        //nas/Médias        1.8T     0  1.8T   0% /mnt/empty
+        //nas/写真          1.8T  1.2T  600G   1% /mnt/photos
+    "};
+    test()
+        .run_with_data("$in | detect columns -c 5..6", input)
+        .expect_value_eq(test_table![
+            ["Filesystem", "Size", "Used", "Avail", "Use%", "Mounted"];
+            ["devtmpfs", "787M", "0", "787M", "0%", "/dev"],
+            ["//nas/Médias", "1.8T", "0", "1.8T", "0%", "/mnt/empty"],
+            ["//nas/写真", "1.8T", "1.2T", "600G", "1%", "/mnt/photos"]
+        ])
+}
+
+#[test]
+fn detect_columns_combine_header_keeps_following_columns() -> Result {
+    test()
+        .run_with_data(
+            "$in | detect columns -c 1..2",
+            "Id First name City\n1        Ada  London\n2  Grace Lee  NewYork",
+        )
+        .expect_value_eq(test_table![
+            ["Id", "First", "City"];
+            ["1", "Ada", "London"],
+            ["2", "Grace Lee", "NewYork"]
+        ])
+}
+
+#[rstest]
+#[case::without_range("detect columns")]
+#[case::no_header("detect columns --no-headers -c 1..2")]
+#[case::wrong_width("detect columns -c 0..2")]
+fn detect_columns_unexplained_mismatch_preserves_input(#[case] command: &str) -> Result {
+    test()
+        .run_with_data(
+            format!("$in | {command} | get data"),
+            "Id First name City\n1 Ada London",
+        )
+        .expect_value_eq(vec!["Id First name City", "1 Ada London"])
+}
+
+#[test]
+fn detect_columns_combine_preserves_separator_lines() -> Result {
+    test()
+        .run_with_data(
+            "$in | detect columns -c 0..1 | get data",
+            "a b\n---+---\n1 2",
+        )
+        .expect_value_eq(vec!["a b", "---+---", "1 2"])
+}
+
+#[test]
+fn detect_columns_combine_accepts_short_rows_after_full_rows() -> Result {
+    let input = indoc! {"
+        Filesystem Size Mounted on
+        foo          1G /mnt/My Drive
+        tmpfs      7.7G /dev/shm
+    "};
+    test()
+        .run_with_data("$in | detect columns -c 2..3", input)
+        .expect_value_eq(test_table![
+            ["Filesystem", "Size", "Mounted"];
+            ["foo", "1G", "/mnt/My Drive"],
+            ["tmpfs", "7.7G", "/dev/shm"]
+        ])
+}
+
+#[rstest]
+#[case::wrong_range(
+    "0..1",
+    "Filesystem      Size  Used Avail Use% Mounted on",
+    "devtmpfs        787M     0  787M   0% /dev"
+)]
+#[case::split_date(
+    "2..3",
+    "Generation  Build-date           NixOS version           Kernel  Configuration Revision  Specialisation  Current",
+    "113         2026-02-10 15:29:01  26.05.20260208.d6c7193  6.18.9  Unknown                 []              True"
+)]
+fn detect_columns_combine_rejects_misaligned_fields(
+    #[case] range: &str,
+    #[case] header: &str,
+    #[case] row: &str,
+) -> Result {
+    test()
+        .run_with_data(
+            format!("$in | detect columns -c {range} | get data"),
+            format!("{header}\n{row}"),
+        )
+        .expect_value_eq([header, row])
+}
+
+#[test]
+fn detect_columns_combine_checks_alignment_on_each_short_row() -> Result {
+    test()
+        .run_with_data(
+            "$in | detect columns -c 1..2 | last | get data",
+            "Id First name City\n1  Ada        London\n2 Grace Rome",
+        )
+        .expect_value_eq("2 Grace Rome")
+}

@@ -197,6 +197,19 @@ pub fn parse_source(working_set: &mut StateWorkingSet, lite_command: &LiteComman
                             Type::Any,
                         )]);
                     }
+                    // A directory, or a file that can't be read, has no contents to source.
+                    // Without this error the call runs without its block and fails with
+                    // "Cannot find column 'block_id'" (#12042).
+                    working_set.error(if path.is_dir() {
+                        ParseError::LabeledErrorWithHelp {
+                            error: "Can't source a directory".into(),
+                            label: format!("{filename} is a directory"),
+                            help: "source a file inside it, or import it with `use`".into(),
+                            span: spans[1],
+                        }
+                    } else {
+                        ParseError::SourcedFileNotFound(filename, spans[1])
+                    });
                 } else {
                     working_set.error(ParseError::SourcedFileNotFound(filename, spans[1]));
                 }

@@ -23,15 +23,3 @@ fn export_command_unexpected() -> Result {
         err => Err(err.into()),
     }
 }
-
-#[test]
-fn export_alias_should_not_panic() -> Result {
-    let err = test().run("export alias").expect_parse_error()?;
-    match err {
-        ParseError::UnknownState(msg, ..) => {
-            assert_eq!(msg, "Missing positional after call check");
-            Ok(())
-        }
-        err => Err(err.into()),
-    }
-}

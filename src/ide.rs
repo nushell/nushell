@@ -31,7 +31,7 @@ fn find_id(
     let flattened = flatten_block(working_set, &block);
 
     if let Ok(location) = location.as_int() {
-        let location = location as usize + offset;
+        let location = usize::try_from(location.max(0)).ok()?.checked_add(offset)?;
         for item in flattened {
             if location >= item.0.start && location < item.0.end {
                 match &item.1 {

@@ -19,9 +19,9 @@
 //! threads to serialize to YAML at the same time.
 //! This design is pretty delicate though, so nothing from the serializer internals is exposed.
 //!
-//! For now, the serializer does not support tags directly.
-//! To handle this, we use [`FmtHandle`] to access the underlying string directly and write to it
-//! around the [`YamlSerializer`](serde_saphyr::ser::YamlSerializer).
+//! Local tags are emitted via [`Tagged`], while global core tags (`!!binary`, `!!timestamp`) and
+//! document directives/separators use [`FmtHandle`] to write to the underlying string around the
+//! [`YamlSerializer`](serde_saphyr::ser::YamlSerializer) so shorthand `!!` tags stay intact.
 //!
 //! This documentation is private to the implementors, as this module itself is not public.
 //! Only [`serialize`], [`SerializeOptions`], and their field types are public.
@@ -40,7 +40,7 @@ use serde::{
     ser::{Error, SerializeMap},
 };
 use serde_saphyr::{
-    DoubleQuoted, FlowMap, FlowSeq, FoldStr, LitStr, Serializer, SingleQuoted, ser_options,
+    DoubleQuoted, FlowMap, FlowSeq, FoldStr, LitStr, Serializer, SingleQuoted, Tagged, ser_options,
 };
 use std::{
     cell::RefCell,
@@ -213,6 +213,7 @@ pub fn serialize(
             Spec::V1_1 => false,
             Spec::V1_2 => true,
         },
+        no_lang_directive: true,
     };
 
     // set options to thread local but remove it after to free the potential lingering engine state
@@ -233,11 +234,6 @@ pub fn serialize(
             }
         })
     }
-
-    // clear out any preambles by the serializer
-    ().serialize(&mut serializer)
-        .map_err(|err| SerializeError::Serializer { err, span })?;
-    with_writer(|writer| writer.take());
 
     let write_directives = |writer: &mut FmtHandle<String>| {
         match spec {
@@ -298,9 +294,10 @@ thread_local! {
     static OPTIONS: RefCell<SerializeOptions> = RefCell::new(SerializeOptions::default());
 }
 
-// Tags are written directly to the underlying string before handing the value to serde_saphyr.
-// The spacing around a tag depends on whether the value is in a mapping or sequence, so keep a
-// small container stack alongside serde's serializer state.
+// Global core tags (`!!binary`, `!!timestamp`) are written directly to the underlying string
+// before handing the value to serde_saphyr, because `Tagged` cannot emit `!!` shorthand tags.
+// The spacing around those tags depends on whether the value is in a mapping or sequence, so keep
+// a small container stack alongside serde's serializer state. Local `!` tags use `Tagged`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Container {
     Map,
@@ -367,7 +364,18 @@ impl Serialize for YamlValue<'_> {
     {
         // Formatted only by the tagged variants below; most values have no tag to write.
         let tag = self.tag();
-        fn serialize_with_tag<S: serde::Serializer>(
+        fn serialize_local_tag<S: serde::Serializer>(
+            serializer: S,
+            tag: KnownTag,
+            value: impl Serialize,
+        ) -> Result<S::Ok, S::Error> {
+            Tagged(value, Some(tag.to_string())).serialize(serializer)
+        }
+
+        // Preserve `!!binary` and `!!timestamp` shorthand output: `serde_saphyr::Tagged`
+        // treats `!` prefixes as local tags (percent-encoding a second `!`) and emits
+        // global URIs verbatim as `!<tag:yaml.org,2002:...>`.
+        fn serialize_core_tag<S: serde::Serializer>(
             serializer: S,
             tag: KnownTag,
             value: impl Serialize,
@@ -403,7 +411,7 @@ impl Serialize for YamlValue<'_> {
                     if let Some(span) = block.and_then(|block| block.span) {
                         let contents = engine_state.get_span_contents(span);
                         let contents = String::from_utf8_lossy(contents);
-                        serialize_with_tag(serializer, tag, contents)
+                        serialize_local_tag(serializer, tag, contents)
                     } else if block.is_some() {
                         Err(S::Error::custom(SerializeError::CLOSURE_SPAN_NOT_FOUND))
                     } else {
@@ -427,7 +435,7 @@ impl Serialize for YamlValue<'_> {
         let serialize_error = |error: &ShellError, serializer: S| {
             OPTIONS.with_borrow(|options| match &options.non_roundtrip {
                 NonRoundtrip::Null => serializer.serialize_unit(),
-                NonRoundtrip::Lossy { .. } => serialize_with_tag(serializer, tag, error),
+                NonRoundtrip::Lossy { .. } => serialize_local_tag(serializer, tag, error),
                 NonRoundtrip::Error => {
                     Err(S::Error::custom(SerializeError::NON_ROUNDTRIPPABLE_ERROR))
                 }
@@ -435,7 +443,7 @@ impl Serialize for YamlValue<'_> {
         };
 
         let serialize_binary = |bytes: &[u8], serializer: S| {
-            serialize_with_tag(serializer, tag, BASE64_STANDARD.encode(bytes))
+            serialize_core_tag(serializer, tag, BASE64_STANDARD.encode(bytes))
         };
 
         match self {
@@ -453,15 +461,15 @@ impl Serialize for YamlValue<'_> {
             YamlValue::Null => serializer.serialize_unit(),
 
             // tagged types, requires a bit more work
-            YamlValue::Glob(glob) => serialize_with_tag(serializer, tag, glob),
-            YamlValue::Filesize(filesize) => serialize_with_tag(serializer, tag, filesize),
-            YamlValue::Duration(duration) => serialize_with_tag(serializer, tag, duration),
-            YamlValue::Date(date_time) => serialize_with_tag(serializer, tag, date_time),
-            YamlValue::Range(range) => serialize_with_tag(serializer, tag, range),
+            YamlValue::Glob(glob) => serialize_local_tag(serializer, tag, glob),
+            YamlValue::Filesize(filesize) => serialize_local_tag(serializer, tag, filesize),
+            YamlValue::Duration(duration) => serialize_local_tag(serializer, tag, duration),
+            YamlValue::Date(date_time) => serialize_core_tag(serializer, tag, date_time),
+            YamlValue::Range(range) => serialize_local_tag(serializer, tag, range),
             YamlValue::Closure(closure) => serialize_closure(closure, serializer),
             YamlValue::Error(shell_error) => serialize_error(shell_error, serializer),
             YamlValue::Binary(bytes) => serialize_binary(bytes, serializer),
-            YamlValue::CellPath(cell_path) => serialize_with_tag(serializer, tag, cell_path),
+            YamlValue::CellPath(cell_path) => serialize_local_tag(serializer, tag, cell_path),
         }
     }
 }
@@ -758,6 +766,151 @@ mod tests {
             ---
         "}));
         assert_contains("message: \"hello\"", yaml);
+        Ok(())
+    }
+
+    #[test]
+    fn serialize_multiple_empty_list_writes_nothing() -> Result {
+        let options = SerializeOptions::default().with_multiple(true);
+        assert_eq!(serialize(&Value::test_list(vec![]), SPAN, options)?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn serialize_all_local_tags_across_contexts() -> Result {
+        use nu_protocol::ast::{Block, CellPath, PathMember};
+        use nu_protocol::casing::Casing;
+        use nu_protocol::engine::{Closure, StateWorkingSet};
+        use std::{ops::Bound, sync::Arc};
+
+        let mut engine_state = EngineState::new();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        let start = working_set.next_span_start();
+        let source = b"{|x| $x + 1}";
+        let _ = working_set.add_file("test.nu", source);
+        let mut block = Block::new_with_capacity(0);
+        block.span = Some(Span::new(start, start + source.len()));
+        let block_id = working_set.add_block(Arc::new(block));
+        engine_state.merge_delta(working_set.render())?;
+
+        let closure = Value::closure(
+            Closure {
+                block_id,
+                captures: vec![],
+            },
+            SPAN,
+        );
+        let error = ShellError::NushellFailed {
+            msg: "test failure".into(),
+        }
+        .into_value(SPAN);
+        let range = Range::new_int(Some(1), Some(3), Some(Bound::Included(5))).into_value(SPAN);
+        let cell_path = Value::test_cell_path(CellPath {
+            members: vec![PathMember::test_string("name", false, Casing::Sensitive)],
+        });
+
+        let roundtrippable = test_record! {
+            "glob" => Value::test_glob("*.nu"),
+            "size" => Value::test_filesize(1024),
+            "dur" => Value::test_duration(5),
+            "range" => range.clone(),
+            "path" => cell_path.clone(),
+            "list" => [
+                Value::test_glob("src/*.rs"),
+                Value::test_filesize(2048),
+                Value::test_duration(10),
+                range,
+                cell_path,
+                Value::test_list(vec![Value::test_duration(15)]),
+            ],
+        };
+
+        let yaml = serialize(&roundtrippable, SPAN, SerializeOptions::default())?;
+        assert_eq!(
+            yaml,
+            indoc! {r#"
+                glob: !glob "*.nu"
+                size: !filesize 1024
+                dur: !duration 5
+                range: !range 1..3..5
+                path: !cell-path $.name
+                list:
+                - !glob src/*.rs
+                - !filesize 2048
+                - !duration 10
+                - !range 1..3..5
+                - !cell-path $.name
+                - - !duration 15
+            "#}
+        );
+
+        let parsed = parse(
+            yaml.as_str().into_spanned(SPAN),
+            SPAN,
+            ParseOptions::default(),
+        )?;
+        assert_eq!(parsed, roundtrippable);
+
+        let lossy_opts = SerializeOptions::default().with_non_roundtrip(NonRoundtrip::Lossy {
+            engine_state: Box::new(engine_state),
+        });
+        let lossy_root = serialize(&closure, SPAN, lossy_opts.clone())?;
+        assert_eq!(lossy_root, "!closure \"{|x| $x + 1}\"\n");
+
+        let lossy_nested = serialize(
+            &test_record! {
+                "closure" => closure.clone(),
+                "error" => error.clone(),
+                "items" => [closure, error],
+            },
+            SPAN,
+            lossy_opts,
+        )?;
+        assert_contains(
+            "closure: !closure \"{|x| $x + 1}\"\n",
+            lossy_nested.as_str(),
+        );
+        assert_contains("error: !error\n", lossy_nested.as_str());
+        assert_contains("- !closure \"{|x| $x + 1}\"\n", lossy_nested.as_str());
+        assert_contains("- !error\n", lossy_nested.as_str());
+
+        Ok(())
+    }
+
+    #[test]
+    fn serialize_core_tags_binary_and_timestamp_preserve_shorthand() -> Result {
+        let bin = Value::test_binary([0, 1, 2, 3]);
+        let ts = DateTime::UNIX_EPOCH.into_value(SPAN);
+
+        let root_bin = serialize(&bin, SPAN, SerializeOptions::default())?;
+        assert_eq!(root_bin, "!!binary AAECAw==\n");
+
+        let root_ts = serialize(&ts, SPAN, SerializeOptions::default())?;
+        assert_eq!(root_ts, "!!timestamp 1970-01-01T00:00:00Z\n");
+
+        let structured = test_record! {
+            "bin" => bin.clone(),
+            "ts" => ts.clone(),
+            "items" => [bin, ts],
+        };
+        let yaml = serialize(&structured, SPAN, SerializeOptions::default())?;
+        assert_eq!(
+            yaml,
+            indoc! {"
+                bin: !!binary AAECAw==
+                ts: !!timestamp 1970-01-01T00:00:00Z
+                items:
+                - !!binary AAECAw==
+                - !!timestamp 1970-01-01T00:00:00Z
+            "}
+        );
+
+        let parsed = parse(
+            yaml.as_str().into_spanned(SPAN),
+            SPAN,
+            ParseOptions::default(),
+        )?;
+        assert_eq!(parsed, structured);
         Ok(())
     }
 }

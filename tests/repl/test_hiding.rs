@@ -3,6 +3,15 @@ use rstest::rstest;
 
 use crate::repl::tests::{TestResult, fail_test, run_test};
 
+// The fix for #5985 must not hide a later definition in the same block.
+#[rstest]
+fn hide_before_definition_in_same_block(#[values("foo", "length")] name: &str) -> TestResult {
+    run_test(
+        &format!("hide {name}; def {name} [] {{ 'new' }}; {name}"),
+        "new",
+    )
+}
+
 /// A `hide` in a nested block hides the name in that block only, even when the block never runs.
 #[rstest]
 fn hide_in_nested_block_stays_in_block(

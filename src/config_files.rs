@@ -154,7 +154,7 @@ pub(crate) fn read_config_file(
         }
 
         let config_name = config_kind.name();
-        if engine_state.is_mcp || engine_state.is_dap {
+        if engine_state.is_mcp || engine_state.is_lsp || engine_state.is_dap {
             eprintln!(
                 "{} file created at: {}",
                 config_name,
@@ -316,6 +316,19 @@ fn eval_default_config(
     if let Err(e) = engine_state.merge_env(stack) {
         report_shell_error(Some(stack), engine_state, &e);
     }
+}
+
+/// The stack the startup files run on when stdout carries a server's protocol: `--lsp`, `--dap`,
+/// and `--mcp` over stdio. Nothing they run reaches stdout. An external in any statement writes
+/// straight to stderr, a value the last statement returns is printed to stderr like `print` in
+/// these modes, and externals get no stdin, since stdin carries the protocol too. The last
+/// statement's output isn't collected: a process it leaves in the background could hold the pipe
+/// open and keep the server from starting.
+pub(crate) fn server_startup_stack() -> Stack {
+    Stack::new()
+        .reset_pipes()
+        .stdout_to_stderr()
+        .suppress_stdin()
 }
 
 pub(crate) fn setup_config(

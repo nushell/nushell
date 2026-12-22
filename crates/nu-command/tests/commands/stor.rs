@@ -87,3 +87,42 @@ fn stor_import_missing_file_keeps_existing_data(playground: Playground) -> Resul
         .run(code)
         .expect_value_eq(1i64)
 }
+
+#[test]
+fn stor_import_empty_file_errors_and_keeps_existing_data(playground: Playground) -> Result {
+    let empty = playground.path().join("empty.sqlite");
+    std::fs::write(&empty, b"").unwrap();
+    let empty_db = empty.to_string_lossy().into_owned();
+
+    let err = test()
+        .env("EMPTY_DB", empty_db.clone())
+        .run::<Value>("stor import --file-name $env.EMPTY_DB")
+        .expect_error()?;
+    assert_contains("Not a SQLite file", &err.to_string());
+
+    let code = "
+        stor create --table-name stor_import_empty_table --columns { id: int };
+        stor insert -t stor_import_empty_table --data-record { id: 1 };
+        try { stor import --file-name $env.EMPTY_DB };
+        char newline | save -f $env.EMPTY_DB;
+        try { stor import --file-name $env.EMPTY_DB };
+        stor open | query db 'select id from stor_import_empty_table' | get 0.id
+    ";
+
+    test()
+        .env("EMPTY_DB", empty_db)
+        .run(code)
+        .expect_value_eq(1i64)
+}
+
+#[test]
+fn stor_open_table_cell_path_optional_and_casing() -> Result {
+    let code = "
+        stor create --table-name stor_cell_path_table --columns { id: int };
+        stor insert -t stor_cell_path_table -d { id: 1 };
+        let t = (stor open).stor_cell_path_table;
+        [$t.missing? $t.ID!] | to nuon
+    ";
+
+    test().run(code).expect_value_eq("[[null], [1]]")
+}

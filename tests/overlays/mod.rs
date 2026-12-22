@@ -328,8 +328,34 @@ fn hide_last_overlay() -> Result {
         "foo",
     ];
 
-    test().run(commands.join("; ")).expect_parse_error()?;
+    test().run(commands.join("; ")).expect_shell_error()?;
     test().run_multiple(commands).expect_shell_error()?;
+    Ok(())
+}
+
+#[test]
+fn hide_last_overlay_in_block() -> Result {
+    let commands = [
+        r#"module spam { export def foo [] { "foo" } }"#,
+        "overlay use spam",
+        "do { overlay hide; foo }",
+    ];
+
+    test().run(commands.join("; ")).expect_shell_error()?;
+    test().run_multiple(commands).expect_shell_error()?;
+    Ok(())
+}
+
+#[test]
+fn hide_overlay_in_block_keeps_block_names() -> Result {
+    let commands = [
+        r#"module spam { export def foo [] { "foo" } }"#,
+        "overlay use spam",
+        "do { let x = 5; overlay hide spam; $x }",
+    ];
+
+    test().run(commands.join("; ")).expect_value_eq(5)?;
+    test().run_multiple(commands).expect_value_eq(5)?;
     Ok(())
 }
 
@@ -1867,4 +1893,20 @@ fn overlay_reload_keeps_your_own_definitions(
     let () = tester.run(r#""export def foo [] { 'new' }" | save -f spam.nu"#)?;
     let () = tester.run("overlay use spam.nu")?;
     tester.run(call).expect_value_eq(expected)
+}
+
+// #7291: overlay use imports both environment changes from a file.
+#[test]
+fn multiple_export_env_overlay(playground: Playground) -> Result {
+    playground.file(
+        "multi.nu",
+        indoc::indoc! {"
+        export-env { $env.FOO = 'foo' }
+        export-env { $env.BAR = 'bar' }
+    "},
+    )?;
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("overlay use multi.nu")?;
+    tester.run("$env.FOO").expect_value_eq("foo")?;
+    tester.run("$env.BAR").expect_value_eq("bar")
 }

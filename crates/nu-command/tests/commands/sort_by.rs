@@ -122,3 +122,66 @@ fn fail_on_non_iterator() -> Result {
         .run("1 | sort-by")
         .expect_error_code_eq("nu::parser::input_type_mismatch")
 }
+
+#[test]
+fn closure_key_is_stable_and_ordered() -> Result {
+    test()
+        .run("[[a b]; [3 x] [1 y] [2 z] [1 w] [3 v]] | sort-by {|r| $r.a} | get b | str join")
+        .expect_value_eq("ywzxv")
+}
+
+#[test]
+fn closure_key_combined_with_column() -> Result {
+    test()
+        .run("[[a b]; [1 y] [2 z] [1 w]] | sort-by {|r| $r.a} b | get b | str join")
+        .expect_value_eq("wyz")
+}
+
+#[test]
+fn closure_key_runs_once_per_item() -> Result {
+    let code = r#"
+        let f = (mktemp)
+        1..50 | reverse | sort-by {|x| "." | save --append --force $f; $x} | ignore
+        let n = (open --raw $f | str length)
+        rm $f
+        $n
+    "#;
+    test().run(code).expect_value_eq(50)
+}
+
+#[test]
+fn closure_key_error_is_reported() -> Result {
+    // Only the item `2` fails, so the error must be the closure's own, whatever the compare order.
+    let err = test()
+        .run(r#"[3 2 1] | sort-by {|x| if $x == 2 { error make {msg: "key failed"} } else { $x }}"#)
+        .expect_labeled_error()?;
+    assert_eq!(err.msg, "key failed");
+    Ok(())
+}
+
+#[test]
+fn closure_key_does_not_run_for_single_item() -> Result {
+    test()
+        .run("[1] | sort-by {|x| error make {msg: boom}} | first")
+        .expect_value_eq(1)
+}
+
+#[test]
+fn later_key_closure_only_runs_on_ties() -> Result {
+    // The second key would fail on the `a` row (`null.size`), but `a` never ties on `name`.
+    test()
+        .run("[[name info]; [b {size: 2}] [b {size: 1}] [a null]] | sort-by name {|r| $r.info.size} | get name | str join")
+        .expect_value_eq("abb")?;
+    // Same for a key that cannot be converted for one row.
+    test()
+        .run("[[kind v]; [int 10] [int 9] [str abc]] | sort-by kind {|r| $r.v | into int} | get v | to nuon")
+        .expect_value_eq("[9, 10, abc]")
+}
+
+#[test]
+fn closure_key_may_return_different_values_per_call() -> Result {
+    // Used to panic: "user-provided comparison function does not correctly implement a total order".
+    test()
+        .run("1..100 | sort-by {|x| random int 0..1000} | length")
+        .expect_value_eq(100)
+}

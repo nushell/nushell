@@ -403,3 +403,35 @@ fn non_empty_inputs_succeed_with_rows_in_strict_mode() -> Result {
         .run("1.. | last -s 0")
         .expect_value_eq(Value::test_list(vec![]))
 }
+
+/// Counting through these ranges item by item would take years.
+#[rstest]
+#[case::int("0..9223372036854775807 | last", "9223372036854775807")]
+#[case::int_rows(
+    "0..9223372036854775807 | last 2",
+    "[9223372036854775806, 9223372036854775807]"
+)]
+#[case::int_step("0..2..9223372036854775807 | last", "9223372036854775806")]
+#[case::int_exclusive("0..<9223372036854775807 | last", "9223372036854775806")]
+#[case::float(
+    "0.0..0.5..1000000000000.0 | last 2",
+    "[999999999999.5, 1000000000000.0]"
+)]
+fn last_of_a_long_range_does_not_count_through_it(
+    #[case] code: &str,
+    #[case] expected: &str,
+) -> Result {
+    test()
+        .run(format!("{code} | to nuon"))
+        .expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::more_rows_than_items("1..3 | last 10", "[1, 2, 3]")]
+#[case::empty("3..1 | last 2", "[]")]
+#[case::empty_single("3..1 | last", "null")]
+fn last_of_a_short_range(#[case] code: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("{code} | to nuon"))
+        .expect_value_eq(expected)
+}

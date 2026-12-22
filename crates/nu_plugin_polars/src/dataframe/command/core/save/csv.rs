@@ -2,12 +2,12 @@ use std::{fs::File, path::PathBuf, sync::Arc};
 
 use log::debug;
 use nu_plugin::EvaluatedCall;
-use nu_protocol::{ShellError, Spanned, shell_error::generic::GenericError};
+use nu_protocol::{ShellError, shell_error::generic::GenericError};
 use polars::prelude::{CsvWriter, SerWriter, UnifiedSinkArgs};
 use polars_io::csv::write::{CsvWriterOptions, SerializeOptions};
 
 use crate::{
-    command::core::resource::Resource,
+    command::core::{open::delimiter_byte, resource::Resource},
     values::{NuDataFrame, NuLazyFrame},
 };
 
@@ -21,10 +21,7 @@ pub(crate) fn command_lazy(
     let file_span = resource.span;
     let file_path = resource.as_string();
     debug!("Writing csv file {file_path}");
-    let delimiter: Option<Spanned<String>> = call.get_flag("csv-delimiter")?;
-    let separator = delimiter
-        .and_then(|d| d.item.chars().next().map(|c| c as u8))
-        .unwrap_or(b',');
+    let separator = delimiter_byte(call.get_flag("csv-delimiter")?, b',')?;
 
     let no_header: bool = call.has_flag("csv-no-header")?;
 
@@ -60,7 +57,7 @@ pub(crate) fn command_eager(
 ) -> Result<(), ShellError> {
     let file_span = resource.span;
     let file_path: PathBuf = resource.as_path_buf();
-    let delimiter: Option<Spanned<String>> = call.get_flag("csv-delimiter")?;
+    let separator = delimiter_byte(call.get_flag("csv-delimiter")?, b',')?;
     let no_header: bool = call.has_flag("csv-no-header")?;
 
     let mut file = File::create(file_path).map_err(|e| {
@@ -71,33 +68,9 @@ pub(crate) fn command_eager(
         ))
     })?;
 
-    let writer = CsvWriter::new(&mut file);
-
-    let writer = if no_header {
-        writer.include_header(false)
-    } else {
-        writer.include_header(true)
-    };
-
-    let mut writer = match delimiter {
-        None => writer,
-        Some(d) => {
-            if d.item.len() != 1 {
-                return Err(ShellError::Generic(GenericError::new(
-                    "Incorrect delimiter",
-                    "Delimiter has to be one char",
-                    d.span,
-                )));
-            } else {
-                let delimiter = match d.item.chars().next() {
-                    Some(d) => d as u8,
-                    None => unreachable!(),
-                };
-
-                writer.with_separator(delimiter)
-            }
-        }
-    };
+    let mut writer = CsvWriter::new(&mut file)
+        .include_header(!no_header)
+        .with_separator(separator);
 
     writer.finish(&mut df.to_polars()).map_err(|e| {
         ShellError::Generic(GenericError::new(
@@ -111,7 +84,43 @@ pub(crate) fn command_eager(
 
 #[cfg(test)]
 pub mod test {
-    use crate::command::core::save::test::{test_eager_save, test_lazy_save};
+    use crate::command::core::save::test::{test_eager_save, test_lazy_save, tmp_dir_sandbox};
+
+    #[test]
+    fn invalid_csv_delimiters_preserve_output() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, mut plugin) = tmp_dir_sandbox()?;
+        let path = dir.path().join("out.csv");
+        for mode in ["into-lazy", "into-df"] {
+            for delimiter in ["ab", "", "é"] {
+                std::fs::write(&path, "keep")?;
+                let result = plugin.eval(&format!(
+                    "[[a b]; [1 2]] | polars {mode} | polars save out.csv --csv-delimiter '{delimiter}'"
+                ));
+                assert!(
+                    result.is_err_and(|e| format!("{e:?}").contains("Incorrect delimiter")),
+                    "expected rejection of {delimiter:?} with {mode}"
+                );
+                assert_eq!(std::fs::read_to_string(&path)?, "keep");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_delimiter_override() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, mut plugin) = tmp_dir_sandbox()?;
+        for mode in ["into-df", "into-lazy"] {
+            let name = format!("{mode}.csv");
+            let _ = plugin.eval(&format!(
+                "[[a b]; [1 2]] | polars {mode} | polars save {name} --csv-delimiter ';' --csv-no-header"
+            ))?;
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name))?.trim_end(),
+                "1;2"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     pub fn test_csv_eager_save() -> Result<(), Box<dyn std::error::Error>> {
