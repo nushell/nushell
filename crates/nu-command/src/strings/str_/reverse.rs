@@ -1,5 +1,6 @@
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub struct StrReverse;
@@ -96,7 +97,10 @@ impl Command for StrReverse {
 
 fn action(input: &Value, _arg: &CellPathOnlyArgs, head: Span) -> Value {
     match input {
-        Value::String { val, .. } => Value::string(val.chars().rev().collect::<String>(), head),
+        // Reverse grapheme clusters, so that accents stay on their letter and emoji stay whole.
+        Value::String { val, .. } => {
+            Value::string(val.graphemes(true).rev().collect::<String>(), head)
+        }
         Value::Error { .. } => input.clone(),
         _ => Value::error(
             ShellError::OnlySupportsThisInputType {
