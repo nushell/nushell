@@ -12,8 +12,6 @@ impl Command for Items {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .handed(Handed::Item)
-            .follows(Follows::Each)
             .input_output_types(vec![(Type::record(), Type::Any)])
             .required(
                 "closure",

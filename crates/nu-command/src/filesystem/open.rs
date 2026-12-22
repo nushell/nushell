@@ -45,7 +45,6 @@ impl Command for Open {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("open")
-            .flag_output("raw", Type::String)
             .input_output_types(vec![
                 (Type::Nothing, Type::Any),
                 (Type::String, Type::Any),

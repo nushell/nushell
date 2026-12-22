@@ -39,17 +39,19 @@ impl Command for Du {
 
     fn signature(&self) -> Signature {
         Signature::build("du")
-            .input_output_types(vec![(
-                Type::Nothing,
-                Type::Table(
-                    [
-                        ("path", Type::String),
-                        ("apparent", Type::Filesize),
-                        ("physical", Type::Filesize),
-                    ]
-                    .into(),
-                ),
-            )])
+            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("path", Type::String),
+                    ("apparent", Type::Filesize),
+                    ("physical", Type::Filesize),
+                ],
+            )
+            .columns(
+                Some("long"),
+                [("directories", Type::table()), ("files", Type::table())],
+            )
             .allow_variants_without_examples(true)
             .param(
                 PositionalArg::new(

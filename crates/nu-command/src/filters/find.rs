@@ -14,7 +14,7 @@ impl Command for Find {
 
     fn signature(&self) -> Signature {
         Signature::build(self.name())
-            .follows(Follows::Input)
+            .follows(Follows::Items)
             .input_output_types(vec![
                 (
                     // TODO: This is too permissive; if we could express this

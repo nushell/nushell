@@ -19,19 +19,18 @@ impl Command for SysCpu {
                 Some('l'),
             )
             .category(Category::System)
-            .input_output_types(vec![(
-                Type::Nothing,
-                Type::Table(
-                    [
-                        ("name", Type::String),
-                        ("brand", Type::String),
-                        ("vendor_id", Type::String),
-                        ("freq", Type::Int),
-                        ("load_average", Type::String),
-                    ]
-                    .into(),
-                ),
-            )])
+            .input_output_types(vec![(Type::Nothing, Type::table())])
+            .columns(
+                None,
+                [
+                    ("name", Type::String),
+                    ("brand", Type::String),
+                    ("vendor_id", Type::String),
+                    ("freq", Type::Int),
+                    ("load_average", Type::String),
+                ],
+            )
+            .columns(Some("long"), [("cpu_usage", Type::Float)])
     }
 
     fn description(&self) -> &str {

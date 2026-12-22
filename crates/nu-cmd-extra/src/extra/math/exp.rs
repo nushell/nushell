@@ -46,7 +46,6 @@ impl Command for MathExp {
         input.map(move |value| operate(value, head), engine_state.signals())
     }
 
-    #[allow(clippy::approx_constant)]
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
