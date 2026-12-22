@@ -87,6 +87,27 @@ fn ignore_error_works_for_external_collected_into_value() -> Result {
         .expect_value_eq("")
 }
 
+// `do -i` also ignores an external command terminated by a signal (other than a
+// core dump), the same way it does when its output isn't piped or collected.
+#[cfg(unix)]
+#[rstest]
+#[case::piped_downstream("do -i { ^sh -c 'kill -TERM $$' } | collect")]
+#[case::collected_into_value("let x = do -i { ^sh -c 'kill -TERM $$' }; $x")]
+fn ignore_error_works_for_external_terminated_by_signal(#[case] code: &str) -> Result {
+    test().inherit_path().run(code).expect_value_eq("")
+}
+
+// Control for the test above: without `-i` the same external reports the signal, so the
+// test above can't pass just because `sh` failed to start.
+#[cfg(unix)]
+#[test]
+fn external_terminated_by_signal_errors_without_ignore() -> Result {
+    test()
+        .inherit_path()
+        .run("^sh -c 'kill -TERM $$' | collect")
+        .expect_error_code_eq("nu::shell::terminated_by_signal")
+}
+
 #[test]
 fn run_closure_with_do_using() -> Result {
     test()

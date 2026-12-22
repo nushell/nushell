@@ -198,11 +198,13 @@ impl Command for Do {
                 }
             }
             Ok(PipelineData::ByteStream(mut stream, metadata)) if ignore_all_errors => {
-                // Mark the child so that a non-zero exit code is ignored regardless of
-                // where the stream is consumed. The exit code is only checked once the
-                // stream is drained, which may happen downstream (e.g. `do -i { ... } | collect`)
-                // or when collected into a value (e.g. `let x = do -i { ... }`). Without this,
-                // those cases would still surface the error even though `-i` was given.
+                // Mark the child so that a non-zero exit code, or termination by a signal
+                // (e.g. SIGINT from Ctrl-C or SIGTERM; core dumps are still reported), is
+                // ignored regardless of where the stream is consumed. The exit status is only
+                // checked once the stream is drained, which may happen downstream
+                // (e.g. `do -i { ... } | collect`) or when collected into a value
+                // (e.g. `let x = do -i { ... }`). Without this, those cases would still
+                // surface the error even though `-i` was given.
                 #[cfg(feature = "os")]
                 if let ByteStreamSource::Child(child) = stream.source_mut() {
                     child.ignore_stdin_errors();
