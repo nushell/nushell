@@ -86,11 +86,23 @@ fn average_stays_nan_when_the_sum_overflows(#[case] input: &str) -> Result {
 
 #[test]
 fn mixed_units_are_rejected_when_the_sum_overflows() -> Result {
-    let input = "[9223372036854775807ns 9223372036854775807ns 1kb]";
-    test()
+    // `each` hides the item types, which would be rejected before the values are added up.
+    let input = "[9223372036854775807ns 9223372036854775807ns 1kb] | each {}";
+    let error = test()
         .run(format!("{input} | math avg"))
         .expect_shell_error()?;
+
+    assert!(matches!(error, ShellError::OperatorOverflow { .. }));
     Ok(())
+}
+
+#[rstest]
+#[case::infinity("[inf 1e308 1e308]", "inf")]
+#[case::negative_infinity("[-inf -1e308]", "-inf")]
+fn average_with_an_infinity_is_infinite(#[case] input: &str, #[case] expected: &str) -> Result {
+    test()
+        .run(format!("{input} | math avg | into string"))
+        .expect_value_eq(expected)
 }
 
 #[test]

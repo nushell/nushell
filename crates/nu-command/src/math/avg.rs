@@ -116,9 +116,12 @@ impl Command for MathAvg {
 pub fn average(values: &[Value], span: Span, head: Span) -> Result<Value, ShellError> {
     let sum = reducer_for(Reduce::Summation);
     let total = sum(Value::int(0, head), values.to_vec(), span, head);
-    if total_overflowed(&total, values)
-        && let Some(average) = average_without_total(values, head)
-    {
+    let overflowed = match &total {
+        Err(ShellError::OperatorOverflow { .. }) => true,
+        Ok(Value::Float { val, .. }) => val.is_infinite(),
+        _ => false,
+    };
+    if overflowed && let Some(average) = average_without_total(values, head) {
         return Ok(average);
     }
 
@@ -128,17 +131,6 @@ pub fn average(values: &[Value], span: Span, head: Span) -> Result<Value, ShellE
         Value::Filesize { val, .. } => Ok(Value::filesize(val.get() / values.len() as i64, span)),
         Value::Duration { val, .. } => Ok(Value::duration(val / values.len() as i64, span)),
         _ => total.div(head, &Value::int(values.len() as i64, head), head),
-    }
-}
-
-/// Whether the values are fine, but their sum doesn't fit the type.
-fn total_overflowed(total: &Result<Value, ShellError>, values: &[Value]) -> bool {
-    match total {
-        Err(ShellError::OperatorOverflow { .. }) => true,
-        Ok(Value::Float { val, .. }) if val.is_infinite() => values
-            .iter()
-            .all(|value| to_unit_f64(value, Span::unknown()).is_ok_and(|(_, v)| v.is_finite())),
-        _ => false,
     }
 }
 
