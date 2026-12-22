@@ -50,15 +50,11 @@ impl Command for SysCpu {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            Example::plain("Show info about the system CPUs", "sys cpu"),
-            Example::plain(
-                "Show the brand and frequency of each CPU",
-                "sys cpu | select brand freq",
-            ),
-            Example::plain(
-                "Show how loaded each CPU is",
-                "sys cpu | select name load_average",
-            ),
+            Example {
+                description: "Show info about the system CPUs",
+                example: "sys cpu",
+                result: None,
+            },
             Example::plain(
                 "Show every available column, including CPU usage",
                 "sys cpu --long | select name cpu_usage",

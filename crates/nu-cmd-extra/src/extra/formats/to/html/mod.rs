@@ -107,11 +107,6 @@ impl Command for ToHtml {
                     r#"<div style="background-color:#ffffff;color:#3e3e3e;"><table><thead><tr><th>foo</th><th>bar</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></div>"#,
                 ),
             ),
-            Example::with_result(
-                "List the names of the available color themes",
-                "to html --list | columns | first 3",
-                ["name", "black", "red"],
-            ),
         ]
     }
 

@@ -70,11 +70,6 @@ impl Command for SplitChars {
                     Span::test_data(),
                 )),
             },
-            Example::with_result(
-                "Split on code points, which separates combined characters.",
-                "'🇯🇵' | split chars --code-points",
-                ["🇯", "🇵"],
-            ),
             Example {
                 description: "Split multiple strings into lists of characters.",
                 example: "['hello', 'world'] | split chars",
@@ -95,6 +90,11 @@ impl Command for SplitChars {
                     ]),
                 ])),
             },
+            Example::with_result(
+                "Split on code points, which separates combined characters.",
+                "'🇯🇵' | split chars --code-points",
+                ["🇯", "🇵"],
+            ),
         ]
     }
 

@@ -36,9 +36,6 @@ def format-event [ ] {
 @example "show only keyboard events" {
     display --types [key]
 }
-@example "show raw key codes and modifier flags" {
-    display --raw --types [key mouse]
-}
 export def display [
   --types(-t): list<string> # Listen for event of specified types only (can be one of: focus, key, mouse, paste, resize)
   --raw(-r) # Add a raw_modifiers bit mask to key and mouse events, plus raw_code for character keys

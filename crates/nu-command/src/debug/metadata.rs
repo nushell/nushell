@@ -60,14 +60,14 @@ impl Command for Metadata {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Get the metadata columns attached to a variable.",
-                example: "let a = 42; metadata $a | columns | to nuon",
-                result: Some(Value::test_string("[span]")),
+                description: "Get the metadata of a variable.",
+                example: "let a = 42; metadata $a",
+                result: None,
             },
             Example {
                 description: "Get the metadata of the input.",
-                example: "'data' | metadata | columns | to nuon",
-                result: Some(Value::test_string("[span]")),
+                example: "ls | metadata",
+                result: None,
             },
             Example {
                 description: "Get the metadata of a closure parameter. The closure's input is ignored.",

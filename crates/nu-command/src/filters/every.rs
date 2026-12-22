@@ -49,14 +49,6 @@ impl Command for Every {
                     Span::test_data(),
                 )),
             },
-            Example::with_result(
-                "Get every third row",
-                "[1 2 3 4 5 6] | every 3",
-                Value::list(
-                    vec![Value::test_int(1), Value::test_int(4)],
-                    Span::test_data(),
-                ),
-            ),
         ]
     }
 

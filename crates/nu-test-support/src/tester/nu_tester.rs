@@ -588,36 +588,35 @@ impl NuTester {
     /// Test examples of a command.
     #[track_caller]
     pub fn examples(&mut self, command: impl Command + 'static) -> Result {
+        self.examples_of(&command)
+    }
+
+    /// Test the examples of a command that an engine state holds.
+    #[track_caller]
+    pub fn examples_of(&mut self, command: &dyn Command) -> Result {
         let location = TestLocation(Location::caller());
         for example in command.examples() {
-            match example.result {
-                None => self
-                    .parse_and_compile(example.example)
-                    .map(|_| ())
-                    .map_err(|err| TestError {
-                        location,
-                        kind: TestErrorKind::ExampleFailed {
-                            command: command.name().to_string(),
-                            description: example.description.to_string(),
-                            code: example.example.to_string(),
-                            err: Box::new(err.kind),
-                        },
-                    })?,
-                Some(expected) => {
-                    let got = self.clone().run(example.example)?;
-                    if got != expected {
-                        return Err(TestError {
+            let outcome = match example.result {
+                None => self.parse_and_compile(example.example).map(|_| ()),
+                Some(expected) => self.clone().run(example.example).and_then(|got| {
+                    match got == expected {
+                        true => Ok(()),
+                        false => Err(TestError {
                             location,
-                            kind: TestErrorKind::ExampleFailed {
-                                command: command.name().to_string(),
-                                description: example.description.to_string(),
-                                code: example.example.to_string(),
-                                err: Box::new(TestErrorKind::UnexpectedValue { expected, got }),
-                            },
-                        });
+                            kind: TestErrorKind::UnexpectedValue { expected, got },
+                        }),
                     }
-                }
-            }
+                }),
+            };
+            outcome.map_err(|err| TestError {
+                location,
+                kind: TestErrorKind::ExampleFailed {
+                    command: command.name().to_string(),
+                    description: example.description.to_string(),
+                    code: example.example.to_string(),
+                    err: Box::new(err.kind),
+                },
+            })?;
         }
 
         Ok(())

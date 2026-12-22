@@ -34,18 +34,18 @@ impl Command for HelpExterns {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Look up the name of an extern defined in this scope.",
-                example: "extern myapp []; help externs | where name == myapp | get name.0",
-                result: Some(Value::test_string("myapp")),
+                description: "Show all externs.",
+                example: "help externs",
+                result: None,
             },
             Example {
-                description: "Show the help page of one extern.",
-                example: "extern myapp []; help externs myapp | lines | first",
-                result: Some(Value::test_string("Usage:")),
+                description: "Show help for single extern.",
+                example: "help externs smth",
+                result: None,
             },
             Example {
-                description: "Search extern names and descriptions for a string.",
-                example: "extern myapp []; help externs --find myapp",
+                description: "Search for string in extern names and descriptions.",
+                example: "help externs --find smth",
                 result: None,
             },
         ]

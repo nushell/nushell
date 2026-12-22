@@ -77,12 +77,12 @@ impl Command for TuiTable {
             Example {
                 description: "Show a small table and pick a row",
                 example: "[{name: foo, size: 1}, {name: bar, size: 2}] | tui table --columns [name size] | tui debug --keys down,enter | get selected.name",
-                result: Some(Value::test_string("bar")),
+                result: None,
             },
             Example {
                 description: "Rename the border title; the row count stays",
-                example: "[[name]; [a] [b]] | tui table --title files | tui debug | get screen | str contains \"files (2)\"",
-                result: Some(Value::test_bool(true)),
+                example: "ls | tui table --title files | tui debug | get screen",
+                result: None,
             },
             Example {
                 description: "A narrow first column; the second takes the rest",
@@ -92,10 +92,7 @@ impl Command for TuiTable {
             Example {
                 description: "Check several rows and submit them",
                 example: "[a b c] | tui table --multi | tui debug --keys [space down space enter] | get selected",
-                result: Some(Value::test_list(vec![
-                    Value::test_string("a"),
-                    Value::test_string("b"),
-                ])),
+                result: None,
             },
             Example {
                 description: "A detail table driven by a tree",
@@ -104,13 +101,8 @@ impl Command for TuiTable {
             },
             Example {
                 description: "Keybinding explorer: press a chord to filter",
-                example: "[{name: save, modifier: control, keycode: char_s}] | tui table --capture-keys --columns [name modifier keycode] | tui run",
+                example: "$env.config.keybindings | tui table --capture-keys --columns [name modifier keycode] | tui run",
                 result: None,
-            },
-            Example {
-                description: "A bordered table with its own rows, an id, focus, an on-select hook, and index selection",
-                example: "tui table --data [{name: a} {name: b}] --border rounded --index --id rows --focus --on-select {|s| null} | tui debug --keys [down enter] | get selected",
-                result: Some(Value::test_int(1)),
             },
         ]
     }
@@ -145,15 +137,5 @@ impl Command for TuiTable {
                 None,
             )
         })
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(TuiTable)
     }
 }

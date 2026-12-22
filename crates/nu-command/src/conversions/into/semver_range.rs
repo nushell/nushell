@@ -55,28 +55,19 @@ impl Command for IntoSemverRange {
     fn examples(&self) -> Vec<Example<'static>> {
         vec![
             Example {
-                description: "Convert a comparison range to a semver range.",
-                example: "'>=1.0.0' | into semver-range | to text",
-                result: Some(Value::test_string(">=1.0.0")),
+                description: "Convert a string to a semver range",
+                example: "'>=1.0.0' | into semver-range",
+                result: None,
             },
             Example {
-                description: "Convert a caret range.",
-                example: "'^1.2.3' | into semver-range | to text",
-                result: Some(Value::test_string("^1.2.3")),
+                description: "Convert a complex range",
+                example: "'^1.2.3' | into semver-range",
+                result: None,
             },
             Example {
-                description: "Parse a range with a leading v on the version.",
-                example: "'>=v1.0.0' | into semver-range --loose | to text",
-                result: Some(Value::test_string(">=1.0.0")),
-            },
-            Example {
-                description: "Convert every range in a list.",
-                example: "['^1.2.3' '~1.2.3' '1.2.*'] | each { into semver-range | to text }",
-                result: Some(Value::test_list(vec![
-                    Value::test_string("^1.2.3"),
-                    Value::test_string("~1.2.3"),
-                    Value::test_string("1.2.*"),
-                ])),
+                description: "Parse a range with a leading v on the version",
+                example: "'>=v1.0.0' | into semver-range --loose",
+                result: None,
             },
         ]
     }

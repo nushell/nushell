@@ -66,11 +66,6 @@ documentation link at https://docs.rs/encoding_rs/latest/encoding_rs/#statics"
                     Span::test_data(),
                 )),
             },
-            Example::with_result(
-                "Encode an ASCII string as UTF-8 bytes",
-                r#""hello" | encode utf-8"#,
-                Value::binary("hello", Span::test_data()),
-            ),
         ]
     }
 

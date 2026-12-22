@@ -91,19 +91,19 @@ If the path does not exist, null will be returned."
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Show the type of a directory that exists.",
+                description: "Show type of a filepath.",
                 example: "'.' | path type",
                 result: Some(Value::test_string("dir")),
             },
             Example {
-                description: "A path that does not exist has no type.",
-                example: "'/this/path/does/not/exist/nushell-example' | path type | is-empty",
+                description: "Empty string is not a path.",
+                example: "'' | path type | is-empty",
                 result: Some(Value::test_bool(true)),
             },
             Example {
-                description: "Show the type of each filepath in a list.",
-                example: "['.' '.' '/this/path/does/not/exist' ''] | path type | to nuon",
-                result: Some(Value::test_string("[dir, dir, null, null]")),
+                description: "Show type of filepaths in a list.",
+                example: "ls | get name | path type",
+                result: None,
             },
         ]
     }

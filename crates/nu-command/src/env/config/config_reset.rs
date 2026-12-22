@@ -26,7 +26,11 @@ impl Command for ConfigReset {
 
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
-            Example::plain("Reset nushell configuration files.", "config reset"),
+            Example {
+                description: "Reset nushell configuration files.",
+                example: "config reset",
+                result: None,
+            },
             Example::plain(
                 "Reset only `config.nu`, keeping `env.nu` untouched.",
                 "config reset --nu",

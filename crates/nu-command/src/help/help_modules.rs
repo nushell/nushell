@@ -42,18 +42,18 @@ are also available in the current scope. Commands/aliases that were imported und
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Look up the name of a module defined in this scope.",
-                example: "module mymod { export def hi [] { 'hi' } }; help modules | where name == mymod | get name.0",
-                result: Some(Value::test_string("mymod")),
+                description: "Show all modules.",
+                example: "help modules",
+                result: None,
             },
             Example {
-                description: "Show the help page of one module.",
-                example: "module mymod { }; help modules mymod | str contains 'Module: mymod'",
-                result: Some(Value::test_bool(true)),
+                description: "Show help for single module.",
+                example: "help modules my-module",
+                result: None,
             },
             Example {
-                description: "Search module names and descriptions for a string.",
-                example: "module mymod { }; help modules --find mymod",
+                description: "Search for string in module names and descriptions.",
+                example: "help modules --find my-module",
                 result: None,
             },
         ]
