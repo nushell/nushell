@@ -4,7 +4,7 @@ pub use crate::CallExt;
 #[doc(no_inline)]
 pub use nu_protocol::{
     BuiltinCompletion, ByteStream, ByteStreamType, Category, CommandNames, Completion, ErrSpan,
-    Example, Flag, Follows, Handed, IntoInterruptiblePipelineData, IntoPipelineData, IntoSpanned,
+    Example, Flag, Follows, IntoInterruptiblePipelineData, IntoPipelineData, IntoSpanned,
     IntoValue, NuFile, Parameter, PathArg, PipelineData, PositionalArg, Record, ShellError,
     ShellWarning, Signature, Span, Spanned, SyntaxShape, Type, Value,
     ast::CellPath,

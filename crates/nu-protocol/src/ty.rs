@@ -279,6 +279,7 @@ impl Type {
     pub fn follow_cell_path<'a>(&'a self, path_members: &'a [PathMember]) -> Option<Cow<'a, Self>> {
         follow_cell_path_recursive(Cow::Borrowed(self), &mut path_members.iter())
     }
+
     /// Column/field names directly owned by this type (for `Record`, `Table`, `List<Record>`,
     /// or `OneOf` whose members share/expose fields).
     pub fn own_columns(&self) -> Vec<(String, Type)> {
