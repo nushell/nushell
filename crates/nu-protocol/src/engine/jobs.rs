@@ -11,7 +11,7 @@ use nu_utils::time::Instant;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
-use nu_system::{ForegroundChild, UnfreezeHandle, kill_by_pid};
+use nu_system::{ForegroundChild, UnfreezeHandle, kill_with_descendants};
 
 use crate::{PipelineData, Signals, shell_error};
 
@@ -228,9 +228,7 @@ impl ThreadJob {
 
         let mut pids = self.pids.lock().expect("PIDs lock was poisoned");
 
-        for pid in pids.iter() {
-            kill_by_pid((*pid).into())?;
-        }
+        kill_with_descendants(pids.iter().copied())?;
 
         pids.clear();
 
@@ -284,7 +282,7 @@ impl FrozenJob {
     pub fn kill(&self) -> shell_error::io::Result<()> {
         #[cfg(unix)]
         {
-            Ok(kill_by_pid(self.unfreeze.pid() as i64)?)
+            Ok(kill_with_descendants([self.unfreeze.pid()])?)
         }
 
         // it doesn't happen outside unix.

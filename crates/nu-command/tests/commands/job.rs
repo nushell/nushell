@@ -965,6 +965,50 @@ fn killing_job_kills_pids() -> Result {
     test().run(code).expect_value_eq(true)
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::single("^sh -c $script")]
+#[case::pipeline("^sh -c $script | ^cat")]
+#[nu_test_support::test]
+#[cfg_attr(ci, serial)]
+fn killing_job_kills_processes_started_by_externals(#[case] external: &str) -> Result {
+    // `sh` writes the PID of the `sleep` it starts to a file, then waits for it.
+    let code = r#"
+        let file = mktemp --tmpdir
+        let script = $"sleep 30 & echo $! > '($file)'; wait"
+        let job = job spawn { EXTERNAL }
+
+        mut pid = -1
+        for _ in 0..50 {
+            let content = open --raw $file | str trim
+            if ($content | is-not-empty) {
+                $pid = $content | into int
+                break
+            }
+            sleep 20ms
+        }
+        rm $file
+        let pid = $pid
+        let was_running = ps | where pid == $pid | is-not-empty
+
+        job kill $job
+
+        mut is_running = true
+        for _ in 0..50 {
+            $is_running = ps | where pid == $pid and status != "Zombie" | is-not-empty
+            if not $is_running { break }
+            sleep 20ms
+        }
+        [$was_running $is_running]
+    "#
+    .replace("EXTERNAL", external);
+
+    test()
+        .inherit_path()
+        .run(code)
+        .expect_value_eq([true, false])
+}
+
 #[test]
 #[serial]
 #[deps(NU)]

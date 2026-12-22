@@ -13,6 +13,75 @@ pub fn kill_by_pid(pid: i64) -> Result<(), KillByPidError> {
     }
 }
 
+/// Tries to forcefully kill processes together with the processes they started.
+///
+/// On Unix, this kills the process group of each PID, like `kill %1` does in other shells. A
+/// process that shares the process group of the calling process is killed on its own, so that
+/// the caller never kills itself. Processes that moved to another group are not affected.
+/// On Windows, this kills the process tree of each PID.
+///
+/// All PIDs are tried, even if killing one of them fails.
+pub fn kill_with_descendants(pids: impl IntoIterator<Item = u32>) -> Result<(), KillByPidError> {
+    #[cfg(unix)]
+    {
+        use nix::{
+            errno::Errno,
+            sys::signal::{Signal, kill, killpg},
+            unistd::{Pid, getpgid, getpgrp},
+        };
+        use std::collections::BTreeMap;
+
+        // The PIDs of a pipeline share a group. Look up all groups before killing anything,
+        // since a killed process no longer has one.
+        let own_group = getpgrp();
+        let mut groups: BTreeMap<Pid, Vec<Pid>> = BTreeMap::new();
+        let mut single = vec![];
+        for pid in pids {
+            let pid = Pid::from_raw(pid as i32);
+            match getpgid(Some(pid)) {
+                Ok(group) if group != own_group => groups.entry(group).or_default().push(pid),
+                _ => single.push(pid),
+            }
+        }
+
+        for (group, members) in groups {
+            // macOS reports an error if a group only consists of exited processes that have not
+            // been waited for yet. Killing them one by one works.
+            if killpg(group, Signal::SIGKILL).is_err() {
+                single.extend(members);
+            }
+        }
+
+        let mut result = Ok(());
+        for pid in single {
+            match kill(pid, Signal::SIGKILL) {
+                // The process has already exited.
+                Ok(()) | Err(Errno::ESRCH) => {}
+                Err(_) => result = Err(KillByPidError::KillProcess),
+            }
+        }
+        result
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut result = Ok(());
+        for pid in pids {
+            let mut cmd = build_kill_command(true, std::iter::once(pid.into()), None);
+            if cfg!(windows) {
+                cmd.arg("/T");
+            }
+            let killed = match cmd.output() {
+                Ok(output) if output.status.success() => Ok(()),
+                Ok(_) => Err(KillByPidError::KillProcess),
+                Err(err) => Err(KillByPidError::Output(err)),
+            };
+            result = result.and(killed);
+        }
+        result
+    }
+}
+
 /// Error while killing a process forcefully by its PID.
 pub enum KillByPidError {
     /// I/O error while capturing the output of the process.
@@ -83,5 +152,19 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(args, ["-9", "--", "123"]);
+    }
+
+    #[test]
+    fn kill_with_descendants_spares_own_process_group() {
+        // Both children share the process group of this test.
+        let sleep = || CommandSys::new("sleep").arg("30").spawn().unwrap();
+        let (mut target, mut bystander) = (sleep(), sleep());
+
+        assert!(kill_with_descendants([target.id()]).is_ok());
+        assert!(!target.wait().unwrap().success());
+        assert!(bystander.try_wait().unwrap().is_none());
+
+        bystander.kill().unwrap();
+        bystander.wait().unwrap();
     }
 }
