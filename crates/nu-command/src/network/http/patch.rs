@@ -177,16 +177,7 @@ fn run_patch(
     call: &Call,
     input: PipelineData,
 ) -> Result<PipelineData, ShellError> {
-    let (data, maybe_metadata) = call
-        .opt::<Value>(engine_state, stack, 1)?
-        .map(|v| (Some(HttpBody::Value(v)), None))
-        .unwrap_or_else(|| match input {
-            PipelineData::Value(v, metadata) => (Some(HttpBody::Value(v)), metadata),
-            PipelineData::ByteStream(byte_stream, metadata) => {
-                (Some(HttpBody::ByteStream(byte_stream)), metadata)
-            }
-            _ => (None, None),
-        });
+    let (data, maybe_metadata) = HttpBody::from_input(call.opt(engine_state, stack, 1)?, input)?;
     let content_type = call
         .get_flag(engine_state, stack, "content-type")?
         .or_else(|| maybe_metadata.and_then(|m| m.content_type));
