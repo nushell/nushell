@@ -5116,9 +5116,11 @@ dependencies = [
  "nu-table",
  "nu-utils",
  "ratatui",
+ "serde",
  "serde_json",
  "strip-ansi-escapes",
  "tui-tree-widget",
+ "typetag",
  "unicode-width 0.2.2",
 ]
 
