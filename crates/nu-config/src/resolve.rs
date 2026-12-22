@@ -182,9 +182,9 @@ fn resolve_xdg_base<E: EnvAccess>(
     if let Some(val) = env.var_os(var_name).map(PathBuf::from)
         && !val.as_os_str().is_empty()
         && val.is_absolute()
-        // APFS (macOS) refuses non-UTF-8 file names; fall back to the platform
-        // default instead of picking a directory that cannot be created.
-        && (cfg!(not(target_os = "macos")) || val.to_str().is_some())
+        // macOS (APFS) can't create non-UTF-8 file names, and on Windows Nushell
+        // can't find modules under one. Fall back to the platform default there.
+        && (cfg!(not(any(target_os = "macos", windows))) || val.to_str().is_some())
     {
         return Some(val);
     }
