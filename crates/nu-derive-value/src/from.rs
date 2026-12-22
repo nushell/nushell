@@ -664,29 +664,21 @@ fn type_is_option(mut ty: &Type) -> bool {
 
     let path = &type_path.path;
     let segments: Vec<_> = path.segments.iter().collect();
-    let is_option_path = match segments.as_slice() {
-        [opt] => path.leading_colon.is_none() && opt.ident == "Option",
-        [module, opt] => {
-            path.leading_colon.is_none() && module.ident == "option" && opt.ident == "Option"
+    let opt = match segments.as_slice() {
+        [opt] if path.leading_colon.is_none() => opt,
+        [module, opt] if path.leading_colon.is_none() && module.ident == "option" => opt,
+        [root, module, opt]
+            if (root.ident == "std" || root.ident == "core") && module.ident == "option" =>
+        {
+            opt
         }
-        [root, module, opt] => {
-            (root.ident == "std" || root.ident == "core")
-                && module.ident == "option"
-                && opt.ident == "Option"
-        }
-        _ => false,
+        _ => return false,
     };
 
-    if !is_option_path {
-        return false;
-    }
-
-    let Some(last) = segments.last() else {
-        return false;
-    };
-    matches!(
-        &last.arguments,
-        syn::PathArguments::AngleBracketed(args)
-            if args.args.len() == 1 && matches!(args.args.first(), Some(syn::GenericArgument::Type(_)))
-    )
+    opt.ident == "Option"
+        && matches!(
+            &opt.arguments,
+            syn::PathArguments::AngleBracketed(args)
+                if args.args.len() == 1 && matches!(args.args.first(), Some(syn::GenericArgument::Type(_)))
+        )
 }

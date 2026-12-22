@@ -225,13 +225,19 @@ fn non_unique_enum_variants() {
 
 #[test]
 fn qualified_option_field_uses_optional_arm() {
-    for ty in [
-        quote!(Option<u32>),
-        quote!(option::Option<u32>),
-        quote!(std::option::Option<u32>),
-        quote!(::std::option::Option<u32>),
-        quote!(core::option::Option<u32>),
-        quote!(::core::option::Option<u32>),
+    for (ty, optional) in [
+        (quote!(Option<u32>), true),
+        (quote!(option::Option<u32>), true),
+        (quote!(std::option::Option<u32>), true),
+        (quote!(::std::option::Option<u32>), true),
+        (quote!(core::option::Option<u32>), true),
+        (quote!(::core::option::Option<u32>), true),
+        (quote!(Options), false),
+        (quote!(my_mod::Option<u32>), false),
+        (quote!(<Foo as Bar>::Option), false),
+        (quote!(Option), false),
+        (quote!(std::option::Option), false),
+        (quote!(::option::Option<u32>), false),
     ] {
         let generated = derive_from_value(quote! {
             struct SimpleStruct {
@@ -240,30 +246,10 @@ fn qualified_option_field_uses_optional_arm() {
         })
         .unwrap()
         .to_string();
-        assert!(
+        assert_eq!(
             generated.contains("flatten"),
-            "{ty} was treated as a required field: {generated}"
-        );
-    }
-
-    for ty in [
-        quote!(Options),
-        quote!(my_mod::Option<u32>),
-        quote!(<Foo as Bar>::Option),
-        quote!(Option),
-        quote!(std::option::Option),
-        quote!(::option::Option<u32>),
-    ] {
-        let generated = derive_from_value(quote! {
-            struct SimpleStruct {
-                value: #ty,
-            }
-        })
-        .unwrap()
-        .to_string();
-        assert!(
-            !generated.contains("flatten"),
-            "{ty} was unexpectedly treated as optional: {generated}"
+            optional,
+            "{ty} optional: {generated}"
         );
     }
 }
