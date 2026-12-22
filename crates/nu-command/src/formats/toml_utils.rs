@@ -29,6 +29,19 @@ pub(crate) fn read_toml_source_from_metadata(
     std::fs::read_to_string(path).ok()
 }
 
+/// Removes the fields of records that are null, since TOML has no null: a missing key is the closest
+/// it has. Nulls in lists stay, and are an error later on.
+pub(crate) fn remove_null_fields(value: &mut Value) -> Result<(), ShellError> {
+    value.recurse_mut(&mut |value| {
+        if let Value::Record { val, .. } = value
+            && val.values().any(Value::is_nothing)
+        {
+            val.to_mut().retain(|_, field| !field.is_nothing());
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn preserve_toml_document(
     engine_state: &EngineState,
     current_value: &Value,
