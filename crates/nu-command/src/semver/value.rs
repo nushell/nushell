@@ -142,13 +142,21 @@ impl nu_protocol::CustomValue for SemverValue {
         right: &Value,
     ) -> Result<Value, ShellError> {
         match operator {
-            Operator::Comparison(Comparison::In) => {
+            Operator::Comparison(comparison @ (Comparison::In | Comparison::NotIn)) => {
                 if let Value::Custom { val, .. } = right
                     && let Some(range) = val
                         .as_any()
                         .downcast_ref::<super::range::SemverRangeValue>()
                 {
-                    return Ok(Value::bool(range.requirement.matches(&self.version), op));
+                    let matched = range.requirement.matches(&self.version);
+                    return Ok(Value::bool(
+                        if comparison == Comparison::In {
+                            matched
+                        } else {
+                            !matched
+                        },
+                        op,
+                    ));
                 }
                 Err(ShellError::OperatorIncompatibleTypes {
                     op: operator,
