@@ -417,12 +417,12 @@ impl Job {
         }
 
         // Nothing in a PI can be escaped, and `?>` would end it early
-        if content.contains("?>") {
+        if tag.contains("?>") || content.contains("?>") {
             return Err(ShellError::CantConvert {
                 to_type: "XML".into(),
                 from_type: "string".into(),
                 span: entry_span,
-                help: Some("PI content can not contain `?>`".into()),
+                help: Some("PIs can not contain `?>`".into()),
             });
         }
 

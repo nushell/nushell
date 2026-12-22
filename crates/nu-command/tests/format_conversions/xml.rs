@@ -294,7 +294,8 @@ fn from_xml_namespaces_round_trips_prefix_bound_on_ancestor() -> Result {
 #[rstest]
 #[case::comment_with_dashes("!", "a--b", "Comments can not contain")]
 #[case::comment_ending_in_dash("!", "a-", "Comments can not contain")]
-#[case::pi_with_end_marker("?pi", "a?>b", "PI content can not contain")]
+#[case::pi_with_end_marker("?pi", "a?>b", "PIs can not contain")]
+#[case::pi_target_with_end_marker("?pi?>x", "", "PIs can not contain")]
 fn to_xml_error_content_that_ends_the_entry(
     #[case] tag: &str,
     #[case] content: &str,
