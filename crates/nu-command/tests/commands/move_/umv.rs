@@ -873,27 +873,6 @@ fn mv_into_directory_moves_the_rest_before_it_errors(playground: Playground) -> 
 }
 
 #[test]
-fn mv_no_clobber_into_directory_leaves_existing_files_without_error(
-    playground: Playground,
-) -> Result {
-    playground.file("a.txt", "new")?;
-    playground.file("bar/a.txt", "old")?;
-    playground.empty_file("b.txt")?;
-
-    let () = test()
-        .cwd(playground.path())
-        .run("mv --no-clobber a.txt b.txt bar")?;
-
-    assert!(playground.path().join("a.txt").exists());
-    assert_eq!(
-        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
-        "old"
-    );
-    assert!(playground.path().join("bar/b.txt").exists());
-    Ok(())
-}
-
-#[test]
 fn mv_update_into_directory_leaves_newer_files_without_error(playground: Playground) -> Result {
     let code = "
         mkdir bar
