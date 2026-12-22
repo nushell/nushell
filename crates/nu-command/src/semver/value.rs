@@ -128,7 +128,7 @@ impl nu_protocol::CustomValue for SemverValue {
             "prefix" => Ok(Value::string(self.prefix.clone(), path_span)),
             _ => Err(ShellError::CantFindColumn {
                 col_name: col,
-                span: Some(path_span),
+                span: path_span,
                 src_span: self_span,
             }),
         }

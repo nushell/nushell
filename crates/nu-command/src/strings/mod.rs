@@ -40,50 +40,35 @@ pub fn grapheme_flags(
     stack: &mut Stack,
     call: &Call,
 ) -> Result<bool, ShellError> {
-    let g_flag = call.has_flag(engine_state, stack, "grapheme-clusters")?;
-    // Check for the other flags and produce errors if they exist.
-    // Note that Nushell already prevents nonexistent flags from being used with commands,
-    // so this function can be reused for both the --utf-8-bytes commands and the --code-points commands.
-    if g_flag && call.has_flag(engine_state, stack, "utf-8-bytes")? {
-        Err(ShellError::IncompatibleParametersSingle {
-            msg: "Incompatible flags: --grapheme-clusters (-g) and --utf-8-bytes (-b)".to_string(),
-            span: call.head,
-        })?
-    }
-    if g_flag && call.has_flag(engine_state, stack, "code-points")? {
-        Err(ShellError::IncompatibleParametersSingle {
-            msg: "Incompatible flags: --grapheme-clusters (-g) and --code-points (-c)".to_string(),
-            span: call.head,
-        })?
-    }
-    if g_flag && call.has_flag(engine_state, stack, "chars")? {
-        Err(ShellError::IncompatibleParametersSingle {
-            msg: "Incompatible flags: --grapheme-clusters (-g) and --chars (-c)".to_string(),
-            span: call.head,
-        })?
-    }
-    // Grapheme cluster usage is decided by the non-default -g flag
-    Ok(g_flag)
+    check_grapheme_flags(call, |flag| call.has_flag(engine_state, stack, flag))
 }
 
-// Const version of grapheme_flags
 pub fn grapheme_flags_const(
     working_set: &StateWorkingSet,
     stack: &Stack,
     call: &Call,
 ) -> Result<bool, ShellError> {
-    let g_flag = call.has_flag_const(working_set, stack, "grapheme-clusters")?;
-    if g_flag && call.has_flag_const(working_set, stack, "utf-8-bytes")? {
-        Err(ShellError::IncompatibleParametersSingle {
-            msg: "Incompatible flags: --grapheme-clusters (-g) and --utf-8-bytes (-b)".to_string(),
-            span: call.head,
-        })?
+    check_grapheme_flags(call, |flag| call.has_flag_const(working_set, stack, flag))
+}
+
+// A command only declares a subset of these flags. An undeclared flag reads as unset.
+fn check_grapheme_flags(
+    call: &Call,
+    mut has_flag: impl FnMut(&str) -> Result<bool, ShellError>,
+) -> Result<bool, ShellError> {
+    if !has_flag("grapheme-clusters")? {
+        return Ok(false);
     }
-    if g_flag && call.has_flag_const(working_set, stack, "code-points")? {
-        Err(ShellError::IncompatibleParametersSingle {
-            msg: "Incompatible flags: --grapheme-clusters (-g) and --utf-8-bytes (-b)".to_string(),
-            span: call.head,
-        })?
+
+    for (name, short) in [("utf-8-bytes", 'b'), ("code-points", 'c'), ("chars", 'c')] {
+        if has_flag(name)? {
+            return Err(ShellError::IncompatibleParametersSingle {
+                msg: format!(
+                    "Incompatible flags: --grapheme-clusters (-g) and --{name} (-{short})"
+                ),
+                span: call.head,
+            });
+        }
     }
-    Ok(g_flag)
+    Ok(true)
 }

@@ -207,6 +207,48 @@ fn job_send_background_job_works() -> Result {
 
 #[test]
 #[cfg_attr(ci, serial)]
+fn job_send_to_dead_mailbox_reports_error() -> Result {
+    use nu_protocol::{
+        Signals,
+        engine::{Job, ThreadJob},
+    };
+    use std::sync::mpsc::channel;
+
+    let mut tester = test();
+
+    // A job can stay in the jobs table after its mailbox receiver is gone: MCP promotes
+    // long-running evaluations to background jobs this way. `job list` still advertises
+    // the id, but nobody can receive messages sent to it.
+    let (sender, receiver) = channel();
+    drop(receiver);
+    let id = tester
+        .engine_state
+        .jobs
+        .lock()
+        .expect("jobs lock is poisoned")
+        .add_job(Job::Thread(ThreadJob::new(
+            Signals::EMPTY,
+            None,
+            false,
+            sender,
+        )));
+
+    tester
+        .run("job list | get id")
+        .expect_value_eq([id.get() as i64])?;
+
+    tester
+        .run(format!("'hello' | job send {id}"))
+        .expect_error_code_eq("nu::shell::job::mailbox_closed")?;
+
+    // A send to an id that is not in the jobs table still reports a missing job.
+    tester
+        .run(format!("'hello' | job send {}", id.get() + 1))
+        .expect_error_code_eq("nu::shell::job::not_found")
+}
+
+#[test]
+#[cfg_attr(ci, serial)]
 fn job_send_closure_parsed_after_spawn_returns_an_error() -> Result {
     let mut tester = test();
 
@@ -770,6 +812,30 @@ fn job_list_adds_jobs_correctly() -> Result {
     ";
 
     test().run(code).expect_value_eq([true, true, true, true])
+}
+
+#[rstest]
+#[case("exit 42")]
+#[case("exit --abort")]
+#[nu_test_support::test]
+#[cfg_attr(ci, serial)]
+fn exit_in_background_job_does_not_kill_other_jobs(#[case] command: &str) -> Result {
+    let code = r#"
+        let keeper = job spawn { job recv | job send 0 }
+        let exiting = job spawn { EXIT_COMMAND }
+        let deadline = (date now) + 10sec
+        while (job list | where id == $exiting | is-not-empty) {
+            if (date now) > $deadline {
+                error make { msg: "exit job did not finish" }
+            }
+            sleep 10ms
+        }
+        'still running' | job send $keeper
+        job recv --timeout 10sec
+    "#
+    .replace("EXIT_COMMAND", command);
+
+    test().run(code).expect_value_eq("still running")
 }
 
 #[test]
