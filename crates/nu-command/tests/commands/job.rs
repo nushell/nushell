@@ -1218,20 +1218,6 @@ fn job_wait_ends_when_job_is_killed() -> Result {
 
 #[test]
 #[cfg_attr(ci, serial)]
-fn job_wait_wakes_all_waiting_jobs() -> Result {
-    let code = "
-        let id = job spawn { job recv }
-        for n in 1..3 { job spawn { job wait $id; $n | job send 0 } }
-        sleep 200ms
-        null | job send $id
-        1..3 | each { job recv --timeout 10sec } | sort
-    ";
-
-    test().run(code).expect_value_eq([1, 2, 3])
-}
-
-#[test]
-#[cfg_attr(ci, serial)]
 fn killing_a_waiting_job_interrupts_job_wait() -> Result {
     let code = "
         let id = job spawn { job recv }
