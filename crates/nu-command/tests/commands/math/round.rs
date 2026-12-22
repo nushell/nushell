@@ -95,6 +95,8 @@ fn integers_above_2_pow_53_are_unchanged() -> Result {
 #[rstest]
 #[case::scaled_value_overflows("1e300", 10, 1e300)]
 #[case::factor_overflows("1.5", 400, 1.5)]
+#[case::tiny_value_with_overflowing_factor("4e-310", 309, 0.0)]
+#[case::tiny_value_keeps_requested_digits("1.23456789012345e-300", 310, 1.2345678901e-300)]
 #[case::zero_with_overflowing_factor("0.0", 400, 0.0)]
 #[case::factor_underflows("12345", -400, 0.0)]
 #[case::above_i32_max("1.5", 3_000_000_000, 1.5)]

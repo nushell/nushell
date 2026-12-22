@@ -251,6 +251,11 @@ fn round_to_precision(val: f64, precision: i64) -> f64 {
     } else if factor == 0.0 {
         // The rounding step is larger than any `f64`, so every value is closest to zero.
         0.0
+    } else if factor.is_infinite() {
+        // `{:.N}` rounds the exact decimal value, and past 1074 digits every f64 prints exactly.
+        format!("{val:.0$}", exponent.min(1074) as usize)
+            .parse()
+            .unwrap_or(val)
     } else {
         // The scaled value overflowed, so the last digit asked for is beyond what `val` can hold.
         val
