@@ -427,7 +427,7 @@ pub(crate) fn highlight_syntax(
 fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
     trace!("highlighting: {line}");
 
-    let mut working_set = StateWorkingSet::new(engine_state);
+    let mut working_set = StateWorkingSet::for_editing(engine_state);
     // Color `use` without parse-time-loading modules (the `d` hitch on `use std`).
     working_set.skip_module_load = true;
     let block = parse(&mut working_set, None, line.as_bytes(), false);
