@@ -76,3 +76,25 @@ fn int_sequence_at_max_does_not_panic() -> Result {
         .run("seq 9223372036854775807 9223372036854775807")
         .expect_value_eq([i64::MAX])
 }
+
+#[rstest]
+#[case::above_2_pow_53("seq 9007199254740993 9007199254740995", [9007199254740993, 9007199254740994, 9007199254740995])]
+#[case::up_to_max("seq 9223372036854775805 9223372036854775807", [i64::MAX - 2, i64::MAX - 1, i64::MAX])]
+#[case::down("seq 9007199254740995 -1 9007199254740993", [9007199254740995, 9007199254740994, 9007199254740993])]
+fn large_ints_are_exact(#[case] code: &str, #[case] expected: [i64; 3]) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[rstest]
+#[case::up("seq 0 0.1 0.3", [0.0, 0.1, 0.2, 0.3])]
+#[case::down("seq 0 -0.1 -0.3", [0.0, -0.1, -0.2, -0.3])]
+fn float_sequence_includes_its_end(#[case] code: &str, #[case] expected: [f64; 4]) -> Result {
+    test().run(code).expect_value_eq(expected)
+}
+
+#[test]
+fn float_sequence_stops_before_an_end_between_steps() -> Result {
+    test()
+        .run("seq 0 0.25 0.6")
+        .expect_value_eq([0.0, 0.25, 0.5])
+}

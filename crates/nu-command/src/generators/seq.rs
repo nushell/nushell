@@ -92,8 +92,7 @@ fn seq(
     // everything had been generated; this does not work well with ListStreams.
     // As such, the simple test is to check if this errors out: that means there is a float in the
     // input, which necessarily means that parts of the output will be floats.
-    let rest_nums_check: Result<Vec<Spanned<i64>>, ShellError> = call.rest(engine_state, stack, 0);
-    let contains_decimals = rest_nums_check.is_err();
+    let rest_ints: Option<Vec<i64>> = call.rest(engine_state, stack, 0).ok();
 
     if rest_nums.is_empty() {
         return Err(ShellError::Generic(GenericError::new(
@@ -136,33 +135,22 @@ fn seq(
         }
     }
 
-    let rest_nums: Vec<f64> = rest_nums.iter().map(|n| n.item).collect();
-
-    run_seq(rest_nums, span, contains_decimals, engine_state)
-}
-
-pub fn run_seq(
-    free: Vec<f64>,
-    span: Span,
-    contains_decimals: bool,
-    engine_state: &EngineState,
-) -> Result<PipelineData, ShellError> {
-    let first = free[0];
-    let step = if free.len() > 2 { free[1] } else { 1.0 };
-    let last = { free[free.len() - 1] };
-
-    let stream = if !contains_decimals {
+    // Ints stay ints all the way: a float can't hold every int above 2^53.
+    let stream = if let Some(ints) = rest_ints {
+        let (first, step, last) = first_step_last(&ints, 1);
         ListStream::new(
             IntSeq {
-                count: Some(first as i64),
-                step: step as i64,
-                last: last as i64,
+                count: Some(first),
+                step,
+                last,
                 span,
             },
             span,
             engine_state.signals().clone(),
         )
     } else {
+        let rest_nums: Vec<f64> = rest_nums.iter().map(|n| n.item).collect();
+        let (first, step, last) = first_step_last(&rest_nums, 1.0);
         ListStream::new(
             FloatSeq {
                 first,
@@ -179,12 +167,27 @@ pub fn run_seq(
     Ok(stream.into())
 }
 
+/// Reads `NUMBER` (both first and last), `FIRST LAST` or `FIRST STEP LAST` from `nums`, which must not be empty.
+fn first_step_last<T: Copy>(nums: &[T], default_step: T) -> (T, T, T) {
+    let step = if nums.len() > 2 {
+        nums[1]
+    } else {
+        default_step
+    };
+    (nums[0], step, nums[nums.len() - 1])
+}
+
 struct FloatSeq {
     first: f64,
     step: f64,
     last: f64,
     index: isize,
     span: Span,
+}
+
+impl FloatSeq {
+    /// How far past the end, in steps, a value still counts as the end itself.
+    const MAX_DRIFT: f64 = 1e-10;
 }
 
 impl Iterator for FloatSeq {
@@ -194,14 +197,21 @@ impl Iterator for FloatSeq {
         // Accuracy guaranteed as far as possible; each time, the value is re-evaluated from the
         // base arguments
 
+        // How many steps the value lies past the end, whichever way the sequence counts
+        let steps_past_end = (count - self.last) / self.step;
+
         // Stop iteration if the return value would be non-finite
-        if !count.is_finite()
-            || (count > self.last && self.step >= 0.0)
-            || (count < self.last && self.step <= 0.0)
-        {
+        if !count.is_finite() || steps_past_end > Self::MAX_DRIFT {
             return None;
         }
         self.index += 1;
+
+        // Rounding can carry the last value just past the end: 3 * 0.1 is 0.30000000000000004
+        let count = if steps_past_end > 0.0 {
+            self.last
+        } else {
+            count
+        };
         Some(Value::float(count, self.span))
     }
 }
