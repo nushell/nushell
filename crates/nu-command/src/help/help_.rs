@@ -65,7 +65,9 @@ There already is an alternative `help` command in the standard library you can t
             && let Some(name) = builtin_help_lookup_name(&rest)
         {
             if let Some(decl_id) = find_builtin_decl(engine_state, &name) {
-                return Ok(help_for_decl_id(engine_state, stack, head, decl_id));
+                let decl = engine_state.get_decl(decl_id);
+                let help = get_full_help(decl, engine_state, stack, head);
+                return Ok(Value::string(help, head).into_pipeline_data());
             }
 
             return Err(ShellError::NotFound {
@@ -73,16 +75,6 @@ There already is an alternative `help` command in the standard library you can t
             });
         }
 
-        fn help_for_decl_id(
-            engine_state: &EngineState,
-            stack: &mut Stack,
-            head: Span,
-            decl_id: DeclId,
-        ) -> PipelineData {
-            let decl = engine_state.get_decl(decl_id);
-            let help = get_full_help(decl, engine_state, stack, head);
-            Value::string(help, head).into_pipeline_data()
-        }
         if rest.is_empty() && find.is_none() {
             let msg = r#"Welcome to Nushell.
 

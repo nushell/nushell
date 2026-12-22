@@ -412,18 +412,6 @@ fn help_modules_main_2() -> Result {
         .expect_value_eq("spam")
 }
 
-#[test]
-fn help_shows_module_qualified_usage() -> Result {
-    let mut tester = test();
-    let () = tester.run("module spam { export def prefix [p:string] { $p } }")?;
-    let () = tester.run("use spam")?;
-    let outcome: String = tester.run("help spam prefix")?;
-
-    // Usage line should show the module-qualified command name
-    assert_contains("> spam prefix", &outcome);
-    Ok(())
-}
-
 /// `<cmd> --help` and `help <cmd>` show the same usage line for a module's commands.
 #[rstest]
 #[case::main("spam", "> spam <x>")]
@@ -460,14 +448,25 @@ fn help_flag_shows_the_name_the_command_is_called_by(#[case] command: &str) -> R
     Ok(())
 }
 
-/// Commands imported by their own name keep it.
-#[test]
-fn help_flag_shows_the_plain_name_of_an_imported_command() -> Result {
+/// Only the usage line shows the called name, not a `> name` in the description.
+#[rstest]
+#[case::name_only("> prefix foo")]
+#[case::like_the_usage_line("> prefix <p>")]
+fn help_keeps_the_command_name_in_the_description(#[case] line: &str) -> Result {
     let mut tester = test();
-    let () = tester.run("module spam { export def prefix [p: string] { $p } }")?;
-    let () = tester.run("use spam prefix")?;
-    let help: String = tester.run("prefix --help | ansi strip")?;
-    assert_contains("  > prefix <p>", &help);
+    let () = tester.run(format!(
+        "module spam {{
+            # Run it as:
+            # {line}
+            export def prefix [p: string] {{}}
+        }}"
+    ))?;
+    let () = tester.run("use spam")?;
+    for help_command in ["spam prefix --help", "help spam prefix"] {
+        let help: String = tester.run(format!("{help_command} | ansi strip"))?;
+        assert_contains(format!("Run it as:\n{line}\n"), &help);
+        assert_contains("Usage:\n  > spam prefix <p>", &help);
+    }
     Ok(())
 }
 

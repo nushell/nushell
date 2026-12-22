@@ -110,10 +110,12 @@ pub(super) fn help_text_for_name(
     let help_text = get_full_help(cmd, engine_state, stack, head);
 
     if name == sig.name {
-        help_text
-    } else {
-        help_text.replacen(&format!("> {}", sig.name), &format!("> {name}"), 1)
+        return help_text;
     }
+    // Match the whole usage line with its indentation, so that a `> name` in the description
+    // is left alone.
+    let usage = format!(":\n  > {}\n", sig.call_signature());
+    help_text.replacen(&usage, &usage.replacen(&sig.name, name, 1), 1)
 }
 
 fn find_decl_with_alias_resolution(engine_state: &EngineState, name: &[u8]) -> Option<DeclId> {
