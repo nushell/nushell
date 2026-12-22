@@ -8,7 +8,8 @@ use crate::prompt_update::{
 use crate::{
     NuHighlighter, NuValidator, NushellPrompt,
     completions::{
-        CompletionCache, NuCompleter, TerminalTaken, history_reader, on_demand::OnDemand,
+        CompletionCache, NuCompleter, TerminalTaken, flush_completion_warnings, history_reader,
+        on_demand::OnDemand,
     },
     hints::{ExternalHinter, NuHinter},
     prompt_update,
@@ -1164,6 +1165,9 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
     let mut stack = Arc::unwrap_or_clone(stack_arc);
 
     perf!("line_editor setup", start_time, use_color);
+
+    // Flush queued deprecation warnings.
+    flush_completion_warnings(engine_state, &stack);
 
     let line_editor_input_time = Instant::now();
     match input {

@@ -54,11 +54,11 @@ pub(crate) use completer::{TerminalTaken, block_is_interactive};
 pub(crate) use completion_options::{Candidates, Order};
 pub use completion_options::{CompletionOptions, MatchAlgorithm};
 pub use custom_completions::DeclaredInputs;
-pub use custom_completions::completion_source_is_active;
 pub(crate) use custom_completions::{
     LegacyInputs, Returned, SpanClamp, bind_declared_inputs, catch_completion_panic,
     map_menu_completions, panic_to_shell_error, report,
 };
+pub use custom_completions::{completion_source_is_active, flush_completion_warnings};
 pub(crate) use data::evaluate_text;
 pub use nu_protocol::SuggestionKind;
 pub use on_demand::Loaded;
