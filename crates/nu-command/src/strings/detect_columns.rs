@@ -759,8 +759,8 @@ fn display_col_to_byte(line: &str, target: usize, forward: bool) -> usize {
         if column == target {
             return byte_idx;
         }
-        // Control characters have no width; count them as one column like
-        // `main` did by counting bytes, so tab-separated rows keep splitting.
+        // Control characters have no display width; count each as one column so
+        // tab-separated rows still split between cells.
         let width = c.width().unwrap_or(1);
         if column + width > target {
             return if forward {
