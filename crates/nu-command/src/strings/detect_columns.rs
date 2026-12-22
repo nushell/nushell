@@ -2,6 +2,7 @@ use itertools::Itertools;
 use nu_engine::command_prelude::*;
 use nu_protocol::{Config, Range};
 use std::{io::Cursor, iter::Peekable, str::CharIndices, sync::Arc};
+use unicode_width::UnicodeWidthStr;
 
 type Input<'t> = Peekable<CharIndices<'t>>;
 
@@ -532,58 +533,79 @@ fn process_standard(
     // Check for duplicate column names - this would create an invalid record
     check_duplicate_headers(&headers, input_span, name_span)?;
 
-    // Collect remaining lines
-    let remaining_lines: Vec<_> = lines.collect();
-
-    // Check if column detection is working: if the first data row doesn't match
-    // the header structure, detection has failed and we should output all lines
-    // in a consistent "data" column to preserve the original data.
-    let detection_failed = remaining_lines
-        .first()
-        .is_some_and(|first_line| find_columns(first_line).len() != headers.len());
-
-    // When detection fails, include ALL original lines (including the first "header" line)
-    // When detection succeeds, only include header line if --no-headers was specified
-    let all_lines: Vec<_> = if detection_failed {
-        // Include the original first line since detection failed
-        std::iter::once(header_line.clone())
-            .chain(remaining_lines)
-            .collect()
+    // A multi-word header like "Mounted on" can sit above a single field.
+    // Its full span matters when a value lines up with the last word.
+    let combined = if !args.noheader
+        && let Some(range) = &args.range
+        && let Ok(Some((start, end))) = process_range(range, headers.len(), name_span)
+        && end > start + 1
+    {
+        let mut names = headers.clone();
+        names[start].span = headers[start].span.append(headers[end - 1].span);
+        names.drain(start + 1..end);
+        let columns = display_columns(&header_line, &names).collect::<Vec<_>>();
+        Some((names, columns))
     } else {
-        // Detection succeeded - only include first line if --no-headers
-        args.noheader
-            .then_some(header_line.clone())
-            .into_iter()
-            .chain(remaining_lines)
-            .collect()
+        None
     };
 
-    Ok(Value::list(
-        all_lines
-            .into_iter()
-            .map(move |x| {
-                let row = find_columns(&x);
+    let parse_row = |line: String| {
+        let row = find_columns(&line);
+        let matched = if row.len() == headers.len() {
+            Some((&headers, args.range.as_ref()))
+        } else if let Some((names, columns)) = &combined
+            && names.len() == row.len()
+            && !line.trim().chars().all(is_box_char)
+            // The right width alone can hide a missing field or a split date.
+            && columns.iter().zip(display_columns(&line, &row))
+                .all(|(h, v)| v.start < h.end && h.start < v.end)
+        {
+            Some((names, None))
+        } else {
+            None
+        };
+        (line, row, matched)
+    };
 
-                let mut record = Record::new();
+    // If the first row fails detection, preserve the whole input including the header.
+    let mut rows = lines.map(parse_row).peekable();
+    let detection_failed = rows.peek().is_some_and(|(_, _, matched)| matched.is_none());
+    let first = (args.noheader || detection_failed).then(|| parse_row(header_line));
+    let values = first.into_iter().chain(rows).map(|(line, row, matched)| {
+        let mut record = Record::new();
+        let range = if !detection_failed && let Some((names, range)) = matched {
+            for (header, val) in names.iter().zip(row) {
+                record.push(&header.item, Value::string(val.item, name_span));
+            }
+            range
+        } else {
+            record.push("data", Value::string(line, name_span));
+            args.range.as_ref()
+        };
 
-                if !detection_failed && headers.len() == row.len() {
-                    for (header, val) in headers.iter().zip(row.iter()) {
-                        record.push(&header.item, Value::string(&val.item, name_span));
-                    }
-                } else {
-                    // Output the raw data - either detection failed or row doesn't match
-                    record.push("data", Value::string(&x, name_span));
-                }
+        match range {
+            Some(range) => merge_record(record, range, name_span),
+            None => Value::record(record, name_span),
+        }
+    });
+    Ok(Value::list(values.collect(), name_span).into_pipeline_data())
+}
 
-                Ok::<Value, ShellError>(match &args.range {
-                    Some(range) => merge_record(record, range, name_span),
-                    None => Value::record(record, name_span),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        name_span,
-    )
-    .into_pipeline_data())
+/// Tools such as `df` pad by display width. Walk the ordered byte spans from
+/// `find_columns` once, measuring both the gaps and the fields in screen columns.
+fn display_columns(
+    line: &str,
+    fields: &[Spanned<String>],
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut byte = 0;
+    let mut column = 0;
+    fields.iter().map(move |field| {
+        let span = field.span;
+        let start = column + line[byte..span.start].width();
+        column = start + line[span.start..span.end].width();
+        byte = span.end;
+        start..column
+    })
 }
 
 pub fn find_columns(input: &str) -> Vec<Spanned<String>> {

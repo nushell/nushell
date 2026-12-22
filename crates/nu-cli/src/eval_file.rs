@@ -262,6 +262,33 @@ mod tests {
 
     #[test]
     #[deps(NU)]
+    fn evaluate_file_writes_binary_output_as_raw_bytes(playground: Playground) -> Result {
+        playground.file(
+            "main.nu",
+            r#"def main []: nothing -> binary { "hello" | into binary }"#,
+        )?;
+        playground.file("top_level.nu", r#""hello" | into binary"#)?;
+        playground.file(
+            "stream.nu",
+            "def main [] { [0x[68 65] 0x[6c 6c 6f]] | bytes collect }",
+        )?;
+
+        test()
+            .cwd(playground.path())
+            .run("nu main.nu | decode")
+            .expect_value_eq("hello")?;
+        test()
+            .cwd(playground.path())
+            .run("nu top_level.nu | decode")
+            .expect_value_eq("hello")?;
+        test()
+            .cwd(playground.path())
+            .run("nu stream.nu | decode")
+            .expect_value_eq("hello")
+    }
+
+    #[test]
+    #[deps(NU)]
     fn evaluate_file_arg_with_various_characters_escape_properly(playground: Playground) -> Result {
         playground.file("test.nu", "def main [...args: string] { $args | to json }")?;
 

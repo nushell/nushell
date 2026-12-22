@@ -369,6 +369,16 @@ impl Job {
     ) -> Result<(), ShellError> {
         match (attrs, content) {
             (Value::Nothing { .. }, Value::String { val, .. }) => {
+                // Nothing in a comment can be escaped, so this text can't be written at all
+                if val.contains("--") || val.ends_with('-') {
+                    return Err(ShellError::CantConvert {
+                        to_type: "XML".into(),
+                        from_type: "string".into(),
+                        span: entry_span,
+                        help: Some("Comments can not contain `--` or end with `-`".into()),
+                    });
+                }
+
                 // Text in comments must NOT be escaped
                 // https://www.w3.org/TR/xml/#sec-comments
                 let comment_content = BytesText::from_escaped(val.as_str());
@@ -406,7 +416,21 @@ impl Job {
             });
         }
 
-        let content_text = format!("{tag} {content}");
+        // Nothing in a PI can be escaped, and `?>` would end it early
+        if tag.contains("?>") || content.contains("?>") {
+            return Err(ShellError::CantConvert {
+                to_type: "XML".into(),
+                from_type: "string".into(),
+                span: entry_span,
+                help: Some("PIs can not contain `?>`".into()),
+            });
+        }
+
+        let content_text = if content.is_empty() {
+            tag.to_string()
+        } else {
+            format!("{tag} {content}")
+        };
         // PI content must NOT be escaped
         // https://www.w3.org/TR/xml/#sec-pi
         let pi_content = BytesPI::new(content_text.as_str());

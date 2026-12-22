@@ -5,11 +5,13 @@ use nu_engine::{eval_block, eval_block_with_early_return, exit::kill_jobs_and_ex
 use nu_parser::{Token, TokenContents, lex, parse, unescape_unquote_string};
 use nu_protocol::{
     ByteStream, ByteStreamSource, ByteStreamType, ListStream, PipelineData, PipelineMetadata,
-    Reader, ShellError, Signals, Span, Value, ValueIterator,
+    Reader, ShellError, Signals, Span, Type, Value, ValueIterator,
     ast::Block,
     block_is_bare_last_result_with,
     debugger::WithoutDebug,
-    engine::{EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet},
+    engine::{
+        EngineState, LastResultSink, LastResultTruncation, Stack, StateWorkingSet, env_var_eq,
+    },
     process::check_exit_status_future,
     report_error::report_compile_error,
     report_parse_error, report_parse_warning, report_shell_error,
@@ -19,8 +21,13 @@ use nu_protocol::{
 #[cfg(windows)]
 use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
-use nu_utils::{escape_quote_string, perf};
-use std::{io::Read, path::Path};
+use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
+use std::{
+    ffi::{OsStr, OsString},
+    io::{IsTerminal, Read},
+    path::Path,
+    sync::Arc,
+};
 
 // This will collect environment variables from std::env and adds them to a stack.
 //
@@ -41,11 +48,11 @@ use std::{io::Read, path::Path};
 //
 // In this scenario, the new `nushell`'s PWD should be "#{pane_current_path}" rather init_cwd.
 pub fn gather_parent_env_vars(engine_state: &mut EngineState, init_cwd: &Path) {
-    gather_env_vars(std::env::vars(), engine_state, init_cwd);
+    gather_env_vars(std::env::vars_os(), engine_state, init_cwd);
 }
 
 fn gather_env_vars(
-    vars: impl Iterator<Item = (String, String)>,
+    vars: impl Iterator<Item = (OsString, OsString)>,
     engine_state: &mut EngineState,
     init_cwd: &Path,
 ) {
@@ -70,10 +77,59 @@ fn gather_env_vars(
         fake_env_file.push('\n');
     }
 
+    // Keep the original search order without changing any directory names. Joining
+    // an empty iterator would introduce an empty PATH entry (the current directory).
+    fn unicode_path_entries(path: &OsStr) -> Option<String> {
+        let mut paths = std::env::split_paths(path)
+            .filter(|p| p.to_str().is_some())
+            .peekable();
+        paths.peek()?;
+        std::env::join_paths(paths).ok()?.into_string().ok()
+    }
+
+    let vars: Vec<_> = vars.collect();
+    // Another spelling of PATH can still be used if the native one is dropped entirely.
+    let has_native_path = vars.iter().any(|(name, val)| {
+        name == NATIVE_PATH_ENV_VAR
+            && (val.to_str().is_some() || unicode_path_entries(val).is_some())
+    });
+
     let mut fake_env_file = String::new();
-    // Write all the env vars into a fake file
+    // Only use lossy conversion to display a name. Never print the variable's value.
     for (name, val) in vars {
-        put_env_to_fake_file(&name, &val, &mut fake_env_file);
+        let Some(name) = name.to_str() else {
+            report_capture_error(
+                engine_state,
+                &format!("{:?}", name.to_string_lossy()),
+                "The name is not valid Unicode.",
+            );
+            continue;
+        };
+        // Preserve Nu's own records and prefer the native spelling of PATH.
+        let is_own = env_var_eq("config", name) || env_var_eq("ENV_CONVERSIONS", name);
+        let is_path = env_var_eq(name, NATIVE_PATH_ENV_VAR);
+        if is_own || (has_native_path && is_path && name != NATIVE_PATH_ENV_VAR) {
+            continue;
+        }
+        if let Some(val) = val.to_str() {
+            put_env_to_fake_file(name, val, &mut fake_env_file);
+        } else if is_path && let Some(path) = unicode_path_entries(&val) {
+            report_shell_error(
+                None,
+                engine_state,
+                &ShellError::Generic(GenericError::new_internal(
+                    "Skipped non-Unicode directories in PATH",
+                    "",
+                )),
+            );
+            put_env_to_fake_file(name, &path, &mut fake_env_file);
+        } else {
+            report_capture_error(
+                engine_state,
+                &format!("{name:?}"),
+                "The value is not valid Unicode.",
+            );
+        }
     }
 
     match init_cwd.to_str() {
@@ -223,6 +279,14 @@ pub fn print_pipeline(
     no_newline: bool,
 ) -> Result<(), ShellError> {
     let to_stderr = engine_state.is_mcp || engine_state.is_lsp || engine_state.is_dap;
+
+    // A script's binary output goes to stdout as raw bytes instead of a hexdump table.
+    if engine_state.file.is_some()
+        && !std::io::stdout().is_terminal()
+        && pipeline.get_type() == Type::Binary
+    {
+        return pipeline.print_raw(engine_state, no_newline, to_stderr);
+    }
 
     if let Some(hook) = stack.get_config(engine_state).hooks.display_output.clone() {
         let pipeline = eval_hook(
@@ -380,9 +444,55 @@ pub(crate) fn evaluate_source(
         (output, working_set.render())
     };
 
+    // Names this source binds to new variables, with the variables they had before in the same
+    // overlay, if any. The new bindings become visible when the delta is merged, before the
+    // source runs.
+    let current: &EngineState = engine_state;
+    let rebound: Vec<_> = delta.scope[0]
+        .overlays
+        .iter()
+        .flat_map(|(overlay_name, frame)| {
+            frame.vars.iter().filter_map(move |(name, &new_id)| {
+                let old_id = current
+                    .scope
+                    .overlays
+                    .iter()
+                    .find(|(name, _)| name == overlay_name)
+                    .and_then(|(_, overlay)| overlay.vars.get(name).copied());
+                (old_id != Some(new_id))
+                    .then(|| (overlay_name.clone(), name.clone(), new_id, old_id))
+            })
+        })
+        .collect();
+
     engine_state.merge_delta(delta)?;
 
-    evaluate_parsed_block(engine_state, stack, &block, input, allow_return)
+    let result = evaluate_parsed_block(engine_state, stack, &block, input, allow_return);
+
+    // A failed source can leave a name bound to a variable that never got a value, as when
+    // `let x = <fails>` runs after an earlier `let x`. Point such a name back to the variable
+    // it had, or drop it so lookup falls through to lower overlays, so the earlier value stays
+    // reachable (#11799). Constants keep their value in the engine state, not on the stack.
+    if result.is_err() {
+        for (overlay_name, name, new_id, old_id) in rebound {
+            if stack.get_var(new_id, Span::unknown()).is_ok()
+                || engine_state.get_constant(new_id).is_some()
+            {
+                continue;
+            }
+            let scope = Arc::make_mut(&mut engine_state.scope);
+            if let Some((_, overlay)) = scope.overlays.iter_mut().find(|(n, _)| *n == overlay_name)
+                && overlay.vars.get(&name) == Some(&new_id)
+            {
+                match old_id {
+                    Some(old_id) => overlay.vars.insert(name, old_id),
+                    None => overlay.vars.remove(&name),
+                };
+            }
+        }
+    }
+
+    result
 }
 
 /// Evaluate a parsed block: run it, apply variable deletions, optionally store interactive
@@ -827,6 +937,71 @@ mod test {
         assert_eq!(env.len(), 4);
     }
 
+    /// A parent's `config` or `ENV_CONVERSIONS` can't replace nushell's own records, and another
+    /// spelling of `PATH` can't replace the real one, whichever comes first.
+    #[rstest::rstest]
+    #[case::native_first([NATIVE_PATH_ENV_VAR, "pAtH"])]
+    #[case::native_last(["pAtH", NATIVE_PATH_ENV_VAR])]
+    fn gather_env_vars_leaves_out_what_nushell_cant_take(#[case] path_names: [&str; 2]) {
+        let mut engine_state = EngineState::new();
+        engine_state.add_env_var("config".into(), Value::test_int(1));
+
+        let value = |name: &str| format!("value of {name}");
+        let names = ["config", "ENV_CONVERSIONS", "CONFIGS"];
+        gather_env_vars(
+            names
+                .into_iter()
+                .chain(path_names)
+                .map(|name| (name.into(), value(name).into())),
+            &mut engine_state,
+            Path::new("t"),
+        );
+
+        let env = engine_state.render_env_vars();
+        assert_eq!(env.get("config"), Some(&&Value::test_int(1)));
+        assert_eq!(env.get("ENV_CONVERSIONS"), None);
+        assert!(env.contains_key("CONFIGS"));
+        let path = env
+            .get(NATIVE_PATH_ENV_VAR)
+            .and_then(|path| path.as_str().ok());
+        assert_eq!(path, Some(value(NATIVE_PATH_ENV_VAR).as_str()));
+        assert!(!env.contains_key("pAtH"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[rstest::rstest]
+    fn gather_env_vars_prefers_the_native_path_only_if_usable(
+        #[values(true, false)] native_first: bool,
+    ) {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xd800])
+        };
+
+        let mixed = env::join_paths([OsStr::new("native"), &invalid]).unwrap();
+        for (native, expected) in [(invalid, "fallback"), (mixed, "native")] {
+            let mut vars = [
+                (NATIVE_PATH_ENV_VAR.into(), native),
+                ("pAtH".into(), "fallback".into()),
+            ];
+            if !native_first {
+                vars.reverse();
+            }
+            let mut engine_state = EngineState::new();
+            gather_env_vars(vars.into_iter(), &mut engine_state, Path::new("t"));
+            let path = engine_state
+                .get_env_var("PATH")
+                .and_then(|v| v.as_str().ok());
+            assert_eq!(path, Some(expected));
+        }
+    }
+
     /// `unlet` on a constant in a nested block hides it only in that block, so the next source
     /// unit (like the next REPL line) still has it, though the block ran on the same stack.
     #[test]
@@ -857,6 +1032,57 @@ mod test {
                 .find_variable(b"$x")
                 .is_some()
         );
+        Ok(())
+    }
+
+    /// A `let` whose value fails must not hide an earlier binding of the same name on the
+    /// next REPL line (issue #11799).
+    #[test]
+    fn failed_let_keeps_previous_binding() -> Result<(), ShellError> {
+        let mut stack = Stack::new();
+        let mut engine_state = {
+            let default_context = nu_cmd_lang::create_default_context();
+            let mut state = nu_command::add_shell_command_context(default_context);
+            let cwd = env::current_dir().unwrap().into_string().unwrap();
+            state.add_env_var("PWD".into(), Value::test_string(cwd));
+            state
+        };
+        let mut check = |setup: &str, failing: &str, expected: &str| -> Result<(), ShellError> {
+            let mut run = |source: &str| {
+                evaluate_source(
+                    &mut engine_state,
+                    &mut stack,
+                    source.as_bytes(),
+                    "test",
+                    PipelineData::empty(),
+                    false,
+                )
+            };
+            run(setup)?;
+            assert!(run(failing).is_err(), "{failing} should fail");
+            run("$env.SEEN = $foo")?;
+            let seen = stack.get_env_var(&engine_state, "SEEN").cloned();
+            assert_eq!(seen.as_ref().and_then(|v| v.as_str().ok()), Some(expected));
+            Ok(())
+        };
+
+        check(
+            r#"let foo = "valid string""#,
+            r#"let foo = (error make {msg: "boom"})"#,
+            "valid string",
+        )?;
+        // A `const` that succeeded keeps its value when the line fails later.
+        check(
+            r#"let foo = "let""#,
+            r#"const foo = "const"; error make {msg: "boom"}"#,
+            "const",
+        )?;
+        // An earlier binding in a lower overlay stays reachable.
+        check(
+            r#"let foo = "zero"; overlay new spam"#,
+            r#"let foo = (error make {msg: "boom"})"#,
+            "zero",
+        )?;
         Ok(())
     }
 

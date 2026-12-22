@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 #[serial]
@@ -370,4 +371,167 @@ fn idx_drop_clears_runtime(playground: Playground) -> Result {
         .cwd(playground.path())
         .run("idx status | get initialized")
         .expect_value_eq(false)
+}
+
+#[test]
+#[serial]
+fn idx_load_restores_a_saved_index_without_scanning(playground: Playground) -> Result {
+    playground.file("project/notes.txt", "needle in the notes")?;
+    playground.empty_file("project/src/main.rs")?;
+
+    let mut tester = test().cwd(playground.path());
+    tester
+        .run("idx init project --wait --no-watch | ignore; idx save project.fff | get files")
+        .expect_value_eq(2)?;
+
+    // A file created after the save stays out of the loaded index, which shows `idx load` did not scan.
+    playground.empty_file("project/created_after_save.txt")?;
+    let code = "
+        idx drop | ignore
+        let status = idx load project.fff project
+        [
+            $status.watch
+            $status.files
+            (idx files | get file_name | sort)
+            (idx search needle | get 0.relative_path | path basename)
+        ]
+    ";
+    tester.run(code).expect_value_eq(test_value!([
+        false,
+        2,
+        ["main.rs", "notes.txt"],
+        "notes.txt"
+    ]))
+}
+
+// Content indexing is the default, and it is the case where the rescan waits for indexing to finish first.
+#[rstest]
+#[case::content_indexing(false)]
+#[case::no_content_indexing(true)]
+#[nu_test_support::test]
+#[serial]
+fn idx_save_includes_files_the_watcher_added(
+    #[case] no_content_indexing: bool,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("project/seed.txt")?;
+
+    let code = r#"
+        let no_content_indexing = $in
+        idx init project --wait --no-content-indexing=$no_content_indexing | ignore
+        touch project/added.txt
+        mut attempts = 0
+        loop {
+            if not (idx files added | where file_name == added.txt | is-empty) { break }
+            if $attempts >= 100 { error make { msg: "idx watcher did not process creation" } }
+            $attempts += 1
+            sleep 20ms
+        }
+        idx save project.fff | ignore
+        idx drop | ignore
+        idx load project.fff project | ignore
+        idx files | get file_name | sort
+    "#;
+    test()
+        .cwd(playground.path())
+        .run_with_data(code, no_content_indexing)
+        .expect_value_eq(["added.txt", "seed.txt"])
+}
+
+// The watcher indexes a new directory with its first file, and the directory stays listed after that file moves away.
+#[test]
+#[serial]
+fn idx_save_includes_a_directory_whose_new_files_moved_away(playground: Playground) -> Result {
+    playground.empty_file("project/seed.txt")?;
+
+    let code = r#"
+        def wait-for-file [present: bool] {
+            mut attempts = 0
+            loop {
+                if (idx files moved | where file_name == moved.txt | is-not-empty) == $present { break }
+                if $attempts >= 100 { error make { msg: "idx watcher did not process the change" } }
+                $attempts += 1
+                sleep 20ms
+            }
+        }
+        idx init project --wait | ignore
+        mkdir project/later
+        touch project/later/moved.txt
+        wait-for-file true
+        mv project/later/moved.txt moved.txt
+        wait-for-file false
+        let live = idx dirs | get relative_path | sort
+        idx save project.fff | ignore
+        idx drop | ignore
+        idx load project.fff project | ignore
+        let loaded = idx dirs | get relative_path | sort
+        [($live | any {|dir| $dir starts-with later }) ($loaded == $live)]
+    "#;
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq([true, true])
+}
+
+#[test]
+#[serial]
+fn idx_save_requires_an_index(playground: Playground) -> Result {
+    let err = test()
+        .cwd(playground.path())
+        .run("idx drop | ignore; idx save project.fff")
+        .expect_shell_error()?;
+    assert_contains("idx is not initialized", err.generic_error()?);
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn idx_load_keeps_the_current_index_when_the_file_is_not_an_index(
+    playground: Playground,
+) -> Result {
+    playground.file("not-an-index.fff", "plain text")?;
+    playground.empty_file("project/kept.txt")?;
+
+    let mut tester = test().cwd(playground.path());
+    let () = tester.run("idx init project --wait --no-watch | ignore")?;
+    let err = tester
+        .run("idx load not-an-index.fff project")
+        .expect_shell_error()?;
+    assert_contains("invalid or obsolete", err.generic_msg()?);
+    tester
+        .run("idx files | get file_name")
+        .expect_value_eq(["kept.txt"])
+}
+
+#[test]
+#[serial]
+fn idx_watch_explains_that_a_loaded_index_does_not_watch(playground: Playground) -> Result {
+    playground.empty_file("project/seed.txt")?;
+
+    let code = "
+        idx init project --wait --no-watch | ignore
+        idx save project.fff | ignore
+        idx load project.fff project | ignore
+        idx watch
+    ";
+    let err = test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_shell_error()?;
+    assert_contains("idx load", err.generic_msg()?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn idx_load_refuses_a_path_that_is_not_a_regular_file(playground: Playground) -> Result {
+    playground.dir("project")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("idx load /dev/null project")
+        .expect_shell_error()?;
+    assert_contains("regular file", err.generic_error()?);
+    Ok(())
 }

@@ -344,27 +344,31 @@ impl Command for Ls {
                 .set_metadata(Some(metadata)))
             }
             Some(pattern) => {
-                let mut result_iters = Vec::with_capacity(pattern.len());
-                for pat in pattern {
-                    result_iters.push(ls_for_one_pattern(
+                let signals = engine_state.signals().clone();
+                // Reject invalid patterns before yielding anything, like the eager loop did.
+                for pat in &pattern {
+                    validate_pattern(pat, &cwd, args, &signals)?;
+                }
+
+                let stream_signals = signals.clone();
+
+                // Create each pattern's iterator lazily when the previous one has been
+                // consumed. Eagerly creating all of them keeps every pattern's open file
+                // handles alive at once, which can hit the OS open file limit when `ls`
+                // receives a large list of paths.
+                let entries = pattern.into_iter().flat_map(move |pat| {
+                    ls_for_one_pattern(
                         Some(pat),
                         args,
-                        engine_state.signals().clone(),
+                        signals.clone(),
                         cwd.clone(),
                         local_tz.clone(),
                         path_metadata_cache.clone(),
-                    )?);
-                }
+                    )
+                    .unwrap_or_else(|err| PipelineData::value(Value::error(err, call_span), None))
+                });
 
-                // Here nushell needs to use `flatten` to chain all iterators into one.
-                Ok(result_iters
-                    .into_iter()
-                    .flatten()
-                    .into_pipeline_data_with_metadata(
-                        call_span,
-                        engine_state.signals().clone(),
-                        metadata,
-                    ))
+                Ok(entries.into_pipeline_data_with_metadata(call_span, stream_signals, metadata))
             }
         }
     }
@@ -593,6 +597,89 @@ fn should_skip_hidden(entry: &LsEntry, hidden_dirs: &mut Vec<PathBuf>) -> bool {
     false
 }
 
+fn empty_pattern_error(path: &Spanned<NuGlob>) -> ShellError {
+    ShellError::Io(IoError::new_with_additional_context(
+        shell_error::io::ErrorKind::from_std(std::io::ErrorKind::NotFound),
+        path.span,
+        PathBuf::from(path.item.to_string()),
+        "empty string('') directory or file does not exist",
+    ))
+}
+
+fn no_matches_error(pattern: &NuGlob, span: Span) -> ShellError {
+    let pattern_str = pattern.as_ref();
+    // A string (as opposed to a glob) is taken literally, so `ls '*.rs'` looks for a file
+    // named `*.rs`. Say so instead of making it look like the pattern matched nothing.
+    let (label, help) = if !pattern.is_expand()
+        && nu_glob::is_glob_with_backend(pattern_str)
+        && nu_glob::Pattern::new(pattern_str).is_ok()
+    {
+        // Backtick strings have no escapes, so only offer one when the pattern has no backtick.
+        let backticks = if pattern_str.contains('`') {
+            String::new()
+        } else {
+            format!(" or backticks, as in ls `{pattern_str}`")
+        };
+        (
+            "File or folder not found",
+            format!(
+                "Strings are not expanded as glob patterns. If you meant a glob, use \
+                `into glob`{backticks}"
+            ),
+        )
+    } else {
+        (
+            "Pattern, file or folder not found",
+            "no matches found".to_string(),
+        )
+    };
+    ShellError::Generic(
+        GenericError::new(format!("No matches found for '{pattern_str}'"), label, span)
+            .with_help(help),
+    )
+}
+
+fn glob_match_options(all: bool) -> Option<MatchOptions> {
+    (!all).then(|| MatchOptions {
+        recursive_match_hidden_dir: false,
+        ..Default::default()
+    })
+}
+
+fn validate_pattern(
+    pattern: &Spanned<NuGlob>,
+    cwd: &Path,
+    args: Args,
+    signals: &Signals,
+) -> Result<(), ShellError> {
+    if pattern.item.as_ref().is_empty() {
+        return Err(empty_pattern_error(pattern));
+    }
+    // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
+    let pattern = pattern.clone().map(NuGlob::strip_ansi_string_unlikely);
+    let is_glob = pattern.item.is_expand() && nu_glob::is_glob_with_backend(pattern.item.as_ref());
+
+    // Resolve the path the way `ls_for_one_pattern` does: open a directory, and look
+    // anything else up with `glob_from`. Neither keeps a handle open.
+    let path = expand_path_with(pattern.item.as_ref(), cwd, pattern.item.is_expand());
+    if !args.directory && path.is_dir() {
+        let mut entries = path
+            .read_dir()
+            .map_err(|err| IoError::new(err, pattern.span, path.clone()))?;
+        // An existing directory named like a glob (`[a]`) only lists as one when empty.
+        if !is_glob || entries.next().is_none() {
+            return Ok(());
+        }
+    }
+    let options = glob_match_options(args.all);
+    let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, options, signals.clone())?;
+    let first = paths.next();
+    signals.check(&pattern.span)?;
+    match first {
+        Some(path) => path.map(drop),
+        None => Err(no_matches_error(&pattern.item, pattern.span)),
+    }
+}
 fn ls_for_one_pattern(
     pattern_arg: Option<Spanned<NuGlob>>,
     args: Args,
@@ -625,12 +712,7 @@ fn ls_for_one_pattern(
     let pattern_arg = if let Some(path) = pattern_arg {
         // it makes no sense to list an empty string.
         if path.item.as_ref().is_empty() {
-            return Err(ShellError::Io(IoError::new_with_additional_context(
-                shell_error::io::ErrorKind::from_std(std::io::ErrorKind::NotFound),
-                path.span,
-                PathBuf::from(path.item.to_string()),
-                "empty string('') directory or file does not exist",
-            )));
+            return Err(empty_pattern_error(&path));
         }
         Some(path.map(NuGlob::strip_ansi_string_unlikely))
     } else {
@@ -761,14 +843,8 @@ fn ls_for_one_pattern(
             absolute_path,
         } => {
             let path = pattern.into_spanned(p_tag);
-            let glob_options = if all {
-                None
-            } else {
-                Some(MatchOptions {
-                    recursive_match_hidden_dir: false,
-                    ..Default::default()
-                })
-            };
+            let glob_options = glob_match_options(all);
+
             let (prefix, glob_paths) =
                 glob_from(&path, &cwd, call_span, glob_options, signals.clone())?;
             let paths: LsEntryIter = Box::new(glob_paths.map(|r| r.map(LsEntry::from_path)));
@@ -776,40 +852,7 @@ fn ls_for_one_pattern(
             let no_matches = paths_peek.peek().is_none();
             signals.check(&call_span)?;
             if no_matches {
-                let pattern_str = path.item.as_ref();
-                // A string (as opposed to a glob) is taken literally, so `ls '*.rs'` looks for a file
-                // named `*.rs`. Say so instead of making it look like the pattern matched nothing.
-                let (label, help) = if !path.item.is_expand()
-                    && nu_glob::is_glob_with_backend(pattern_str)
-                    && nu_glob::Pattern::new(pattern_str).is_ok()
-                {
-                    // Backtick strings have no escapes, so only offer one when the pattern has no backtick.
-                    let backticks = if pattern_str.contains('`') {
-                        String::new()
-                    } else {
-                        format!(" or backticks, as in ls `{pattern_str}`")
-                    };
-                    (
-                        "File or folder not found",
-                        format!(
-                            "Strings are not expanded as glob patterns. If you meant a glob, use \
-                            `into glob`{backticks}"
-                        ),
-                    )
-                } else {
-                    (
-                        "Pattern, file or folder not found",
-                        "no matches found".to_string(),
-                    )
-                };
-                return Err(ShellError::Generic(
-                    GenericError::new(
-                        format!("No matches found for '{pattern_str}'"),
-                        label,
-                        p_tag,
-                    )
-                    .with_help(help),
-                ));
+                return Err(no_matches_error(&path.item, p_tag));
             }
             (
                 false,

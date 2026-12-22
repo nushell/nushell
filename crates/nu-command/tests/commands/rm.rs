@@ -161,6 +161,25 @@ fn errors_if_attempting_to_delete_two_dot_as_argument(playground: Playground) ->
 }
 
 #[test]
+fn suggests_spread_operator_for_a_list_of_paths(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("b.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("let files = [a.txt b.txt]; rm $files")
+        .expect_parse_error()?;
+
+    match err {
+        ParseError::TypeMismatchHelp(_, _, _, help) => {
+            assert_contains("spread operator", help);
+        }
+        other => panic!("expected a type mismatch with a help message, got: {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
 fn removes_multiple_directories(playground: Playground) -> Result {
     playground.at("src", |src| {
         src.empty_file("a.rs")?;
@@ -501,6 +520,18 @@ fn force_rm_suppress_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("rm test_file.txt; rm -f test_file.txt")?;
+    Ok(())
+}
+
+#[test]
+fn force_rm_ignores_path_removed_with_parent(playground: Playground) -> Result {
+    // `rm -f` should ignore a child that is already gone when it gets to it (#12585).
+    // `rm` visits its targets in hash order, so one call removes `dir` before
+    // `dir/file.txt` only about half the time. Ten calls make a miss unlikely.
+    let () = test()
+        .cwd(playground.path())
+        .run("for _ in 1..10 { mkdir dir; touch dir/file.txt; rm -rf dir dir/file.txt }")?;
+    assert!(!playground.path().join("dir").exists());
     Ok(())
 }
 

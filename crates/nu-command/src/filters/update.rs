@@ -358,7 +358,7 @@ fn update_value_by_closure_recursive(
                                 } else if !*optional {
                                     return Err(ShellError::CantFindColumn {
                                         col_name: col_name.clone(),
-                                        span: Some(path_span),
+                                        span: path_span,
                                         src_span: val_span,
                                     });
                                 }
@@ -368,7 +368,7 @@ fn update_value_by_closure_recursive(
                                 if !*optional {
                                     return Err(ShellError::CantFindColumn {
                                         col_name: col_name.clone(),
-                                        span: Some(path_span),
+                                        span: path_span,
                                         src_span: val_span,
                                     });
                                 }
@@ -384,7 +384,7 @@ fn update_value_by_closure_recursive(
                     } else if !*optional {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(path_span),
+                            span: path_span,
                             src_span: v_span,
                         });
                     }
@@ -394,7 +394,7 @@ fn update_value_by_closure_recursive(
                     if !*optional {
                         return Err(ShellError::CantFindColumn {
                             col_name: col_name.clone(),
-                            span: Some(path_span),
+                            span: path_span,
                             src_span: v.span(),
                         });
                     }

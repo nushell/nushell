@@ -75,3 +75,27 @@ fn from_ssv_text_treating_first_line_as_data_with_flag(playground: Playground) -
         .run(separator_code)
         .expect_value_eq("docker-registry")
 }
+
+#[test]
+fn from_ssv_numbers_fields_per_row() -> Result {
+    test()
+        .run(r#""one\ntwo  three\nfour" | from ssv --noheaders"#)
+        .expect_value_eq([
+            test_record! {"column0" => "one"},
+            test_record! {"column0" => "two", "column1" => "three"},
+            test_record! {"column0" => "four"},
+        ])
+}
+
+#[test]
+fn from_ssv_checks_utf8_as_rows_are_read() -> Result {
+    let mut nu = test().cwd("tests/fixtures/formats");
+    nu.run("open invalid_utf8.txt | from ssv --noheaders | first | get column0")
+        .expect_value_eq("valid line")?;
+    let err = nu
+        .run("open invalid_utf8.txt | from ssv --noheaders")
+        .expect_shell_error()?;
+    assert!(matches!(err, ShellError::NonUtf8 { .. }));
+    nu.run("do -i { open invalid_utf8.txt | from ssv --noheaders } | last | get column0")
+        .expect_value_eq("last line")
+}

@@ -29,3 +29,24 @@ fn filesize_ceil_is_noop_on_base_units() -> Result {
     let expected: Value = test().run("2.1KB")?;
     test().run("2.1KB | math ceil").expect_value_eq(expected)
 }
+
+#[test]
+fn ceil_rejects_non_finite_and_out_of_range_floats() -> Result {
+    for input in [
+        "'nan' | into float",
+        "'inf' | into float",
+        "'-inf' | into float",
+        "1e19",
+        "-1e19",
+        "9223372036854775808.0",
+    ] {
+        let err = test()
+            .run(format!("{input} | math ceil"))
+            .expect_shell_error()?;
+        assert!(
+            matches!(err, ShellError::UnsupportedInput { .. }),
+            "{input}"
+        );
+    }
+    test().run("-3.5 | math ceil").expect_value_eq(-3)
+}

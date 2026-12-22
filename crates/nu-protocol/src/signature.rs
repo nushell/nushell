@@ -1285,7 +1285,7 @@ impl FromValue for CustomExample {
                 .remove(name)
                 .ok_or_else(|| ShellError::CantFindColumn {
                     col_name: name.to_string(),
-                    span: None,
+                    span,
                     src_span: span,
                 })
                 .and_then(String::from_value)

@@ -309,6 +309,37 @@ pub(crate) fn pending_flag_value<'a>(
         .then_some(flag_ref)
 }
 
+/// The span of the whole short flag batch that the flag at `index` belongs to.
+///
+/// The parser gives each flag in a batch such as `-al` its own span (`-a`, then
+/// `l`), and together those spans cover the whole word, so neighbouring flags of
+/// one batch have touching spans, while separate flags (`-a -l`) are split by
+/// whitespace. Completion works on the whole word, so this widens `span` over
+/// the batch.
+pub(crate) fn short_flag_batch_span(call: &Call, index: usize, span: Span) -> Span {
+    let name_span = |i: usize| match call.arguments.get(i) {
+        Some(Argument::Named((name, _, _))) if !name.span.is_empty() => Some(name.span),
+        _ => None,
+    };
+
+    let mut batch = span;
+    let mut i = index;
+    while let Some(previous) = i.checked_sub(1).and_then(name_span)
+        && previous.end == batch.start
+    {
+        batch.start = previous.start;
+        i -= 1;
+    }
+    let mut i = index;
+    while let Some(next) = name_span(i + 1)
+        && next.start == batch.end
+    {
+        batch.end = next.end;
+        i += 1;
+    }
+    batch
+}
+
 /// Positional arguments before `before_index`.
 fn count_positionals(call: &Call, before_index: usize) -> usize {
     call.arguments
@@ -455,6 +486,29 @@ fn check_redirection_target(target: &RedirectionTarget, pos: usize) -> Option<&E
         } else {
             None
         }
+    })
+}
+
+/// Whether the cursor follows a redirection operator that has no target yet (`ls o> `).
+fn trails_incomplete_redirection(block: &Block, working_set: &StateWorkingSet, pos: usize) -> bool {
+    let Some(redirection) = block
+        .pipelines
+        .last()
+        .and_then(|pipeline| pipeline.elements.last())
+        .and_then(|element| element.redirection.as_ref())
+    else {
+        return false;
+    };
+    let (out, err) = match redirection {
+        PipelineRedirection::Single { target, .. } => (target, None),
+        PipelineRedirection::Separate { out, err } => (out, Some(err)),
+    };
+    [Some(out), err].into_iter().flatten().any(|target| {
+        matches!(target, RedirectionTarget::Incomplete { span } if span.end < pos
+            && working_set
+                .get_span_contents(Span::new(span.end, pos))
+                .iter()
+                .all(u8::is_ascii_whitespace))
     })
 }
 
@@ -1089,6 +1143,29 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Re-target a context at the value after `=` in an external argument such as
+/// `--config=path` or `key=path`.
+fn context_after_external_assignment<'a>(context: &Context<'a>) -> Option<Context<'a>> {
+    let eq = context.prefix.iter().rposition(|&byte| byte == b'=')?;
+    let name = &context.prefix[..eq];
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|&byte| matches!(byte, b'/' | b'\\' | b'"' | b'\'' | b'`'))
+    {
+        return None;
+    }
+    let start = context.span.start.checked_add(eq + 1)?;
+    if start > context.span.end {
+        return None;
+    }
+    Some(Context {
+        span: Span::new(start, context.span.end),
+        prefix: &context.prefix[eq + 1..],
+        ..*context
+    })
+}
+
 impl<'engine> CompletionEngine<'engine> {
     /// A completer for one synchronous query; only the stack is copied.
     pub fn new(engine_state: &'engine EngineState, stack: &Stack) -> Self {
@@ -1502,7 +1579,15 @@ impl<'engine> CompletionEngine<'engine> {
         let wants_file = subcommands.is_empty()
             && (!dispatched.answered() || (!external_answered && dispatched.is_empty()));
         if wants_file {
-            dispatched.merge(self.suggestions_at(&mut FileCompletion, completion_context));
+            let mut files = self.suggestions_at(&mut FileCompletion, completion_context);
+            if files.is_empty()
+                && let Some(assigned_context) =
+                    context_after_external_assignment(completion_context)
+            {
+                files = self.suggestions_at(&mut FileCompletion, &assigned_context);
+            }
+            // External tools commonly use `--config=path` / `key=path`; complete the path part.
+            dispatched.merge(files);
         }
 
         // An unresolved bare head may be a typo, not an external command. Offer
@@ -1715,12 +1800,25 @@ impl<'engine> CompletionEngine<'engine> {
             })
             .or_else(|| check_redirection_in_block(block, absolute_position));
 
-        let mut site = match innermost_expression(touched_expression, &chain) {
-            Some(expression) => {
-                Self::resolve_expression_site(expression, absolute_position, working_set)
-            }
-            None => Self::resolve_fallback_site(block, working_set, absolute_position),
-        };
+        // The block the cursor is in: the innermost one the chain descends into.
+        let cursor_block = chain
+            .iter()
+            .rev()
+            .find_map(|&(element, _)| descent_from(element, working_set, absolute_position))
+            .map_or(block, |(block_id, _)| working_set.get_block(block_id));
+
+        let mut site =
+            if trails_incomplete_redirection(cursor_block, working_set, absolute_position) {
+                let span = Span::point(absolute_position);
+                CompletionSite::at(absolute_position, SiteKind::File, span)
+            } else {
+                match innermost_expression(touched_expression, &chain) {
+                    Some(expression) => {
+                        Self::resolve_expression_site(expression, absolute_position, working_set)
+                    }
+                    None => Self::resolve_fallback_site(block, working_set, absolute_position),
+                }
+            };
 
         site = promote_row_condition_file(site, &chain, working_set, absolute_position);
 
@@ -2100,7 +2198,10 @@ impl<'engine> CompletionEngine<'engine> {
                     )
                 } else {
                     // Only the name is completed; `Argument::span` would cover the value after it.
-                    (flag_name, name.span)
+                    (
+                        flag_name,
+                        short_flag_batch_span(site.call, argument_index, name.span),
+                    )
                 }
             }
             // A positional/unknown token starting with `-` is a flag name being typed.
@@ -2500,6 +2601,7 @@ pub struct NuCompleter {
     options: CompletionOptions,
     cache: NarrowingCache,
     cache_env: CacheEnv,
+    background: bool,
     worker: Option<CompletionWorker>,
     /// Latest answer and its query.
     latest: Option<Completed>,
@@ -2527,6 +2629,7 @@ impl NuCompleter {
             stack,
             cache,
             cache_env,
+            background: config.completions.background,
             worker: None,
             latest: None,
             terminal_taken: TerminalTaken::default(),
@@ -2630,12 +2733,19 @@ impl NuCompleter {
     }
 
     pub fn complete_blocking(&mut self, line: &str, pos: usize) -> Suggestions {
+        self.wait_for_completion(line, pos)
+            .into_shared()
+            .unwrap_or_default()
+    }
+
+    /// Keep the provisional status on timeout so Reedline cannot accept a stale value.
+    fn wait_for_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
         const BLOCKING_TIMEOUT: Duration = Duration::from_secs(30);
 
-        let fallback = match self.complete(line, pos) {
-            CompletionResult::Fresh { suggestions, .. } => return suggestions,
-            in_flight => in_flight.into_shared().unwrap_or_default(),
-        };
+        let fallback = self.request_completion(line, pos);
+        if !fallback.is_provisional() {
+            return fallback;
+        }
 
         let deadline = Instant::now() + BLOCKING_TIMEOUT;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -2643,18 +2753,14 @@ impl NuCompleter {
                 break;
             };
             if self.fold_completed(done) {
-                return self.complete(line, pos).into_shared().unwrap_or_default();
+                return self.request_completion(line, pos);
             }
         }
 
         fallback
     }
-}
 
-// No `with_partial` on the results: reedline derives Tab's shared prefix itself, lining
-// up suggestions that replace different spans.
-impl ReedlineCompleter for NuCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+    fn request_completion(&mut self, line: &str, pos: usize) -> CompletionResult {
         let query = CompletionQuery::new(line, pos);
         self.drain_completed();
 
@@ -2698,6 +2804,24 @@ impl ReedlineCompleter for NuCompleter {
         }
 
         CompletionResult::stale_or_pending(fallback, CompletionOrigin::new(line, pos))
+    }
+}
+
+// No `with_partial` on the results: reedline derives Tab's shared prefix itself, lining
+// up suggestions that replace different spans.
+impl ReedlineCompleter for NuCompleter {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        // A request that outlived its wait still runs, and a new one would queue behind it.
+        let worker_behind = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.pending.is_some())
+            && !self.drain_completed();
+        if self.background || worker_behind {
+            self.request_completion(line, pos)
+        } else {
+            self.wait_for_completion(line, pos)
+        }
     }
 
     fn poll_completion(&mut self) -> CompletionStatus {
@@ -2877,6 +3001,13 @@ mod completer_tests {
         // Cursor mid-flag: only text up to the cursor is parsed, so the token is the prefix.
         check("ls -al", 4, "-", 3);
         check("ls -al", 5, "-a", 3);
+        // Each flag of a batch has its own span (#12925); the token is still the whole batch,
+        // but separate flags are separate tokens.
+        check("ls -lad", 7, "-lad", 3);
+        check("ls -a -l", 8, "-l", 6);
+        // An unknown flag (`z`) in the batch still belongs to the token.
+        check("ls -az", 6, "-az", 3);
+        check("ls -za", 6, "-za", 3);
         check("str tri", 7, "tri", 4);
         check("str tri", 5, "t", 4); // mid-token prefix
         check("str tri", 6, "tr", 4);
@@ -3240,6 +3371,48 @@ mod completer_tests {
             assert_eq!(values, expected, "after {source}");
             assert!(cache.fresh(&q(line), completer.cache_env).is_none());
         }
+    }
+
+    #[test]
+    fn foreground_completion_does_not_wait_behind_a_pending_request() {
+        let mut completer = NuCompleter::new(test_engine(), Arc::new(Stack::new()));
+        completer.background = false;
+        // Keep both channels open without producing a result, as after a timeout.
+        let (request_tx, request_rx) = mpsc::channel();
+        let (_result_tx, result_rx) = mpsc::channel();
+        completer.worker = Some(CompletionWorker {
+            request_tx,
+            result_rx,
+            pending: Some(CompletionQuery::new("ls | c", 6)),
+        });
+
+        let start = Instant::now();
+        assert!(completer.complete("ls | cd", 7).is_pending());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(request_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn foreground_completion_returns_the_directory_before_the_next_key() {
+        let dir = tempfile::tempdir().expect("temporary working directory");
+        std::fs::create_dir(dir.path().join("Projects")).expect("completion candidate");
+        let mut engine = test_engine();
+        let mut stack = Stack::new();
+        Arc::make_mut(&mut engine).add_env_var(
+            "PWD".into(),
+            Value::test_string(dir.path().to_string_lossy()),
+        );
+        let mut config = engine.get_config().as_ref().clone();
+        config.completions.background = false;
+        stack.config = Some(Arc::new(config));
+        let mut completer = NuCompleter::new(engine, Arc::new(stack));
+
+        let line = "cd Pr";
+        let result = completer.complete(line, line.len());
+        assert!(!result.is_provisional());
+        assert_eq!(result.suggestions().len(), 1);
+        assert!(result.suggestions()[0].value.starts_with("Projects"));
+        assert_eq!(completer.poll_completion(), CompletionStatus::Idle);
     }
 
     /// A cache handed to a new per-prompt completer must still answer the previous prompt's

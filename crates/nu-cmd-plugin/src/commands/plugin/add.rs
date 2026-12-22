@@ -5,7 +5,10 @@ use nu_protocol::{
     Completion, PathArg, PluginGcConfig, PluginIdentity, PluginRegistryItem, PositionalArg,
     RegisteredPlugin, shell_error::generic::GenericError, shell_error::io::IoError,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone)]
 pub struct PluginAdd;
@@ -27,7 +30,8 @@ impl Command for PluginAdd {
             )
             .named(
                 "shell",
-                SyntaxShape::Filepath,
+                // Preserve separators in unquoted paths such as bin/../python.
+                SyntaxShape::String,
                 "Use an additional shell program (cmd, sh, python, etc.) to run the plugin.",
                 Some('s'),
             )
@@ -101,7 +105,14 @@ apparent the next time `nu` is next launched with that plugin registry file.
         let shell_expanded = shell
             .as_ref()
             .map(|s| {
-                nu_path::absolute_with(&s.item, &cwd).map_err(|err| IoError::new(err, s.span, None))
+                let path = Path::new(&s.item);
+                // Leave bare names for PATH lookup when the plugin starts.
+                if path.file_name() == Some(path.as_os_str()) {
+                    Ok(path.to_path_buf())
+                } else {
+                    nu_path::absolute_with(path, &cwd)
+                        .map_err(|err| IoError::new(err, s.span, None))
+                }
             })
             .transpose()?;
 

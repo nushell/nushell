@@ -18,7 +18,9 @@ impl DapDebugger {
     pub(super) fn build_frames(&self) -> Vec<StackFrame> {
         let mut frames = Vec::new();
         for (i, frame) in self.frames.iter().rev().enumerate() {
-            let span = if i == 0 {
+            let span = if frame.entry_call {
+                None
+            } else if i == 0 {
                 self.current_span.or(frame.at).or(frame.span)
             } else {
                 frame.at.or(frame.span)
@@ -38,6 +40,8 @@ impl DapDebugger {
                 }),
                 line: pos.as_ref().map(|p| p.line as i64).unwrap_or(0),
                 column: pos.as_ref().map(|p| p.column as i64).unwrap_or(0),
+                // Nothing to open: the client shows the frame as a label.
+                presentation_hint: pos.is_none().then_some("label"),
             });
         }
         frames
