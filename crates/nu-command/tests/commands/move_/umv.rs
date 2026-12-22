@@ -412,7 +412,8 @@ fn mv_directory_with_same_name(playground: Playground) -> Result {
     let cwd = playground.path().join("testdir");
     let code = "mv testdir ..";
     let result: CompleteResult = test().cwd(&cwd).run_with_data(RUNNER, code)?;
-    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_ne!(result.exit_code, 0);
+    assert_contains("Not all files were moved", &result.stderr);
 
     assert!(cwd.join("testdir").exists());
     Ok(())
@@ -830,4 +831,143 @@ fn mv_exact_verbose_reports_target_as_destination(playground: Playground) -> Res
     assert!(!playground.path().join("foo").exists());
     assert!(playground.path().join("bar/a.txt").exists());
     Ok(())
+}
+
+#[test]
+fn mv_into_directory_errors_when_nothing_was_moved(playground: Playground) -> Result {
+    playground.empty_file("foo/a.txt")?;
+    playground.empty_file("bar/foo/b.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv foo bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
+
+    assert!(playground.path().join("foo/a.txt").exists());
+    assert!(!playground.path().join("bar/foo/a.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn mv_into_read_only_directory_errors(playground: Playground) -> Result {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    playground.empty_file("a.txt")?;
+    playground.dir("bar")?;
+    let bar = playground.path().join("bar");
+    fs::set_permissions(&bar, fs::Permissions::from_mode(0o555))?;
+    // root can write to read-only directories
+    let is_root = fs::File::create(bar.join("probe")).is_ok();
+
+    let result = test().cwd(playground.path()).run::<()>("mv a.txt bar");
+    fs::set_permissions(&bar, fs::Permissions::from_mode(0o755))?;
+
+    assert_eq!(result.is_ok(), is_root);
+    assert_eq!(playground.path().join("a.txt").exists(), !is_root);
+    Ok(())
+}
+
+#[test]
+fn mv_into_directory_moves_the_rest_before_it_errors(playground: Playground) -> Result {
+    playground.empty_file("a.txt")?;
+    playground.empty_file("foo/x.txt")?;
+    playground.empty_file("z.txt")?;
+    playground.empty_file("bar/foo/y.txt")?;
+
+    let err = test()
+        .cwd(playground.path())
+        .run("mv a.txt foo z.txt bar")
+        .expect_error()?;
+    assert_contains("Not all files were moved", err.to_string());
+
+    assert!(playground.path().join("bar/a.txt").exists());
+    assert!(playground.path().join("bar/z.txt").exists());
+    assert!(playground.path().join("foo/x.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_into_directory_errors_for_sources_with_the_same_name(playground: Playground) -> Result {
+    playground.file("one/a.txt", "one")?;
+    playground.file("two/a.txt", "two")?;
+    playground.dir("bar")?;
+
+    test()
+        .cwd(playground.path())
+        .run("mv one/a.txt two/a.txt bar")
+        .expect_error()?;
+
+    assert_eq!(
+        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
+        "one"
+    );
+    assert!(playground.path().join("two/a.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_no_clobber_into_directory_leaves_existing_files_without_error(
+    playground: Playground,
+) -> Result {
+    playground.file("a.txt", "new")?;
+    playground.file("bar/a.txt", "old")?;
+    playground.empty_file("b.txt")?;
+
+    let () = test()
+        .cwd(playground.path())
+        .run("mv --no-clobber a.txt b.txt bar")?;
+
+    assert!(playground.path().join("a.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
+        "old"
+    );
+    assert!(playground.path().join("bar/b.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_update_into_directory_leaves_newer_files_without_error(playground: Playground) -> Result {
+    let code = "
+        mkdir bar
+        'new' | save a.txt
+        'old' | save bar/a.txt
+        'old' | save b.txt
+        'new' | save bar/b.txt
+        touch -t 2020-01-01T00:00:00 bar/a.txt b.txt
+        mv --update a.txt b.txt bar
+    ";
+    let () = test().cwd(playground.path()).run(code)?;
+
+    // `a.txt` is newer than `bar/a.txt`, `b.txt` is older than `bar/b.txt`
+    assert!(!playground.path().join("a.txt").exists());
+
+    assert_eq!(
+        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
+        "new"
+    );
+    assert!(playground.path().join("b.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn mv_errors_are_not_mixed_up_between_threads(playground: Playground) -> Result {
+    // Every second move fails
+    let code = "
+        for i in 0..39 {
+            mkdir $'src($i)/foo' $'dst($i)'
+            touch $'src($i)/foo/x'
+            if $i mod 2 == 0 { mkdir $'dst($i)/foo/y' }
+        }
+        0..39 | par-each --keep-order { |i|
+            try { mv $'src($i)/foo' $'dst($i)'; false } catch { true }
+        } | enumerate | all { |it| $it.item == ($it.index mod 2 == 0) }
+    ";
+
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(true)
 }
