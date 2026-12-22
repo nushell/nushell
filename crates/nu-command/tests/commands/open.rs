@@ -804,6 +804,31 @@ fn open_preserves_all_bytes_from_named_fifo(playground: Playground) -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn open_reads_a_dotenv_named_fifo_once(playground: Playground) -> Result {
+    use std::process::Command;
+
+    let open = |contents: &'static [u8]| -> Result<Value> {
+        let fifo_path = playground.path().join(".env");
+        let status = Command::new("mkfifo").arg(&fifo_path).status()?;
+        assert!(status.success(), "mkfifo failed with status: {status}");
+
+        // Opening a FIFO blocks until the other end is open too, so write from another thread.
+        let path = fifo_path.clone();
+        let writer = std::thread::spawn(move || std::fs::write(path, contents));
+        let value = test().cwd(playground.path()).run("open .env")?;
+        writer.join().expect("the writer should not panic")?;
+        std::fs::remove_file(fifo_path)?;
+        Ok(value)
+    };
+
+    assert_eq!(open(b"A=1\n")?, test_value!({ A: "1" }));
+    // Not text, so it opens as raw data.
+    assert_eq!(open(b"\xff\x00")?, Value::test_binary(b"\xff\x00"));
+    Ok(())
+}
+
 #[cfg(all(unix, feature = "sqlite"))]
 #[test]
 fn open_follows_sqlite_symlink(playground: Playground) -> Result {
