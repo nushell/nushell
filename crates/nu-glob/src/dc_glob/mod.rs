@@ -920,29 +920,6 @@ mod tests {
     }
 
     #[test]
-    fn glob_with_ignore_case_resolves_differently_cased_literal_before_parent() {
-        let root = unique_test_dir("ignore_case_case_before_parent");
-        fs::create_dir_all(&root).expect("failed to create root test directory");
-        write_file(&root.join("docs/note.md"));
-
-        let options = GlobWalkOptions {
-            ignore_case: true,
-            ..GlobWalkOptions::default()
-        };
-        let paths = collect_ok_paths(
-            glob_with(&root, "Docs/../docs/*.md", &options)
-                .expect("ignore-case glob should compile"),
-        )
-        .expect("ignore-case glob should traverse");
-        assert_eq!(
-            paths,
-            vec![expected_path(&["docs", "..", "docs", "note.md"])]
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn glob_with_missing_root_returns_no_results() {
         let root = unique_test_dir("missing_root");
         fs::create_dir_all(&root).expect("failed to create root test directory");
@@ -984,6 +961,13 @@ mod tests {
         // must not be pushed into the start directory using the pattern's case.
         let dynamic_parent = vec![expected_path(&["docs", "sub", ".."])];
         assert_eq!(walk("Docs/*/.."), dynamic_parent);
+
+        // A `..` right after a literal has to be resolved by the filesystem, so
+        // the literal goes into the start directory with its real spelling.
+        assert_eq!(
+            walk("Docs/../docs/sub/*.md"),
+            vec![expected_path(&["docs", "..", "docs", "sub", "x.md"])]
+        );
 
         // Only case-sensitive filesystems hold both spellings. The guard below
         // skips the ambiguous-pair checks where the two names fold together.
