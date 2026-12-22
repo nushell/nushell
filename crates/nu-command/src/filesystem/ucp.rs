@@ -276,7 +276,7 @@ impl Command for UCp {
                     PathBuf::from(p.item.to_string()),
                 )));
             };
-            let copy_contents = ends_with_dot_component(p.item.as_ref(), p.item.is_expand());
+            let copy_contents = ends_with_dot_component(p.item.as_ref());
             let mut app_vals: Vec<PathBuf> = Vec::new();
             for v in exp_files {
                 let mut path = v?;
@@ -403,15 +403,15 @@ fn not_a_directory(span: Span) -> ShellError {
     ))
 }
 
-/// Checks whether the last component of a source is `.` or `..`, like in `dir/.`. With `expand`,
-/// this includes `...` and so on, which stand for `../..`.
-fn ends_with_dot_component(source: &str, expand: bool) -> bool {
+/// Checks whether the last component of a source is made of dots only, like `.` in `dir/.`.
+/// `...` and longer stand for `../..`, quoted or not.
+fn ends_with_dot_component(source: &str) -> bool {
     let name = source
         .trim_end_matches(std::path::is_separator)
         .rsplit(std::path::is_separator)
         .next()
         .unwrap_or_default();
-    matches!(name, "." | "..") || (expand && !name.is_empty() && name.chars().all(|c| c == '.'))
+    !name.is_empty() && name.chars().all(|c| c == '.')
 }
 
 fn source_path_is_dir(path: &Path, follow_symlink: bool) -> bool {

@@ -1495,6 +1495,7 @@ fn linking_does_not_change_source_mode(
 #[case::current_directory("src", "cp -r . ../dst")]
 #[case::parent_directory("src/sub", "cp -r .. ../../dst")]
 #[case::ndots("src/sub/deep", "cp -r ... ../../../dst")]
+#[case::quoted_ndots("src/sub/deep", "cp -r '...' ../../../dst")]
 #[nu_test_support::test]
 fn copies_directory_contents_for_source_ending_with_dots(
     #[case] cwd: &str,
