@@ -29,6 +29,7 @@ impl Command for BytesIndexOf {
         Signature::build("bytes index-of")
             .input_output_types(vec![
                 (Type::Binary, Type::Any),
+                (Type::list(Type::Binary), Type::list(Type::Any)),
                 // FIXME: this shouldn't be needed, cell paths should work with the two
                 // above
                 (Type::table(), Type::table()),
