@@ -14,8 +14,8 @@ A plain `extern` keeps working as it did.
 
 This document starts from the `extern` nushell already has and adds one idea at a time, each with
 an example and what it does at the prompt. [What works where](#what-works-where) sums up which
-syntax belongs to `extern`, `def` and `type`. The reference, caching, memory and debugging sections
-follow, and [For contributors](#for-contributors) covers the code.
+syntax belongs to `extern`, `def` and `type`. The reference, caching, loading on demand,
+memory and debugging sections follow, and [For contributors](#for-contributors) covers the code.
 
 - [What nushell already has](#what-nushell-already-has)
 - [Flags, written the way the program spells them](#flags-written-the-way-the-program-spells-them)
@@ -26,6 +26,7 @@ follow, and [For contributors](#for-contributors) covers the code.
 - [What works where](#what-works-where)
 - [Reference](#reference)
 - [Caching](#caching)
+- [Loading completions on demand](#loading-completions-on-demand)
 - [Memory](#memory)
 - [Debugging](#debugging)
 - [Remaining gaps](#remaining-gaps)
@@ -956,7 +957,7 @@ FLAG     := SPELLING MARKERS (: VALUE)?
 SPELLING := --long(-s …) | --long | -s | -long | +x | /X | --[NEGATION]long
           | -X<name> | -X<name: TYPE> | "QUOTED SPELLING"
 MARKERS  := *? ([=] | = | ?)?          (`=` ends the spelling: the value is attached so)
-VALUE    := TYPE | ...TYPE | ( PARAMETER … ( (--)? ...name: TYPE )? )
+VALUE    := TYPE | ...TYPE | ( PARAMETER … ( ( -- PARAMETER … )? ...name: TYPE )? )
 PARAMETER := name: TYPE | name?: TYPE
 SOURCE   := [words] | "cmd" | cmd | $const | cmd.col((k: v, …))? | $const.col((k: v, …))?
           | hosts | users | groups | signals | processes | env | cwd
@@ -1009,7 +1010,8 @@ a value not in a fixed list (`--color=sometimes`), missing positionals, position
 reading declares, and broken group or attribute rules. The body is the whole signature, as a
 `def`'s is: `extern --strict "shards install" [--frozen]` takes no positional, and
 `ruff rule --all E501` is an error of `extern "ruff rule" [(--all | rule: string)]`. A command
-whose words are its own to read says so, `...args: any`. As on `main`, `--help`, a flag spelled
+that takes positionals it doesn't name says so with a rest, `...args: any`, and its options are
+still checked. As on `main`, `--help`, a flag spelled
 at run time and the items of a spread list pass unchecked, and a word that begins as a signed
 number does (`-10`, `+5`, `-1e5`, a slice `-3:-1`) is a value, unless the command declares a flag
 spelled so (`ssh -4`).
@@ -1281,7 +1283,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | `nu-parser` | `parse_sequence/` reads `extern` bodies, sequences and route names; `parse_shape_specs.rs` reads types and `@sources`; `parse_signatures.rs` raises `ExternOnlySyntax`; `parse_def.rs` applies attributes; `known_external.rs` projects a `Signature` for `help` and `scope`; `cursor.rs` and `flow.rs` analyse the line; `flatten_block_with_externs` paints declared calls. |
 | `nu-completion` | The engine, depending only on `nu-protocol` and `nu-utils`: `call_view` (spreads, `@global`, sections), `earley` (the chart over characters or words), `scan`, `rules`, `router` (routing, answers, `describe_at` for the status line), `values` (joins, version sort), `refresh` (`TableCache`, `FileReads`, `Stop`), `highlight`, `check` (what `extern --strict` reports, routed as completion routes) and `script`. Read-only `Declarations` is split from `Catalog: Declarations` so that syntax-only passes cannot run providers. |
 | `nu-cmd-lang` | `attr refresh`, and the eight `extern` attributes from the `extern_attrs!` macro (`core_commands/attr/extern_attrs.rs`). |
-| `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`, `kickoff`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `on_demand.rs` (`OnDemand`, the modules loaded as lines name them), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
+| `nu-cli` | `completions/declared.rs` (`NuCatalog`), `tables.rs` (the table cache's runs), `host.rs` (`EvalPool`, `LatestSlot`), `data.rs` (value completions and their bounds), `language.rs` (completion inside declarations), `cache.rs` (`CompletionCache`), `on_demand.rs` (`OnDemand`, the modules loaded as lines name them), `NuCompleter`, `NuPanel`, `NuStatusLine`, `NuHinter`, `debug complete`. |
 | `nu-lsp` | Hover, go-to-definition and semantic tokens for declarations, and file completion through `nu-cli`. |
 | `nu-std` | `std/completions`: `ssh-hosts`, `ssh-target`, `delegate`, `fetch` and the `ssh` extern. |
 
@@ -1293,10 +1295,10 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
    completes the program `git` too.
 2. The router builds `CallView`s (splicing `...type` spreads as needed) and scans the whole call,
    right of the cursor too, across nesting and delegation.
-3. Table sources ask the session's `TableCache`. Missing or invalidated sources are dispatched
-   together inside `host::kickoff`, run on the `EvalPool` (`is_interactive = false`, hooks off,
-   stdin closed, output captured, bounded by `data::bounded`), and share one foreground wait;
-   later results stream into the open menu (`STREAMED = 4` updates, 50 ms apart).
+3. Table sources ask the session's `TableCache`. Missing or invalidated sources are started by
+   `tables::fetch`, run on the `EvalPool` (`is_interactive = false`, hooks off, stdin closed,
+   output captured, bounded by `data::bounded`), and share one foreground wait; later results
+   stream into the open menu (`STREAMED = 4` updates, 50 ms apart).
 4. `RequestId`s and `RequestKind` (`Editor` or `Script`) decide what a newer request cancels:
    `Stop` interrupts the evaluation and kills the programs it started (`killpg` on Unix).
 
@@ -1305,7 +1307,7 @@ Both inspection commands read the whole line, right of the cursor too, and wait 
 | Limit | Value | Constant |
 |---|---|---|
 | Highlighting work per call | 20 000 chart items | `nu_completion::highlight::BUDGET` |
-| Foreground wait, editor / script | 100 ms / 10 s | `tables::FOREGROUND`, `host::PATIENT_BUDGET` |
+| Foreground wait, editor / script | 100 ms / 10 s | `tables::FOREGROUND`, `tables::RUN_LIMIT` |
 | Longest provider run | 10 s | `tables::RUN_LIMIT` |
 | TTL of untraced, external and failed sources | `cache.untraced` (2 s) | `CompletionCacheConfig::untraced` |
 | Provider workers | 4 (32 MiB stack), ending after a minute idle | `host::EVAL_WORKERS`, `completions::EVALUATION_STACK_SIZE`, `host::IDLE` |
