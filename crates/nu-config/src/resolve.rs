@@ -159,14 +159,7 @@ fn resolve_config_home_with_source(
     }
 
     // 2. XDG_CONFIG_HOME env var.
-    if let Some(xdg) = env.var_os("XDG_CONFIG_HOME").map(PathBuf::from)
-        && !xdg.as_os_str().is_empty()
-        && xdg.is_absolute()
-        // APFS (macOS) refuses non-UTF-8 file names; fall back to the platform
-        // default instead of picking a directory that cannot be created.
-        && (cfg!(not(target_os = "macos")) || xdg.to_str().is_some())
-    {
-        let mut home = xdg;
+    if let Some(mut home) = resolve_xdg_base(env, "XDG_CONFIG_HOME", |_| None) {
         home.push("nushell");
         return Ok((home, ConfigHomeSource::Xdg));
     }
