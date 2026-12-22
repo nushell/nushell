@@ -126,18 +126,19 @@ fn a_bare_value_is_read_as_one_suggestion() -> Result {
 }
 
 /// A completer of the positional interface (`[context: string, pos: int]`) is called as completers
-/// always were, and nothing is said of it.
+/// always were, and warned about once a session, by the parameters it has to move.
 #[test]
-fn a_positional_completer_is_called_as_it_always_was() -> Result {
+fn a_positional_completer_is_called_as_it_always_was_and_warns_once() -> Result {
     let defined = "def comp [context: string, pos: int] { [alpha] }\n\
                    def use-it [arg: string@comp] { $arg }";
     let offered = format!("{defined}\n'use-it a' | commandline complete");
     assert_eq!(test().run::<Vec<String>>(&offered)?, ["alpha"]);
-    let stderr = completion_stderr(
-        &format!("{defined}\n'use-it a' | commandline complete | ignore"),
-        &[],
-    )?;
-    assert!(!stderr.contains("deprecated"), "{stderr}");
+
+    let complete = "'use-it a' | commandline complete | ignore";
+    let stderr = completion_stderr(&format!("{defined}\n{complete}\n{complete}"), &[])?;
+    let warning = "Positional completer input deprecated";
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+    assert!(stderr.contains("`context`, `pos`"), "{stderr}");
     Ok(())
 }
 

@@ -20,17 +20,20 @@ pub(crate) use input::{
 };
 use nu_engine::compile;
 use nu_protocol::{
-    BlockId, DeclId, PipelineData, ShellError, Signature, Span, Value, VarId,
+    BlockId, DeclId, PipelineData, ReportMode, ShellError, ShellWarning, Signature, Span, Value,
+    VarId,
     ast::Block,
     debugger::WithoutDebug,
     engine::{Closure, Command, EngineState, Stack, StateWorkingSet},
+    report_shell_warning,
 };
 use output::{capturing, read_candidates};
 use std::{
     borrow::Cow,
     collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 thread_local! {
@@ -39,7 +42,8 @@ thread_local! {
 
 /// Whether the current thread is evaluating a completion source, or the status line's const
 /// preview. The main panic hook uses this to avoid printing a panic that completion already
-/// converted into a `ShellError`, or that the preview drops.
+/// converted into a `ShellError`, or that the preview drops, and [`flush_completion_warnings`]
+/// to hold its output while a menu may be drawing.
 pub fn completion_source_is_active() -> bool {
     COMPLETION_SOURCE_ACTIVE.with(std::cell::Cell::get)
 }
@@ -92,19 +96,65 @@ pub(crate) fn engine_state_for_completion<'a>(
 /// Fields available to a custom completer.
 pub(crate) const INPUT_FIELDS: [&str; 3] = ["token", "place", "buffer"];
 
+/// The positional interface a completer was written for.
+#[derive(Debug, Clone, Copy)]
+enum LegacyInputKind {
+    /// A custom completer attached to one parameter.
+    Parameter,
+    /// A command-wide or configured external completer.
+    Command,
+    /// A menu source.
+    Menu,
+}
+
+impl LegacyInputKind {
+    /// How a completer of this kind moves to the input record.
+    fn migration(self) -> &'static str {
+        match self {
+            Self::Parameter => {
+                "use `[buffer, place]`; `$buffer` replaces the old context and \
+                 `$place.cursor` replaces its position"
+            }
+            Self::Command => {
+                "use `[place]` and read `$place.command` for the token list of the command \
+                 being completed, or `[buffer]` for the whole line"
+            }
+            Self::Menu => "use `[buffer, place]`; `$place.cursor` replaces the old position",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Parameter => "parameter",
+            Self::Command => "command or external",
+            Self::Menu => "menu",
+        }
+    }
+}
+
 /// The values of the positional completer interface, which predates the input record.
 ///
 /// A completer names the inputs it wants (see [`INPUT_FIELDS`]). One whose first two
 /// parameters are not among them is called as completers always were: a parameter completer
 /// with the line and the cursor, a command-wide or external completer with the line's words, a
-/// menu source with its buffer and position.
+/// menu source with its buffer and position. It is told once a session that this goes away:
+/// see [`Self::deprecate`].
 pub(crate) struct LegacyInputs {
+    kind: LegacyInputKind,
     values: [Option<Value>; 2],
+    /// The completer's definition, which the deprecation points at.
+    definition: Span,
 }
 
 impl LegacyInputs {
-    /// The values, read only when the signature asks for them positionally.
-    fn when_needed(block: &Block, values: impl FnOnce() -> [Value; 2]) -> Self {
+    /// The values, read only when the signature asks for them positionally. `site` locates the
+    /// completer when its block carries no span of its own.
+    fn when_needed(
+        kind: LegacyInputKind,
+        block: &Block,
+        site: Span,
+        values: impl FnOnce() -> [Value; 2],
+    ) -> Self {
         let positional = block
             .signature
             .required_positional
@@ -113,22 +163,28 @@ impl LegacyInputs {
             .take(2)
             .any(|positional| !INPUT_FIELDS.contains(&positional.name.as_str()));
         Self {
+            kind,
             values: positional
                 .then(values)
                 .map_or([None, None], |[first, second]| [Some(first), Some(second)]),
+            definition: block.span.unwrap_or(site),
         }
     }
 
     pub(crate) fn parameter(ctx: &Context, block: &Block) -> Self {
-        Self::when_needed(block, || [legacy_context(ctx), legacy_pos(ctx)])
+        Self::when_needed(LegacyInputKind::Parameter, block, ctx.span, || {
+            [legacy_context(ctx), legacy_pos(ctx)]
+        })
     }
 
     pub(crate) fn command(ctx: &Context, block: &Block) -> Self {
-        Self::when_needed(block, || [command_tokens(ctx), Value::nothing(ctx.span)])
+        Self::when_needed(LegacyInputKind::Command, block, ctx.span, || {
+            [command_tokens(ctx), Value::nothing(ctx.span)]
+        })
     }
 
     pub(crate) fn menu(block: &Block, buffer: &str, position: usize, span: Span) -> Self {
-        Self::when_needed(block, || {
+        Self::when_needed(LegacyInputKind::Menu, block, span, || {
             [
                 Value::string(buffer, span),
                 Value::int(position as i64, span),
@@ -138,6 +194,73 @@ impl LegacyInputs {
 
     fn value(&self, index: usize) -> Option<Value> {
         self.values.get(index).and_then(Clone::clone)
+    }
+
+    /// Warn that this completer runs on the positional interface. Unlike the mistakes [`report`]
+    /// logs, this one costs nothing today and everything once the interface is removed, so it
+    /// is raised where a user will see it: queued for [`flush_completion_warnings`].
+    fn deprecate(&self, names: &[String]) {
+        let (plural, still) = match names.len() {
+            1 => ("", "still receives its old positional value"),
+            _ => ("s", "still receive their old positional values"),
+        };
+        let names = names.join("`, `");
+
+        queue(ShellWarning::Deprecated {
+            dep_type: "Positional completer input".into(),
+            label: format!("declares the legacy positional input{plural} `{names}`"),
+            span: self.definition,
+            help: Some(format!(
+                "A {} completer is handed one record, whose fields bind to the parameters it \
+                 names: {}. `{names}` {still} for compatibility, but this bridge will be \
+                 removed in a future release. To migrate, {}.",
+                self.kind.name(),
+                INPUT_FIELDS.join(", "),
+                self.kind.migration(),
+            )),
+            report_mode: ReportMode::FirstUse,
+        });
+    }
+}
+
+/// Deprecations raised while completing, each with the hash that keeps a duplicate out.
+///
+/// Completion runs while the line editor owns the terminal, for a background query on another
+/// thread, so a warning printed here would land in the middle of the line being typed. They
+/// wait here for the next caller that can safely print instead.
+static PENDING: Mutex<Vec<(u64, ShellWarning)>> = Mutex::new(Vec::new());
+
+/// Queue a deprecation, unless the same one is already waiting.
+fn queue(warning: ShellWarning) {
+    let mut hasher = DefaultHasher::new();
+    warning.hash(&mut hasher);
+    let digest = hasher.finish();
+
+    // A poisoned lock must never interfere with completion.
+    if let Ok(mut pending) = PENDING.lock()
+        && !pending.iter().any(|(queued, _)| *queued == digest)
+    {
+        pending.push((digest, warning));
+    }
+}
+
+/// Print the deprecations completion raised, now that printing is safe: the REPL calls this
+/// once the line editor hands back the line, and `commandline complete` when it returns.
+/// A completion source calling the latter keeps them queued, since printing would land on the
+/// menu being drawn, and the REPL flush picks them up. Each is still shown only once a
+/// session, through [`ReportMode::FirstUse`].
+pub fn flush_completion_warnings(engine_state: &EngineState, stack: &Stack) {
+    if completion_source_is_active() {
+        return;
+    }
+    // Taken, not printed under the lock: a background completion may be queueing into it.
+    let pending = match PENDING.lock() {
+        Ok(mut pending) => std::mem::take(&mut *pending),
+        Err(_) => return,
+    };
+
+    for (_, warning) in pending {
+        report_shell_warning(Some(stack), engine_state, &warning);
     }
 }
 
@@ -156,6 +279,7 @@ pub(crate) fn bind_declared_inputs(
         return;
     };
 
+    let mut legacy_names = Vec::new();
     for (index, positional) in signature
         .required_positional
         .iter()
@@ -170,6 +294,7 @@ pub(crate) fn bind_declared_inputs(
                     .unwrap_or_else(|| Value::nothing(span));
                 stack.add_var(var_id, value);
             } else if let Some(old) = legacy.value(index) {
+                legacy_names.push(positional.name.clone());
                 stack.add_var(var_id, old);
             } else {
                 report(format!(
@@ -181,6 +306,10 @@ pub(crate) fn bind_declared_inputs(
                 stack.add_var(var_id, Value::nothing(span));
             }
         }
+    }
+
+    if !legacy_names.is_empty() {
+        legacy.deprecate(&legacy_names);
     }
 }
 
@@ -355,8 +484,8 @@ impl UserCompletion {
         // A completer opts into what it receives through the positional parameters it
         // declares: the input record is overloaded on them, carrying exactly the recognized
         // fields (`token`, `place`, `buffer`) it names, bound by name. Order is free. Any other
-        // name in the first two places is given what completers always were: see
-        // [`LegacyInputs`].
+        // name in the first two places is given what completers always were, and warned about
+        // once a session: see [`LegacyInputs`].
         let wanted = DeclaredInputs::from_signature(&block.signature);
         if let Some(trace) = &ctx.trace {
             trace.handed(wanted);

@@ -5,7 +5,7 @@ use nu_protocol::{FromValue, shell_error::generic::GenericError};
 
 use crate::completions::{
     CommandScope, CompletionEngine, Context, DeclaredInputs, Loaded, SemanticSuggestion, Source,
-    ask,
+    ask, flush_completion_warnings,
 };
 
 #[derive(Debug, Clone, FromValue)]
@@ -190,6 +190,8 @@ completions, which is the supported way to develop and test a completer from ins
             Some(only) => suggestions_of(&completer, only, &buffer, cursor_position),
             None => completer.fetch_completions_at(&buffer, cursor_position),
         };
+
+        flush_completion_warnings(engine_state, stack);
 
         let result_values: Vec<Value> = completions
             .into_iter()

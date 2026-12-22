@@ -66,8 +66,8 @@ declares; a rest parameter (`...args: any`) takes positionals it doesn't name. A
                 result: None,
             },
             Example {
-                description: "Make flags the signature doesn't declare a parse error.",
-                example: r#"extern --strict "git status" [--short(-s)]"#,
+                description: "Make flags and positionals the signature doesn't declare a parse error, with a rest for the paths.",
+                example: r#"extern --strict "git status" [--short(-s), ...pathspec: path]"#,
                 result: None,
             },
         ]
