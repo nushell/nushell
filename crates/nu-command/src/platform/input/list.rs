@@ -437,6 +437,11 @@ impl Command for InputList {
                 Some('m'),
             )
             .switch("fuzzy", "Use a fuzzy select.", Some('f'))
+            .switch(
+                "no-sort",
+                "Keep the original input order when filtering in fuzzy mode.",
+                None,
+            )
             .switch("index", "Returns list indexes.", Some('i'))
             .switch(
                 "no-footer",
@@ -488,6 +493,7 @@ Four modes are available:
 - Single (default): Select one item with arrow keys, confirm with Enter
 - Multi (--multi): Select multiple items with Space, toggle all with 'a'
 - Fuzzy (--fuzzy): Type to filter, matches are highlighted
+  (use --no-sort to keep the original input order)
 - Fuzzy Multi (--fuzzy --multi): Type to filter AND select multiple items with Tab, toggle all with Alt+A
 
 Multi mode features:
@@ -566,6 +572,7 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
         let prompt: Option<String> = call.opt(engine_state, stack, 0)?;
         let multi = call.has_flag(engine_state, stack, "multi")?;
         let fuzzy = call.has_flag(engine_state, stack, "fuzzy")?;
+        let no_sort = call.has_flag(engine_state, stack, "no-sort")?;
         let index = call.has_flag(engine_state, stack, "index")?;
         let display_flag: Option<Value> = call.get_flag(engine_state, stack, "display")?;
         let no_footer = call.has_flag(engine_state, stack, "no-footer")?;
@@ -687,6 +694,7 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
             input_list_config,
             table_layout,
             per_column,
+            no_sort,
             StreamState {
                 stream_reader: pending_stream,
                 item_generator: Some(item_generator),
@@ -785,6 +793,11 @@ Use --no-footer and --no-separator to hide the footer and separator line."#
             Example {
                 description: "Fuzzy search without the footer showing item count",
                 example: "ls | input list --fuzzy --no-footer",
+                result: None,
+            },
+            Example {
+                description: "Fuzzy search while preserving the input order",
+                example: "[zzfoo foo] | input list --fuzzy --no-sort",
                 result: None,
             },
             Example {
@@ -1128,6 +1141,8 @@ struct SelectWidget<'a> {
     refined_base_indices: Vec<usize>,
     /// Whether to match filter text against each column independently (table mode only)
     per_column: bool,
+    /// Whether to keep the original input order instead of sorting fuzzy matches by score
+    no_sort: bool,
     /// Whether settings changed since last render (for footer update)
     settings_changed: bool,
     /// Cached selected marker string (computed once, doesn't change at runtime)
@@ -1153,6 +1168,7 @@ impl<'a> SelectWidget<'a> {
         config: InputListConfig,
         table_layout: Option<TableLayout>,
         per_column: bool,
+        no_sort: bool,
         stream_state: StreamState<'a>,
     ) -> Self {
         let filtered_indices: Vec<usize> = (0..items.len()).collect();
@@ -1203,6 +1219,7 @@ impl<'a> SelectWidget<'a> {
             last_stream_footer_update: nu_utils::time::Instant::now(),
             refined_base_indices: Vec::new(),
             per_column,
+            no_sort,
             settings_changed: false,
             selected_marker_cached,
             stream_reader: stream_state.stream_reader,
@@ -2957,8 +2974,10 @@ impl<'a> SelectWidget<'a> {
                 self.filter_text_changed = true;
                 return;
             };
-            // Sort by score descending
-            scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+            // Sort by score descending unless the caller requested the original input order
+            if !self.no_sort {
+                scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+            }
             self.filtered_indices = scored.into_iter().map(|(i, _)| i).collect();
             self.last_filter_text = self.filter_text.clone();
             self.force_full_filter = false;
@@ -4376,6 +4395,7 @@ mod test {
             InputListConfig::default(),
             None,
             false,
+            false,
             StreamState {
                 stream_reader: None,
                 item_generator: None,
@@ -4732,6 +4752,7 @@ mod test {
             InputListConfig::default(),
             Some(table_layout),
             false,
+            false,
             StreamState {
                 stream_reader: Some(StreamReader {
                     receiver,
@@ -4773,6 +4794,22 @@ mod test {
         assert_eq!(w.items.len(), 6);
         assert_eq!(w.cursor, 5);
         assert!(w.follow_stream_to_end);
+    }
+
+    #[test]
+    fn fuzzy_filter_sorts_by_score_unless_no_sort() {
+        let mut sorted = make_widget(&["zzfoo", "foo"]);
+        sorted.mode = SelectMode::Fuzzy;
+        sorted.filter_text = "foo".to_string();
+        sorted.update_filter();
+        assert_eq!(sorted.filtered_indices, vec![1, 0]);
+
+        let mut unsorted = make_widget(&["zzfoo", "foo"]);
+        unsorted.mode = SelectMode::Fuzzy;
+        unsorted.no_sort = true;
+        unsorted.filter_text = "foo".to_string();
+        unsorted.update_filter();
+        assert_eq!(unsorted.filtered_indices, vec![0, 1]);
     }
 
     #[test]
