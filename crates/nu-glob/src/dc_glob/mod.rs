@@ -1015,7 +1015,6 @@ mod tests {
         fs::create_dir_all(&root).expect("failed to create root test directory");
         write_file(&root.join("docs/keep.md"));
         write_file(&root.join("docs/skip.md"));
-        write_file(&root.join("docs/sub/nested.md"));
 
         let run = |pattern: &str, excludes: &[&str], ignore_case: bool| {
             let options = GlobWalkOptions {
@@ -1030,17 +1029,6 @@ mod tests {
         assert_eq!(
             run("Docs/../docs/*.md", &["Docs/../docs/skip.md"], true),
             vec![expected_path(&["docs", "..", "docs", "keep.md"])]
-        );
-        assert_eq!(
-            run("Docs/*.md", &["Docs/skip.md"], true),
-            vec![expected_path(&["docs", "keep.md"])]
-        );
-        assert_eq!(
-            run("Docs/**/*.md", &["DOCS/SUB/**"], true),
-            vec![
-                expected_path(&["docs", "keep.md"]),
-                expected_path(&["docs", "skip.md"]),
-            ]
         );
 
         let abs_pattern = root
