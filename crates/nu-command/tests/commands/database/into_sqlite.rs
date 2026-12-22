@@ -535,3 +535,21 @@ fn test_auto_conversion(playground: Playground) -> Result {
         .run("open filename.db | get my_table.0 | to nuon --raw")
         .expect_value_eq(raw)
 }
+
+#[cfg(not(windows))]
+#[test]
+#[deps(NU)]
+fn into_sqlite_expands_tilde_in_path(playground: Playground) -> Result {
+    let result: CompleteResult = test()
+        .cwd(playground.path())
+        .env("HOME", playground.path())
+        .run_with_data(
+            "nu -n -c $in | complete",
+            "[[a]; [1]] | into sqlite ~/tilde.db; let p = '~/var.db'; [[a]; [1]] | into sqlite $p",
+        )?;
+
+    assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert!(playground.path().join("tilde.db").exists());
+    assert!(playground.path().join("var.db").exists());
+    Ok(())
+}

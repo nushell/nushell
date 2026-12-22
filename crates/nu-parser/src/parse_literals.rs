@@ -826,6 +826,9 @@ pub(crate) fn dispatch_brace_expr(kind: BraceKind, shape: &SyntaxShape) -> Brace
         (_, SyntaxShape::Closure(_)) => BraceDispatch::Closure,
         (_, SyntaxShape::Block) => BraceDispatch::Block,
         (_, SyntaxShape::MatchBlock) => BraceDispatch::MatchBlock,
+        // An empty `{}` is not a cell path. Parsing it as a record here would make a shape like
+        // `oneof<cell-path, closure>` succeed with a record instead of trying the closure.
+        (BraceKind::Empty, SyntaxShape::CellPath) => BraceDispatch::ExpectedNonBlock,
         (BraceKind::Empty | BraceKind::SpreadRecord, _) => BraceDispatch::Record,
         (BraceKind::EmptyRecordCellPath, _) => BraceDispatch::FullCellPath,
         (BraceKind::BlockOrClosure, SyntaxShape::Any) => BraceDispatch::Closure,
@@ -847,7 +850,17 @@ pub fn parse_brace_expr(
     // the parse is ambiguous. We'll need to update the parts of the grammar where this is ambiguous
     // and then revisit the parsing.
 
-    match dispatch_brace_expr(classify_brace_expr(working_set, span), shape) {
+    let kind = classify_brace_expr(working_set, span);
+    match dispatch_brace_expr(kind, shape) {
+        // `{}` is an empty record, so report the type mismatch the record would have hit.
+        BraceDispatch::ExpectedNonBlock if kind == BraceKind::Empty => {
+            working_set.error(ParseError::TypeMismatch(
+                shape.to_type(),
+                Type::record(),
+                span,
+            ));
+            Expression::garbage(working_set, span)
+        }
         BraceDispatch::ExpectedNonBlock => {
             working_set.error(ParseError::ExpectedWithStringMsg(
                 format!("non-block value: {shape}"),
@@ -921,6 +934,7 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
     let mut delimiter_stack: Vec<(u8, ())> = vec![];
 
     let mut consecutive_backslashes: usize = 0;
+    let mut literal_paren_depth: usize = 0;
 
     let mut b = start;
 
@@ -936,6 +950,22 @@ pub fn parse_string_interpolation(working_set: &mut StateWorkingSet, span: Span)
             } else {
                 0
             };
+
+            // `b < token_start` is the `)` that just closed a subexpression.
+            if double_quote && b >= token_start {
+                let escaped = !preceding_consecutive_backslashes.is_multiple_of(2);
+                match current_byte {
+                    b'(' if escaped => literal_paren_depth += 1,
+                    b')' if literal_paren_depth > 0 => literal_paren_depth -= 1,
+                    b')' if !escaped => working_set.error(ParseError::LabeledErrorWithHelp {
+                        error: "Unescaped `)` in interpolated string".into(),
+                        label: "this `)` does not close a subexpression".into(),
+                        help: "To use a literal `)`, escape it as `\\)`.".into(),
+                        span: Span::new(b, b + 1),
+                    }),
+                    _ => {}
+                }
+            }
 
             if current_byte == b'('
                 && (!double_quote || preceding_consecutive_backslashes.is_multiple_of(2))
@@ -1075,7 +1105,7 @@ pub fn parse_variable_expr(
     };
 
     let bytes = working_set.get_span_contents(span);
-    let suggestion = || {
+    let suggestion = |working_set: &StateWorkingSet<'_>| {
         DidYouMean::new(
             &working_set.list_variables(),
             working_set.get_span_contents(span),
@@ -1098,11 +1128,14 @@ pub fn parse_variable_expr(
     if !is_variable(bytes) {
         working_set.error(ParseError::ExpectedWithDidYouMean(
             "valid variable name",
-            suggestion(),
+            suggestion(working_set),
             span,
         ));
         garbage(working_set, span)
-    } else if let Some(id) = working_set.find_variable(bytes) {
+    } else if let Some(id) = working_set
+        .find_variable(bytes)
+        .or_else(|| working_set.importer_variable(name.as_bytes(), span))
+    {
         Expression::new(
             working_set,
             Expr::Var(id),
@@ -1113,7 +1146,7 @@ pub fn parse_variable_expr(
         working_set.error(ParseError::EnvVarNotVar(name, span));
         garbage(working_set, span)
     } else {
-        working_set.error(ParseError::VariableNotFound(suggestion(), span));
+        working_set.error(ParseError::VariableNotFound(suggestion(working_set), span));
         garbage(working_set, span)
     }
 }

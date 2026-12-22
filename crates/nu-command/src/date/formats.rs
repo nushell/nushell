@@ -625,7 +625,10 @@ fn build(
             civil::Date::new(year, month, day).ok()?
         }
     };
-    if let (Some(weekday), None) = (weekday, date.and_then(|d| d.day())) {
+    // A week date or an ordinal date fixes the day too, without setting `day`.
+    let has_day = date
+        .is_some_and(|d| d.day().is_some() || d.iso_week().is_some() || d.day_of_year().is_some());
+    if let (Some(weekday), false) = (weekday, has_day) {
         let ahead =
             (7 + weekday.to_monday_zero_offset() - day_date.weekday().to_monday_zero_offset()) % 7;
         day_date = day_date
@@ -1002,6 +1005,18 @@ mod tests {
             let got = wall(input);
             assert_eq!(got.as_deref().map(|s| &s[..10]), Some(expected), "{input}");
         }
+    }
+
+    #[test]
+    fn weekday_before_week_date_or_day_of_year_is_dropped() {
+        assert_eq!(
+            wall("Monday, 2025-W16-5").as_deref(),
+            Some("2025-04-18 00:00:00")
+        );
+        assert_eq!(
+            wall("Monday, 2025-108").as_deref(),
+            Some("2025-04-18 00:00:00")
+        );
     }
 
     #[test]

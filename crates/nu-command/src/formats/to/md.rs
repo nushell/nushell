@@ -478,18 +478,14 @@ fn collect_headers(headers: &[String], escape_md: bool) -> (Vec<String>, Vec<usi
     let mut escaped_headers: Vec<String> = Vec::new();
     let mut column_widths: Vec<usize> = Vec::new();
 
-    if !headers.is_empty() && (headers.len() > 1 || !headers[0].is_empty()) {
-        for header in headers {
-            let escaped_header_string = escape_markdown_characters(
-                v_htmlescape::escape_fmt(header).to_string(),
-                escape_md,
-                true,
-            );
-            column_widths.push(escaped_header_string.width());
-            escaped_headers.push(escaped_header_string);
-        }
-    } else {
-        column_widths = vec![0; headers.len()];
+    for header in headers {
+        let escaped_header_string = escape_markdown_characters(
+            v_htmlescape::escape_fmt(header).to_string(),
+            escape_md,
+            true,
+        );
+        column_widths.push(escaped_header_string.width());
+        escaped_headers.push(escaped_header_string);
     }
 
     (escaped_headers, column_widths)
@@ -561,8 +557,12 @@ fn table(
                 }
             }
             p => {
-                let value_string =
-                    escape_value(p.to_abbreviated_string(config), escape_md, true, true);
+                let value_string = escape_value(
+                    p.to_abbreviated_string(config),
+                    escape_md,
+                    escape_html,
+                    true,
+                );
                 escaped_row.push(value_string);
             }
         }
@@ -1483,6 +1483,25 @@ mod tests {
             | 1 | 2 | 4 |
             ")
         );
+    }
+
+    #[test]
+    fn test_escape_html_respects_flag_for_non_record_rows() {
+        for (escape_html, cell) in [(false, "<b>"), (true, "&lt;b&gt;")] {
+            let value = Value::test_list(vec![
+                Value::test_record(record! { "a" => Value::test_int(1) }),
+                Value::test_string("<b>"),
+            ]);
+            let output = table(
+                value.into_pipeline_data(),
+                false,
+                &None,
+                false,
+                escape_html,
+                &Config::default(),
+            );
+            assert_eq!(output, format!("| a |\n| --- |\n| 1 |\n| {cell} |"));
+        }
     }
 
     #[test]

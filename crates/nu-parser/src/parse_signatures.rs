@@ -7,7 +7,11 @@ use crate::parse_patterns::{annotate_binding, parse_binding_pattern};
 use crate::{
     Token, TokenContents,
     lex::lex_signature,
-    parse_helpers::{SPREAD_OPERATOR, earlier_use, garbage, is_variable},
+    lex_once::record_bracket_table,
+    parse_helpers::{
+        SPREAD_OPERATOR, earlier_use, garbage, invalid_flag_name, invalid_variable_name,
+        is_variable,
+    },
     parse_shape_specs::{completer_position, parse_completer, parse_shape_name, parse_type},
     type_check::type_compatible,
 };
@@ -254,11 +258,8 @@ pub fn parse_var_with_opt_type(
             let ty = parse_annotation(working_set, spans, spans_idx);
 
             if !is_variable(&var_name) {
-                working_set.error(ParseError::Expected(
-                    "valid variable name",
-                    spans[*spans_idx - 1],
-                ));
-                return (garbage(working_set, spans[*spans_idx - 1]), None);
+                working_set.error(invalid_variable_name(&var_name, name_span));
+                return (garbage(working_set, name_span), None);
             }
 
             ensure_not_reserved_variable_name(working_set, &var_name, name_span);
@@ -271,10 +272,7 @@ pub fn parse_var_with_opt_type(
             )
         } else {
             if !is_variable(&var_name) {
-                working_set.error(ParseError::Expected(
-                    "valid variable name",
-                    spans[*spans_idx],
-                ));
+                working_set.error(invalid_variable_name(&var_name, spans[*spans_idx]));
                 return (garbage(working_set, spans[*spans_idx]), None);
             }
 
@@ -292,10 +290,7 @@ pub fn parse_var_with_opt_type(
         let var_name = bytes.to_vec();
 
         if !is_variable(&var_name) {
-            working_set.error(ParseError::Expected(
-                "valid variable name",
-                spans[*spans_idx],
-            ));
+            working_set.error(invalid_variable_name(&var_name, spans[*spans_idx]));
             return (garbage(working_set, spans[*spans_idx]), None);
         }
 
@@ -612,6 +607,20 @@ pub fn parse_signature(
 
     if (has_paren && bytes.ends_with(b")")) || (!has_paren && bytes.ends_with(b"]")) {
         end -= 1;
+    } else if let Some(closing) = record_bracket_table(bytes, span.start, &[], &[], false)
+        .1
+        .close_of(span.start)
+        .map(|close| close - span.start)
+        .filter(|&pos| bytes.get(pos + 1) == Some(&b'{'))
+    {
+        // The block was glued to the signature token because there is no space between them,
+        // e.g. `def foo [param]{ }`. Point at the missing space and still parse the signature
+        // up to its real closing delimiter.
+        working_set.error(ParseError::MissingSpaceBeforeBlock(Span::new(
+            span.start + closing + 1,
+            span.start + closing + 2,
+        )));
+        end = span.start + closing;
     } else {
         let open = ParseError::opener_span(span, 1);
         working_set.error(ParseError::unclosed("] or )", open, Span::new(end, end)));
@@ -844,10 +853,7 @@ fn parse_signature_inner(
                                 }
 
                                 if !is_variable(&variable_name) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this long flag",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_flag_name(&variable_name, span, true))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -936,9 +942,10 @@ fn parse_signature_inner(
                                 let variable_name = encoded_var_name[0..len].to_vec();
 
                                 if !is_variable(&variable_name) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this short flag",
+                                    working_set.error(invalid_flag_name(
+                                        &variable_name,
                                         span,
+                                        false,
                                     ))
                                 }
 
@@ -1046,10 +1053,7 @@ fn parse_signature_inner(
                                 let name = String::from_utf8_lossy(optional_param).to_string();
 
                                 if !is_variable(optional_param) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this optional parameter",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_variable_name(optional_param, span))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -1079,10 +1083,7 @@ fn parse_signature_inner(
                                 let contents_vec: Vec<u8> = contents.to_vec();
 
                                 if !is_variable(&contents_vec) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this rest parameter",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_variable_name(&contents_vec, span))
                                 }
 
                                 let var_id = check_and_add_variable(
@@ -1108,10 +1109,7 @@ fn parse_signature_inner(
                                 let contents_vec = contents.to_vec();
 
                                 if !is_variable(&contents_vec) {
-                                    working_set.error(ParseError::Expected(
-                                        "valid variable name for this parameter",
-                                        span,
-                                    ))
+                                    working_set.error(invalid_variable_name(&contents_vec, span))
                                 }
 
                                 let var_id = check_and_add_variable(

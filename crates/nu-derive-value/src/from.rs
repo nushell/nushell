@@ -109,7 +109,7 @@ fn derive_struct_from_value(
 ///                     .remove("name")
 ///                     .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                         col_name: std::string::ToString::to_string("name"),
-///                         span: std::option::Option::None,
+///                         span,
 ///                         src_span: span
 ///                     })?,
 ///             )?,
@@ -118,7 +118,7 @@ fn derive_struct_from_value(
 ///                     .remove("age")
 ///                     .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                         col_name: std::string::ToString::to_string("age"),
-///                         span: std::option::Option::None,
+///                         span,
 ///                         src_span: span
 ///                     })?,
 ///             )?,
@@ -151,7 +151,7 @@ fn derive_struct_from_value(
 ///                         .pop_front()
 ///                         .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                             col_name: std::string::ToString::to_string(&0),
-///                             span: std::option::Option::None,
+///                             span,
 ///                             src_span: span
 ///                         })?,
 ///                 )?
@@ -162,7 +162,7 @@ fn derive_struct_from_value(
 ///                         .pop_front()
 ///                         .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                             col_name: std::string::ToString::to_string(&1),
-///                             span: std::option::Option::None,
+///                             span,
 ///                             src_span: span
 ///                         })?,
 ///                 )?
@@ -173,7 +173,7 @@ fn derive_struct_from_value(
 ///                         .pop_front()
 ///                         .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
 ///                             col_name: std::string::ToString::to_string(&2),
-///                             span: std::option::Option::None,
+///                             span,
 ///                             src_span: span
 ///                         })?,
 ///                 )?
@@ -582,7 +582,7 @@ fn parse_value_via_fields(
                                 .remove(#ident_s)
                                 .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
                                     col_name: std::string::ToString::to_string(#ident_s),
-                                    span: std::option::Option::None,
+                                    span,
                                     src_span: span
                                 })?,
                         )?
@@ -612,7 +612,7 @@ fn parse_value_via_fields(
                             .pop_front()
                             .ok_or_else(|| nu_protocol::ShellError::CantFindColumn {
                                 col_name: std::string::ToString::to_string(&#i),
-                                span: std::option::Option::None,
+                                span,
                                 src_span: span
                             })?,
                     )?

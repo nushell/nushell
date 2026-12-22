@@ -3,13 +3,13 @@ use nu_protocol::{
     PluginRegistryFile,
     engine::StateWorkingSet,
     shell_error::{
-        self,
         generic::GenericError,
         io::{IoError, IoErrorExt, NotFound},
     },
 };
 use std::{
     fs::{self, File},
+    io::{BufRead, BufReader},
     path::PathBuf,
 };
 
@@ -43,26 +43,24 @@ pub(crate) fn read_plugin_file(
     span: Span,
     custom_path: &Option<Spanned<String>>,
 ) -> Result<PluginRegistryFile, ShellError> {
-    let plugin_registry_file_path =
-        get_plugin_registry_file_path(engine_state, stack, span, custom_path)?;
+    let path = get_plugin_registry_file_path(engine_state, stack, span, custom_path)?;
 
     let file_span = custom_path.as_ref().map(|p| p.span).unwrap_or(span);
 
-    // Try to read the plugin file if it exists
-    if fs::metadata(&plugin_registry_file_path).is_ok_and(|m| m.len() > 0) {
-        PluginRegistryFile::read_from(
-            File::open(&plugin_registry_file_path)
-                .map_err(|err| IoError::new(err, file_span, plugin_registry_file_path))?,
-            Some(file_span),
-        )
-    } else if let Some(path) = custom_path {
-        Err(ShellError::Io(IoError::new(
-            shell_error::io::ErrorKind::FileNotFound,
-            path.span,
-            PathBuf::from(&path.item),
-        )))
-    } else {
-        Ok(PluginRegistryFile::default())
+    // A pipe can report length zero while it has data. Peek without consuming it.
+    let reader = File::open(&path).and_then(|file| {
+        let mut reader = BufReader::new(file);
+        Ok((!reader.fill_buf()?.is_empty()).then_some(reader))
+    });
+    match reader {
+        Ok(Some(reader)) => PluginRegistryFile::read_from(reader, Some(file_span)),
+        Ok(None) => Ok(PluginRegistryFile::default()),
+        // An unreadable regular file may still contain registered plugins.
+        Err(err) if custom_path.is_some() || path.is_file() => {
+            Err(IoError::new(err.not_found_as(NotFound::File), file_span, path).into())
+        }
+        // Startup has already reported an error on the session's own registry
+        Err(_) => Ok(PluginRegistryFile::default()),
     }
 }
 

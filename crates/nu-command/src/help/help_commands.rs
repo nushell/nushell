@@ -83,22 +83,7 @@ pub fn help_commands(
         if let Some(decl) = decl_id {
             let cmd = engine_state.get_decl(decl);
 
-            // Get the canonical signature for this declaration so we can detect when the
-            // user asked for a module-qualified name (e.g. `clip prefix`) and adjust the
-            // Usage line in the generated help text accordingly.
-            let sig = engine_state.get_signature(cmd).update_from_command(cmd);
-
-            let mut help_text = get_full_help(cmd, engine_state, stack, head);
-
-            // If the requested name differs from the signature's base name (module-qualified
-            // request), replace the first occurrence of the usage call name so help shows
-            // the qualified form the user asked for.
-            if name != sig.name {
-                let search = format!("> {}", sig.name);
-                let replace = format!("> {}", name);
-                help_text = help_text.replacen(&search, &replace, 1);
-            }
-
+            let help_text = help_text_for_name(cmd, &name, engine_state, stack, head);
             Ok(Value::string(help_text, call.head).into_pipeline_data())
         } else {
             Err(ShellError::CommandNotFound {
@@ -106,6 +91,29 @@ pub fn help_commands(
             })
         }
     }
+}
+
+/// The help text of `cmd`, with the usage line showing `name`, the name it was asked for by.
+///
+/// A module's command is called by its module-qualified name (e.g. `clip prefix`), but its
+/// signature only has the name it was defined with (`prefix`, or `main` for the module itself).
+pub(super) fn help_text_for_name(
+    cmd: &dyn Command,
+    name: &str,
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    head: Span,
+) -> String {
+    let sig = engine_state.get_signature(cmd).update_from_command(cmd);
+    let help_text = get_full_help(cmd, engine_state, stack, head);
+
+    if name == sig.name {
+        return help_text;
+    }
+    // Match the whole usage line with its indentation, so that a `> name` in the description
+    // is left alone.
+    let usage = format!(":\n  > {}\n", sig.call_signature());
+    help_text.replacen(&usage, &usage.replacen(&sig.name, name, 1), 1)
 }
 
 fn find_decl_with_alias_resolution(engine_state: &EngineState, name: &[u8]) -> Option<DeclId> {

@@ -241,7 +241,7 @@ impl BlockBuilder {
             Instruction::AppendRest { src } => allocate(&[*src], &[]),
             Instruction::PushFlag { name: _ } => Ok(()),
             Instruction::PushShortFlag { short: _ } => Ok(()),
-            Instruction::PushNamed { name: _, src } => allocate(&[*src], &[]),
+            Instruction::PushNamed { name: _, src, .. } => allocate(&[*src], &[]),
             Instruction::PushShortNamed { short: _, src } => allocate(&[*src], &[]),
             Instruction::PushParserInfo { name: _, info: _ } => Ok(()),
             Instruction::RedirectOut { mode: _ } => Ok(()),

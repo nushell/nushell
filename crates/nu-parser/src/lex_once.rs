@@ -92,7 +92,7 @@ pub(crate) fn lex_file(
 
 /// Lex `input`, the contents of a file whose covered span starts at `start`, as
 /// [`lex`](crate::lex::lex) does, and record where each of its groups closes.
-fn record_bracket_table(
+pub(crate) fn record_bracket_table(
     input: &[u8],
     start: usize,
     additional_whitespace: &[u8],
