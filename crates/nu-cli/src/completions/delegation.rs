@@ -7,7 +7,7 @@
 //! the spans of the answer back onto the original line.
 
 use crate::completions::{
-    Context, Origin, Request, SemanticSuggestion,
+    Context, Origin, SemanticSuggestion,
     completer::CompletionEngine,
     completion_common,
     custom_completions::{
@@ -57,7 +57,7 @@ pub(crate) struct Delegation {
 
 impl Delegation {
     fn step(ctx: &Context, sources: Sources, literal: bool, warn_on_limit: bool) -> Option<Self> {
-        let enclosing = ctx.delegation.cloned().unwrap_or_default();
+        let enclosing = ctx.delegation.as_deref().cloned().unwrap_or_default();
         if enclosing.depth >= MAX_DEPTH {
             if warn_on_limit {
                 report(format!(
@@ -100,7 +100,7 @@ fn names_from(ctx: &Context, closure: &Closure, args: &[&str]) -> Listed {
     let key = tables::closure_key(closure, args);
     let refresh = Refresh::Said(RefreshPolicy::Ttl(LISTED_LIFETIME));
     let engine_state = ctx.working_set.permanent_state;
-    let fetched = tables::fetch(engine_state, ctx.stack, ctx.tables, key, refresh, || {
+    let fetched = tables::fetch(engine_state, &ctx.stack, &ctx.asking, key, refresh, || {
         listing(ctx, closure, args)
     });
     let origin = if fetched.kept {
@@ -207,8 +207,8 @@ pub(crate) fn complete(
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .unwrap_or_default();
 
-    let mut found = CompletionEngine::delegated(ctx, delegation)
-        .complete_program_line(line, untyped, from, ctx.tables);
+    let mut found =
+        CompletionEngine::delegated(ctx, delegation).complete_program_line(line, untyped, from);
     mark_delegated(&mut found);
     Some(found)
 }
@@ -232,12 +232,9 @@ pub(crate) fn complete_path(
     ctx.buffer.get(from..)?;
     let delegation = Delegation::step(ctx, sources, true, false)?;
     let word = Span::new(ctx.offset + from, ctx.span.end.max(ctx.offset + from));
-    let request = Request {
-        delegation: Some(&delegation),
-        ..*ctx.request
-    };
+    let engine = CompletionEngine::delegated(ctx, delegation);
     let word_ctx = Context {
-        request: &request,
+        request: &engine.asked(ctx.request),
         ..ctx.token(word)
     };
     let mut found = completion_common::paths(&word_ctx, false).suggestions(&word_ctx);

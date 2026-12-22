@@ -9,7 +9,7 @@
 //! A line is written with [`CURSOR`] where the cursor is; without one the cursor is at its end.
 
 use nu_ansi_term::Style;
-use nu_cli::{CompletionEngine, NuCompleter, NuHighlighter, NuHinter, SemanticSuggestion};
+use nu_cli::{CompletionEngine, Loaded, NuCompleter, NuHighlighter, NuHinter, SemanticSuggestion};
 use nu_engine::eval_block;
 use nu_parser::parse;
 use nu_protocol::{
@@ -351,7 +351,8 @@ impl Shell {
     /// What the shell offers in a file that says `source` with its cursor at byte `cursor`,
     /// which is read as [`ask`](Self::ask) reads one.
     pub fn ask_in_file(&self, source: &str, cursor: usize) -> Asked {
-        let offers = CompletionEngine::new(&self.engine, &self.stack)
+        let loaded = Loaded::for_file(&self.engine, &self.stack, source, cursor);
+        let offers = CompletionEngine::new(&loaded, &self.stack)
             .fetch_completions_within_file("file.nu", cursor, source);
         let offers = offers.iter().map(|offer| &offer.suggestion);
         Asked::new(source, cursor, offers, None)
@@ -361,7 +362,8 @@ impl Shell {
     /// beside its list: the section an offer is of, and what is previewed for it.
     pub fn detailed(&self, line: &str) -> Vec<SemanticSuggestion> {
         let (line, cursor) = marked(line);
-        CompletionEngine::new(&self.engine, &self.stack).fetch_completions_at(&line, cursor)
+        let loaded = Loaded::for_line(&self.engine, &self.stack, &line[..cursor]);
+        CompletionEngine::new(&loaded, &self.stack).fetch_completions_at(&line, cursor)
     }
 }
 

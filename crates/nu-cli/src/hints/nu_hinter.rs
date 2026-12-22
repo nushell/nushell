@@ -6,7 +6,9 @@
 
 use super::external_hinter::first_hint_token;
 use crate::completions::{
-    CompletionEngine, SemanticSuggestion, catch_completion_panic, host::LatestSlot,
+    CompletionEngine, Loaded, SemanticSuggestion, catch_completion_panic,
+    host::{LatestSlot, lock},
+    quote::unquote,
 };
 use log::debug;
 use nu_ansi_term::Style;
@@ -14,7 +16,7 @@ use nu_engine::glob_from;
 use nu_parser::{TokenContents, lex, lex_with_delimiter_pairs, parse};
 use nu_path::expand_path_with;
 use nu_protocol::{
-    Completion, NuGlob, PathArg, Signals, Spanned, SuggestionKind,
+    Completion, NuGlob, PathArg, ShellError, Signals, Span, Spanned, SuggestionKind,
     ast::{Argument, Block, Call, Expr, Expression, Pipeline, Traverse},
     engine::{EngineState, Stack, StateWorkingSet},
 };
@@ -33,77 +35,61 @@ use std::{
 const CANDIDATE_LIMIT: usize = 64;
 const VALIDATION_BUDGET: usize = 16;
 const GLOB_SCAN_LIMIT: usize = 64;
-const VERDICT_CAPACITY: usize = 1024;
 
-type RealityKey = (String, usize, String);
-
-#[derive(Debug, Default)]
-struct Slice(Vec<HistoryItem>);
-
-impl Slice {
-    fn narrow(&self, prefix: &str) -> Option<Slice> {
-        let kept: Vec<_> = self
-            .0
-            .iter()
-            .filter(|item| item.command_line.starts_with(prefix))
-            .cloned()
-            .collect();
-        (self.0.len() < CANDIDATE_LIMIT || kept.len() >= CANDIDATE_LIMIT).then_some(Slice(kept))
-    }
-}
-
-#[derive(Debug)]
+/// The history lines that start with `prefix`, newest first: any, and those run in the current
+/// directory.
 struct Candidates {
     prefix: String,
-    cwd: String,
-    history_len: i64,
-    recent: Slice,
-    in_cwd: Slice,
+    recent: Vec<HistoryItem>,
+    in_cwd: Vec<HistoryItem>,
 }
 
 impl Candidates {
-    fn fetch(history: &dyn History, prefix: &str, cwd: &str, history_len: i64) -> Self {
+    fn fetch(history: &dyn History, prefix: &str, cwd: &str) -> Self {
         let session = history.session();
         let search = |mut query: SearchQuery| {
             query.limit = Some(CANDIDATE_LIMIT as i64);
-            match history.search(query) {
-                Ok(mut items) => {
-                    items.truncate(CANDIDATE_LIMIT);
-                    items
-                }
-                Err(ReedlineError(ReedlineErrorVariants::HistoryFeatureUnsupported { .. })) => {
-                    Vec::new()
-                }
-                Err(err) => {
+            let mut items = history.search(query).unwrap_or_else(|err| {
+                // A history without directories can't search by one.
+                let ReedlineError(kind) = &err;
+                if !matches!(
+                    kind,
+                    ReedlineErrorVariants::HistoryFeatureUnsupported { .. }
+                ) {
                     debug!("history hint: searching history failed: {err}");
-                    Vec::new()
                 }
-            }
+                Vec::new()
+            });
+            items.truncate(CANDIDATE_LIMIT);
+            items
         };
-        let by_cwd = SearchQuery::last_with_prefix_and_cwd(prefix.into(), cwd.into(), session);
         Self {
             prefix: prefix.to_owned(),
-            cwd: cwd.to_owned(),
-            history_len,
-            recent: Slice(search(SearchQuery::last_with_prefix(
-                prefix.to_owned(),
+            recent: search(SearchQuery::last_with_prefix(prefix.into(), session)),
+            in_cwd: search(SearchQuery::last_with_prefix_and_cwd(
+                prefix.into(),
+                cwd.into(),
                 session,
-            ))),
-            in_cwd: Slice(search(by_cwd)),
+            )),
         }
     }
 
-    fn narrowable(&self, line: &str, cwd: &str, history_len: i64) -> bool {
-        self.history_len == history_len && self.cwd == cwd && line.starts_with(&self.prefix)
+    /// The lines that start with `line`, best first, unless the history holds more of them than
+    /// were read for the shorter prefix.
+    fn ranked(&self, line: &str, cwd: &str) -> Option<Vec<String>> {
+        if !line.starts_with(&self.prefix) {
+            return None;
+        }
+        let recent = narrow(&self.recent, line)?;
+        Some(rank(&recent, &narrow(&self.in_cwd, line)?, cwd))
     }
+}
 
-    fn ranked(&self, line: &str) -> Option<Vec<String>> {
-        Some(rank(
-            &self.recent.narrow(line)?.0,
-            &self.in_cwd.narrow(line)?.0,
-            &self.cwd,
-        ))
-    }
+/// Those of `items` that start with `line`, unless `items` was cut short and may lack some.
+fn narrow<'a>(items: &'a [HistoryItem], line: &str) -> Option<Vec<&'a HistoryItem>> {
+    let starts = items.iter().filter(|i| i.command_line.starts_with(line));
+    let kept: Vec<_> = starts.collect();
+    (items.len() < CANDIDATE_LIMIT || kept.len() >= CANDIDATE_LIMIT).then_some(kept)
 }
 
 #[derive(Default)]
@@ -116,7 +102,7 @@ struct Stats {
 
 /// The distinct lines of `recent` and `in_cwd`, best first: run in `cwd`, then successful, then
 /// most often run, then newest.
-fn rank(recent: &[HistoryItem], in_cwd: &[HistoryItem], cwd: &str) -> Vec<String> {
+fn rank(recent: &[&HistoryItem], in_cwd: &[&HistoryItem], cwd: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut stats: HashMap<&str, Stats> = HashMap::new();
     for item in recent.iter().chain(in_cwd) {
@@ -152,61 +138,52 @@ fn rank(recent: &[HistoryItem], in_cwd: &[HistoryItem], cwd: &str) -> Vec<String
     lines.into_iter().map(|(line, _)| line.to_owned()).collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reality {
-    Checking,
-    Real,
-    Gone,
+/// What a history line says of whether it can still be run.
+struct Verdict {
+    /// Every path it needs is there.
+    has_paths: bool,
+    /// The arguments of the calls with a completer of their own.
+    completed: Vec<Range<usize>>,
 }
 
-#[derive(Clone)]
-struct CandidateInfo {
-    valid_paths: bool,
-    closed_spans: Vec<Range<usize>>,
-}
+/// The word of a history line that a completer is asked about: the line, and where it starts.
+type Word = (String, usize);
 
-impl CandidateInfo {
-    fn takes_closed_values(&self, at: usize) -> bool {
-        self.closed_spans
-            .iter()
-            .any(|span| span.contains(&at) || span.end == at)
-    }
-
-    /// The word after the first `typed` bytes of `line` that the completers are asked about,
-    /// when it takes one of a closed set of values, and the key what they said is kept under.
-    fn asked(&self, line: &str, typed: usize, cwd: &str) -> Option<(Range<usize>, RealityKey)> {
-        let word = next_word(line, typed).filter(|w| self.takes_closed_values(w.start))?;
-        let key = (line.to_owned(), word.start, cwd.to_owned());
-        Some((word, key))
-    }
-}
-
-struct CheckingGuard {
-    realities: Arc<Mutex<HashMap<RealityKey, Reality>>>,
-    key: Option<RealityKey>,
-}
-
-impl CheckingGuard {
-    fn finish(mut self, reality: Reality) {
-        if let (Some(key), Ok(mut realities)) = (self.key.take(), self.realities.lock()) {
-            realities.insert(key, reality);
-        }
-    }
-}
-
-impl Drop for CheckingGuard {
-    fn drop(&mut self) {
-        if let (Some(key), Ok(mut realities)) = (self.key.take(), self.realities.lock())
-            && realities.get(&key) == Some(&Reality::Checking)
-        {
-            realities.remove(&key);
-        }
-    }
-}
-
-struct Askable {
+/// The completers of the shell, asked in the background whether a word is still one they give.
+struct Completers {
     stack: Arc<Stack>,
     repaint: RepaintSignal,
+    slot: LatestSlot,
+    asked: Option<Word>,
+    /// Whether each word asked about can still be meant.
+    said: Arc<Mutex<HashMap<Word, bool>>>,
+}
+
+impl Completers {
+    /// Whether the word at `range` of `line` can still be meant, or `None` until that is known.
+    fn say(&self, line: &str, range: &Range<usize>) -> Option<bool> {
+        let word = (line.to_owned(), range.start);
+        lock(&self.said).get(&word).copied()
+    }
+
+    fn ask(&mut self, engine_state: &Arc<EngineState>, line: &str, range: Range<usize>) {
+        let word = (line.to_owned(), range.start);
+        if self.asked.as_ref() == Some(&word) {
+            return;
+        }
+        self.asked = Some(word.clone());
+        let (engine_state, stack) = (Arc::clone(engine_state), Arc::clone(&self.stack));
+        let (said, repaint) = (Arc::clone(&self.said), self.repaint.clone());
+        self.slot.submit(move || {
+            let real = catch_completion_panic(|| {
+                Ok::<_, ShellError>(ask_completer(&engine_state, &stack, &word.0, range))
+            });
+            // A completer that fails says nothing against the line.
+            let real = real.ok().and_then(Result::ok).unwrap_or(true);
+            lock(&said).insert(word, real);
+            repaint.request_repaint();
+        });
+    }
 }
 
 /// A history hint that skips lines naming paths which do not exist.
@@ -214,13 +191,11 @@ pub struct NuHinter {
     engine_state: Arc<EngineState>,
     style: Style,
     hint: String,
-    shown_line: Option<String>,
-    history_len: Option<i64>,
-    cache: Option<Candidates>,
-    verdicts: HashMap<(String, String), CandidateInfo>,
-    askable: Option<Askable>,
-    queue: LatestSlot,
-    realities: Arc<Mutex<HashMap<RealityKey, Reality>>>,
+    /// The directory that what is kept below holds for.
+    cwd: String,
+    candidates: Option<Candidates>,
+    verdicts: HashMap<String, Verdict>,
+    completers: Option<Completers>,
 }
 
 impl NuHinter {
@@ -230,13 +205,10 @@ impl NuHinter {
             engine_state,
             style,
             hint: String::new(),
-            shown_line: None,
-            history_len: None,
-            cache: None,
+            cwd: String::new(),
+            candidates: None,
             verdicts: HashMap::new(),
-            askable: None,
-            queue: LatestSlot::new("history hint"),
-            realities: Arc::default(),
+            completers: None,
         }
     }
 
@@ -244,140 +216,79 @@ impl NuHinter {
     /// real, and ask for a paint through `repaint` once they have said.
     #[must_use]
     pub fn with_completers(mut self, stack: Arc<Stack>, repaint: RepaintSignal) -> Self {
-        self.askable = Some(Askable { stack, repaint });
+        self.completers = Some(Completers {
+            stack,
+            repaint,
+            slot: LatestSlot::new("history hint"),
+            asked: None,
+            said: Arc::default(),
+        });
         self
     }
 
-    fn candidate_info(&mut self, line: &str, cwd: &str) -> CandidateInfo {
-        let key = (line.to_owned(), cwd.to_owned());
-        if let Some(info) = self.verdicts.get(&key) {
-            return info.clone();
+    /// Whether `line` can be run again once its first `typed` bytes are typed, or `None` while
+    /// a completer is asked.
+    fn is_real(&mut self, line: &str, typed: usize) -> Option<bool> {
+        if !self.verdicts.contains_key(line) {
+            let verdict = inspect_candidate(&self.engine_state, line, Path::new(&self.cwd));
+            self.verdicts.insert(line.to_owned(), verdict);
         }
-        let (missing, closed_spans) = inspect_candidate(&self.engine_state, line, Path::new(cwd));
-        if let Some(path) = &missing {
-            debug!("history hint: skipping {line:?}: {path}");
+        let verdict = self.verdicts.get(line)?;
+        if !verdict.has_paths {
+            return Some(false);
         }
-        let info = CandidateInfo {
-            valid_paths: missing.is_none(),
-            closed_spans,
+        let completed = |word: &Range<usize>| {
+            let mut spans = verdict.completed.iter();
+            spans.any(|span| span.start <= word.start && word.start <= span.end)
         };
-        if self.verdicts.len() >= VERDICT_CAPACITY {
-            self.verdicts.clear();
+        let Some(completers) = &mut self.completers else {
+            return Some(true);
+        };
+        let Some(word) = next_word(line, typed).filter(completed) else {
+            return Some(true);
+        };
+        let said = completers.say(line, &word);
+        if said.is_none() {
+            completers.ask(&self.engine_state, line, word);
         }
-        self.verdicts.insert(key, info.clone());
-        info
+        said
     }
 
-    fn reality(&self, info: &CandidateInfo, line: &str, typed: usize, cwd: &str) -> Reality {
-        let Some(askable) = &self.askable else {
-            return Reality::Real;
-        };
-        let Some((word, key)) = info.asked(line, typed, cwd) else {
-            return Reality::Real;
-        };
-        let Ok(mut realities) = self.realities.lock() else {
-            return Reality::Real;
-        };
-        if let Some(&reality) = realities.get(&key) {
-            return reality;
-        }
-        realities.insert(key.clone(), Reality::Checking);
-        drop(realities);
-
-        let guard = CheckingGuard {
-            realities: Arc::clone(&self.realities),
-            key: Some(key),
-        };
-        let (engine_state, stack) = (Arc::clone(&self.engine_state), Arc::clone(&askable.stack));
-        let (repaint, line) = (askable.repaint.clone(), line.to_owned());
-        self.queue.submit(move || {
-            let reality = catch_completion_panic(|| {
-                Ok::<_, nu_protocol::ShellError>(ask_completer(&engine_state, &stack, &line, word))
-            })
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(Reality::Real);
-            guard.finish(reality);
-            repaint.request_repaint();
-        });
-        Reality::Checking
-    }
-
-    fn cached_real(&mut self, line: &str, typed: usize, cwd: &str) -> bool {
-        let info = self.candidate_info(line, cwd);
-        if !info.valid_paths || self.askable.is_none() {
-            return info.valid_paths;
-        }
-        let Some((_, key)) = info.asked(line, typed, cwd) else {
-            return true;
-        };
-        self.realities
-            .lock()
-            .ok()
-            .is_some_and(|map| map.get(&key) == Some(&Reality::Real))
-    }
-
-    fn steady_fallback(&mut self, prefix: &str, cwd: &str) -> String {
-        let Some(prev) = self
-            .shown_line
-            .clone()
-            .filter(|prev| prev.len() > prefix.len() && prev.starts_with(prefix))
-        else {
-            return String::new();
-        };
-        if self.cached_real(&prev, prefix.len(), cwd) {
-            prev[prefix.len()..].to_owned()
-        } else {
-            String::new()
-        }
-    }
-
-    fn candidates(&mut self, history: &dyn History, line: &str, cwd: &str) -> Vec<String> {
-        let history_len = *self
-            .history_len
-            .get_or_insert_with(|| history.count_all().unwrap_or(-1));
-        if let Some(cache) = &self.cache
-            && cache.narrowable(line, cwd, history_len)
-            && let Some(ranked) = cache.ranked(line)
-        {
+    fn candidates(&mut self, history: &dyn History, line: &str) -> Vec<String> {
+        let kept = self.candidates.as_ref();
+        if let Some(ranked) = kept.and_then(|kept| kept.ranked(line, &self.cwd)) {
             return ranked;
         }
-        let fresh = Candidates::fetch(history, line, cwd, history_len);
-        let ranked = fresh.ranked(line).unwrap_or_default();
-        self.cache = Some(fresh);
+        let fresh = Candidates::fetch(history, line, &self.cwd);
+        let ranked = fresh.ranked(line, &self.cwd).unwrap_or_default();
+        self.candidates = Some(fresh);
         ranked
     }
 
     fn find_hint(&mut self, history: &dyn History, line: &str, cwd: &str) -> String {
+        if self.cwd != cwd {
+            self.cwd = cwd.to_owned();
+            self.candidates = None;
+            self.verdicts.clear();
+            if let Some(completers) = &mut self.completers {
+                completers.asked = None;
+                // What is still being asked was asked for the directory left behind.
+                completers.said = Arc::default();
+            }
+        }
         if line.is_empty() {
-            self.history_len = None;
-            self.cache = None;
-            self.shown_line = None;
+            self.candidates = None;
             return String::new();
         }
-        let mut budget = VALIDATION_BUDGET;
-        for candidate in self.candidates(history, line, cwd) {
-            let Some(rest) = candidate.get(line.len()..).filter(|r| !r.is_empty()) else {
-                continue;
-            };
-            if budget == 0 {
-                break;
-            }
-            budget -= 1;
-            let info = self.candidate_info(&candidate, cwd);
-            if info.valid_paths {
-                match self.reality(&info, &candidate, line.len(), cwd) {
-                    Reality::Real => {
-                        let out = rest.to_owned();
-                        self.shown_line = Some(candidate);
-                        return out;
-                    }
-                    Reality::Gone => continue,
-                    Reality::Checking => return self.steady_fallback(line, cwd),
-                }
+        let longer = |candidate: &String| candidate.len() > line.len();
+        let candidates = self.candidates(history, line).into_iter().filter(longer);
+        for candidate in candidates.take(VALIDATION_BUDGET) {
+            match self.is_real(&candidate, line.len()) {
+                Some(true) => return candidate[line.len()..].to_owned(),
+                Some(false) => {}
+                None => break,
             }
         }
-        self.shown_line = None;
         String::new()
     }
 }
@@ -447,45 +358,44 @@ fn next_word(line: &str, typed: usize) -> Option<Range<usize>> {
     None
 }
 
+/// Whether `word` of `line` is one its completers give, or one they say nothing definite of.
 fn ask_completer(
-    engine_state: &EngineState,
+    engine_state: &Arc<EngineState>,
     stack: &Stack,
     line: &str,
     word: Range<usize>,
-) -> Reality {
-    let engine = CompletionEngine::new(engine_state, stack);
-    let written = line[word.clone()].trim_matches(['\'', '"', '`']);
-    let is_it =
-        |item: &SemanticSuggestion| item.suggestion.value.trim_matches(['\'', '"', '`']) == written;
+) -> bool {
+    let loaded = Loaded::over(engine_state, stack, &line[..word.end]);
+    let engine = CompletionEngine::new(&loaded, stack);
+    let written = unquote(&line[word.clone()]);
+    let is_it = |item: &SemanticSuggestion| unquote(&item.suggestion.value) == written;
     if engine
         .fetch_completions_at(&line[..word.end], word.end)
         .iter()
         .any(is_it)
     {
-        return Reality::Real;
+        return true;
     }
     let all = engine.fetch_completions_at(&line[..word.start], word.start);
     let closed = !all.is_empty()
         && all
             .iter()
             .all(|i| matches!(i.detail.kind, None | Some(SuggestionKind::Value(_))));
-    if closed { Reality::Gone } else { Reality::Real }
+    !closed
 }
 
-/// Parse `line` once (skipping disk module loads) to extract any missing required path across
-/// statements and the argument byte ranges of calls with closed/custom completers.
-fn inspect_candidate(
-    engine_state: &EngineState,
-    line: &str,
-    cwd: &Path,
-) -> (Option<String>, Vec<Range<usize>>) {
+/// What a parse of `line` that loads no modules says of whether it can be run in `cwd`.
+fn inspect_candidate(engine_state: &EngineState, line: &str, cwd: &Path) -> Verdict {
     let mut working_set = StateWorkingSet::new(engine_state);
     working_set.skip_module_load = true;
     let offset = working_set.next_span_start();
     let block = parse(&mut working_set, None, line.as_bytes(), false);
 
     let missing = find_missing_path(&working_set, &block, cwd);
-    let mut closed_spans = Vec::new();
+    if let Some(path) = &missing {
+        debug!("history hint: skipping {line:?}: {path}");
+    }
+    let mut completed = Vec::new();
     let is_custom =
         |comp: Option<&Completion>| comp.is_some_and(|c| !matches!(c, Completion::Builtin(_)));
     block.flat_map(
@@ -501,19 +411,20 @@ fn inspect_candidate(
                 let has_custom = sig.complete.is_some()
                     || pos.into_iter().any(|a| is_custom(a.completion.as_ref()))
                     || sig.named.iter().any(|f| is_custom(f.completion.as_ref()));
-                if has_custom {
-                    let start = call.head.end.saturating_sub(offset).min(line.len());
-                    let end = call.span().end.saturating_sub(offset).min(line.len());
-                    std::iter::once(start..end).collect()
-                } else {
-                    Vec::new()
-                }
+                let arguments = Span::new(call.head.end, call.span().end.max(call.head.end));
+                has_custom
+                    .then(|| arguments.start - offset..arguments.end - offset)
+                    .into_iter()
+                    .collect()
             }
             _ => Vec::new(),
         },
-        &mut closed_spans,
+        &mut completed,
     );
-    (missing, closed_spans)
+    Verdict {
+        has_paths: missing.is_none(),
+        completed,
+    }
 }
 
 fn find_missing_path(working_set: &StateWorkingSet, block: &Block, cwd: &Path) -> Option<String> {
@@ -725,41 +636,37 @@ mod tests {
         );
     }
 
+    /// A line is hinted once its next word is known to be real, and a word whose question was put
+    /// aside for another is asked about again.
     #[test]
-    fn checking_guard_clears_superseded_entry_and_keeps_verified_hint_steady() {
-        let realities: Arc<Mutex<HashMap<RealityKey, Reality>>> = Arc::default();
-        let key = ("tool maybe".to_owned(), 5, "/tmp".to_owned());
-        realities
-            .lock()
-            .unwrap()
-            .insert(key.clone(), Reality::Checking);
-        drop(CheckingGuard {
-            realities: Arc::clone(&realities),
-            key: Some(key.clone()),
-        });
-        assert!(!realities.lock().unwrap().contains_key(&key));
-
-        let default_ctx = nu_cmd_lang::create_default_context();
-        let mut engine = nu_command::add_shell_command_context(default_ctx);
-        let mut ws = StateWorkingSet::new(&engine);
-        let src = b"def branches [] { [feature] }\ndef tool [b: string@branches] {}";
-        let _ = parse(&mut ws, None, src, false);
-        engine.merge_delta(ws.render()).expect("merge");
-
+    fn a_word_is_hinted_once_its_completer_gives_it() {
+        let context = nu_cmd_lang::create_default_context();
+        let mut engine = nu_command::add_shell_command_context(context);
+        let mut working_set = StateWorkingSet::new(&engine);
+        let source = "def branches [] { [feature fix] }\ndef tool [b: string@branches] {}";
+        let _ = parse(&mut working_set, None, source.as_bytes(), false);
+        let delta = working_set.render();
+        engine.merge_delta(delta).expect("merge");
         let repaint = reedline::Reedline::create().repaint_signal();
         let mut hinter = NuHinter::new(Arc::new(engine), Style::new())
             .with_completers(Arc::new(Stack::new()), repaint);
-        {
-            let mut map = hinter.realities.lock().unwrap();
-            map.insert(("tool feature".into(), 5, "/tmp".into()), Reality::Real);
-            map.insert(
-                ("tool f_pending".into(), 5, "/tmp".into()),
-                Reality::Checking,
-            );
-        }
 
-        let hist = history_with(&["tool feature", "tool f_pending"]);
-        hinter.shown_line = Some("tool feature".into());
-        assert_eq!(hinter.handle("tool f", 6, &hist, false, "/tmp"), "eature");
+        let mut hint = |ran: &[&str], typed: &str| {
+            let history = history_with(ran);
+            hinter.handle(typed, typed.len(), &history, false, "/tmp")
+        };
+        assert_eq!(hint(&["tool gone"], "too"), "l gone");
+        for ran in ["tool fix", "tool gone", "tool other"] {
+            assert_eq!(hint(&[ran], ""), "");
+            assert_eq!(hint(&[ran], "tool "), "");
+        }
+        let ran = ["tool fix", "tool gone"];
+        assert_eq!(hint(&ran, ""), "");
+        let mut hints = (0..400).map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            hint(&ran, "tool ")
+        });
+        let said = hints.find(|hint| !hint.is_empty());
+        assert_eq!(said.as_deref(), Some("fix"));
     }
 }

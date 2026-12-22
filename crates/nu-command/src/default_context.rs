@@ -626,7 +626,8 @@ mod tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 
-    /// Runs the examples of every command.
+    /// Runs the examples of every command, which also holds the output type a command declares
+    /// against what comes out.
     #[test]
     fn examples_give_what_they_say() {
         let written = tempfile::tempdir().expect("a directory for what examples write");
@@ -668,7 +669,7 @@ mod tests {
                     Some(switch) => format!("{} --{switch}", command.name()),
                     None => command.name().to_string(),
                 };
-                test().run::<Value>(&call)?;
+                test().run_as_typed(&call)?;
                 if signature.columns.is_empty() {
                     return Ok(());
                 }

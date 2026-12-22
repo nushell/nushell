@@ -186,6 +186,7 @@ returned_record! {
 
 returned_record! {
     /// A suggestion returned by a custom completer.
+    #[derive(Default)]
     struct ReturnedSuggestion is "suggestion", accepting ["type"] {
         /// Value to insert, coerced to a string.
         value: Value,
@@ -208,7 +209,8 @@ returned_record! {
         /// What to show while the suggestion is selected: a value, drawn as a table, or a
         /// closure that returns one, called only once the suggestion is selected.
         preview: Option<Value>,
-        /// What shows once the preview is unfolded: a value or a closure, as `preview` is.
+        /// What the command has to say of itself, under the preview: a value or a closure, as
+        /// `preview` is.
         help: Option<Value>,
     }
 }
@@ -386,6 +388,7 @@ const ENVELOPE_KEYS: [&str; 6] = [
 
 /// What a completer or menu source returned, before any options are applied. See the
 /// [module docs](self) for the shapes accepted.
+#[derive(Default)]
 pub(crate) struct Returned {
     pub(crate) completions: Vec<Value>,
     options: Option<ReturnedOptions>,
@@ -406,11 +409,7 @@ impl Returned {
         let bare = |completions| {
             Some(Self {
                 completions,
-                options: None,
-                fallback: false,
-                delegate: None,
-                builtin: None,
-                message: None,
+                ..Self::default()
             })
         };
 
@@ -494,7 +493,7 @@ pub(crate) fn read_candidates(
         return Some(system::candidates(kind, ctx));
     }
 
-    let mut options = ctx.options.clone();
+    let mut options = ctx.options;
     let mut candidates = Candidates {
         used: Some(Used::Argument),
         filter: narrowing.filters_by_default(),
@@ -769,17 +768,7 @@ fn map_values(
             Some(
                 ReturnedSuggestion {
                     value,
-                    display_override: None,
-                    display: None,
-                    description: None,
-                    kind: None,
-                    style: None,
-                    span: None,
-                    extra: None,
-                    append_whitespace: None,
-                    match_indices: None,
-                    preview: None,
-                    help: None,
+                    ..Default::default()
                 }
                 .into_semantic(None, default_span, clamp, spacing),
             )

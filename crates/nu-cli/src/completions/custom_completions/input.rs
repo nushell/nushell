@@ -214,6 +214,29 @@ fn expected_shape(signature: &Signature, cursor: ResolvedCursor) -> Option<Synta
     }
 }
 
+/// Each argument of `call`, and the name of the parameter of `signature` that it binds, where it
+/// binds one.
+fn parameters<'a>(
+    call: &'a Call,
+    signature: &'a Signature,
+) -> impl Iterator<Item = (&'a Argument, Option<&'a str>)> {
+    let rest = signature.rest_positional.as_ref();
+    let mut positionals =
+        (signature.required_positional.iter()).chain(&signature.optional_positional);
+    call.arguments.iter().map(move |argument| {
+        let parameter = match argument {
+            Argument::Positional(_) | Argument::Unknown(_) => {
+                positionals.next().or(rest).map(|found| found.name.as_str())
+            }
+            Argument::Spread(_) => rest.map(|found| found.name.as_str()),
+            Argument::Named((long, short, _)) => {
+                Some(FlagRef::from_named(long, short.as_ref()).name())
+            }
+        };
+        (argument, parameter)
+    })
+}
+
 /// The arguments of `call` known before it runs, by the parameter they bind.
 ///
 /// - A positional maps to its value, and the rest parameter to a list of its values.
@@ -229,7 +252,6 @@ fn call_arguments(
 ) -> Record {
     let span = context.span;
     let at = context.offset + context.buffer.len();
-    let fixed = signature.required_positional.len() + signature.optional_positional.len();
     let value_of = |expression: &Expression| {
         eval_constant(context.working_set, expression).unwrap_or_else(|_| {
             let text = context.working_set.get_span_contents(expression.span);
@@ -237,51 +259,41 @@ fn call_arguments(
         })
     };
 
-    let (mut arguments, mut rest, mut index) = (Record::new(), Vec::new(), 0);
-    for argument in &call.arguments {
+    let rest_name = (signature.rest_positional.as_ref()).map(|parameter| parameter.name.as_str());
+    let (mut arguments, mut rest) = (Record::new(), Vec::new());
+    for (argument, parameter) in parameters(call, signature) {
         // A flag still awaiting its value is the one completed, though the cursor is past it.
         let completed = argument.span().touches(at)
             || matches!(
                 (argument, cursor),
-                (Argument::Named((long, short, None)), ResolvedCursor::Call(Slot::FlagValue(flag)))
-                    if FlagRef::from_named(long, short.as_ref()).name() == flag
+                (Argument::Named((_, _, None)), ResolvedCursor::Call(Slot::FlagValue(flag)))
+                    if parameter == Some(flag)
             );
-        match argument {
-            Argument::Positional(expression) | Argument::Unknown(expression) => {
-                index += 1;
-                if completed {
+        if completed {
+            continue;
+        }
+        let value = match argument {
+            Argument::Positional(word) | Argument::Unknown(word) => value_of(word),
+            Argument::Spread(word) => match value_of(word) {
+                Value::List { vals, .. } => {
+                    rest.extend(vals);
                     continue;
                 }
-                match signature.get_positional(index - 1) {
-                    Some(positional) if index <= fixed => {
-                        arguments.insert(positional.name.clone(), value_of(expression));
-                    }
-                    _ => rest.push(value_of(expression)),
-                }
-            }
-            Argument::Spread(expression) if !completed => match value_of(expression) {
-                Value::List { vals, .. } => rest.extend(vals),
-                other => rest.push(other),
+                other => other,
             },
-            Argument::Named((long, short, value)) if !completed => {
-                let flag = FlagRef::from_named(long, short.as_ref()).name();
-                arguments.insert(
-                    flag,
-                    value
-                        .as_ref()
-                        .map_or_else(|| Value::bool(true, span), value_of),
-                );
+            Argument::Named((_, _, Some(word))) => value_of(word),
+            Argument::Named(_) => Value::bool(true, span),
+        };
+        match parameter.filter(|name| Some(*name) != rest_name) {
+            Some(name) => {
+                arguments.insert(name, value);
             }
-            _ => {}
+            None => rest.push(value),
         }
     }
 
-    if let Some(parameter) = signature
-        .rest_positional
-        .as_ref()
-        .filter(|_| !rest.is_empty())
-    {
-        arguments.insert(parameter.name.clone(), Value::list(rest, span));
+    if let Some(name) = rest_name.filter(|_| !rest.is_empty()) {
+        arguments.insert(name, Value::list(rest, span));
     }
     arguments
 }
@@ -380,24 +392,18 @@ pub(crate) fn given_from(context: &Context, name: &str) -> Option<usize> {
     }
 
     let (call, signature) = call_of(context, level)?;
-    let mut positionals = 0..;
-    let before = call.arguments.iter().find_map(|argument| {
-        let (parameter, word) = match argument {
-            Argument::Positional(word) | Argument::Unknown(word) => {
-                let positional = signature.get_positional(positionals.next()?)?;
-                (positional.name.as_str(), word)
-            }
-            Argument::Spread(word) => (signature.rest_positional.as_ref()?.name.as_str(), word),
-            Argument::Named((long, short, value)) => (
-                FlagRef::from_named(long, short.as_ref()).name(),
-                value.as_ref()?,
-            ),
-        };
-        // A word that an alias brought with it is not on the line.
-        (parameter == name)
-            .then(|| word.span.start.checked_sub(context.offset))
-            .flatten()
-    });
+    let before = parameters(call, &signature)
+        .filter(|(_, parameter)| *parameter == Some(name))
+        .find_map(|(argument, _)| {
+            let word = match argument {
+                Argument::Positional(word) | Argument::Unknown(word) | Argument::Spread(word) => {
+                    word
+                }
+                Argument::Named((_, _, value)) => value.as_ref()?,
+            };
+            // A word that an alias brought with it is not on the line.
+            word.span.start.checked_sub(context.offset)
+        });
     before.or_else(|| {
         let parameter = match level.cursor {
             ResolvedCursor::Call(Slot::Positional(index)) => &signature.get_positional(index)?.name,

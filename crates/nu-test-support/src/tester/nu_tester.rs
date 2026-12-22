@@ -6,8 +6,10 @@ use std::{
 };
 
 use nu_cmd_base::hook::eval_repl_hooks;
+use nu_parser::flow::{Flow, row_of};
 use nu_protocol::{
-    Config, FromValue, IntoValue, PipelineData, PipelineExecutionData, Span, Value,
+    CompareTypes, Config, FromValue, IntoValue, PipelineData, PipelineExecutionData, Span, Type,
+    Value,
     ast::Block,
     debugger::WithoutDebug,
     engine::{Command, EngineState, Stack, StateDelta, StateWorkingSet},
@@ -585,6 +587,28 @@ impl NuTester {
         Ok(value)
     }
 
+    /// Run Nushell code that completion types from the facts its commands declare (`follows`,
+    /// `columns`, `input_output_types`), and fail when the value is not of that type.
+    #[track_caller]
+    pub fn run_as_typed(&mut self, code: impl AsRef<str>) -> Result<Value> {
+        let location = TestLocation(Location::caller());
+        let (delta, block) = self.clone().parse_and_compile(&code)?;
+        let mut parsed = self.engine_state.clone();
+        parsed.merge_delta(delta)?;
+        let working_set = StateWorkingSet::new(&parsed);
+        let ty = block.pipelines.last().and_then(|last| {
+            Flow::new(&working_set).flowing_into(&block.pipelines, last.elements.len())
+        });
+        let got = self.run(code)?;
+        match ty {
+            Some(ty) if !is_typed_as(&got, &ty) => Err(TestError {
+                location,
+                kind: TestErrorKind::UnexpectedType { ty, got },
+            }),
+            _ => Ok(got),
+        }
+    }
+
     /// Test examples of a command.
     #[track_caller]
     pub fn examples(&mut self, command: impl Command + 'static) -> Result {
@@ -598,7 +622,7 @@ impl NuTester {
         for example in command.examples() {
             let outcome = match example.result {
                 None => self.parse_and_compile(example.example).map(|_| ()),
-                Some(expected) => self.clone().run(example.example).and_then(|got| {
+                Some(expected) => self.clone().run_as_typed(example.example).and_then(|got| {
                     match got == expected {
                         true => Ok(()),
                         false => Err(TestError {
@@ -620,5 +644,25 @@ impl NuTester {
         }
 
         Ok(())
+    }
+}
+
+/// Whether `value` has the columns that `ty` lists, no fewer and no more, and is of its type
+/// otherwise. A list goes by its first item and a null is of any type, as in completion.
+fn is_typed_as(value: &Value, ty: &Type) -> bool {
+    match (ty, value) {
+        (Type::Any, _) | (_, Value::Nothing { .. }) => true,
+        (Type::List(_) | Type::Table(_), Value::List { vals, .. }) => {
+            vals.first().is_none_or(|row| is_typed_as(row, &row_of(ty)))
+        }
+        (Type::Record(columns), Value::Record { val, .. }) => {
+            columns.is_empty()
+                || columns.len() == val.len()
+                    && columns
+                        .iter()
+                        .all(|(name, ty)| val.get(name).is_some_and(|cell| is_typed_as(cell, ty)))
+        }
+        (Type::OneOf(types), value) => types.iter().any(|ty| is_typed_as(value, ty)),
+        (ty, value) => value.get_type().is_subtype_of(ty),
     }
 }

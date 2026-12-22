@@ -80,6 +80,8 @@ fn nothing_is_a_column_without_a_table(#[case] line: &str) {
 #[case::a_branch_of_a_match("pick 1 | where ⌶")]
 #[case::the_body_of_a_try("guarded | where ⌶")]
 #[case::a_variable("let rows = ls-builtin; $rows | get ⌶")]
+#[case::the_path_of_a_variable("let rows = ls-builtin; $rows.⌶")]
+#[case::a_variable_of_a_variable("let a = ls-builtin; do { let b = $a; $b | get ⌶ }")]
 #[case::filters_that_keep_every_column(
     "ls-builtin | where size > 1kb | sort-by size | first 3 | get ⌶"
 )]

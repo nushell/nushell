@@ -3,10 +3,10 @@
 //!
 //! What a source gave is fresh, stale or missing. Fresh rows are offered at once. Stale rows are
 //! offered at once while a run fetches them again in the background. Missing rows are fetched by
-//! a run that the request waits [`FOREGROUND`] for (as a single shared barrier when discovered
-//! inside [`host::kickoff`]); past that, the run goes on in the background, and whoever answers
-//! the request answers it again once the run ends (see [`TableCache::wait_for_runs`]), so its
-//! rows stream into the open menu. A run that no request wants any more is cancelled.
+//! a run too: [`fetch`] never waits. Whoever answers the request does, once for all the sources
+//! it asked and then answers again (see [`nu_completion::Request::settled`]). Past that wait the
+//! runs go on in the background, and their rows stream into the open menu as they end. A run that
+//! no request wants any more is cancelled.
 //!
 //! How long rows stay fresh is the source's [`Refresh`]: what a provider's `@refresh` says and
 //! nothing else, or by default as long as the files it reads (`open`, `ls`, `glob`) do not
@@ -14,10 +14,10 @@
 //! be traced, or reads more files than are. The rest of `completions.cache` bounds what is kept,
 //! and names the commands whose sources are run every time.
 
-use super::host;
+use super::{data, host};
 use nu_completion::{
-    FileRead, FileReads, Freshness, Kept, RequestKind, SourceKey, Stop, Table, TableCache, Ticket,
-    Weigh,
+    FileRead, FileReads, Freshness, Kept, SourceKey, Stop, Table, TableCache, Ticket, Weigh,
+    offered,
 };
 use nu_protocol::{
     Category, DeclId, RefreshPolicy, Value,
@@ -32,7 +32,8 @@ use std::{
     time::Duration,
 };
 
-/// How long a request waits for a source with nothing kept before it is answered without it.
+/// How long the line editor waits for sources with nothing kept before it is answered without
+/// them.
 pub(crate) const FOREGROUND: Duration = Duration::from_millis(100);
 /// How long a source may run in all, once a worker runs it, before it is stopped.
 pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(10);
@@ -40,6 +41,8 @@ pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(10);
 const BODIES: usize = 4;
 /// The builtins whose reads are traced ([`EngineState::record_file_read`]).
 const TRACED: [&str; 3] = ["open", "ls", "glob"];
+/// The builtins that look at files, though their category is one of commands that only compute.
+const LOOKING: [&str; 3] = ["path exists", "path type", "nu-check"];
 /// Environment variables that change at every prompt without changing what a source gives.
 const VOLATILE: [&str; 4] = ["PWD", "OLDPWD", "CMD_DURATION_MS", "LAST_EXIT_CODE"];
 
@@ -79,25 +82,16 @@ impl Given {
         }
     }
 
-    /// The value as a table of words: a list, or the `completions` of an answer that says how
-    /// they are offered.
+    /// What it offers as a table of words.
     pub(crate) fn table(&self) -> Option<Arc<Table>> {
-        fn table_of(value: &Value) -> Option<Table> {
-            match value {
-                Value::Record { val, .. } if val.contains("completions") => {
-                    table_of(val.get("completions")?)
-                }
-                value => Table::from_value(value),
-            }
-        }
         self.table
-            .get_or_init(|| table_of(&self.value).map(Arc::new))
+            .get_or_init(|| Table::from_value(&self.value).map(Arc::new))
             .clone()
     }
 
     /// What is said of the rows `name` gave that are not offered.
     pub(crate) fn left_out_notice(&self, name: &str) -> Option<String> {
-        let kept = super::data::rows(&self.value).len();
+        let kept = data::rows(offered(&self.value)).len();
         match self.left_out {
             LeftOut::Nothing => None,
             LeftOut::Rows(more) => Some(format!(
@@ -176,15 +170,13 @@ pub(crate) struct Fetched {
     pub kept: bool,
 }
 
-/// The rows of `key`: kept ones, or those of a run that `prepare` makes, waited for as
-/// [`FOREGROUND`] says (longer for a script that asks; see [`host::budget`]). Inside
-/// [`host::kickoff`], cold and invalidated runs start immediately without blocking inline so all
-/// sources share one foreground barrier. With `completions.cache.answers = 0` nothing is kept
-/// from one request to the next, whatever `refresh` says.
+/// The rows kept of `key`, for `request`. Where there are none, or they are not good any more, the
+/// run that `prepare` makes is started, and its rows are those of a later answer. With
+/// `completions.cache.answers = 0` nothing is kept from one request to the next.
 pub(crate) fn fetch<R>(
     engine_state: &EngineState,
     stack: &Stack,
-    asking: Option<&TableRequest>,
+    request: &TableRequest,
     key: SourceKey,
     refresh: Refresh,
     prepare: impl FnOnce() -> R,
@@ -192,111 +184,33 @@ pub(crate) fn fetch<R>(
 where
     R: FnOnce(Stop, FileReads) -> Option<SourceRows> + Send + 'static,
 {
-    let cache = &*table_cache(engine_state);
-    // A lookup outside any completion request (the status line's previews) is a request of its
-    // own, as a script's: the line editor's keystrokes do not cancel its run, and live rows
-    // serve it.
-    let own;
-    let request = match asking {
-        Some(request) => request,
-        None => {
-            own = cache.begin_request(RequestKind::Script);
-            &own
-        }
-    };
     let config = stack.get_config(engine_state);
-    let kept_at_most = &config.completions.cache;
-    // The rows a request waits for are read from the cache, so one source is always kept.
-    let count = |n: i64| usize::try_from(n).unwrap_or(0).max(1);
-    cache.set_limits(count(kept_at_most.sources), count(kept_at_most.cells));
-    let untraced = Duration::from_nanos(u64::try_from(kept_at_most.untraced).unwrap_or(0));
-    let keeps = kept_at_most.answers > 0;
-    let refresh = if keeps { refresh } else { Refresh::LIVE };
-    let fresh = if refresh == Refresh::LIVE {
-        Freshness::Live
+    let limits = &config.completions.cache;
+    let count = |n: i64| usize::try_from(n).unwrap_or(0);
+    let sources = if limits.answers > 0 {
+        limits.sources
     } else {
-        Freshness::Fresh
+        0
     };
-    let kept = |k: &SourceKey| {
-        if keeps {
-            request.kept(k)
-        } else {
-            request.kept_live(k)
-        }
-    };
-    let mut prepare = Some(prepare);
-    let mut start_run = || {
-        if let (Some(ticket), Some(prep)) = (request.start(&key), prepare.take()) {
-            spawn(cache, ticket, (refresh.clone(), untraced), prep());
-        }
-    };
+    table_cache(engine_state).set_limits(count(sources), count(limits.cells));
 
-    let (fallback, wait) = match kept(&key) {
-        Kept::Fresh(rows) => {
-            return Fetched {
-                rows: Some(rows),
-                freshness: fresh,
-                kept: true,
-            };
-        }
-        Kept::Stale(rows) => {
-            start_run();
-            return Fetched {
-                rows: Some(rows),
-                freshness: Freshness::Refreshing,
-                kept: true,
-            };
-        }
-        // A watched or traced file changed on disk: wait the foreground budget so fast providers
-        // return fresh rows immediately instead of flashing stale data, and a script as long as
-        // it waits for any source.
-        Kept::Invalidated(stale_rows) => (Some(stale_rows), host::budget(FOREGROUND)),
-        Kept::Missing => (None, host::budget(FOREGROUND)),
+    let (rows, freshness, kept) = match request.kept(&key) {
+        Kept::Own(rows) if refresh == Refresh::LIVE => (Some(rows), Freshness::Live, false),
+        Kept::Own(rows) => (Some(rows), Freshness::Fresh, false),
+        Kept::Fresh(rows) => (Some(rows), Freshness::Fresh, true),
+        Kept::Stale(rows) | Kept::Invalidated(rows) => (Some(rows), Freshness::Refreshing, true),
+        Kept::Missing => (None, Freshness::Refreshing, false),
     };
-
-    start_run();
-    let kept_fallback = fallback.is_some();
-    if host::record_kickoff(&key) {
-        return Fetched {
-            rows: fallback,
-            freshness: Freshness::Refreshing,
-            kept: kept_fallback,
-        };
+    if freshness == Freshness::Refreshing
+        && let Some(ticket) = request.start(&key)
+    {
+        let untraced = Duration::from_nanos(u64::try_from(limits.untraced).unwrap_or(0));
+        spawn(ticket, (refresh, untraced), prepare());
     }
-    request.wait_for(&key, wait);
-    match kept(&key) {
-        Kept::Fresh(rows) => Fetched {
-            rows: Some(rows),
-            freshness: fresh,
-            kept: false,
-        },
-        _ => Fetched {
-            rows: fallback,
-            freshness: Freshness::Refreshing,
-            kept: kept_fallback,
-        },
-    }
-}
-
-/// A run in flight, which ends with nothing kept if it never reports.
-struct Running {
-    cache: TableCache<SourceRows>,
-    ticket: Option<Ticket>,
-}
-
-impl Running {
-    fn finish(mut self, fetched: Option<(SourceRows, RefreshPolicy, Vec<FileRead>)>) {
-        if let Some(ticket) = self.ticket.take() {
-            self.cache.finish(ticket, fetched);
-        }
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        if let Some(ticket) = self.ticket.take() {
-            self.cache.finish(ticket, None);
-        }
+    Fetched {
+        rows,
+        freshness,
+        kept,
     }
 }
 
@@ -304,40 +218,32 @@ impl Drop for Running {
 /// it starts (see [`deadlines`]). A run that is stopped while it waits for a worker never starts.
 ///
 /// `run` is handed what stops it, and is to stop when it does: see [`host::stopped_by`] for a
-/// run that evaluates.
+/// run that evaluates. One that never reports ends with nothing kept, as its ticket is dropped.
 fn spawn(
-    cache: &TableCache<SourceRows>,
-    ticket: Ticket,
+    ticket: Ticket<SourceRows>,
     (refresh, untraced): (Refresh, Duration),
     run: impl FnOnce(Stop, FileReads) -> Option<SourceRows> + Send + 'static,
 ) {
-    let stop = ticket.stop.clone();
-    let (key, expired) = (ticket.key().clone(), cache.clone());
-    let running = Running {
-        cache: cache.clone(),
-        ticket: Some(ticket),
-    };
     host::spawn_eval(move || {
+        let stop = ticket.stop.clone();
         if stop.is_stopped() {
             return;
         }
+        let expired = ticket.expiry();
         deadlines::stop_after(RUN_LIMIT, &stop, move |stop| {
             // What is said of it until it is run again.
             let said = format!("stopped after {} s", RUN_LIMIT.as_secs());
             let again = RefreshPolicy::Ttl(untraced);
-            expired.abandon(&key, stop, Some((Err(said), again)));
+            expired(stop, (Err(said), again, Vec::new()));
         });
         let reads = FileReads::default();
         let rows = super::catch_completion_panic(|| run(stop.clone(), reads.clone()))
             .ok()
             .flatten();
-        if rows.is_none() {
-            stop.stop();
-        }
-        running.finish(rows.map(|rows| {
+        if let Some(rows) = rows {
             let (policy, reads) = refresh.keeping(&rows, &reads, untraced);
-            (rows, policy, reads)
-        }));
+            ticket.finish(Some((rows, policy, reads)));
+        }
     });
 }
 
@@ -403,26 +309,26 @@ fn untraced(working_set: &StateWorkingSet, block: &Block, depth: usize) -> bool 
 
 /// Whether the builtin `decl` may give what nothing here watches for a change: it reads the
 /// system, the network or the clock rather than computing from what it is handed. Its category
-/// says which; a const command only computes, and the files that `open`, `ls` and `glob` read
-/// are traced.
+/// says which, but for the few that are [`LOOKING`], and the files that [`TRACED`] ones read are
+/// traced.
 fn reads_untraced(decl: &dyn Command) -> bool {
-    !decl.is_const()
-        && !TRACED.contains(&decl.name())
-        && !matches!(
-            decl.signature().category,
-            Category::Bits
-                | Category::Bytes
-                | Category::Conversions
-                | Category::Core
-                | Category::Default
-                | Category::Filters
-                | Category::Formats
-                | Category::Generators
-                | Category::Hash
-                | Category::Math
-                | Category::Path
-                | Category::Strings
-        )
+    LOOKING.contains(&decl.name())
+        || !TRACED.contains(&decl.name())
+            && !matches!(
+                decl.signature().category,
+                Category::Bits
+                    | Category::Bytes
+                    | Category::Conversions
+                    | Category::Core
+                    | Category::Default
+                    | Category::Filters
+                    | Category::Formats
+                    | Category::Generators
+                    | Category::Hash
+                    | Category::Math
+                    | Category::Path
+                    | Category::Strings
+            )
 }
 
 /// What a source called `name` is known by: its name and, for a custom command, a fingerprint
@@ -524,7 +430,7 @@ fn hash_value(value: &Value, hasher: &mut DefaultHasher) -> bool {
 
 /// The one thread that stops the runs of sources that outlast their time, rather than a
 /// thread waiting beside each run.
-mod deadlines {
+pub(super) mod deadlines {
     use super::host::lock;
     use nu_completion::{Stop, WeakStop};
     use nu_utils::time::Instant;
@@ -548,7 +454,7 @@ mod deadlines {
     }
 
     /// Have `expire` called with `run` once `after` has passed, unless the run ended first.
-    pub(super) fn stop_after(
+    pub(in crate::completions) fn stop_after(
         after: Duration,
         run: &Stop,
         expire: impl FnOnce(&Stop) + Send + 'static,
@@ -620,7 +526,6 @@ mod deadlines {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_utils::time::Instant;
 
     /// A time-to-live says how long rows are good at most, and a file the run read that changes
     /// ends them sooner; `once` keeps them whatever changes.
@@ -639,6 +544,26 @@ mod tests {
         assert_eq!((policy, watched.len()), (ttl, 1));
         let once = Refresh::Said(RefreshPolicy::Once).keeping(&rows, &reads, untraced);
         assert_eq!((once.0, once.1.len()), (RefreshPolicy::Once, 0));
+    }
+
+    #[test]
+    fn a_source_is_untraced_when_anything_it_runs_reads_what_is_not_watched() {
+        let engine = nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        for (source, expected) in [
+            ("[a b] | sort | str upcase", false),
+            ("open a.txt | lines", false),
+            ("ls | get name | path basename", false),
+            ("glob '*.rs' | each { path parse }", false),
+            ("ls | where { $in.name | path exists }", true),
+            ("ps | get name", true),
+            ("sys host | get name", true),
+            ("[(date now)]", true),
+            ("^git branch | lines", true),
+        ] {
+            let mut ws = StateWorkingSet::new(&engine);
+            let block = nu_parser::parse(&mut ws, None, source.as_bytes(), false);
+            assert_eq!(untraced(&ws, &block, 0), expected, "{source}");
+        }
     }
 
     #[test]
@@ -673,62 +598,5 @@ mod tests {
         assert_eq!(key(1, &["."]), key(1, &["."]));
         assert_ne!(key(1, &["."]), key(2, &["."]));
         assert_ne!(key(1, &["."]), key(1, &["etc/"]));
-    }
-
-    #[test]
-    fn kickoff_dispatches_multiple_cold_sources_without_serial_foreground_waits() {
-        let (engine, stack) = (EngineState::new(), Stack::new());
-        let cache = table_cache(&engine);
-        let req = cache.begin_request(RequestKind::Editor);
-
-        let started = Instant::now();
-        let (_, kicked) = host::kickoff(|| {
-            for idx in 0..3 {
-                let source = format!("cold-{idx}");
-                let key = SourceKey {
-                    source,
-                    params: Vec::new(),
-                    cwd: None,
-                    env: 0,
-                };
-                let got = fetch(
-                    &engine,
-                    &stack,
-                    Some(&req),
-                    key,
-                    Refresh::Said(RefreshPolicy::Once),
-                    || {
-                        move |_, _| {
-                            std::thread::sleep(Duration::from_millis(60));
-                            Some(Ok(Arc::new(Given::new(
-                                Value::test_int(idx),
-                                LeftOut::Nothing,
-                                1,
-                            ))))
-                        }
-                    },
-                );
-                assert!(got.rows.is_none());
-                assert_eq!(got.freshness, Freshness::Refreshing);
-            }
-        });
-        assert_eq!(kicked.len(), 3);
-        assert!(started.elapsed() < Duration::from_millis(50));
-
-        assert!(req.wait_for_all(&kicked, Duration::from_secs(2)));
-        for (idx, key) in kicked.iter().enumerate() {
-            let got = fetch(
-                &engine,
-                &stack,
-                Some(&req),
-                key.clone(),
-                Refresh::Said(RefreshPolicy::Once),
-                || move |_, _| unreachable!("already cached"),
-            );
-            assert_eq!(
-                got.rows.unwrap().unwrap().value.as_int().unwrap(),
-                idx as i64
-            );
-        }
     }
 }

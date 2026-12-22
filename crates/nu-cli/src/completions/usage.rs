@@ -27,6 +27,7 @@ use reedline::{History, HistoryItem, HistoryItemId, SearchDirection, SearchQuery
 use std::{
     borrow::Cow,
     collections::HashMap,
+    num::{NonZeroI64, NonZeroU32},
     path::{Path, PathBuf, is_separator},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -44,9 +45,6 @@ const ANCESTORS: usize = 8;
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 const WEEK: i64 = 7 * DAY;
-
-const NOT_TIMED: i64 = i64::MIN;
-const NO_DIR: u32 = u32::MAX;
 
 /// The key a path is kept and looked up under: where the file system ignores case, so does the
 /// key, and on Windows `/` and `\` are the same separator.
@@ -86,20 +84,19 @@ pub(crate) fn unix_now() -> i64 {
         .unwrap_or_default()
 }
 
+/// One use of a command or a word: when, under which command and in which directory, as far as
+/// the history says.
 #[derive(Debug, Clone, Copy)]
 struct Use {
-    at: i64,
-    head: u32,
-    dir: u32,
+    at: Option<NonZeroI64>,
+    head: NonZeroU32,
+    dir: Option<NonZeroU32>,
 }
 
 impl Use {
     fn weight(&self, now: i64) -> f64 {
-        if self.at == NOT_TIMED {
-            1.0
-        } else {
-            weight(now.saturating_sub(self.at))
-        }
+        self.at
+            .map_or(1.0, |at| weight(now.saturating_sub(at.get())))
     }
 }
 
@@ -110,15 +107,16 @@ struct Visit {
 }
 
 #[derive(Debug, Default)]
-struct Names(HashMap<String, u32>);
+struct Names(HashMap<String, NonZeroU32>);
 
 impl Names {
-    fn id(&mut self, name: &str) -> u32 {
-        let next = u32::try_from(self.0.len()).unwrap_or(NO_DIR - 1);
+    fn id(&mut self, name: &str) -> NonZeroU32 {
+        let taken = u32::try_from(self.0.len()).unwrap_or(u32::MAX);
+        let next = NonZeroU32::MIN.saturating_add(taken);
         *self.0.entry(name.to_owned()).or_insert(next)
     }
 
-    fn get(&self, name: &str) -> Option<u32> {
+    fn get(&self, name: &str) -> Option<NonZeroU32> {
         self.0.get(name).copied()
     }
 }
@@ -204,11 +202,11 @@ impl UsageIndex {
         for item in lines {
             let at = item
                 .start_timestamp
-                .map_or(NOT_TIMED, |at| at.to_millis().div_euclid(1000));
+                .and_then(|at| NonZeroI64::new(at.to_millis().div_euclid(1000)));
             let cwd = item.cwd.as_deref().filter(|cwd| !cwd.is_empty());
             index.count_line(&item.command_line, at, cwd, &is_command);
-            if let Some(cwd) = cwd.filter(|_| at != NOT_TIMED) {
-                visited.entry(cwd).or_default().push(at);
+            if let (Some(cwd), Some(at)) = (cwd, at) {
+                visited.entry(cwd).or_default().push(at.get());
             }
         }
         for (dir, times) in visited {
@@ -237,11 +235,11 @@ impl UsageIndex {
     fn count_line(
         &mut self,
         line: &str,
-        at: i64,
+        at: Option<NonZeroI64>,
         cwd: Option<&str>,
         is_command: &impl Fn(&str) -> bool,
     ) {
-        let dir = cwd.map_or(NO_DIR, |cwd| self.dir_names.id(&keyed(cwd)));
+        let dir = cwd.map(|cwd| self.dir_names.id(&keyed(cwd)));
         for stage in line.split(['|', ';', '\n']) {
             let mut words = stage
                 .split_whitespace()
@@ -305,7 +303,11 @@ impl UsageIndex {
                         (Some(_), Some(h)) if used.head == h => 1.0,
                         _ => OTHER_COMMAND,
                     };
-                    let place = if here == Some(used.dir) { HERE } else { 1.0 };
+                    let place = if here.is_some() && here == used.dir {
+                        HERE
+                    } else {
+                        1.0
+                    };
                     used.weight(asking.now) * cmd * place
                 })
                 .sum()
@@ -419,191 +421,161 @@ mod tests {
         UsageIndex::from_items(&items, mark, |name| name == "git checkout")
     }
 
-    fn asking(head: Option<&str>) -> Asking<'_> {
+    fn under(head: &str) -> Asking<'_> {
         Asking {
-            head,
+            head: Some(head),
             now: NOW,
             ..Asking::default()
         }
     }
 
+    const ANYWHERE: Asking = Asking {
+        head: None,
+        cwd: None,
+        beneath: None,
+        nothing_typed: false,
+        now: NOW,
+    };
+
     #[test]
-    fn heads_arguments_weights_frecency_paths_and_scan_bounds() {
-        let index = UsageIndex::scan(
-            &history(&["cargo build --release", "ls src | str trim", "cargo build"]),
-            |n| n == "str trim",
-        )
-        .expect("a history that is read");
-        assert_eq!(index.mark().len, 3);
-        for (name, count) in [("cargo", 2), ("ls", 1), ("str trim", 1), ("str", 1)] {
-            assert_eq!(index.heads.get(name).map(Vec::len), Some(count), "{name}");
-        }
-        assert_eq!(
-            (
-                index.words.get("build").map(Vec::len),
-                index.words.get("src").map(Vec::len)
-            ),
-            (Some(2), Some(1))
-        );
-        assert!(!index.words.contains_key("--release"));
-        let idx2 = UsageIndex::scan(&history(&["str trim", "ls", "str trim"]), |n| {
-            n == "str trim"
-        })
-        .expect("a history that is read");
-        assert_eq!(idx2.heads.get("str trim").map(Vec::len), Some(2));
-
-        #[rustfmt::skip]
-        let ages = [
-            (-5, 4.0), (0, 4.0), (HOUR - 1, 4.0), (HOUR, 2.0), (DAY - 1, 2.0),
-            (DAY, 0.5), (WEEK - 1, 0.5), (WEEK, 0.25), (100 * WEEK, 0.25),
+    fn a_use_counts_for_less_as_it_ages() {
+        let index = timed(&[
+            (-5, "/p", "ahead"),
+            (HOUR - 1, "/p", "hour"),
+            (HOUR, "/p", "day"),
+            (DAY - 1, "/p", "day"),
+            (DAY, "/p", "week"),
+            (WEEK, "/p", "older"),
+            (100 * WEEK, "/p", "older"),
+        ]);
+        let uses = [
+            ("ahead", 4.0),
+            ("hour", 4.0),
+            ("day", 2.0 + 2.0),
+            ("week", 0.5),
+            ("older", 0.25 + 0.25),
+            ("never", 0.0),
         ];
-        for (age, w) in ages {
-            assert_eq!(weight(age), w, "{age}");
-        }
-
-        let decayed = timed(&[
-            (10, "/p", "ls a"),
-            (2 * HOUR, "/p", "ls b"),
-            (3 * DAY, "/p", "ls c"),
-            (30 * DAY, "/p", "ls d"),
-            (30 * DAY, "/p", "rm e"),
-        ]);
-        for (cmd, want) in [("ls", 4.0 + 2.0 + 0.5 + 0.25), ("rm", 0.25), ("mv", 0.0)] {
-            assert_eq!(decayed.frecency(Used::Command, cmd, &asking(None)), want);
-        }
-
-        let args = timed(&[
-            (10, "/p", "git checkout main"),
-            (2 * HOUR, "/p", "rm main"),
-            (30, "/p", "rm other"),
-        ]);
-        for (name, head, want) in [
-            ("main", Some("git checkout"), 4.0 + 2.0 * OTHER_COMMAND),
-            ("main", Some("rm"), 2.0 + 4.0 * OTHER_COMMAND),
-            ("other", Some("rm"), 4.0),
-            ("other", Some("git checkout"), 4.0 * OTHER_COMMAND),
-            ("main", None, 6.0),
-        ] {
-            assert_eq!(args.frecency(Used::Argument, name, &asking(head)), want);
-        }
-
-        let by_dir = timed(&[(10, "/here", "vim notes"), (10, "/there", "vim notes")]);
-        for (cwd, want) in [
-            (Some("/here"), 4.0 * HERE + 4.0),
-            (Some("/elsewhere"), 8.0),
-            (None, 8.0),
-        ] {
+        for (name, want) in uses {
             assert_eq!(
-                by_dir.frecency(
-                    Used::Argument,
-                    "notes",
-                    &Asking {
-                        cwd,
-                        ..asking(Some("vim"))
-                    }
-                ),
-                want
+                index.frecency(Used::Command, name, &ANYWHERE),
+                want,
+                "{name}"
             );
         }
+    }
 
-        let tree = timed(&[
-            (10, "/p/app/src", "ls a"),
-            (20, "/p/app/src", "ls b"),
-            (30, "/p/app", "ls c"),
-            (30 * DAY, "/p/docs", "ls d"),
+    #[test]
+    fn a_history_without_times_counts_each_use_as_one() {
+        let lines = ["cargo build --release", "ls src | str trim", "cargo build"];
+        let index = UsageIndex::scan(&history(&lines), |name| name == "str trim")
+            .expect("a history that is read");
+        assert_eq!(index.mark().len, 3);
+        for (name, want) in [("cargo", 2.0), ("ls", 1.0), ("str trim", 1.0), ("str", 1.0)] {
+            assert_eq!(
+                index.frecency(Used::Command, name, &ANYWHERE),
+                want,
+                "{name}"
+            );
+        }
+        for (name, want) in [("build", 2.0), ("src", 1.0), ("--release", 0.0)] {
+            assert_eq!(
+                index.frecency(Used::Argument, name, &ANYWHERE),
+                want,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_counts_most_under_its_command_and_in_its_directory() {
+        let index = timed(&[
+            (10, "/here", "git checkout main"),
+            (2 * HOUR, "/there", "rm main"),
         ]);
-        let visits = |directories, name| {
-            tree.frecency(
-                Used::Path { directories },
-                name,
-                &Asking {
-                    beneath: Some(Path::new("/p")),
-                    ..asking(Some("cd"))
-                },
-            )
-        };
-        assert_eq!(
+        let git = under("git checkout");
+        let cases = [
+            (ANYWHERE, 4.0 + 2.0),
+            (git, 4.0 + 2.0 * OTHER_COMMAND),
+            (under("rm"), 2.0 + 4.0 * OTHER_COMMAND),
             (
-                visits(true, "app"),
-                visits(true, "docs"),
-                visits(true, "elsewhere"),
-                visits(false, "app")
+                Asking {
+                    cwd: Some("/here"),
+                    ..git
+                },
+                4.0 * HERE + 2.0 * OTHER_COMMAND,
             ),
-            (4.0 + 2.0 * 4.0 * BELOW, 0.25, 0.0, 0.0)
-        );
-
-        let paths = timed(&[(10, "/p", "hx crates/lib/src/main.rs")]);
-        for (beneath, name, want) in [
-            ("/p/crates/lib/src", "main.rs", 4.0),
-            ("/p/crates", "lib", 4.0),
-            ("/p", "crates", 4.0),
-            ("/p", "other", 0.0),
-        ] {
+            (
+                Asking {
+                    cwd: Some("/elsewhere"),
+                    ..git
+                },
+                4.0 + 2.0 * OTHER_COMMAND,
+            ),
+        ];
+        for (asking, want) in cases {
             assert_eq!(
-                paths.frecency(
-                    Used::Path { directories: false },
-                    name,
-                    &Asking {
-                        beneath: Some(Path::new(beneath)),
-                        ..asking(Some("hx"))
-                    }
-                ),
-                want
+                index.frecency(Used::Argument, "main", &asking),
+                want,
+                "{asking:?}"
             );
         }
+    }
 
-        let boost = |count| scaled(f64::from(count), CAP);
-        assert_eq!((boost(0), boost(1), boost(u32::MAX)), (0, 8, CAP));
-        assert!(boost(3) > boost(1) && boost(7) < 2 * boost(3));
+    #[test]
+    fn a_path_counts_where_it_was_named_and_a_directory_where_the_user_was() {
+        let index = timed(&[
+            (10, "/p/app/src", "ls"),
+            (20, "/p/app", "ls"),
+            (30 * DAY, "/p/docs", "ls"),
+            (10, "/q", "hx crates/lib/main.rs"),
+        ]);
+        let cases = [
+            ("/p", "app", true, 4.0 + 4.0 * BELOW),
+            ("/p", "docs", true, 0.25),
+            ("/p", "app", false, 0.0),
+            ("/q/crates/lib", "main.rs", false, 4.0),
+            ("/q/crates", "lib", false, 4.0),
+            ("/q", "crates", false, 4.0),
+            ("/q", "other", false, 0.0),
+        ];
+        for (beneath, name, directories, want) in cases {
+            let asking = Asking {
+                beneath: Some(Path::new(beneath)),
+                ..under("hx")
+            };
+            let used = Used::Path { directories };
+            assert_eq!(
+                index.frecency(used, name, &asking),
+                want,
+                "{beneath} {name}"
+            );
+        }
+    }
 
-        let lines: Vec<String> = (0..200).map(|n| format!("ls {n}")).collect();
-        let heavy = timed(
-            &lines
-                .iter()
-                .map(|l| (10, "/p", l.as_str()))
-                .collect::<Vec<_>>(),
-        );
+    #[test]
+    fn a_favourite_is_capped_only_where_something_is_typed() {
+        let index = timed(&[(10, "/p", "ls"); 200]);
+        let boost = |name, nothing_typed| {
+            let asking = Asking {
+                nothing_typed,
+                ..ANYWHERE
+            };
+            index.boost(Used::Command, name, &asking).used
+        };
+        assert_eq!((boost("never", false), boost("ls", false)), (0, CAP));
+        assert!(boost("ls", true) > CAP);
+    }
+
+    #[test]
+    fn only_the_newest_lines_are_read() {
+        let lines: Vec<String> = (0..=SCANNED).map(|n| format!("cmd{n}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let index = UsageIndex::scan(&history(&lines), |_| false).expect("a history that is read");
+        let uses = |name| index.frecency(Used::Command, name, &ANYWHERE);
         assert_eq!(
-            heavy
-                .boost(
-                    Used::Command,
-                    "ls",
-                    &Asking {
-                        nothing_typed: false,
-                        ..asking(None)
-                    }
-                )
-                .used,
-            CAP
-        );
-        assert!(
-            heavy
-                .boost(
-                    Used::Command,
-                    "ls",
-                    &Asking {
-                        nothing_typed: true,
-                        ..asking(None)
-                    }
-                )
-                .used
-                > CAP
-        );
-        assert_eq!(
-            UsageIndex::default().boost(Used::Command, "ls", &asking(None)),
-            Boost::default()
-        );
-
-        let all_lines: Vec<String> = (0..SCANNED + 10).map(|n| format!("cmd{n}")).collect();
-        let bounded = UsageIndex::scan(
-            &history(&all_lines.iter().map(String::as_str).collect::<Vec<_>>()),
-            |_| false,
-        )
-        .expect("a history that is read");
-        assert_eq!(bounded.heads.len(), SCANNED as usize);
-        assert!(
-            bounded.heads.contains_key(&format!("cmd{}", SCANNED + 9))
-                && !bounded.heads.contains_key("cmd0")
+            (uses("cmd0"), uses("cmd1"), uses(lines[lines.len() - 1])),
+            (0.0, 1.0, 1.0)
         );
     }
 }

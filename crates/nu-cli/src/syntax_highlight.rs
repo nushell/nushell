@@ -1,10 +1,7 @@
-//! Syntax highlighting of the line being edited.
-//!
-//! A line is parsed once per edit ([`LineParseCache`]) and laid out once: the flattened shapes of
-//! the parse are cut into [`Segment`]s that cover the line exactly, each naming the [`Slot`] whose
-//! `$env.config.color_config` style paints it.
-
-use crate::completions::on_demand::{OnDemand, Wait, with_modules};
+use crate::{
+    completions::on_demand::{OnDemand, Wait, with_modules},
+    syntax_layout::{Layout, Paint},
+};
 use log::trace;
 use nu_ansi_term::Style;
 use nu_color_config::{get_matching_brackets_style, get_shape_color};
@@ -12,18 +9,15 @@ use nu_engine::env;
 use nu_parser::{
     FlatShape, TokenContents, flatten_block_with_externs, lex, lex_with_delimiter_pairs, parse,
 };
-use nu_path::AbsolutePathBuf;
 use nu_protocol::{
     AutoPair, AutoPairsConfig, Config, ParseError, Span,
-    ast::{Block, Expr, Expression, PathMember, Traverse, Unit},
+    ast::Block,
     engine::{EngineState, Stack, StateDelta, StateWorkingSet},
 };
 use nu_utils::time::Instant;
 use reedline::{AbbrExpandContext, AutoPairAction, AutoPairContext, Highlighter, StyledText};
 use std::{
-    borrow::Cow,
-    collections::HashMap,
-    ffi::OsStr,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
@@ -38,437 +32,6 @@ pub struct NoOpHighlighter {}
 impl Highlighter for NoOpHighlighter {
     fn highlight(&self, _line: &str, _cursor: usize) -> reedline::StyledText {
         StyledText::new()
-    }
-}
-
-const EXTERNAL_LIFETIME: Duration = Duration::from_secs(3);
-const EXTERNALS_KEPT: usize = 256;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-macro_rules! define_slots {
-    (
-        shapes: [ $( $variant:ident $( ( $pat:pat ) )? => $key:literal ),* $(,)? ],
-        extra: [ $( $extra:ident => $extra_key:literal ),* $(,)? ],
-    ) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum Slot { $( $variant, )* $( $extra, )* }
-
-        impl Slot {
-            const COUNT: usize = [ $( Self::$variant, )* $( Self::$extra, )* ].len();
-            const ALL: [Slot; Self::COUNT] = [ $( Self::$variant, )* $( Self::$extra, )* ];
-
-            fn of(shape: &FlatShape) -> Self {
-                match shape {
-                    $( FlatShape::$variant $( ( $pat ) )? => Self::$variant, )*
-                    FlatShape::Subcommand => Self::External,
-                }
-            }
-
-            fn key(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $key, )*
-                    $( Self::$extra => $extra_key, )*
-                }
-            }
-        }
-    };
-}
-
-define_slots! {
-    shapes: [
-        Binary => "shape_binary", Block => "shape_block", Bool => "shape_bool",
-        Closure => "shape_closure", Custom(_) => "shape_custom", DateTime => "shape_datetime",
-        Directory => "shape_directory", External(_) => "shape_external",
-        ExternalArg => "shape_externalarg", ExternalResolved => "shape_external_resolved",
-        Filepath => "shape_filepath", Flag => "shape_flag", Float => "shape_float",
-        Garbage => "shape_garbage", GlobInterpolation => "shape_glob_interpolation",
-        GlobPattern => "shape_globpattern", Int => "shape_int",
-        InternalCall(_) => "shape_internalcall", Keyword => "shape_keyword",
-        List => "shape_list", Literal => "shape_literal", MatchPattern => "shape_match_pattern",
-        Nothing => "shape_nothing", Operator => "shape_operator", Pipe => "shape_pipe",
-        Range => "shape_range", RawString => "shape_raw_string", Record => "shape_record",
-        Redirection => "shape_redirection", Signature => "shape_signature",
-        String => "shape_string", StringInterpolation => "shape_string_interpolation",
-        Table => "shape_table", Variable(_) => "shape_variable", VarDecl(_) => "shape_vardecl",
-    ],
-    extra: [
-        Filesize => "shape_filesize", Duration => "shape_duration",
-        CellPath => "shape_cell_path", Type => "shape_type",
-    ],
-}
-
-impl Slot {
-    fn pending(text: &str) -> Option<Self> {
-        Some(match text.chars().next()? {
-            '$' => Self::Variable,
-            '"' | '\'' | '`' => Self::String,
-            '(' => Self::Block,
-            '[' => Self::List,
-            '{' => Self::Record,
-            '+' | '-' | '*' | '/' | '=' | '<' | '>' | '!' | '%' | '^' | '&' | '|' | '~' => {
-                Self::Operator
-            }
-            _ => return None,
-        })
-    }
-}
-
-struct ShapeStyles([Style; Slot::COUNT]);
-
-impl ShapeStyles {
-    fn of(config: &Config) -> Self {
-        Self(Slot::ALL.map(|slot| get_shape_color(slot.key(), config)))
-    }
-
-    fn get(&self, slot: Slot) -> Style {
-        self.0[slot as usize]
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Gap,
-    Slot(Slot),
-    External(Span),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Segment {
-    start: usize,
-    end: usize,
-    kind: Kind,
-}
-
-#[derive(Default)]
-struct Refinements(Vec<(Span, Slot)>);
-
-impl Refinements {
-    fn of(working_set: &StateWorkingSet, block: &Block) -> Self {
-        let mut found = Vec::new();
-        block.flat_map(working_set, &Self::refine, &mut found);
-        found.sort_unstable_by_key(|(span, _)| *span);
-        Self(found)
-    }
-
-    fn refine(expression: &Expression) -> Vec<(Span, Slot)> {
-        let member = |m: &PathMember| match m {
-            PathMember::String { span, .. } | PathMember::Int { span, .. } => {
-                (*span, Slot::CellPath)
-            }
-        };
-        match &expression.expr {
-            Expr::ValueWithUnit(value) => {
-                let slot = match value.unit.item {
-                    Unit::Filesize(_) => Slot::Filesize,
-                    _ => Slot::Duration,
-                };
-                vec![(value.expr.span, slot), (value.unit.span, slot)]
-            }
-            Expr::Range(range) => std::iter::once(range.operator.span)
-                .chain(range.next.as_ref().map(|_| range.operator.next_op_span))
-                .map(|span| (span, Slot::Range))
-                .collect(),
-            Expr::FullCellPath(path) => path.tail.iter().map(member).collect(),
-            Expr::CellPath(path) => path.members.iter().map(member).collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    fn get(&self, span: Span) -> Option<Slot> {
-        let at = self.0.binary_search_by_key(&span, |(s, _)| *s).ok()?;
-        Some(self.0[at].1)
-    }
-}
-
-struct Layout {
-    segments: Vec<Segment>,
-    pairs: Vec<(usize, usize)>,
-}
-
-impl Layout {
-    fn new(
-        line: &str,
-        shapes: &[(Span, FlatShape)],
-        refinements: &Refinements,
-        declared_brackets: &[(usize, usize)],
-        offset: usize,
-    ) -> Self {
-        let snap = |at: usize| (at..=line.len()).find(|&at| line.is_char_boundary(at));
-        let mut cut: Vec<Segment> = Vec::with_capacity(shapes.len() * 2 + 1);
-        let mut laid = 0;
-        for (raw, shape) in shapes {
-            let (span, kind) = match shape {
-                FlatShape::External(alias) => (**alias, Kind::External(*raw)),
-                _ => (
-                    *raw,
-                    Kind::Slot(refinements.get(*raw).unwrap_or_else(|| Slot::of(shape))),
-                ),
-            };
-            let Some(start) = span.start.checked_sub(offset).and_then(snap) else {
-                continue;
-            };
-            let Some(end) = snap(span.end.saturating_sub(offset).min(line.len())) else {
-                continue;
-            };
-            if end <= laid {
-                if let Some(last) = cut.last_mut()
-                    && (last.start, last.end) == (start, end)
-                    && last.kind == Kind::Slot(Slot::String)
-                {
-                    last.kind = kind;
-                }
-                continue;
-            }
-            let start = start.max(laid);
-            if start >= end {
-                continue;
-            }
-            if start > laid {
-                cut.push(Segment {
-                    start: laid,
-                    end: start,
-                    kind: Kind::Gap,
-                });
-            }
-            cut.push(Segment { start, end, kind });
-            laid = end;
-        }
-        if laid < line.len() {
-            cut.push(Segment {
-                start: laid,
-                end: line.len(),
-                kind: Kind::Gap,
-            });
-        }
-
-        let mut segments = Vec::with_capacity(cut.len());
-        let mut brackets = Vec::new();
-        for segment in cut {
-            match segment.kind {
-                Kind::Slot(Slot::Signature) => {
-                    lex_signature(line, segment, &mut segments, &mut brackets);
-                }
-                Kind::Gap
-                | Kind::Slot(
-                    Slot::List
-                    | Slot::Table
-                    | Slot::Record
-                    | Slot::Block
-                    | Slot::Closure
-                    | Slot::MatchPattern,
-                ) => {
-                    scan_brackets(line, segment.start, segment.end, &mut brackets);
-                    segments.push(segment);
-                }
-                _ => segments.push(segment),
-            }
-        }
-        let mut pairs = pair_up(&brackets);
-        pairs.extend(
-            declared_brackets
-                .iter()
-                .filter_map(|&(o, c)| Some((o.checked_sub(offset)?, c.checked_sub(offset)?)))
-                .filter(|&(o, c)| line.is_char_boundary(o) && line.is_char_boundary(c))
-                .flat_map(|(o, c)| [(o, c), (c, o)]),
-        );
-        pairs.sort_unstable();
-        pairs.dedup_by_key(|(at, _)| *at);
-        Self { segments, pairs }
-    }
-
-    fn matching(&self, line: &str, cursor: usize) -> Option<[usize; 2]> {
-        let on = (cursor < line.len()).then_some(cursor);
-        let before = line[..cursor]
-            .chars()
-            .next_back()
-            .map(|c| cursor - c.len_utf8());
-        [on, before].into_iter().flatten().find_map(|at| {
-            let found = self
-                .pairs
-                .binary_search_by_key(&at, |(open, _)| *open)
-                .ok()?;
-            let other = self.pairs[found].1;
-            Some([at.min(other), at.max(other)])
-        })
-    }
-}
-
-fn scan_brackets(line: &str, start: usize, end: usize, out: &mut Vec<(usize, u8)>) {
-    let bytes = line.as_bytes();
-    let mut at = start;
-    while at < end {
-        match bytes[at] {
-            b'#' if at == 0 || bytes[at - 1].is_ascii_whitespace() => {
-                at = line[at..end].find('\n').map_or(end, |nl| at + nl);
-                continue;
-            }
-            byte @ (b'{' | b'}' | b'[' | b']' | b'(' | b')') => out.push((at, byte)),
-            _ => {}
-        }
-        at += 1;
-    }
-}
-
-fn pair_up(brackets: &[(usize, u8)]) -> Vec<(usize, usize)> {
-    let (mut open, mut pairs) = (Vec::new(), Vec::new());
-    for &(at, byte) in brackets {
-        let opens = match byte {
-            b'}' => b'{',
-            b']' => b'[',
-            b')' => b'(',
-            _ => {
-                open.push((at, byte));
-                continue;
-            }
-        };
-        if let Some(&(opened, kind)) = open.last()
-            && kind == opens
-        {
-            open.pop();
-            pairs.extend([(opened, at), (at, opened)]);
-        }
-    }
-    pairs.sort_unstable();
-    pairs
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Next {
-    Name,
-    Type,
-    Value,
-}
-
-fn ends_word(c: char) -> bool {
-    c.is_whitespace() || matches!(c, ',' | ':' | '=' | '?' | '<' | '>' | '(' | ')' | '[' | ']')
-}
-
-fn lex_signature(
-    line: &str,
-    whole: Segment,
-    out: &mut Vec<Segment>,
-    brackets: &mut Vec<(usize, u8)>,
-) {
-    let text = &line[whole.start..whole.end];
-    let bytes = text.as_bytes();
-    let (mut at, mut angles, mut next) = (0, 0usize, Next::Name);
-    while at < text.len() {
-        let rest = &text[at..];
-        let byte = bytes[at];
-        let (len, kind) = match byte {
-            b'#' if at == 0 || bytes[at - 1].is_ascii_whitespace() => {
-                (rest.find('\n').unwrap_or(rest.len()), Kind::Gap)
-            }
-            b'[' | b']' | b'(' | b')' => {
-                brackets.push((whole.start + at, byte));
-                (1, Kind::Slot(Slot::Signature))
-            }
-            b'"' | b'\'' | b'`' => {
-                let mut chars = rest.char_indices().skip(1);
-                let mut len = rest.len();
-                while let Some((index, c)) = chars.next() {
-                    if byte == b'"' && c == '\\' {
-                        chars.next();
-                    } else if c as u32 == u32::from(byte) {
-                        len = index + 1;
-                        break;
-                    }
-                }
-                next = Next::Name;
-                (len, Kind::Slot(Slot::String))
-            }
-            b'-' if rest.starts_with("->") => {
-                next = Next::Type;
-                (2, Kind::Slot(Slot::Operator))
-            }
-            b'-' if next != Next::Value
-                && rest[1..].starts_with(|c: char| c == '-' || c.is_alphanumeric()) =>
-            {
-                let dashes = rest.len() - rest.trim_start_matches('-').len();
-                let name = rest[dashes..]
-                    .find(ends_word)
-                    .unwrap_or(rest.len() - dashes);
-                (dashes + name, Kind::Slot(Slot::Flag))
-            }
-            b'.' if rest.starts_with("...") => (3, Kind::Slot(Slot::Operator)),
-            b':' => {
-                next = Next::Type;
-                (1, Kind::Slot(Slot::Signature))
-            }
-            b'=' => {
-                next = Next::Value;
-                (1, Kind::Slot(Slot::Operator))
-            }
-            b'<' => {
-                angles += 1;
-                (1, Kind::Slot(Slot::Operator))
-            }
-            b'>' => {
-                angles = angles.saturating_sub(1);
-                if angles == 0 {
-                    next = Next::Name;
-                }
-                (1, Kind::Slot(Slot::Operator))
-            }
-            b',' if angles > 0 => (1, Kind::Slot(Slot::Operator)),
-            b',' => {
-                next = Next::Name;
-                (1, Kind::Slot(Slot::Signature))
-            }
-            b'?' => (1, Kind::Slot(Slot::Operator)),
-            _ if byte.is_ascii_whitespace() => (
-                rest.len() - rest.trim_start().len(),
-                Kind::Slot(Slot::Signature),
-            ),
-            _ => {
-                let len = rest
-                    .find(ends_word)
-                    .filter(|&len| len > 0)
-                    .unwrap_or_else(|| rest.chars().next().map_or(1, char::len_utf8));
-                let named = rest[len..].trim_start_matches([' ', '\t']).starts_with(':');
-                let slot = match next {
-                    Next::Value => {
-                        next = Next::Name;
-                        value_slot(&rest[..len])
-                    }
-                    Next::Type if !named => {
-                        if angles == 0 && !rest[len..].starts_with('<') {
-                            next = Next::Name;
-                        }
-                        Slot::Type
-                    }
-                    Next::Name if angles > 0 && !named => Slot::Type,
-                    _ => Slot::Signature,
-                };
-                (len, Kind::Slot(slot))
-            }
-        };
-        let len = len.max(1);
-        out.push(Segment {
-            start: whole.start + at,
-            end: whole.start + at + len,
-            kind,
-        });
-        at += len;
-    }
-}
-
-fn value_slot(word: &str) -> Slot {
-    match word {
-        "true" | "false" => Slot::Bool,
-        "null" => Slot::Nothing,
-        _ if word.starts_with('$') => Slot::Variable,
-        _ if word.parse::<i64>().is_ok() => Slot::Int,
-        _ if word.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.')
-            && word.parse::<f64>().is_ok() =>
-        {
-            Slot::Float
-        }
-        _ if word.starts_with(|c: char| c.is_ascii_digit()) => Slot::Int,
-        _ => Slot::Signature,
     }
 }
 
@@ -494,15 +57,21 @@ impl HighlightEngineKey {
 #[derive(Clone)]
 pub(crate) struct ParsedHighlight {
     pub(crate) block: Arc<Block>,
+    /// What this parse added to the engine state, such as the blocks of
+    /// closures and the commands the line defines.
     pub(crate) delta: Arc<StateDelta>,
+    /// Errors from parsing and type checking the line, in the order found.
     pub(crate) errors: Arc<[ParseError]>,
+    /// A `use` in the line was parsed without loading its module, so the
+    /// names it imports are unknown to this parse.
     pub(crate) skipped_module_load: bool,
     shapes: Arc<Vec<(Span, FlatShape)>>,
-    layout: Arc<Layout>,
+    pub(crate) layout: Arc<Layout>,
     pub(crate) global_span_offset: usize,
 }
 
 impl ParsedHighlight {
+    /// A working set that sees what the parse added, for walking `block`.
     pub(crate) fn working_set<'a>(&self, engine_state: &'a EngineState) -> StateWorkingSet<'a> {
         let mut working_set = StateWorkingSet::new(engine_state);
         working_set.delta = StateDelta::clone(&self.delta);
@@ -516,32 +85,45 @@ struct HighlightCache {
     parsed: ParsedHighlight,
 }
 
-/// What the highlighter worked out about the line being edited, kept for the next edit: its last
-/// parse, the styles it painted with and which programs its words name. Shared by the
-/// highlighter, the status line and the completer, so a keystroke parses the line once and looks
-/// a program up on the `PATH` once.
+/// How many parses are kept: the status line also reads the line up to the word being typed.
+const PARSES_KEPT: usize = 2;
+
+/// How long it is remembered whether a program is there.
+const PROGRAM_LIFETIME: Duration = Duration::from_secs(3);
+
+/// What was worked out about the lines of a prompt, shared by the highlighter, the status line
+/// and the completer: a keystroke parses the line once, and the `PATH` is read once.
 #[derive(Clone, Default)]
 pub(crate) struct LineParseCache(Arc<Kept>);
 
 #[derive(Default)]
 struct Kept {
-    parsed: Mutex<Option<HighlightCache>>,
-    styles: Mutex<Option<(Arc<Config>, Arc<ShapeStyles>)>>,
-    externals: Mutex<ResolvedExternals>,
+    /// The last [`PARSES_KEPT`] parses, the latest first.
+    parses: Mutex<VecDeque<HighlightCache>>,
+    path: OnceLock<Option<String>>,
+    programs: Mutex<HashMap<String, (Instant, bool)>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl LineParseCache {
+    /// The parse of `line`, from the cache when one of the last ones was of the same
+    /// line against the same engine state.
     pub(crate) fn parsed(&self, engine_state: &EngineState, line: &str) -> ParsedHighlight {
         let engine = HighlightEngineKey::of(engine_state);
-        if let Some(cache) = lock(&self.0.parsed).as_ref()
-            && cache.line == line
-            && cache.engine == engine
+        if let Some(cache) = lock(&self.0.parses)
+            .iter()
+            .find(|cache| cache.line == line && cache.engine == engine)
         {
             return cache.parsed.clone();
         }
 
         let parsed = parse_highlight_line(engine_state, line);
-        *lock(&self.0.parsed) = Some(HighlightCache {
+        let mut parses = lock(&self.0.parses);
+        parses.truncate(PARSES_KEPT - 1);
+        parses.push_front(HighlightCache {
             line: line.to_string(),
             engine,
             parsed: parsed.clone(),
@@ -549,56 +131,37 @@ impl LineParseCache {
         parsed
     }
 
-    fn styles(&self, config: &Arc<Config>) -> Arc<ShapeStyles> {
-        let mut kept = lock(&self.0.styles);
-        match kept.as_ref() {
-            Some((seen, styles)) if Arc::ptr_eq(seen, config) => Arc::clone(styles),
-            _ => {
-                let styles = Arc::new(ShapeStyles::of(config));
-                *kept = Some((Arc::clone(config), Arc::clone(&styles)));
-                styles
-            }
-        }
+    /// The `PATH` of the prompt. What converting it prints is held for the line editor to show
+    /// above the prompt, not written over it.
+    pub(crate) fn path(&self, engine_state: &EngineState, stack: &Arc<Stack>) -> Option<&str> {
+        let read = || {
+            let mut engine = engine_state.clone();
+            engine.set_editor_owned_output(true);
+            let stack = Stack::with_parent(stack.clone())
+                .reset_out_dest()
+                .suppress_output()
+                .suppress_stdin()
+                .collect_value();
+            env::path_str(&engine, &stack, Span::unknown()).ok()
+        };
+        self.0.path.get_or_init(read).as_deref()
     }
 
-    /// Whether the word at `raw_span` names a program on the `PATH` of `stack`, as it was found
-    /// within the last [`EXTERNAL_LIFETIME`] in the same directory and with the same `PATH`.
-    pub(crate) fn external_is_resolved(
+    /// Whether `program` is on the `PATH`, as found within the last [`PROGRAM_LIFETIME`].
+    pub(crate) fn resolves(
         &self,
         engine_state: &EngineState,
-        stack: &Stack,
-        line: &str,
-        global_span_offset: usize,
-        raw_span: Span,
-        paths: Option<&str>,
+        stack: &Arc<Stack>,
+        program: &str,
     ) -> bool {
-        let word = span_text(line, global_span_offset, engine_state, raw_span).into_owned();
-        let surroundings = (engine_state.cwd(Some(stack)).ok(), paths.map(str::to_owned));
+        if let Some((at, resolved)) = lock(&self.0.programs).get(program)
+            && at.elapsed() < PROGRAM_LIFETIME
         {
-            let mut kept = lock(&self.0.externals);
-            if kept.surroundings.as_ref() != Some(&surroundings) {
-                kept.seen.clear();
-                kept.surroundings = Some(surroundings);
-            }
-            if let Some(&(at, resolved)) = kept.seen.get(&word)
-                && at.elapsed() < EXTERNAL_LIFETIME
-            {
-                return resolved;
-            }
+            return *resolved;
         }
-        let resolved = resolves_on_path(
-            engine_state,
-            stack,
-            line,
-            global_span_offset,
-            raw_span,
-            paths,
-        );
-        let mut kept = lock(&self.0.externals);
-        if kept.seen.len() >= EXTERNALS_KEPT {
-            kept.seen.clear();
-        }
-        kept.seen.insert(word, (Instant::now(), resolved));
+        let path = self.path(engine_state, stack);
+        let resolved = external_is_resolved(engine_state, stack, program, path);
+        lock(&self.0.programs).insert(program.into(), (Instant::now(), resolved));
         resolved
     }
 }
@@ -606,52 +169,14 @@ impl LineParseCache {
 #[cfg(test)]
 impl LineParseCache {
     pub(crate) fn holds(&self, line: &str) -> bool {
-        lock(&self.0.parsed)
-            .as_ref()
-            .is_some_and(|cache| cache.line == line)
+        lock(&self.0.parses).iter().any(|cache| cache.line == line)
     }
-}
-
-fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
-    trace!("highlighting: {line}");
-
-    let mut working_set = StateWorkingSet::new(engine_state);
-    // Color `use` without parse-time-loading modules (the `d` hitch on `use std`).
-    working_set.skip_module_load = true;
-    let block = parse(&mut working_set, None, line.as_bytes(), false);
-    let flattened = flatten_block_with_externs(&working_set, &block);
-    let global_span_offset = engine_state.next_span_start();
-    let refinements = Refinements::of(&working_set, &block);
-    let layout = Layout::new(
-        line,
-        &flattened.shapes,
-        &refinements,
-        &flattened.brackets,
-        global_span_offset,
-    );
-    ParsedHighlight {
-        block,
-        errors: working_set.parse_errors.into(),
-        skipped_module_load: working_set.skipped_module_load,
-        delta: Arc::new(working_set.delta),
-        shapes: Arc::new(flattened.shapes),
-        layout: Arc::new(layout),
-        global_span_offset,
-    }
-}
-
-#[derive(Default)]
-struct ResolvedExternals {
-    surroundings: Option<(Option<AbsolutePathBuf>, Option<String>)>,
-    seen: HashMap<String, (Instant, bool)>,
 }
 
 pub struct NuHighlighter {
     pub engine_state: Arc<EngineState>,
     pub stack: Arc<Stack>,
     cache: LineParseCache,
-    /// The `PATH` programs are found on, read once per prompt.
-    path: OnceLock<Option<String>>,
     /// Where the completion modules come from that a line is read with once it names them.
     on_demand: Option<Arc<OnDemand>>,
 }
@@ -662,7 +187,6 @@ impl NuHighlighter {
             engine_state,
             stack,
             cache: LineParseCache::default(),
-            path: OnceLock::new(),
             on_demand: None,
         }
     }
@@ -674,39 +198,20 @@ impl NuHighlighter {
         self
     }
 
-    /// The `PATH` programs are found on, read the first time a program is looked for.
-    fn paths(&self) -> Option<&str> {
-        self.path
-            .get_or_init(|| quiet_path(&self.engine_state, &self.stack))
-            .as_deref()
-    }
-
+    /// The parse cache this highlighter fills, to share with the status line and
+    /// the completer.
     pub(crate) fn parse_cache(&self) -> LineParseCache {
         self.cache.clone()
-    }
-
-    /// The engine state `line` is read with, and its parse.
-    fn parsed_line(&self, line: &str) -> (Arc<EngineState>, ParsedHighlight) {
-        let engine_state =
-            with_modules(self.on_demand.as_ref(), &self.engine_state, line, Wait::No);
-        let parsed = self.cache.parsed(&engine_state, line);
-        (engine_state, parsed)
     }
 }
 
 impl Highlighter for NuHighlighter {
     fn highlight(&self, line: &str, cursor: usize) -> StyledText {
         let (engine_state, parsed) = self.parsed_line(line);
-        let cursor = Cursor::Editing(cursor);
-        style_parsed(
-            &engine_state,
-            &self.stack,
-            line,
-            cursor,
-            &parsed,
-            &self.cache,
-            || self.paths(),
-        )
+        let config = self.stack.get_config(&engine_state);
+        style_parsed(line, cursor, true, &parsed, &config, |program| {
+            self.cache.resolves(&engine_state, &self.stack, program)
+        })
         .text
     }
 
@@ -765,6 +270,16 @@ impl Highlighter for NuHighlighter {
     }
 }
 
+impl NuHighlighter {
+    /// The engine state `line` is read with, and its parse.
+    fn parsed_line(&self, line: &str) -> (Arc<EngineState>, ParsedHighlight) {
+        let engine_state =
+            with_modules(self.on_demand.as_ref(), &self.engine_state, line, Wait::No);
+        let parsed = self.cache.parsed(&engine_state, line);
+        (engine_state, parsed)
+    }
+}
+
 /// Maps each of `closers`, the text after `cursor` in `line`, to the closer of the same pair in
 /// `hint`, the history hint that would follow the cursor. Offsets are relative to `hint`.
 ///
@@ -819,20 +334,31 @@ fn unique_ordered_matches(closers: &str, candidate_closes: &[(usize, char)]) -> 
     if wanted.iter().any(|ch| ch.len_utf8() != 1) {
         return None;
     }
-    let (mut earliest, mut from) = (Vec::with_capacity(wanted.len()), 0);
-    for target in &wanted {
-        let mut iter = candidate_closes.iter().enumerate().skip(from);
-        let (i, (pos, _)) = iter.find(|(_, (_, c))| c == target)?;
-        earliest.push(*pos);
-        from = i + 1;
+
+    let mut earliest = Vec::with_capacity(wanted.len());
+    let mut candidate_index = 0;
+    for wanted_close in &wanted {
+        let (matched_index, (position, _)) = candidate_closes
+            .iter()
+            .enumerate()
+            .skip(candidate_index)
+            .find(|(_, (_, close))| close == wanted_close)?;
+        earliest.push(*position);
+        candidate_index = matched_index + 1;
     }
-    let (mut latest, mut upto) = (vec![0; wanted.len()], candidate_closes.len());
-    for (w, target) in wanted.iter().enumerate().rev() {
-        let mut iter = candidate_closes[..upto].iter().enumerate().rev();
-        let (i, (pos, _)) = iter.find(|(_, (_, c))| c == target)?;
-        latest[w] = *pos;
-        upto = i;
+
+    let mut latest = vec![0; wanted.len()];
+    let mut candidate_index = candidate_closes.len();
+    for (wanted_index, wanted_close) in wanted.iter().enumerate().rev() {
+        let (matched_index, (position, _)) = candidate_closes[..candidate_index]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (_, close))| close == wanted_close)?;
+        latest[wanted_index] = *position;
+        candidate_index = matched_index;
     }
+
     (earliest == latest).then_some(earliest)
 }
 
@@ -932,20 +458,7 @@ pub(crate) struct HighlightResult {
     pub(crate) found_garbage: Option<Span>,
 }
 
-#[derive(Clone, Copy)]
-enum Cursor {
-    Editing(usize),
-    Settled(usize),
-}
-
-impl Cursor {
-    fn at(self) -> usize {
-        match self {
-            Self::Editing(at) | Self::Settled(at) => at,
-        }
-    }
-}
-
+/// Highlights `line`, which is not being edited: what is wrong in it is painted so.
 pub(crate) fn highlight_syntax(
     engine_state: &EngineState,
     stack: &Stack,
@@ -953,210 +466,147 @@ pub(crate) fn highlight_syntax(
     cursor: usize,
 ) -> HighlightResult {
     let parsed = parse_highlight_line(engine_state, line);
-    let path = OnceLock::new();
-    style_parsed(
-        engine_state,
-        stack,
-        line,
-        Cursor::Settled(cursor),
-        &parsed,
-        &LineParseCache::default(),
-        || {
-            path.get_or_init(|| env::path_str(engine_state, stack, Span::unknown()).ok())
-                .as_deref()
-        },
-    )
-}
-
-fn is_pending(line: &str, start: usize, end: usize, cursor: usize) -> bool {
-    (start..=end).contains(&cursor) || (cursor > end && line[end..].trim().is_empty())
-}
-
-/// Styles `line` as it was `parsed`. `paths` is the `PATH` programs are found on, which is only
-/// read where a program is looked for.
-fn style_parsed<'p>(
-    engine_state: &EngineState,
-    stack: &Stack,
-    line: &str,
-    cursor: Cursor,
-    parsed: &ParsedHighlight,
-    cache: &LineParseCache,
-    paths: impl Fn() -> Option<&'p str>,
-) -> HighlightResult {
     let config = stack.get_config(engine_state);
-    let styles = cache.styles(&config);
-    let layout = parsed.layout.as_ref();
+    let path = OnceLock::new();
+    style_parsed(line, cursor, false, &parsed, &config, |program| {
+        let path = path.get_or_init(|| env::path_str(engine_state, stack, Span::unknown()).ok());
+        external_is_resolved(engine_state, stack, program, path.as_deref())
+    })
+}
+
+fn parse_highlight_line(engine_state: &EngineState, line: &str) -> ParsedHighlight {
+    trace!("highlighting: {line}");
+
+    let mut working_set = StateWorkingSet::new(engine_state);
+    // Color `use` without parse-time-loading modules (the `d` hitch on `use std`).
+    working_set.skip_module_load = true;
+    let block = parse(&mut working_set, None, line.as_bytes(), false);
+    let flattened = flatten_block_with_externs(&working_set, &block);
+    let global_span_offset = engine_state.next_span_start();
+    let layout = Layout::new(&working_set, &block, &flattened, line, global_span_offset);
+    ParsedHighlight {
+        block,
+        errors: working_set.parse_errors.into(),
+        skipped_module_load: working_set.skipped_module_load,
+        delta: Arc::new(working_set.delta),
+        shapes: Arc::new(flattened.shapes),
+        layout: Arc::new(layout),
+        global_span_offset,
+    }
+}
+
+/// Styles `line` as it was `parsed`, with the bracket at `cursor` and its pair marked. While it is
+/// `editing`, the word being typed is not wrong yet.
+fn style_parsed(
+    line: &str,
+    cursor: usize,
+    editing: bool,
+    parsed: &ParsedHighlight,
+    config: &Config,
+    resolves: impl Fn(&str) -> bool,
+) -> HighlightResult {
+    let segments = &parsed.layout.segments;
     let mut result = HighlightResult::default();
-    result.text.buffer.reserve(layout.segments.len());
+    result.text.buffer.reserve(segments.len() + 4);
+    let marks = parsed.layout.matching(cursor);
 
-    let at = line.floor_char_boundary(cursor.at().min(line.len()));
-    let marks = layout.matching(line, at);
-    let mut push = |style: Style, from: usize, to: usize| {
-        if from < to {
-            let text = &line[from..to];
-            match result.text.buffer.last_mut() {
-                Some((last, buf)) if *last == style => buf.push_str(text),
-                _ => result.text.buffer.push((style, text.to_owned())),
+    for segment in segments {
+        let (start, end) = (segment.range.start, segment.range.end);
+        let key = match &segment.paint {
+            Paint::Plain => None,
+            // Highlighting externals has a config point because of concerns that using which to resolve
+            // externals may slow down things too much.
+            Paint::Program(program) if config.highlight_resolved_externals && resolves(program) => {
+                Some("shape_external_resolved")
             }
-        }
-    };
-
-    for &Segment { start, end, kind } in &layout.segments {
-        let style = match kind {
-            Kind::Gap => Style::new(),
-            Kind::External(raw) => {
-                let offset = parsed.global_span_offset;
-                let resolved = config.highlight_resolved_externals
-                    && cache.external_is_resolved(engine_state, stack, line, offset, raw, paths());
-                styles.get(if resolved {
-                    Slot::ExternalResolved
-                } else {
-                    Slot::External
-                })
-            }
-            Kind::Slot(Slot::Garbage) => {
+            Paint::Program(_) => Some("shape_external"),
+            Paint::Key("shape_garbage") => {
                 result
                     .found_garbage
                     .get_or_insert_with(|| Span::new(start, end));
-                if matches!(cursor, Cursor::Editing(_)) && is_pending(line, start, end, at) {
-                    Slot::pending(&line[start..end]).map_or_else(Style::new, |s| styles.get(s))
+                let typed = (start..=end).contains(&cursor)
+                    || (cursor > end && line[end..].trim().is_empty());
+                if editing && typed {
+                    started_as(&line[start..end])
                 } else {
-                    styles.get(Slot::Garbage)
+                    Some("shape_garbage")
                 }
             }
-            Kind::Slot(slot) => styles.get(slot),
+            Paint::Key(key) => Some(*key),
         };
+        let style = key.map_or_else(Style::new, |key| get_shape_color(key, config));
         let mut from = start;
-        for &mark in marks
-            .iter()
+        for mark in marks
+            .into_iter()
             .flatten()
-            .filter(|&&m| (start..end).contains(&m))
+            .filter(|at| segment.range.contains(at))
         {
-            push(style, from, mark);
-            push(get_matching_brackets_style(style, &config), mark, mark + 1);
+            push_line_slice(&mut result.text, style, line, from, mark);
+            let marked = get_matching_brackets_style(style, config);
+            push_line_slice(&mut result.text, marked, line, mark, mark + 1);
             from = mark + 1;
         }
-        push(style, from, end);
+        push_line_slice(&mut result.text, style, line, from, end);
     }
 
     result
 }
 
-/// Contents of `span` for `which`: the current line when the span is on it,
-/// otherwise engine-state text (aliased externals).
-fn span_text<'a>(
-    line: &'a str,
-    global_span_offset: usize,
-    engine_state: &'a EngineState,
-    span: Span,
-) -> Cow<'a, str> {
-    let start = span.start.saturating_sub(global_span_offset);
-    let end = span.end.saturating_sub(global_span_offset);
-    if span.start >= global_span_offset
-        && let Some(slice) = line.get(start..end)
-    {
-        Cow::Borrowed(slice)
-    } else {
-        String::from_utf8_lossy(engine_state.get_span_contents(span))
+/// What `text` looks like it becomes, by how it starts.
+fn started_as(text: &str) -> Option<&'static str> {
+    Some(match text.chars().next()? {
+        '$' => "shape_variable",
+        '"' | '\'' | '`' => "shape_string",
+        '(' => "shape_block",
+        '[' => "shape_list",
+        '{' => "shape_record",
+        '+' | '-' | '*' | '/' | '=' | '<' | '>' | '!' | '%' | '^' | '&' | '|' | '~' => {
+            "shape_operator"
+        }
+        _ => return None,
+    })
+}
+
+fn push_line_slice(out: &mut StyledText, style: Style, line: &str, start: usize, end: usize) {
+    if start < end && end <= line.len() {
+        out.push((style, line[start..end].to_string()));
     }
 }
 
-/// The `PATH` of `stack`, read as a prompt reads it while it is drawn: what converting it prints
-/// is held for the line editor to show above the prompt, not written over it.
-pub(crate) fn quiet_path(engine_state: &EngineState, stack: &Arc<Stack>) -> Option<String> {
-    let mut engine = engine_state.clone();
-    engine.set_editor_owned_output(true);
-    let stack = Stack::with_parent(Arc::clone(stack))
-        .reset_out_dest()
-        .suppress_output()
-        .suppress_stdin()
-        .collect_value();
-    env::path_str(&engine, &stack, Span::unknown()).ok()
-}
-
-/// Whether the word at `raw_span` names a program on `paths`, the `PATH` of `stack`.
-fn resolves_on_path(
+/// Whether `program` is found in the directories of `path`.
+fn external_is_resolved(
     engine_state: &EngineState,
     stack: &Stack,
-    line: &str,
-    global_span_offset: usize,
-    raw_span: Span,
-    paths: Option<&str>,
+    program: &str,
+    path: Option<&str>,
 ) -> bool {
-    let word = span_text(line, global_span_offset, engine_state, raw_span);
-    let word_os = OsStr::new(word.as_ref());
-    let paths_os = paths.map(OsStr::new);
-    if let Ok(cwd) = engine_state.cwd(Some(stack)) {
-        which::which_in(word_os, paths_os, cwd).is_ok()
-    } else {
-        which::which_in_global(word_os, paths_os)
-            .ok()
-            .and_then(|mut i| i.next())
-            .is_some()
+    match engine_state.cwd(Some(stack)) {
+        Ok(cwd) => which::which_in(program, path, cwd).is_ok(),
+        Err(_) => {
+            which::which_in_global(program, path).is_ok_and(|mut found| found.next().is_some())
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use nu_protocol::{AutoPairsAlso, DeclId, VarId, default_color_config};
+    use super::{
+        NuHighlighter, StringOrComment, candidate_closer_offsets, highlight_syntax,
+        is_escaped_quote, is_quote_in_code, should_insert_pair, string_or_comment_at_end,
+        unique_ordered_matches,
+    };
+    use nu_ansi_term::Style;
+    use nu_color_config::get_shape_color;
+    use nu_protocol::{
+        AutoPair, AutoPairsAlso, AutoPairsConfig, Config, Span,
+        engine::{EngineState, Stack, StateWorkingSet},
+    };
     use reedline::{AbbrExpandContext, AutoPairs, EditCommand, Highlighter, Reedline};
     use rstest::rstest;
+    use std::sync::Arc;
 
     fn make_highlighter() -> NuHighlighter {
         NuHighlighter::new(Arc::new(EngineState::new()), Arc::new(Stack::new()))
-    }
-
-    /// A highlighter that knows the shell's commands, for lines whose arguments are parsed.
-    fn shell_highlighter() -> NuHighlighter {
-        static SHELL: std::sync::OnceLock<Arc<EngineState>> = std::sync::OnceLock::new();
-        let engine_state = SHELL
-            .get_or_init(|| {
-                let default_ctx = nu_cmd_lang::create_default_context();
-                Arc::new(nu_command::add_shell_command_context(default_ctx))
-            })
-            .clone();
-        NuHighlighter::new(engine_state, Arc::new(Stack::new()))
-    }
-
-    /// The default style of the `color_config` key `key`.
-    fn style(key: &str) -> Style {
-        get_shape_color(key, &Config::default())
-    }
-
-    /// The style `text` is painted in when it is the first of `line` that reads so.
-    fn style_of(h: &NuHighlighter, line: &str, text: &str) -> Style {
-        let at = line.find(text).expect("the text is in the line");
-        styles_at(h, line, line.len(), at..at + text.len())
-            .into_iter()
-            .reduce(|first, next| {
-                assert_eq!(first, next, "{text:?} is of one style in {line:?}");
-                first
-            })
-            .expect("the text is not empty")
-    }
-
-    /// The style of each byte in `range` of `line` painted with the cursor at `cursor`.
-    fn styles_at(
-        h: &NuHighlighter,
-        line: &str,
-        cursor: usize,
-        range: std::ops::Range<usize>,
-    ) -> Vec<Style> {
-        let mut styles = Vec::new();
-        for (style, text) in h.highlight(line, cursor).buffer {
-            styles.extend(std::iter::repeat_n(style, text.len()));
-        }
-        styles[range].to_vec()
-    }
-
-    /// The positions of the characters of `line` painted with an underline, as the matching
-    /// brackets are, when the cursor is at `cursor`.
-    fn underlined(h: &NuHighlighter, line: &str, cursor: usize) -> Vec<usize> {
-        let styles = styles_at(h, line, cursor, 0..line.len());
-        (0..line.len())
-            .filter(|&at| styles[at].is_underline)
-            .collect()
     }
 
     #[test]
@@ -1282,341 +732,6 @@ mod tests {
             h.should_expand_abbr(line, cursor, AbbrExpandContext::BangExpansion),
             expected
         );
-    }
-
-    const DECLARED: &str = r##"
-        def tmux-variables [] { [] }
-        type tmux-format = [(text | "#{" tmux-expr "}")*]
-        type tmux-expr = string@tmux-variables | ["#{" tmux-expr "}"]
-                       | ["?" tmux-expr "," tmux-format "," tmux-format]
-                       | [("==" | "!=") ":" tmux-expr "," tmux-expr]
-        type tmux-target = [session: string (":" window: string ("." pane: string)?)?]
-        extern tmux [-L: string, ...commands: string@(command --until [";"] --repeat)]
-        extern "tmux new-window" [-d, -t: tmux-target, -F: tmux-format]
-        type find-expr = (term: find-term (("-o" | "-a")? term: find-term)*)
-        type find-term = ("!" term: find-term | "(" expr: find-expr ")"
-                       | -name: glob | -type: string@[f d l]
-                       | -exec: string@(command --until [";" "+"]) | -print)
-        extern find [...start: path, ...expr: find-expr]
-        type ssh-target = [(user: string "@")? host: string (":" port: int)?]
-        extern ssh [destination: ssh-target, ...command: string@(remote destination)]
-    "##;
-
-    fn declaring(source: &str) -> NuHighlighter {
-        static CLI: std::sync::OnceLock<EngineState> = std::sync::OnceLock::new();
-        let mut engine_state = CLI
-            .get_or_init(|| {
-                let default_ctx = nu_cmd_lang::create_default_context();
-                crate::add_cli_context(nu_command::add_shell_command_context(default_ctx))
-            })
-            .clone();
-        let mut working_set = StateWorkingSet::new(&engine_state);
-        let _ = parse(&mut working_set, None, source.as_bytes(), false);
-        assert!(
-            working_set.parse_errors.is_empty(),
-            "{:?}",
-            working_set.parse_errors
-        );
-        engine_state
-            .merge_delta(working_set.render())
-            .expect("merge");
-        NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()))
-    }
-
-    fn assert_token_styles(h: &NuHighlighter, line: &str, expected: &[(&str, &str)]) {
-        for &(token, key) in expected {
-            assert_eq!(
-                style_of(h, line, token),
-                style(key),
-                "{token:?} in {line:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn slots_layout_refinements_signatures_and_completion_language() {
-        let span = Span::unknown();
-        #[rustfmt::skip]
-        let shapes = [
-            FlatShape::Binary, FlatShape::Block, FlatShape::Bool, FlatShape::Closure,
-            FlatShape::Custom(DeclId::new(0)), FlatShape::DateTime, FlatShape::Directory,
-            FlatShape::External(Box::new(span)), FlatShape::ExternalArg,
-            FlatShape::ExternalResolved,
-            FlatShape::Filepath, FlatShape::Flag, FlatShape::Float, FlatShape::Garbage,
-            FlatShape::GlobInterpolation, FlatShape::GlobPattern, FlatShape::Int,
-            FlatShape::InternalCall(DeclId::new(0)), FlatShape::Keyword, FlatShape::List,
-            FlatShape::Literal, FlatShape::MatchPattern, FlatShape::Nothing, FlatShape::Operator,
-            FlatShape::Pipe, FlatShape::Range, FlatShape::RawString, FlatShape::Record,
-            FlatShape::Redirection, FlatShape::Signature, FlatShape::String,
-            FlatShape::StringInterpolation, FlatShape::Subcommand, FlatShape::Table,
-            FlatShape::Variable(VarId::new(0)), FlatShape::VarDecl(VarId::new(0)),
-        ];
-        for shape in shapes {
-            assert_eq!(Slot::of(&shape).key(), shape.as_str(), "{shape:?}");
-        }
-        let defaults = default_color_config();
-        for (place, slot) in Slot::ALL.into_iter().enumerate() {
-            assert_eq!(slot as usize, place, "{slot:?}");
-            assert!(defaults.contains_key(slot.key()), "{}", slot.key());
-        }
-
-        let h = shell_highlighter();
-        for line in [
-            "",
-            "echo \"abc",
-            "if true { 1 } else {",
-            "let a = ()",
-            "$\"é(1 + 2)é\" | str trim # ü",
-            "alias ll = ls -l; ll",
-            "def f [a: oneof<int, string>, --flag(-f): int = 5, ...rest] { }",
-        ] {
-            let layout = parse_highlight_line(&h.engine_state, line).layout;
-            let mut at = 0;
-            for seg in &layout.segments {
-                assert!(
-                    seg.start == at && seg.end > seg.start,
-                    "{seg:?} in {line:?}"
-                );
-                at = seg.end;
-            }
-            assert_eq!(at, line.len());
-        }
-
-        for (line, key) in [("10kb", "shape_filesize"), ("5min", "shape_duration")] {
-            assert_eq!(style_of(&h, line, line), style(key));
-            assert!(style(key) != style("shape_int") && style(key) != style("shape_string"));
-        }
-        assert_token_styles(&h, "1..10", &[("..", "shape_range"), ("10", "shape_int")]);
-        assert_eq!(
-            styles_at(&h, "1..2..10", 0, 1..3),
-            [style("shape_range"); 2]
-        );
-        assert_eq!(
-            styles_at(&h, "1..2..10", 0, 4..6),
-            [style("shape_range"); 2]
-        );
-
-        let member = style("shape_cell_path");
-        for (line, part) in [
-            ("$env.PATH.0", "PATH"),
-            ("$env.PATH.0", "0"),
-            ("ls | get name", "name"),
-            ("ls | where size > 1", "size"),
-        ] {
-            assert_eq!(style_of(&h, line, part), member);
-        }
-        assert_ne!(member, style("shape_string"));
-
-        let (ty, op, name) = (
-            style("shape_type"),
-            style("shape_operator"),
-            style("shape_signature"),
-        );
-        let sig = "def f [a: oneof<int, string>, b?: int = 5, --flag(-f): bool = true] { }";
-        let open = sig.find("<int").expect("angle");
-        assert_eq!(styles_at(&h, sig, 0, open..open + 5), [op, ty, ty, ty, op]);
-        let between = sig.find("string>,").expect("comma") + 7;
-        assert_eq!(styles_at(&h, sig, 0, between..between + 1), [name]);
-        #[rustfmt::skip]
-        assert_token_styles(&h, sig, &[
-            ("oneof", "shape_type"), ("string", "shape_type"), ("--flag", "shape_flag"),
-            ("-f", "shape_flag"), ("5", "shape_int"),
-            ("true", "shape_bool"), ("a:", "shape_signature"),
-        ]);
-        #[rustfmt::skip]
-        assert_token_styles(&h, "def f [r: record<name: string, size: int>] { }", &[
-            ("name", "shape_signature"), ("string", "shape_type"),
-            ("size", "shape_signature"), ("int", "shape_type"),
-        ]);
-
-        let ext =
-            r#"extern tool [--[no-]track(-t), "-c:<s: string@[v a]>": string, host: string@hosts]"#;
-        #[rustfmt::skip]
-        assert_token_styles(&h, ext, &[
-            ("track", "shape_flag"), ("[no-]", "shape_operator"), ("-t", "shape_flag"),
-            ("\"-c:", "shape_flag"), ("hosts", "shape_keyword"), ("host:", "shape_signature"),
-        ]);
-        let (at, after) = (
-            ext.find("@hosts").unwrap(),
-            ext.find(">\": string").unwrap() + 4,
-        );
-        assert_eq!(styles_at(&h, ext, 0, at..at + 1), [op]);
-        assert_eq!(styles_at(&h, ext, 0, after..after + 6), [ty; 6]);
-
-        let alias = r#"type target = [(user: string "@")? host: string] | ["." local: string]"#;
-        #[rustfmt::skip]
-        assert_token_styles(&h, alias, &[
-            ("\"@\"", "shape_string"), ("?", "shape_operator"),
-            ("|", "shape_pipe"), ("\".\"", "shape_string"),
-        ]);
-        let user = alias.find("user: string").unwrap() + 6;
-        assert_eq!(styles_at(&h, alias, 0, user..user + 6), [ty; 6]);
-    }
-
-    /// A call is painted as its declaration reads it or not at all, and which of the two is
-    /// for its words to say: one that would take more to read than a key press is to wait for
-    /// is left as any other program's, the first of its words as the last.
-    #[test]
-    fn a_declared_call_that_takes_too_much_to_read_is_not_painted_by_halves() {
-        let h = declaring(DECLARED);
-        let painted = |terms: usize| {
-            let line = format!("find .{} -name x", " -type l".repeat(terms));
-            ["-type", "l", "-name"].map(|word| style_of(&h, &line, word))
-        };
-        let [flag, value, last] = painted(8);
-        assert!(flag == style("shape_flag") && value == style("shape_string") && last == flag);
-        let [flag, value, last] = painted(1000);
-        assert!(flag != style("shape_flag") && value == flag && last == flag);
-    }
-
-    #[test]
-    fn declared_extern_brackets_pending_errors_cursor_stability_and_caches() {
-        // With the wrappers nu_scripts declares, which hand the rest of the line to `find`.
-        let wrappers = include_str!("../../../tests/fixtures/wrappers.nu");
-        let h = declaring(&format!("{DECLARED}\n{wrappers}"));
-        let (op, string, arg) = (
-            style("shape_operator"),
-            style("shape_string"),
-            style("shape_externalarg"),
-        );
-        let line = "tmux new-window -F '#{?#{==:#{pane_current_command},vim},a,b}' -t work:2.1";
-        #[rustfmt::skip]
-        assert_token_styles(&h, line, &[
-            ("'", "shape_externalarg"), ("#{?", "shape_operator"),
-            ("pane_current_command", "shape_string"), ("-t", "shape_flag"),
-        ]);
-        let (branches, target) = (line.find(",a,b}").unwrap(), line.find("work:2.1").unwrap());
-        assert_eq!(
-            styles_at(&h, line, line.len(), branches..branches + 5),
-            [op, arg, op, arg, op]
-        );
-        let want_target = [string, string, string, string, op, string, op, string];
-        assert_eq!(
-            styles_at(&h, line, line.len(), target..target + 8),
-            want_target
-        );
-        let ssh_want = [
-            ("bob", "shape_string"),
-            ("@", "shape_operator"),
-            ("22", "shape_int"),
-        ];
-        assert_token_styles(&h, "ssh bob@host:22", &ssh_want);
-
-        for find_line in [
-            "^find . '(' -name '*.tmp' -o -type f ')' -exec rm '{}' +",
-            "sudo find . '(' -name '*.tmp' -o -type f ')' -exec rm '{}' +",
-        ] {
-            #[rustfmt::skip]
-            assert_token_styles(&h, find_line, &[
-                ("-name", "shape_flag"), ("-o", "shape_flag"), ("*.tmp", "shape_filepath"),
-                ("rm", "shape_external"), ("+", "shape_operator"),
-            ]);
-        }
-        assert_eq!(
-            style_of(&h, "sudo find . -type f", "find"),
-            style("shape_external")
-        );
-
-        let fmt = "tmux new-window -F '#{?#{==:#{pane_current_command},vim},a,b}'";
-        let (open, close) = (fmt.find("#{").unwrap() + 1, fmt.rfind('}').unwrap());
-        assert_eq!(underlined(&h, fmt, open), [open, close]);
-        let (inner, inner_close) = (fmt.find("#{p").unwrap() + 1, fmt.find("},vim").unwrap());
-        assert_eq!(underlined(&h, fmt, inner), [inner, inner_close]);
-        let (fp, lp, rp) = ("^find . '(' -name x ')'", 9, 21);
-        assert_eq!(underlined(&h, fp, lp), [lp, rp]);
-
-        let long_tmux = concat!(
-            "tmux new-window -F '#{?#{==:#{pane_current_command},vim},a,b}'",
-            " -t work:2.1 ; new-window -d",
-        );
-        for typed in [
-            long_tmux,
-            "sudo find . '(' ! -name '*.tmp' -o -type f ')' -exec rm '{}' +",
-            "ssh bob@host:22 uptime",
-        ] {
-            for end in (0..=typed.len()).filter(|&e| typed.is_char_boundary(e)) {
-                assert_eq!(h.highlight(&typed[..end], end).raw_string(), &typed[..end]);
-            }
-        }
-        let partial = "tmux new-window -F '#{?#{==:#{pane_cur";
-        let partial_want = [("#{?", "shape_operator"), ("pane_cur", "shape_string")];
-        assert_token_styles(&h, partial, &partial_want);
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let marker = dir.path().join("ran");
-        let src = format!(
-            "def tmux-variables [] {{ 'x' | save '{}'; [pane_id] }}\n{}",
-            marker.to_string_lossy().replace('\\', "/"),
-            DECLARED.replacen("def tmux-variables [] { [] }", "", 1)
-        );
-        let h_guard = declaring(&src);
-        let guard_line = "tmux new-window -F '#{pane_id}#{?#{==:#{pane_current_command},vim},a,b}'";
-        for end in 0..=guard_line.len() {
-            h_guard.highlight(&guard_line[..end], end);
-        }
-        assert!(style_of(&h_guard, guard_line, "pane_id") == string && !marker.exists());
-
-        let sh = shell_highlighter();
-        #[rustfmt::skip]
-        let bracket_cases: &[(&str, usize, &[usize])] = &[
-            ("if true { 1 } else { 2 }", 23, &[19, 23]),
-            ("if true { 1 } else { 2 }", 19, &[19, 23]),
-            ("let x = 1; match $x { 1 => 2 }", 20, &[20, 29]), ("let a = ()", 8, &[8, 9]),
-            ("(1 + 2) | math abs", 7, &[0, 6]), ("[1, [2], 3]", 0, &[0, 10]),
-            ("[1, [2], 3]", 4, &[4, 6]), ("echo \"(\" (1)", 9, &[9, 11]),
-            ("(1) # (", 0, &[0, 2]), ("def f [a: int] { }", 6, &[6, 13]),
-            ("(1 + 2", 0, &[]), ("(1 + 2]", 0, &[]), ("(1 + 2)", 3, &[]), ("1 + (2)", 0, &[]),
-        ];
-        for &(bline, cursor, expected) in bracket_cases {
-            assert_eq!(
-                underlined(&sh, bline, cursor),
-                expected,
-                "{bline:?}@{cursor}"
-            );
-        }
-
-        let garbage = style("shape_garbage");
-        for (gline, cursor) in [
-            ("echo $e", 7),
-            ("1 +", 3),
-            ("1 + ", 4),
-            ("$", 1),
-            ("echo $e", 6),
-        ] {
-            assert!(!styles_at(&sh, gline, cursor, 0..gline.len()).contains(&garbage));
-        }
-        assert_eq!(style_of(&sh, "echo $e", "$e"), style("shape_variable"));
-        for (gline, cursor) in [("echo $e | ls", 12), ("echo $e", 2), ("echo $e | ls", 8)] {
-            assert_eq!(styles_at(&sh, gline, cursor, 5..7), [garbage, garbage]);
-        }
-        let settled = highlight_syntax(&sh.engine_state, &Stack::new(), "echo $e", 7);
-        assert_eq!(settled.found_garbage, Some(Span::new(5, 7)));
-        assert_eq!(
-            settled.text.buffer.last().map(|(s, t)| (t.as_str(), *s)),
-            Some(("$e", garbage))
-        );
-
-        let plain = "ls | where size > 10kb | get name # é";
-        let first = sh.highlight(plain, 0).buffer;
-        for c in (0..=plain.len()).filter(|&at| plain.is_char_boundary(at)) {
-            assert_eq!(sh.highlight(plain, c).buffer, first);
-        }
-
-        let (caches, cfg) = (LineParseCache::default(), Arc::new(Config::default()));
-        assert!(Arc::ptr_eq(&caches.styles(&cfg), &caches.styles(&cfg)));
-        assert!(!Arc::ptr_eq(
-            &caches.styles(&cfg),
-            &caches.styles(&Arc::new(Config::default()))
-        ));
-        let (eng, stk, miss) = (
-            EngineState::new(),
-            Stack::new(),
-            "definitely-not-a-program-here",
-        );
-        let sp = Span::new(eng.next_span_start(), eng.next_span_start() + miss.len());
-        assert!(!caches.external_is_resolved(&eng, &stk, miss, sp.start, sp, None));
-        assert!(!caches.external_is_resolved(&eng, &stk, miss, sp.start, sp, None));
-        assert_eq!(lock(&caches.0.externals).seen.len(), 1);
     }
 
     #[rstest]
@@ -1791,16 +906,6 @@ mod tests {
         assert_eq!(is_escaped_quote(line, at, '"'), expected);
     }
 
-    fn auto_pair_editor(config: Config) -> Reedline {
-        let auto_pairs = AutoPairs::new(config.auto_pairs.pairs.iter().map(|p| (p.open, p.close)));
-        let mut engine_state = EngineState::new();
-        engine_state.set_config(config);
-        let h = NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()));
-        Reedline::create()
-            .with_highlighter(Box::new(h))
-            .with_auto_pairs(auto_pairs)
-    }
-
     #[rstest]
     // moves over or deletes the pair
     #[case(&["\"\""], "echo \"abc\"", 9, EditCommand::InsertChar('"'), "echo \"abc\"", 10)]
@@ -1827,7 +932,13 @@ mod tests {
     ) {
         let mut config = Config::default();
         config.auto_pairs.pairs = pairs.iter().map(|pair| pair.parse().unwrap()).collect();
-        let mut line_editor = auto_pair_editor(config);
+        let auto_pairs = AutoPairs::new(config.auto_pairs.pairs.iter().map(|p| (p.open, p.close)));
+        let mut engine_state = EngineState::new();
+        engine_state.set_config(config);
+        let h = NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()));
+        let mut line_editor = Reedline::create()
+            .with_highlighter(Box::new(h))
+            .with_auto_pairs(auto_pairs);
         line_editor.run_edit_commands(&[
             EditCommand::InsertString(line.into()),
             EditCommand::MoveToPosition {
@@ -1842,7 +953,14 @@ mod tests {
 
     #[test]
     fn test_should_auto_pair_wraps_selection_in_string() {
-        let mut line_editor = auto_pair_editor(Config::default());
+        let config = Config::default();
+        let auto_pairs = AutoPairs::new(config.auto_pairs.pairs.iter().map(|p| (p.open, p.close)));
+        let mut engine_state = EngineState::new();
+        engine_state.set_config(config);
+        let h = NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()));
+        let mut line_editor = Reedline::create()
+            .with_highlighter(Box::new(h))
+            .with_auto_pairs(auto_pairs);
         line_editor.run_edit_commands(&[
             EditCommand::InsertString("echo \"foo\"".into()),
             EditCommand::MoveToPosition {
@@ -1858,62 +976,106 @@ mod tests {
         assert_eq!(line_editor.current_buffer_contents(), "echo \"(foo)\"");
     }
 
-    #[test]
-    fn hint_closer_offsets_maps_quotes_brackets_interpolations_and_configured_pairs() {
-        let def_pairs = &AutoPairsConfig::default().pairs;
-        let closer_offsets = |line, cur, hint, closers| {
-            candidate_closer_offsets(line, cur, hint, closers, def_pairs)
-        };
-        type Case = (
-            &'static str,
-            usize,
-            &'static str,
-            &'static str,
-            Option<&'static [usize]>,
-        );
-        let cases: &[Case] = &[
-            ("f()", 2, r#"")")"#, ")", Some(&[3])),
-            (r#"f(")"#, 3, r#")")"#, ")", Some(&[2])),
-            ("f(())", 3, "x))", "))", Some(&[1, 2])),
-            (r#"echo "hel""#, 9, r#"lo""#, r#"""#, Some(&[2])),
-            ("echo 'hel'", 9, "lo'", "'", Some(&[2])),
-            ("echo `hel`", 9, "lo`", "`", Some(&[2])),
-            (r#"echo "hel\"""#, 11, r#"lo""#, r#"""#, Some(&[2])),
-            (r#"f("hel")"#, 6, r#"lo")"#, r#"")"#, Some(&[2, 3])),
-            (
-                r#"echo $"([1])""#,
-                10,
-                r#" 2] | length)""#,
-                r#"])""#,
-                Some(&[2, 12, 13]),
-            ),
-            (
-                r#"echo $"([{x: 1}])""#,
-                14,
-                r#", y: 2}] | length)""#,
-                r#"}])""#,
-                Some(&[6, 7, 17, 18]),
-            ),
-            (
-                r#"echo $"([])""#,
-                9,
-                r#"")]} ", 1] | length)""#,
-                r#"])""#,
-                Some(&[9, 19, 20]),
-            ),
-            (r#"echo $"([1])""#, 10, r#"} | length)""#, r#"])""#, None),
-        ];
-        for &(src, cur, hint, closers, want) in cases {
-            assert_eq!(
-                closer_offsets(src, cur, hint, closers).as_deref(),
-                want,
-                "{src} | {hint}"
-            );
-        }
+    fn closer_offsets(line: &str, cursor: usize, hint: &str, closers: &str) -> Option<Vec<usize>> {
+        candidate_closer_offsets(
+            line,
+            cursor,
+            hint,
+            closers,
+            &AutoPairsConfig::default().pairs,
+        )
+    }
 
+    #[test]
+    fn candidate_pair_mapping_ignores_string_delimiters() {
+        let hint = r#"")")"#;
+        let offsets = closer_offsets("f()", 2, hint, ")")
+            .expect("the existing closer maps to the outer call");
+
+        assert_eq!(offsets, vec![3]);
+        assert_ne!(offsets[0], 1);
+        assert_eq!(hint.as_bytes()[offsets[0]], b')');
+
+        let offsets = closer_offsets(r#"f(")"#, 3, r#")")"#, ")")
+            .expect("an incomplete source string still maps through the candidate opener");
+        assert_eq!(offsets, vec![2]);
+    }
+
+    #[test]
+    fn nested_tail_closers_map_in_order() {
+        let offsets =
+            closer_offsets("f(())", 3, "x))", "))").expect("both nested closers map in order");
+        assert_eq!(offsets, vec![1, 2]);
+    }
+
+    #[test]
+    fn quote_tail_closers_map_to_candidate_quotes() {
+        let cases = [
+            (r#"echo "hel""#, 9, r#"lo""#, r#"""#),
+            ("echo 'hel'", 9, "lo'", "'"),
+            ("echo `hel`", 9, "lo`", "`"),
+        ];
+
+        for (source, cursor, hint, closers) in cases {
+            let offsets = closer_offsets(source, cursor, hint, closers)
+                .expect("the candidate's quote opener identifies its closer");
+
+            assert_eq!(offsets, vec![2], "candidate: {source}{hint}");
+        }
+    }
+
+    #[test]
+    fn escaped_quote_is_not_a_candidate_quote_closer() {
+        let source = r#"echo "hel\"""#;
+        let offsets = closer_offsets(source, 11, r#"lo""#, r#"""#)
+            .expect("the final unescaped quote closes the candidate string");
+
+        assert_eq!(offsets, vec![2]);
+        assert_eq!(source.as_bytes()[10], b'"');
+    }
+
+    #[test]
+    fn quote_and_outer_bracket_tail_closers_map_in_order() {
+        let offsets = closer_offsets(r#"f("hel")"#, 6, r#"lo")"#, r#"")"#)
+            .expect("the quote and outer paren each have a unique candidate pair");
+
+        assert_eq!(offsets, vec![2, 3]);
+    }
+
+    #[test]
+    fn interpolation_array_and_record_closers_map_in_order() {
+        let offsets = closer_offsets(r#"echo $"([1])""#, 10, r#" 2] | length)""#, r#"])""#)
+            .expect("the candidate maps the array, interpolation, and string closers");
+        assert_eq!(offsets, vec![2, 12, 13]);
+
+        let offsets = closer_offsets(
+            r#"echo $"([{x: 1}])""#,
+            14,
+            r#", y: 2}] | length)""#,
+            r#"}])""#,
+        )
+        .expect("the candidate maps record, array, interpolation, and string closers");
+        assert_eq!(offsets, vec![6, 7, 17, 18]);
+    }
+
+    #[test]
+    fn interpolation_fake_closers_and_mismatches_are_safe() {
+        let offsets = closer_offsets(r#"echo $"([])""#, 9, r#"")]} ", 1] | length)""#, r#"])""#)
+            .expect("closers inside the interpolation string do not match the source tail");
+        assert_eq!(offsets, vec![9, 19, 20]);
+
+        let offsets = closer_offsets(r#"echo $"([1])""#, 10, r#"} | length)""#, r#"])""#);
+        assert!(offsets.is_none());
+    }
+
+    #[test]
+    fn matching_rejects_non_unique_and_multibyte_closers() {
         assert!(unique_ordered_matches(")", &[(4, ')'), (5, ')')]).is_none());
         assert!(unique_ordered_matches("🎉", &[(4, '🎉')]).is_none());
+    }
 
+    #[test]
+    fn closer_offsets_require_a_configured_pair() {
         let pairs: [AutoPair; 1] = ["()".parse().unwrap()];
         assert_eq!(
             candidate_closer_offsets("f()", 2, r#"")")"#, ")", &pairs),
@@ -1921,18 +1083,21 @@ mod tests {
         );
         assert!(candidate_closer_offsets("f()", 2, "x)", ")", &[]).is_none());
         assert!(candidate_closer_offsets(r#"echo "hel""#, 9, r#"lo""#, r#"""#, &pairs).is_none());
+    }
 
+    #[test]
+    fn highlighter_hint_closer_offsets_use_the_configured_pairs() {
         let mut config = Config::default();
         config.auto_pairs.pairs = vec!["()".parse().unwrap()];
         let mut engine_state = EngineState::new();
         engine_state.set_config(config);
         let h = NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()));
+
         assert_eq!(h.hint_closer_offsets("f()", 2, "x)", ")"), Some(vec![1]));
         assert_eq!(h.hint_closer_offsets("[]", 1, "x]", "]"), None);
-        assert_eq!(
-            make_highlighter().hint_closer_offsets("[]", 1, "x]", "]"),
-            Some(vec![1])
-        );
+
+        let h = NuHighlighter::new(Arc::new(EngineState::new()), Arc::new(Stack::new()));
+        assert_eq!(h.hint_closer_offsets("[]", 1, "x]", "]"), Some(vec![1]));
     }
 
     #[test]
@@ -1999,5 +1164,208 @@ mod tests {
         let _ = highlighter.highlight("^definitely_missing_cmd", 0);
         let _ = highlighter.highlight("^another_missing_cmd", 0);
         assert_eq!(engine_state.job_output.drain(), None);
+    }
+
+    /// A highlighter of a shell that has read `source`.
+    fn shell_with(source: &str) -> NuHighlighter {
+        static SHELL: std::sync::LazyLock<EngineState> = std::sync::LazyLock::new(|| {
+            let context = nu_cmd_lang::create_default_context();
+            crate::add_cli_context(nu_command::add_shell_command_context(context))
+        });
+        let mut engine_state = SHELL.clone();
+        let mut working_set = StateWorkingSet::new(&engine_state);
+        nu_parser::parse(&mut working_set, None, source.as_bytes(), false);
+        assert!(
+            working_set.parse_errors.is_empty(),
+            "{:?}",
+            working_set.parse_errors
+        );
+        let delta = working_set.render();
+        engine_state.merge_delta(delta).expect("merge");
+        NuHighlighter::new(Arc::new(engine_state), Arc::new(Stack::new()))
+    }
+
+    /// The style of each byte of `line` painted with the cursor at `cursor`.
+    fn styles(h: &NuHighlighter, line: &str, cursor: usize) -> Vec<Style> {
+        let painted = h.highlight(line, cursor);
+        assert_eq!(painted.raw_string(), line, "the whole line is painted");
+        let of_part = |(style, text): (Style, String)| std::iter::repeat_n(style, text.len());
+        painted.buffer.into_iter().flat_map(of_part).collect()
+    }
+
+    fn style(key: &str) -> Style {
+        get_shape_color(key, &Config::default())
+    }
+
+    /// Checks `parts`, the parts of `line` that follow one another in it, each with the key of the
+    /// style it is painted in.
+    fn assert_painted(h: &NuHighlighter, line: &str, parts: &[(&str, &str)]) {
+        let styles = styles(h, line, line.len());
+        let mut from = 0;
+        for (part, key) in parts {
+            let at = from + line[from..].find(part).expect("the part follows");
+            from = at + part.len();
+            let want = vec![style(key); part.len()];
+            assert_eq!(styles[at..from], want, "{part:?} in {line:?}");
+        }
+    }
+
+    #[rstest]
+    #[case("10kb", &[("10kb", "shape_filesize")])]
+    #[case("5min", &[("5min", "shape_duration")])]
+    #[case("1..2..10", &[("1", "shape_int"), ("..", "shape_range"), ("2", "shape_int"),
+        ("..", "shape_range"), ("10", "shape_int")])]
+    #[case("$env.PATH.0", &[("$env", "shape_variable"), ("PATH", "shape_cell_path"),
+        ("0", "shape_cell_path")])]
+    #[case("ls | get name", &[("ls", "shape_internalcall"), ("name", "shape_cell_path")])]
+    #[case("ls | where size > 1", &[("size", "shape_cell_path"), ("1", "shape_int")])]
+    #[case("def f [a: oneof<int, string>, b?: int = 5, --flag(-f): bool = true] { }", &[
+        ("a:", "shape_signature"), ("oneof", "shape_type"), ("<", "shape_operator"),
+        ("int", "shape_type"), (",", "shape_operator"), ("string", "shape_type"),
+        (">", "shape_operator"), (", b", "shape_signature"), ("?", "shape_operator"),
+        ("int", "shape_type"), ("=", "shape_operator"), ("5", "shape_int"),
+        ("--flag", "shape_flag"), ("-f", "shape_flag"), ("true", "shape_bool")])]
+    #[case("def f [r: record<name: string, size: int>] { }", &[
+        ("name", "shape_signature"), ("string", "shape_type"), ("size", "shape_signature"),
+        ("int", "shape_type")])]
+    #[case(r#"extern tool [--[no-]track(-t), "-c:<s: string@[v a]>": string, host: string@hosts]"#,
+        &[("[no-]", "shape_operator"), ("track", "shape_flag"), ("-t", "shape_flag"),
+        ("\"-c:", "shape_flag"), ("string", "shape_type"), (">", "shape_operator"),
+        ("\"", "shape_flag"), (": ", "shape_signature"), ("string", "shape_type"), ("host:", "shape_signature"), ("@", "shape_operator"),
+        ("hosts", "shape_keyword")])]
+    #[case(r#"type target = [(user: string "@")? host: string] | ["." local: string]"#, &[
+        ("string", "shape_type"), ("\"@\"", "shape_string"), ("?", "shape_operator"),
+        ("|", "shape_pipe"), ("\".\"", "shape_string")])]
+    fn parts_of_a_word_have_their_own_styles(#[case] line: &str, #[case] parts: &[(&str, &str)]) {
+        assert_painted(&shell_with(""), line, parts);
+    }
+
+    const DECLARED: &str = r##"
+        def tmux-variables [] { [] }
+        type tmux-format = [(text | "#{" tmux-expr "}")*]
+        type tmux-expr = string@tmux-variables | ["#{" tmux-expr "}"]
+                       | ["?" tmux-expr "," tmux-format "," tmux-format]
+                       | [("==" | "!=") ":" tmux-expr "," tmux-expr]
+        type tmux-target = [session: string (":" window: string ("." pane: string)?)?]
+        extern tmux [-L: string, ...commands: string@(command --until [";"] --repeat)]
+        extern "tmux new-window" [-d, -t: tmux-target, -F: tmux-format]
+        type find-expr = (term: find-term (("-o" | "-a")? term: find-term)*)
+        type find-term = ("!" term: find-term | "(" expr: find-expr ")"
+                       | -name: glob | -type: string@[f d l]
+                       | -exec: string@(command --until [";" "+"]) | -print)
+        extern find [...start: path, ...expr: find-expr]
+        type ssh-target = [(user: string "@")? host: string (":" port: int)?]
+        extern ssh [destination: ssh-target, ...command: string@(remote destination)]
+    "##;
+
+    #[rstest]
+    #[case("tmux new-window -F '#{?#{==:#{pane_current_command},vim},a,b}' -t work:2.1", &[
+        ("-F", "shape_flag"), ("'", "shape_externalarg"), ("#{?", "shape_operator"),
+        ("pane_current_command", "shape_string"), (",", "shape_operator"),
+        ("a", "shape_externalarg"), (",", "shape_operator"), ("b", "shape_externalarg"),
+        ("}", "shape_operator"), ("-t", "shape_flag"), ("work", "shape_string"),
+        (":", "shape_operator"), ("2", "shape_string"), (".", "shape_operator"),
+        ("1", "shape_string")])]
+    #[case("tmux new-window -F '#{?#{==:#{pane_cur", &[
+        ("#{?", "shape_operator"), ("pane_cur", "shape_string")])]
+    #[case("ssh bob@host:22", &[
+        ("bob", "shape_string"), ("@", "shape_operator"), ("22", "shape_int")])]
+    #[case("sudo find . '(' -name '*.tmp' -o -type f ')' -exec rm '{}' +", &[
+        ("find", "shape_external"), ("-name", "shape_flag"), ("*.tmp", "shape_filepath"),
+        ("-o", "shape_flag"), ("rm", "shape_external"), ("+", "shape_operator")])]
+    fn a_declared_call_is_painted_as_its_declaration_reads_it(
+        #[case] line: &str,
+        #[case] parts: &[(&str, &str)],
+    ) {
+        // The wrappers nu_scripts declares hand the rest of the line to their command.
+        let wrappers = include_str!("../../../tests/fixtures/wrappers.nu");
+        let h = shell_with(&format!("{DECLARED}\n{wrappers}"));
+        assert_painted(&h, line, parts);
+        for (end, _) in line.char_indices() {
+            styles(&h, &line[..end], end);
+        }
+    }
+
+    /// A call that would take more to read than a key press is to wait for is painted by the
+    /// types of its parameters alone, the first of its words as the last.
+    #[test]
+    fn a_declared_call_that_takes_too_much_to_read_is_not_painted_by_halves() {
+        let h = shell_with(DECLARED);
+        for (terms, name, value) in [
+            (8, "shape_flag", "shape_string"),
+            (1000, "shape_globpattern", "shape_globpattern"),
+        ] {
+            let line = format!("find .{} -name x", " -type l".repeat(terms));
+            assert_painted(&h, &line, &[("-type", name), ("l", value), ("-name", name)]);
+        }
+    }
+
+    #[test]
+    fn painting_runs_no_completer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("ran");
+        let completer = format!(
+            "def tmux-variables [] {{ touch '{}'; [pane_id] }}",
+            marker.to_string_lossy()
+        );
+        let h = shell_with(&DECLARED.replace("def tmux-variables [] { [] }", &completer));
+        let line = "tmux new-window -F '#{pane_id}'";
+        assert_painted(&h, line, &[("pane_id", "shape_string")]);
+        assert!(!marker.exists());
+    }
+
+    #[rstest]
+    #[case("if true { 1 } else { 2 }", 23, &[19, 23])]
+    #[case("if true { 1 } else { 2 }", 19, &[19, 23])]
+    #[case("let x = 1; match $x { 1 => 2 }", 20, &[20, 29])]
+    #[case("let a = ()", 8, &[8, 9])]
+    #[case("(1 + 2) | math abs", 7, &[0, 6])]
+    #[case("[1, [2], 3]", 0, &[0, 10])]
+    #[case("[1, [2], 3]", 4, &[4, 6])]
+    #[case("echo \"(\" (1)", 9, &[9, 11])]
+    #[case("(1) # (", 0, &[0, 2])]
+    #[case("def f [a: int] { }", 6, &[6, 13])]
+    #[case("^find . '(' -name x ')'", 9, &[9, 21])]
+    #[case("tmux new-window -F '#{?#{pane_id},a,b}'", 21, &[21, 37])]
+    #[case("tmux new-window -F '#{?#{pane_id},a,b}'", 24, &[24, 32])]
+    // nothing to match, or no bracket at the cursor
+    #[case("(1 + 2", 0, &[])]
+    #[case("(1 + 2]", 0, &[])]
+    #[case("(1 + 2)", 3, &[])]
+    #[case("1 + (2)", 0, &[])]
+    fn the_bracket_at_the_cursor_and_its_pair_are_marked(
+        #[case] line: &str,
+        #[case] cursor: usize,
+        #[case] marked: &[usize],
+    ) {
+        let styles = styles(&shell_with(DECLARED), line, cursor);
+        let underlined: Vec<_> = (0..line.len())
+            .filter(|&at| styles[at].is_underline)
+            .collect();
+        assert_eq!(underlined, marked);
+    }
+
+    #[test]
+    fn a_word_being_typed_is_not_garbage_yet() {
+        let h = shell_with("");
+        let garbage = style("shape_garbage");
+        for (line, cursor, wrong) in [
+            ("echo $e", 7, false),
+            ("echo $e", 6, false),
+            ("1 + ", 4, false),
+            ("$", 1, false),
+            ("echo $e", 2, true),
+            ("echo $e | ls", 8, true),
+            ("echo $e | ls", 12, true),
+        ] {
+            let found = styles(&h, line, cursor).contains(&garbage);
+            assert_eq!(found, wrong, "{line:?} at {cursor}");
+        }
+        assert_painted(&h, "echo $e", &[("$e", "shape_variable")]);
+
+        let settled = highlight_syntax(&h.engine_state, &h.stack, "echo $e", 7);
+        assert_eq!(settled.found_garbage, Some(Span::new(5, 7)));
+        let last = settled.text.buffer.last().cloned();
+        assert_eq!(last, Some((garbage, "$e".into())));
     }
 }

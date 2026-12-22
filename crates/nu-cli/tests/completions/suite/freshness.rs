@@ -171,6 +171,35 @@ fn a_source_that_says_nothing_is_run_again_when_a_file_it_read_changed(
     shell.at("tool ⌶").offers(after);
 }
 
+/// A file that a pattern would match is one a source reads: it is run again once there is one.
+#[rstest]
+#[case::opened("open v* | lines", "vex", &["v1"], &["v1", "v2"])]
+#[case::listed("ls v* | get name", "vex", &["ver"], &["ver", "vex"])]
+#[case::found("glob '{ver,vex}' | path basename", "vex", &["ver"], &["ver", "vex"])]
+#[case::found_below("glob '{one,two}/v*' | path basename", "two/vex", &[], &["vex"])]
+fn a_source_is_run_again_when_there_is_another_file_its_pattern_matches(
+    #[case] body: &str,
+    #[case] another: &str,
+    #[case] before: &[&str],
+    #[case] after: &[&str],
+) {
+    let shell = shell("", body);
+    shell.at("tool ⌶").offers(before);
+    shell.write(another, "\nv2");
+    shell.at("tool ⌶").offers(after);
+}
+
+/// What a source gave is offered to who waited for it, though the file it read was written just
+/// before: too short a time for a change to show, so that the rows are not kept.
+#[rstest]
+fn rows_of_a_file_just_written_are_offered(#[values(Asks::Script, Asks::Prompt)] asks: Asks) {
+    let shell = shell("", "open ver | lines");
+    for version in ["v2", "v3"] {
+        shell.write("ver", version);
+        assert_eq!(asks.tool(&shell), [version]);
+    }
+}
+
 /// A source that failed is run again before long, whatever it says of the rows it gives: it
 /// gave none.
 #[test]

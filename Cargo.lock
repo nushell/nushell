@@ -4996,8 +4996,10 @@ dependencies = [
 name = "nu-completion"
 version = "0.117.1"
 dependencies = [
+ "filetime",
  "nu-protocol",
  "nu-utils",
+ "tempfile",
 ]
 
 [[package]]

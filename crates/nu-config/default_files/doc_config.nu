@@ -301,9 +301,9 @@ $env.config.status_line.enable = true
 
 # status_line.errors (bool): Draw in red what is wrong with the line, unless the
 # cursor is still typing it or the line is unfinished, as with an open `{`, and
-# while the cursor is on it, show the error as text on the status line,
-# prefixed with `✗`. A line that `use`s a module not
-# loaded yet is not checked, since the module loads only when the line runs.
+# say it on the status line in place of the parts below, prefixed with `✗`: the
+# error at the cursor, or else the first. A line that `use`s a module not loaded
+# yet is not checked, since the module loads only when the line runs.
 # Default: true
 $env.config.status_line.errors = true
 
@@ -380,15 +380,20 @@ $env.config.completions.partial = true
 $env.config.completions.opening = true
 
 # completions.examples (string): How the examples of a command's help show in its preview.
-# "folded": Behind the preview, a `▸ 5 examples` label on its frame; the key that cycles
-#           previews unfolds them, and Alt+Down walks through them to take one.
-# "shown":  Unfolded from the start, under the rest of the preview.
-# "off":    Never. A preview holds no examples, and nothing in it can be taken.
+# "folded": The first few, with how many more there are on the preview's frame.
+# "shown":  All of them.
+# "off":    None.
 # Default: "folded"
 $env.config.completions.examples = "folded"
 
-# completions.persistent_menus: no longer has any effect. Completions stay
-# open while the line is edited.
+# completions.persistent_menus (bool): Controls whether active menus stay open while editing.
+# true: Erasing characters (or emptying the commandline) refilters the menu instead of
+# closing it; the menu closes on Esc, Ctrl-C, or when a value is accepted.
+# Applies to all menus, including the history menu.
+# false: A backspace closes the menu when completions.quick is enabled, and any edit
+# that ends the word being completed or empties the commandline closes it.
+# Default: false
+$env.config.completions.persistent_menus = false
 
 # completions.use_ls_colors (bool): Apply LS_COLORS to file/path completions.
 # true: Use LS_COLORS for styling file completions.
@@ -441,8 +446,8 @@ $env.config.completions.cache = {answers: 100, sources: 256, cells: 250_000, unt
 # a `.nu` file in a directory or in a directory inside it, as in nu_scripts' `custom-completions`.
 # Where two declare a command, the earlier directory wins. `completions` in `$nu.data-dir`, where
 # `fetch` of `std/completions` downloads modules, comes first. Paths are absolute, or start with
-# `~`. A module of a command that is a nushell command, as `find` is, is not loaded on demand:
-# `use` it.
+# `~`. A module of a command that is a nushell command, as `find` is, is loaded once `^find` is
+# named, and leaves `find` as it is.
 # Default: []
 $env.config.completions.modules = []
 
@@ -456,8 +461,8 @@ $env.config.completions.modules = []
 # `command`, `flag`, `value`, `variable`, `cell-path`), or for a command its kind of command
 # (`external`). Each is a closure given {value, display, kind, description, path, width}
 # (`path` absolute for a file or a directory) that returns text, a list of lines, or a value
-# to draw as a table; `null` leaves the shell's preview. A completer's own `preview` comes
-# first.
+# to draw as a table; `null` leaves the shell's preview. It runs in the background, for at
+# most ten seconds. A completer's own `preview` comes first.
 # Default: {}
 $env.config.completions.previewers = {}
 
@@ -596,12 +601,10 @@ $env.config.completions.external.completer = null
 # Tab takes a lone suggestion, types what several share (with `completions.quick` and
 # `completions.partial` on), and otherwise selects one without changing the line; Enter takes it.
 
-# Selecting a suggestion pops its preview out of the frame to the right, and Alt+P unfolds and
-# hides previews; Alt+Up, Alt+Down and the mouse wheel scroll a long one. A command previews its
-# examples, and one that takes only what is piped into it (`first`, `length`, `str upcase`) what
-# it gives for the line before it, when that line only reads. A directory previews its entries,
-# a file its metadata and its start, a variable its value. In the normal modes of vi and helix,
-# the panel shows what the line gives through the command under the cursor instead.
+# Selecting a suggestion pops its preview out of the frame to the right, or under it where there
+# is no room beside it. A command previews its examples, those that take what the line pipes into
+# it first; a directory its entries, a file its metadata and its start, a variable its value.
+# What `completions.previewers` and slow files preview is drawn once it is ready.
 
 # What was typed wrong is answered where it is typed: a misspelt name or flag is offered as the
 # one meant (`gti` → `git`, `--hepl` → `--help`), and a word that runs a command into its
@@ -1168,8 +1171,8 @@ $env.config.hooks.command_not_found = null
 # the same as the `SwitchMode` above. An unknown mode name is a config error.
 
 # Example: Open a completion menu with what completion remembered (see `completions.cache`)
-# found out again. `refresh: true` on a `send: menu` event does that for any menu without a
-# `source`; it only opens a menu when none is open, so `esc` closes one first. The default
+# found out again. `refresh: true` on a `send: menu` event does that for any menu; it
+# only opens a menu when none is open, so `esc` closes one first. The default
 # `refresh_completions` binding is this one on F5, for `completion_menu`:
 # $env.config.keybindings ++= [
 #   {
@@ -1213,8 +1216,8 @@ $env.config.abbreviations = {}
 # The completion panel is a framed list at the word being completed, with a preview of the
 # selected item flowing out of its right edge. Tab types what the matches share, then moves a
 # highlight over the first one without touching the line; Enter takes the highlighted item, Esc
-# drops the highlight and then closes the panel. While it is open the mouse selects (a click on
-# the highlighted row takes it), the wheel moves the highlight, and a click elsewhere closes it.
+# drops the highlight and then closes the panel. A click selects a row, and on the highlighted
+# one takes it.
 # A menu's `marker` is kept for old configs and no longer shown.
 #
 # Each menu must declare its input behavior with one of:

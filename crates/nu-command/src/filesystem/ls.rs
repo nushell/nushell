@@ -309,7 +309,7 @@ impl Command for Ls {
             None
         } else {
             for pattern in &pattern_arg {
-                super::util::record_glob_read(engine_state, &cwd, pattern.item.as_ref());
+                super::util::record_pattern_read(engine_state, &cwd, pattern.item.as_ref());
             }
             Some(pattern_arg)
         };

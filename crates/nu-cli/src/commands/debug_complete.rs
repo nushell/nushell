@@ -1,15 +1,12 @@
 use super::commandline::extract_input_buffer;
 use crate::completions::{
-    CompletionCache, CompletionEngine, Trace,
-    declared::answer_line,
-    history_reader,
-    on_demand::{OnDemand, Wait, with_modules},
+    CompletionCache, CompletionEngine, Loaded, Trace, declared::answer_line, history_reader,
     tables::table_cache,
 };
 use nu_completion::Answer;
 use nu_engine::command_prelude::*;
 use nu_utils::time::Instant;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 /// Shared cache across `debug complete` invocations so `cached` reflects cross-run hits and
 /// history frecency is scanned only when the history grows.
@@ -137,12 +134,8 @@ as given, with the `reason` and the position `at` in the returned list."
             },
         };
         let cursor = line.floor_char_boundary(cursor.min(line.len()));
-        // The completion modules the line names, as the prompt has them loaded.
-        let on_demand = OnDemand::of_session(engine_state);
-        on_demand.read_now(engine_state, &stack.get_config(engine_state));
-        let base = Arc::new(engine_state.clone());
-        let loaded = with_modules(Some(&on_demand), &base, &line, Wait::Yes);
-        let engine_state = &*loaded;
+        let loaded = Loaded::for_line(engine_state, stack, &line[..cursor]);
+        let engine_state: &EngineState = &loaded;
 
         let cache = CACHE.get_or_init(CompletionCache::default);
         if let Some(history) = history_reader(engine_state).and_then(|reader| reader()) {
@@ -152,18 +145,17 @@ as given, with the `reason` and the position `at` in the returned list."
         }
         let trace = Trace::default();
         let started = Instant::now();
-        let engine = CompletionEngine::new(engine_state, stack)
+        let engine = CompletionEngine::new(&loaded, stack)
             .caching_in(cache)
             .traced(trace.clone())
-            .with_usage(cache.usage());
-        // A script waits for slow sources, as `declared` below does, rather than answering
-        // without them the way a prompt that keeps being typed at would.
-        let shown = crate::completions::host::patiently(|| {
-            engine.fetch_completions_for_editor(&line, cursor)
-        });
+            .with_usage(cache.usage())
+            .patient();
+        let shown = engine.fetch_completions_for_editor(&line, cursor);
         let message = engine.message(!shown.is_empty());
         let elapsed = started.elapsed();
-        let declared = answer_line(engine_state, stack, &line, cursor).map_or_else(
+        // Before `declared` asks the engine again, which the trace would show too.
+        let traced = trace.finish(head);
+        let declared = answer_line(&engine, &line, cursor).map_or_else(
             || Value::nothing(head),
             |answer| declared(&answer, &line, head),
         );
@@ -172,7 +164,7 @@ as given, with the `reason` and the position `at` in the returned list."
             "line" => Value::string(line, head),
             "cursor" => Value::int(cursor as i64, head),
         };
-        report.extend(trace.finish(head));
+        report.extend(traced);
         report.insert(
             "shown",
             Value::list(shown.into_iter().map(|s| s.explain(head)).collect(), head),
@@ -325,14 +317,4 @@ fn kept(engine_state: &EngineState, span: Span) -> Value {
         })
         .collect();
     Value::list(rows, span)
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(DebugComplete)
-    }
 }

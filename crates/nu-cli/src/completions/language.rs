@@ -2,15 +2,14 @@
 //! and the values to fix them to, the parent's flags in a route, and type names.
 
 use super::{
-    Candidates, Context, Detail, SemanticSuggestion, sources::active_overlay_frames,
-    to_reedline_span,
+    Candidates, Context,
+    sources::{active_overlay_frames, flags},
 };
 use nu_parser::{BUILTIN_TYPE_NAMES, cursor::SpecPart, table_columns, table_named};
 use nu_protocol::{
     BuiltinTable, ElementKind, SuggestionKind, SyntaxShape, TableRef, Type, TypeAliasId, Value,
     engine::CommandType,
 };
-use reedline::Suggestion;
 
 const BUILTIN_TABLES: [(BuiltinTable, &str); 7] = [
     (BuiltinTable::Hosts, "known hosts"),
@@ -53,7 +52,6 @@ pub(crate) fn candidates(part: &SpecPart, ctx: &Context) -> Candidates {
 
 struct Offer<'c> {
     ctx: &'c Context<'c>,
-    span: reedline::Span,
     candidates: Candidates,
 }
 
@@ -61,7 +59,6 @@ impl<'c> Offer<'c> {
     fn new(ctx: &'c Context<'c>) -> Self {
         Self {
             ctx,
-            span: to_reedline_span(ctx.span, ctx.offset),
             candidates: Candidates::default(),
         }
     }
@@ -72,20 +69,8 @@ impl<'c> Offer<'c> {
         description: Option<String>,
         kind: SuggestionKind,
     ) {
-        self.candidates.push(SemanticSuggestion {
-            suggestion: Suggestion {
-                value: value.into(),
-                description,
-                span: self.span,
-                append_whitespace: false,
-                ..Suggestion::default()
-            },
-            detail: Detail {
-                kind: Some(kind),
-                ..Detail::default()
-            },
-            ..SemanticSuggestion::default()
-        });
+        let item = self.ctx.offer(value, kind).described(description);
+        self.candidates.push(item.ends_word(false));
     }
 
     fn sources(&mut self) {
@@ -176,12 +161,9 @@ impl<'c> Offer<'c> {
         };
         let decl = ws.get_decl(decl_id);
         let Some(ext) = decl.as_extern() else {
-            for flag in &decl.signature().named {
-                self.push(
-                    format!("--{}", flag.long),
-                    Some(flag.desc.clone()).filter(|d| !d.is_empty()),
-                    SuggestionKind::Flag,
-                );
+            self.candidates = flags(decl_id, self.ctx);
+            for (_, item) in &mut self.candidates.items {
+                item.suggestion.append_whitespace = false;
             }
             return;
         };
@@ -193,11 +175,8 @@ impl<'c> Offer<'c> {
                         for spelling in flag.spellings() {
                             if !seen.contains(&spelling) {
                                 seen.push(spelling.clone());
-                                self.push(
-                                    spelling,
-                                    Some(el.description.clone()).filter(|d| !d.is_empty()),
-                                    SuggestionKind::Flag,
-                                );
+                                let desc = Some(el.description.clone());
+                                self.push(spelling, desc, SuggestionKind::Flag);
                             }
                         }
                     }

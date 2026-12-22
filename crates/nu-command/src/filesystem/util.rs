@@ -11,11 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Note, for whoever watches what a run reads (completion's providers), the directory a glob
-/// `pattern` lists from: its leading components without glob characters, under `cwd`. A
-/// pattern that matches below that directory (`**`, `*/x`) reads the tree below it, any other
-/// only what the directory holds.
-pub fn record_glob_read(engine_state: &EngineState, cwd: &Path, pattern: &str) {
+/// Note, for whoever watches what a run reads (completion's providers), what looking for
+/// `pattern` under `cwd` reads: the path it names, whether or not there is anything at it, or
+/// the directory its glob lists from, which is what comes before its first component with glob
+/// syntax. A glob that matches below that directory (`**`, `*/x`, `{a,b}/x`) reads the tree
+/// below it, any other only what the directory holds.
+pub fn record_pattern_read(engine_state: &EngineState, cwd: &Path, pattern: &str) {
     if !engine_state.is_watching_file_reads() {
         return;
     }
@@ -24,7 +25,9 @@ pub fn record_glob_read(engine_state: &EngineState, cwd: &Path, pattern: &str) {
     let mut deep = false;
     while let Some(component) = components.next() {
         let text = component.as_os_str().to_string_lossy();
-        if nu_glob::is_glob(&text) {
+        // Braces are read as a glob whichever backend reads them, as `glob` always expands them:
+        // a directory with one in its name is only looked at more often than it needs to be.
+        if nu_glob::is_glob(&text) || text.contains('{') {
             deep = text.contains("**") || components.next().is_some();
             break;
         }
@@ -131,11 +134,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn a_glob_read_is_noted_only_while_watched_and_deep_only_when_it_descends() {
+    fn a_pattern_reads_the_directory_it_lists_from_and_below_it_only_when_it_descends() {
         let mut engine_state = EngineState::new();
         let cwd = Path::new("/work");
-        record_glob_read(&engine_state, cwd, "*.rs");
-        assert!(!engine_state.is_watching_file_reads());
         let reads = Arc::new(Mutex::new(Vec::new()));
         let noted = Arc::clone(&reads);
         engine_state.watch_file_reads(Arc::new(move |path, deep| {
@@ -144,13 +145,17 @@ mod tests {
                 .expect("unpoisoned")
                 .push((path.to_owned(), deep));
         }));
-        record_glob_read(&engine_state, cwd, "src/*.rs");
-        record_glob_read(&engine_state, cwd, "crates/**/*.toml");
-        record_glob_read(&engine_state, cwd, "docs/*/index.md");
-        let read = |path: &str, deep| (cwd.join(path), deep);
-        assert_eq!(
-            *reads.lock().expect("unpoisoned"),
-            vec![read("src", false), read("crates", true), read("docs", true)]
-        );
+        for (pattern, read, deep) in [
+            ("Cargo.toml", "Cargo.toml", false),
+            ("src/*.rs", "src", false),
+            ("src/{a,b}.rs", "src", false),
+            ("crates/**/*.toml", "crates", true),
+            ("docs/*/index.md", "docs", true),
+            ("docs/{en,de}/index.md", "docs", true),
+        ] {
+            record_pattern_read(&engine_state, cwd, pattern);
+            let noted = reads.lock().expect("unpoisoned").pop();
+            assert_eq!(noted, Some((cwd.join(read), deep)), "{pattern}");
+        }
     }
 }

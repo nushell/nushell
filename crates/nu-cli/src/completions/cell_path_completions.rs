@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use crate::completions::{
-    Candidates, Context, Detail, Order, Origin, SemanticSuggestion,
+    Candidates, Context, Order, Origin, SemanticSuggestion,
     data::{evaluate, rows},
     taking, to_reedline_span,
 };
@@ -13,7 +13,6 @@ use nu_protocol::{
     engine::{Stack, StateWorkingSet},
     eval_const::eval_constant,
 };
-use reedline::Suggestion;
 
 use super::{
     quote::{Spelling, quote},
@@ -59,7 +58,7 @@ pub(crate) fn cell_path(full_cell_path: &FullCellPath, cursor: usize, ctx: &Cont
         read_rows(path_members, current_span, ctx).unwrap_or_else(|| by_type(rows))
     } else if let Ok(value) = eval_cell_path(
         ctx.working_set,
-        ctx.stack,
+        &ctx.stack,
         &full_cell_path.head,
         path_members,
         span,
@@ -187,28 +186,13 @@ fn member_suggestion(
     ty: Option<&Type>,
     span: reedline::Span,
 ) -> SemanticSuggestion {
-    let value = quote(
-        name,
-        Spelling {
-            member: true,
-            ..Spelling::default()
-        },
+    SemanticSuggestion::new(
+        quote(name, Spelling::MEMBER),
+        SuggestionKind::CellPath,
+        span,
     )
-    .into_owned();
-    SemanticSuggestion {
-        suggestion: Suggestion {
-            value,
-            span,
-            description,
-            append_whitespace: ty.is_none_or(|ty| !taking::has_members(ty)),
-            ..Suggestion::default()
-        },
-        detail: Detail {
-            kind: Some(SuggestionKind::CellPath),
-            ..Detail::default()
-        },
-        ..Default::default()
-    }
+    .described(description)
+    .ends_word(ty.is_none_or(|ty| !taking::has_members(ty)))
 }
 
 fn keep_column_order(candidates: &mut Candidates, ctx: &Context) {

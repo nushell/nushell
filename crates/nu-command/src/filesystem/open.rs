@@ -104,6 +104,8 @@ impl Command for Open {
             //FIXME: `open` should not have to do this
             path.item = path.item.strip_ansi_string_unlikely();
 
+            super::util::record_pattern_read(engine_state, &cwd, path.item.as_ref());
+
             let arg_span = path.span;
             // let path_no_whitespace = &path.item.trim_end_matches(|x| matches!(x, '\x09'..='\x0d'));
 
@@ -120,11 +122,6 @@ impl Command for Open {
                     )
                     .map_err(|err| match err {
                         ShellError::Io(mut err) => {
-                            // A file that is not there was looked for: what watches the
-                            // files a run reads is to see it when it is there.
-                            let wanted = path.item.as_ref();
-                            engine_state
-                                .record_file_read(&nu_path::expand_path_with(wanted, &cwd, true));
                             err.kind = err.kind.not_found_as(NotFound::File);
                             err.span = arg_span;
                             err.into()

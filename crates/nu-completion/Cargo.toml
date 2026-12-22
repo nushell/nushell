@@ -14,5 +14,9 @@ bench = false
 nu-protocol = { workspace = true }
 nu-utils = { workspace = true }
 
+[dev-dependencies]
+filetime = { workspace = true }
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

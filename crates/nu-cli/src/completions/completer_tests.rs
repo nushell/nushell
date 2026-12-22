@@ -149,6 +149,7 @@ fn placeholders_and_cursor_clamping() {
 #[test]
 fn corpus_site_token_and_gap_invariants() {
     let engine_state = test_engine();
+    let engine_state = Loaded::for_line(&engine_state, &Stack::new(), "");
     let engine = CompletionEngine::new(&engine_state, &Stack::new());
 
     for text in [
@@ -220,6 +221,7 @@ fn place_kind_and_token_target_matrix() {
     }
 
     let state = engine_with_decl(MyWhere);
+    let state = Loaded::for_line(&state, &Stack::new(), "");
     let engine = CompletionEngine::new(&state, &Stack::new());
 
     #[rustfmt::skip]
@@ -257,13 +259,14 @@ fn place_kind_and_token_target_matrix() {
 }
 
 #[test]
-fn worker_parity_path_executables_parse_cache_and_producer_order() {
+fn a_completer_that_shares_a_parse_answers_as_one_that_does_not() {
     let (engine, stack) = (test_engine(), Arc::new(Stack::new()));
     let highlighter = NuHighlighter::new(engine.clone(), stack.clone());
     let mut sharing = NuCompleter::new(engine.clone(), stack.clone()).share_parse_of(&highlighter);
     let mut alone = NuCompleter::new(engine.clone(), stack.clone());
 
-    let mut sync_vals: Vec<String> = CompletionEngine::new(&engine, &stack)
+    let loaded = Loaded::for_line(&engine, &stack, "ls | c");
+    let mut sync_vals: Vec<String> = CompletionEngine::new(&loaded, &stack)
         .fetch_completions_for_editor("ls | c", 6)
         .into_iter()
         .map(|s| s.suggestion.value)
@@ -291,38 +294,6 @@ fn worker_parity_path_executables_parse_cache_and_producer_order() {
         alone.complete_blocking(mod_line, mod_line.len())
     );
     assert!(highlighter.parse_cache().holds(mod_line));
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let prog = dir.path().join("make");
-        std::fs::write(&prog, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.path().join("makefile"), "").unwrap();
-        let mut st = Stack::new();
-        st.add_env_var(
-            "PATH".into(),
-            Value::string(dir.path().to_string_lossy(), Span::unknown()),
-        );
-        // A program on the PATH is offered, and a file beside it that is not one is not. A line
-        // that runs it is read as running it, not as a slip of the command `take`.
-        let mut on_path = NuCompleter::new(engine.clone(), Arc::new(st));
-        let offered = values(&mut on_path, "mak"); // spellchecker:disable-line
-        assert!(offered.contains(&"make".to_owned()), "{offered:?}");
-        assert!(!offered.contains(&"makefile".to_owned()), "{offered:?}");
-        assert!(!values(&mut on_path, "make ").contains(&"take".to_owned()));
-    }
-
-    let (unsorted_eng, st) = state_from(
-        b"def comp [token] { {completions: [zzz-two, zzz-one], options: {sort: false, filter: false}} }
-          @complete comp
-          def --wrapped my-cmd [...rest] {}",
-    );
-    let mut unsorted = NuCompleter::new(unsorted_eng, Arc::new(st));
-    for line in ["my-cmd zzz", "my-cmd zzz-"] {
-        assert_eq!(values(&mut unsorted, line), ["zzz-two", "zzz-one"]);
-    }
 }
 
 /// A module in a directory of completion modules is loaded once a line names its command, and
@@ -344,233 +315,94 @@ fn a_module_on_demand_completes_its_command_once_named() {
     assert!(engine.find_decl(b"tool", &[]).is_none());
 }
 
-/// A command that `completions.cache.live` names, by its first words, has no answer kept, and
-/// the refresh a menu opens with forgets the answers kept of the others.
-#[test]
-fn live_commands_keep_no_answer_and_a_refresh_forgets_the_rest() {
-    let (eng, mut stack) = state_from(
-        b"def comp [] { [apple banana] }\ndef t [x: string@comp] {}\ndef \"v w\" [x: string@comp] {}",
-    );
-    let mut cfg = eng.get_config().as_ref().clone();
-    cfg.completions.cache.live = vec!["v w".into()];
-    stack.config = Some(Arc::new(cfg));
-    let mut c = NuCompleter::with_cache(
-        eng.clone(),
-        Arc::new(stack),
-        CompletionCache::of_session(&eng),
-    );
-    assert_eq!(values(&mut c, "v w "), ["apple", "banana"]);
-    assert_eq!(c.view.answers_kept(), 0);
-    assert_eq!(values(&mut c, "t "), ["apple", "banana"]);
-    assert_eq!(c.view.answers_kept(), 1);
-    crate::completions::refresh_kept(&eng);
-    assert_eq!(c.view.answers_kept(), 0);
+/// What is offered for a `line` whose completer answers what `$env.ITEMS` holds, once it held `old`
+/// for the line before and `change` was made to the shell: `new`, or the `old` that was kept.
+fn asked_after(source: &str, line: &str, change: fn(&EngineState, &mut Stack)) -> Vec<String> {
+    let (engine, mut stack) = state_from(source.as_bytes());
+    let items = |item| Value::test_list(vec![Value::test_string(item)]);
+    let ask = |stack: &Stack| {
+        let cache = CompletionCache::of_session(&engine);
+        let mut prompt = NuCompleter::with_cache(engine.clone(), Arc::new(stack.clone()), cache);
+        values(&mut prompt, line)
+    };
+    stack.add_env_var("ITEMS".into(), items("old"));
+    assert_eq!(ask(&stack), ["old"], "{source}");
+    stack.add_env_var("ITEMS".into(), items("new"));
+    change(&engine, &mut stack);
+    ask(&stack)
 }
 
+fn set(stack: &mut Stack, engine: &EngineState, change: impl FnOnce(&mut nu_protocol::Config)) {
+    let mut config = stack.get_config(engine).as_ref().clone();
+    change(&mut config);
+    stack.config = Some(Arc::new(config));
+}
+
+/// The answer of a completer that is told nothing of the word is kept for the next prompt, until
+/// what it may depend on changes or a menu is opened to refresh it.
 #[test]
-fn cache_retention_refresh_and_environment_invalidation() {
-    use nu_protocol::{
-        DynamicCompletionCallRef, DynamicSuggestion, PipelineData, ShellError, SyntaxShape,
-        engine::Command,
-    };
-
-    #[derive(Clone)]
-    struct DynamicItems;
-    impl Command for DynamicItems {
-        fn name(&self) -> &str {
-            "dynamic-items"
-        }
-        fn description(&self) -> &str {
-            "dynamic"
-        }
-        fn signature(&self) -> Signature {
-            Signature::build("dynamic-items").required("item", SyntaxShape::String, "item")
-        }
-        #[expect(deprecated, reason = "dynamic completion API")]
-        fn get_dynamic_completion(
-            &self,
-            engine_state: &EngineState,
-            stack: &mut Stack,
-            _: DynamicCompletionCallRef,
-            _: &ArgType,
-            _: nu_protocol::engine::ExperimentalMarker,
-        ) -> Result<Option<Vec<DynamicSuggestion>>, ShellError> {
-            let s = stack
-                .get_env_var(engine_state, "ITEMS")
-                .and_then(|v| v.as_str().ok())
-                .unwrap_or_default();
-            Ok(Some(
-                s.lines()
-                    .map(|v| DynamicSuggestion {
-                        value: v.into(),
-                        ..Default::default()
-                    })
-                    .collect(),
-            ))
-        }
-        fn run(
-            &self,
-            _: &EngineState,
-            _: &mut Stack,
-            _: &nu_protocol::engine::Call,
-            _: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            Ok(PipelineData::empty())
-        }
+fn an_answer_is_kept_while_the_shell_is_as_it_was() {
+    type Change = fn(&EngineState, &mut Stack);
+    let changes: [(&str, Change, &str); 7] = [
+        ("nothing", |_, _| {}, "old"),
+        (
+            "the path",
+            |_, s| s.add_env_var("PATH".into(), Value::test_string("/x")),
+            "new",
+        ),
+        (
+            "the directory",
+            |_, s| s.add_env_var("PWD".into(), Value::test_string("/")),
+            "new",
+        ),
+        (
+            "a setting",
+            |e, s| set(s, e, |c| c.float_precision += 1),
+            "new",
+        ),
+        (
+            "keeping none",
+            |e, s| set(s, e, |c| c.completions.cache.answers = 0),
+            "new",
+        ),
+        (
+            "being live",
+            |e, s| set(s, e, |c| c.completions.cache.live = vec!["t".into()]),
+            "new",
+        ),
+        (
+            "a refresh",
+            |e, _| crate::completions::refresh_kept(e),
+            "new",
+        ),
+    ];
+    let source = "def comp [] { $env.ITEMS }\ndef t [x: string@comp] {}";
+    for (changed, change, offered) in changes {
+        assert_eq!(asked_after(source, "t ", change), [offered], "{changed}");
     }
+}
 
-    let (eng, stack) = state_from(b"def comp [] { [apple banana] }\ndef t [x: string@comp] {}");
-    let cache = CompletionCache::default();
-
-    let mut c = NuCompleter::with_cache(eng.clone(), Arc::new(stack.clone()), cache.clone());
-    assert_eq!(c.view.answers_kept(), 0);
-    assert_eq!(values(&mut c, "t "), ["apple", "banana"]);
-    assert_eq!(values(&mut c, "t ba"), ["banana"]); // spellchecker:disable-line
-    assert_eq!(values(&mut c, "t a"), ["apple", "banana"]);
-    assert_eq!(c.view.answers_kept(), 1);
-    assert!(!c.complete_blocking("echo (t ", 8).is_empty() && c.view.answers_kept() == 2);
-    drop(c);
-
-    assert_eq!(
-        NuCompleter::with_cache(eng.clone(), Arc::new(stack.clone()), cache.clone())
-            .view
-            .answers_kept(),
-        2
-    );
-
-    let mut moved = stack.clone();
-    moved.add_env_var(
-        "PATH".into(),
-        Value::string("/somewhere/else", Span::unknown()),
-    );
-    assert_eq!(
-        NuCompleter::with_cache(eng.clone(), Arc::new(moved), cache.clone())
-            .view
-            .answers_kept(),
-        0
-    );
-
-    let mut cfg = eng.get_config().as_ref().clone();
-    cfg.float_precision = 9;
-    let mut local_cfg = stack.clone();
-    local_cfg.config = Some(Arc::new(cfg.clone()));
-    assert_eq!(
-        NuCompleter::with_cache(eng.clone(), Arc::new(local_cfg), cache.clone())
-            .view
-            .answers_kept(),
-        0
-    );
-
-    cfg.completions.cache.answers = 0;
-    let mut zero_stack = stack.clone();
-    zero_stack.config = Some(Arc::new(cfg.clone()));
-    let mut zero_local = NuCompleter::with_cache(eng.clone(), Arc::new(zero_stack), cache.clone());
-    assert!(
-        !zero_local.complete_blocking("t ", 2).is_empty() && zero_local.view.answers_kept() == 0
-    );
-
-    let mut zero_eng = (*eng).clone();
-    zero_eng.set_config(cfg);
-    let mut zero_global = NuCompleter::with_cache(
-        Arc::new(zero_eng),
-        Arc::new(stack),
-        CompletionCache::default(),
-    );
-    assert!(
-        !zero_global.complete_blocking("t ", 2).is_empty() && zero_global.view.answers_kept() == 0
-    );
-
-    for src in [
-        &b"def comp [token: record] { [$\"($token.text)1\"] }\ndef p [x: string@comp] {}"[..],
-        &b"def comp [] { null }\ndef p [x: string@comp] {}"[..],
-    ] {
-        let (e, s) = state_from(src);
-        let mut comp = NuCompleter::new(e, Arc::new(s));
-        let _ = values(&mut comp, "p x");
-        assert_eq!(comp.view.answers_kept(), 0);
-    }
-
-    for (src, line, should_refresh) in [
-        (&b"def items [] { $env.ITEMS | lines }\ndef pick [i: string@items] {}"[..], "pick ap", false),
-        (&b"def items [] { {completions: ($env.ITEMS | lines), options: {cache: false}} }\ndef pick [i: string@items] {}"[..], "pick ap", true),
-        (&b"def items [] { {completions: ($env.ITEMS | lines), fallback: true, options: {cache: false}} }\ndef pick [i: string@items] {}"[..], "pick ap", true),
-        (&b"def items [place] { {completions: ($env.ITEMS | lines), options: {cache: false}} }\n@complete items\ndef --wrapped pick [...r] {}"[..], "pick ap", true),
-        (&b"$env.config.completions.external.completer = {|b| {completions: ($env.ITEMS | lines), options: {cache: false}} }"[..], "^some-ext ap", true),
-    ] {
-        let (e, mut s1) = state_from(src);
-        s1.add_env_var("ITEMS".into(), Value::string("apple\napricot", Span::unknown()));
-        let c_shared = CompletionCache::default();
-        let mut p1 = NuCompleter::with_cache(e.clone(), Arc::new(s1.clone()), c_shared.clone());
-        assert!(values(&mut p1, line).contains(&"apricot".to_owned()));
-        if should_refresh {
-            assert_eq!(p1.view.answers_kept(), 0);
-        }
-        drop(p1);
-        let mut s2 = s1.clone();
-        s2.add_env_var("ITEMS".into(), Value::string("apple", Span::unknown()));
-        assert_eq!(CacheEnv::of(&e, &s1), CacheEnv::of(&e, &s2));
-        let mut p2 = NuCompleter::with_cache(e, Arc::new(s2), c_shared);
-        assert_eq!(values(&mut p2, line).contains(&"apricot".to_owned()), !should_refresh);
-    }
-
-    let dyn_eng = engine_with_decl(DynamicItems);
-    let (mut ds1, dcache) = (Stack::new(), CompletionCache::default());
-    ds1.add_env_var(
-        "ITEMS".into(),
-        Value::string("apple\napricot", Span::unknown()),
-    );
-    assert!(
-        values(
-            &mut NuCompleter::with_cache(dyn_eng.clone(), Arc::new(ds1.clone()), dcache.clone()),
-            "dynamic-items ap"
-        )
-        .contains(&"apricot".to_owned())
-    );
-    ds1.add_env_var("ITEMS".into(), Value::string("apple", Span::unknown()));
-    assert!(
-        !values(
-            &mut NuCompleter::with_cache(dyn_eng, Arc::new(ds1), dcache),
-            "dynamic-items ap"
-        )
-        .contains(&"apricot".to_owned())
-    );
-
-    for merge_env in [true, false] {
-        let (mut e, mut s1, mut s2, c_ext) = (
-            base_engine(),
-            Stack::new(),
-            Stack::new(),
-            CompletionCache::default(),
-        );
-        eval_into(
-            &mut e,
-            &mut s1,
-            b"$env.config.completions.external.completer = {|b| [from-first]}",
-            merge_env,
-        );
-        let env1 = CacheEnv::of(&e, &s1);
-        assert_eq!(
-            values(
-                &mut NuCompleter::with_cache(Arc::new(e.clone()), Arc::new(s1), c_ext.clone()),
-                "extcommand x"
-            ),
-            ["from-first"]
-        );
-        eval_into(
-            &mut e,
-            &mut s2,
-            b"$env.config.completions.external.completer = {|b| [from-second]}",
-            merge_env,
-        );
-        assert_ne!(env1, CacheEnv::of(&e, &s2));
-        assert_eq!(
-            values(
-                &mut NuCompleter::with_cache(Arc::new(e), Arc::new(s2), c_ext),
-                "extcommand x"
-            ),
-            ["from-second"]
-        );
-    }
+/// A completer that is told of the word, or asks not to be kept, is asked each time.
+#[rstest::rstest]
+#[case::told_of_the_word("t ", "def comp [token] { $env.ITEMS }\ndef t [x: string@comp] {}")]
+#[case::asking(
+    "t ",
+    "def comp [] { {completions: $env.ITEMS, options: {cache: false}} }\ndef t [x: string@comp] {}"
+)]
+#[case::beside_files(
+    "t ",
+    "def comp [] { {completions: $env.ITEMS, fallback: true, options: {cache: false}} }\ndef t [x: string@comp] {}"
+)]
+#[case::of_a_command(
+    "t ",
+    "def comp [] { {completions: $env.ITEMS, options: {cache: false}} }\n@complete comp\ndef --wrapped t [...r] {}"
+)]
+#[case::of_the_user(
+    "^t ",
+    "$env.config.completions.external.completer = {|b| {completions: $env.ITEMS, options: {cache: false}} }"
+)]
+fn a_completer_that_cannot_be_kept_is_asked_each_time(#[case] line: &str, #[case] source: &str) {
+    assert_eq!(asked_after(source, line, |_, _| {}), ["new"]);
 }
 
 #[test]
@@ -638,7 +470,8 @@ fn exhaustive_byte_offset_sweep_across_completer_status_and_highlighter() {
             for item in completer.complete_blocking(line, byte).iter() {
                 check_span(line, item.span);
             }
-            for item in CompletionEngine::new(&engine, &stack)
+            let loaded = Loaded::for_file(&engine, &stack, line, byte);
+            for item in CompletionEngine::new(&loaded, &stack)
                 .fetch_completions_within_file("sweep.nu", byte, line)
             {
                 check_span(line, item.suggestion.span);

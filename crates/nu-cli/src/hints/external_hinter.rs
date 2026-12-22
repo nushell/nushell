@@ -1,3 +1,4 @@
+use crate::completions::completer::isolated_stack;
 use log::error;
 use nu_ansi_term::Style;
 use nu_engine::ClosureEvalOnce;
@@ -72,11 +73,9 @@ impl ExternalHinter {
         )
         .map_err(|err| format!("failed to build context record: {err}"))?;
 
-        // Reuse completion-worker isolation so external commands cannot inherit
-        // Reedline's terminal through stdin, stdout or stderr.
-        let stack = Stack::with_parent(self.stack.clone())
-            .suppress_output()
-            .suppress_stdin();
+        // Reuse completion-worker isolation: external commands cannot inherit Reedline's terminal
+        // through stdin, stdout or stderr, and no hook runs for a line that is still being typed.
+        let stack = isolated_stack(&self.engine_state, self.stack.clone(), true);
         let result = ClosureEvalOnce::try_new(
             self.engine_state.as_ref(),
             &stack,
@@ -308,6 +307,27 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn no_hook_runs_for_a_hint() {
+        let mut engine_state =
+            nu_command::add_shell_command_context(nu_cmd_lang::create_default_context());
+        crate::gather_parent_env_vars(&mut engine_state, &std::env::current_dir().unwrap());
+        let mut config = (**engine_state.get_config()).clone();
+        config.hooks.command_not_found = Some(Value::test_string("'the hook ran'"));
+        engine_state.set_config(config);
+        let mut hinter = create_hinter_with_engine(
+            "{|ctx| try { ^no-such-program } catch {|err| $err.rendered }}",
+            engine_state,
+        );
+
+        let hint = hinter.handle("", 0, &history(), false, "/tmp");
+
+        assert!(
+            hint.contains("not found") && !hint.contains("the hook ran"),
+            "{hint}"
+        );
     }
 
     #[cfg(unix)]

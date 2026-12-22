@@ -1,12 +1,9 @@
-use crate::completions::{
-    Candidates, Context, Detail, Order, SemanticSuggestion, to_reedline_span,
-};
+use crate::completions::{Candidates, Context, Order, SemanticSuggestion};
 use nu_protocol::{
     ENV_VARIABLE_ID, SuggestionKind, Type, Value,
     ast::{self, Comparison, Expr, Expression, NOT_PRECEDENCE, Operator},
     engine::StateWorkingSet,
 };
-use reedline::Suggestion;
 use strum::{EnumMessage, IntoEnumIterator};
 
 use super::cell_path_completions::eval_cell_path;
@@ -16,6 +13,13 @@ struct OperatorItem {
     pub description: String,
     /// How tightly the operator binds, which decides what it takes as its left-hand side.
     pub precedence: u8,
+}
+
+impl OperatorItem {
+    fn offer(self, ctx: &Context) -> SemanticSuggestion {
+        ctx.offer(self.symbols, SuggestionKind::Operator)
+            .described(self.description)
+    }
 }
 
 fn operator_to_item<T: EnumMessage + AsRef<str> + Into<Operator>>(op: T) -> OperatorItem {
@@ -238,30 +242,8 @@ pub(crate) fn connectors(ctx: &Context) -> Candidates {
         needle: Some(ctx.prefix_str().into_owned()),
         ..Candidates::default()
     };
-    let span = to_reedline_span(ctx.span, ctx.offset);
     for op in JOINING {
-        let OperatorItem {
-            symbols,
-            description,
-            ..
-        } = operator_to_item(op);
-        candidates.push_as(
-            symbols.clone(),
-            SemanticSuggestion {
-                suggestion: Suggestion {
-                    value: symbols,
-                    description: Some(description),
-                    span,
-                    append_whitespace: true,
-                    ..Suggestion::default()
-                },
-                detail: Detail {
-                    kind: Some(SuggestionKind::Operator),
-                    ..Detail::default()
-                },
-                ..Default::default()
-            },
-        );
+        candidates.push(operator_to_item(op).offer(ctx));
     }
     candidates
 }
@@ -288,28 +270,13 @@ pub(crate) fn operators(left: &Expression, ctx: &Context) -> Candidates {
         order: Order::RankedThenGiven,
         ..Candidates::default()
     };
-    let span = to_reedline_span(ctx.span, ctx.offset);
     let mut operand = Some(left);
     while let Some(lhs) = operand {
         for item in operators_of(lhs, ctx) {
             if !std::ptr::eq(bound_by(left, item.precedence), lhs) {
                 continue;
             }
-            candidates.push(SemanticSuggestion {
-                suggestion: Suggestion {
-                    // Already owned — moved, not cloned.
-                    value: item.symbols,
-                    description: Some(item.description),
-                    span,
-                    append_whitespace: true,
-                    ..Suggestion::default()
-                },
-                detail: Detail {
-                    kind: Some(SuggestionKind::Operator),
-                    ..Detail::default()
-                },
-                ..Default::default()
-            });
+            candidates.push(item.offer(ctx));
         }
         operand = match &lhs.expr {
             Expr::BinaryOp(_, _, rhs) => Some(rhs),
@@ -323,7 +290,7 @@ pub(crate) fn operators(left: &Expression, ctx: &Context) -> Candidates {
 /// The operators that take `left_hand_side` as their left-hand side.
 fn operators_of(left_hand_side: &Expression, ctx: &Context) -> Vec<OperatorItem> {
     let working_set = ctx.working_set;
-    let stack = ctx.stack;
+    let stack = &ctx.stack;
     let mut needs_assignment_ops = true;
     // A column of the rows piped in (`size` in `ls | where size`) has the type the rows give it.
     let column_type = match (&left_hand_side.expr, ctx.rows) {

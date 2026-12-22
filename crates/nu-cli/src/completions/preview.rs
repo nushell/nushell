@@ -4,364 +4,587 @@
 //!
 //! A custom completer may say what to preview with a `preview` key in the record of a
 //! suggestion: a value, or a closure that returns one and is called only once the suggestion
-//! is selected. Its `help` key, of the same kind, is what shows once the preview is unfolded,
-//! as does the description past its first line, which the hint line does not show.
+//! is selected. Its `help` key, of the same kind, shows under that, as does the description past
+//! its first line, which the hint line does not show, and the examples of a command that use the
+//! flag or the argument that is offered.
 //!
-//! What is offered as a flag or an argument of a command also folds the command's help for that
-//! place under its preview: what the flag or the parameter is, and the examples that use it.
+//! A preview runs what the user wrote and reads files, so the editor has only [`Previews`], which
+//! makes them on a thread of its own.
 
 use super::{
-    Detail, ENV_VAR_SOURCE, HelpFor, catch_completion_panic, command_help, command_help::RowMap,
-    kind_name, report, sources,
+    Detail, ENV_VAR_SOURCE, SuggestionKind, catch_completion_panic, command_help,
+    completer::isolated_stack,
+    host::{LatestSlot, lock, stopped_by},
+    kind_name,
+    on_demand::{OnDemand, Wait, with_modules},
+    report, sources,
+    tables::{RUN_LIMIT, deadlines::stop_after},
 };
 use crate::status_line::StatusStyles;
 use nu_ansi_term::Style;
+use nu_completion::{Stop, WeakStop};
 use nu_engine::{ClosureEvalOnce, eval_ir_call, eval_variable};
 use nu_protocol::{
-    Config, DeclId, ExamplesMode, Filesize, FilesizeFormatter, PipelineData, Record, ShellError,
-    Span, SuggestionKind, TrimStrategy, Value,
-    engine::{CommandType, EngineState, Stack, StateWorkingSet},
+    Config, DeclId, ExamplesMode, PipelineData, Record, ShellError, Span, TrimStrategy, Value,
+    engine::{Closure, CommandType, EngineState, Stack, StateWorkingSet},
     ir, record,
 };
-use nu_table::{NuTable, TableTheme, TextStyle, string_wrap};
-use reedline::Suggestion;
+use nu_table::string_wrap;
+use reedline::{PanelPreview, RepaintSignal, Suggestion};
 use std::{
     fs,
     io::{BufRead, BufReader},
-    ops::Range,
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const FRAME_COLUMNS: u16 = 4;
-pub(super) const ROWS: usize = 200;
+/// How long the editor waits for a preview before it paints without it.
+const PATIENCE: Duration = Duration::from_millis(50);
+const ROWS: usize = 200;
 const HEAD: u64 = 64 * 1024;
 const PARSED: u64 = 256 * 1024;
 const THEME: &str = "light";
 const NARROWEST_COLUMN: usize = 6;
 const COLUMN_FRAME: usize = 3;
 
-/// Structured preview of a suggestion: initial `rows`, optional `more` rows behind a fold, a
-/// short `summary` label for the fold footer, and optional clickable example replacements.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Preview {
-    pub(crate) rows: Vec<String>,
-    pub(crate) more: Vec<String>,
-    pub(crate) summary: String,
-    pub(crate) picks: Vec<(Range<usize>, Suggestion)>,
+/// The previews of a panel. The editor waits [`PATIENCE`] for the one it asks for, goes on
+/// without it, and is told by [`Late`] once it is made. Asking for another stops the last, and
+/// one that isn't made in [`RUN_LIMIT`] is stopped.
+pub(crate) struct Previews {
+    engine_state: Arc<EngineState>,
+    stack: Arc<Stack>,
+    on_demand: Arc<OnDemand>,
+    worker: LatestSlot,
+    asked: Option<Asked>,
+    late: Late,
 }
 
-impl Preview {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.more.is_empty()
+/// The preview asked for last. Its run ends with it.
+struct Asked {
+    item: Suggestion,
+    width: u16,
+    run: WeakStop,
+    answer: Arc<Answer>,
+    /// What to show until the answer is there: the preview the same suggestion had in the last
+    /// list, if it had one.
+    meanwhile: Option<PanelPreview>,
+}
+
+/// A preview, on its way from the thread that makes it to the editor.
+struct Answer {
+    state: Mutex<Making>,
+    made: Condvar,
+    late: Late,
+}
+
+enum Making {
+    Started,
+    /// The editor went on, and is to be told.
+    Left,
+    Made(Option<PanelPreview>),
+}
+
+/// Tells the editor that a preview it went on without is made.
+#[derive(Clone)]
+pub(crate) struct Late {
+    arrived: Arc<AtomicBool>,
+    repaint: RepaintSignal,
+}
+
+impl Late {
+    pub(crate) fn new(repaint: RepaintSignal) -> Self {
+        Self {
+            arrived: Arc::default(),
+            repaint,
+        }
     }
 
-    pub(crate) fn is_foldable(&self) -> bool {
-        !self.more.is_empty()
+    fn arrive(&self) {
+        self.arrived.store(true, Ordering::Release);
+        self.repaint.request_repaint();
     }
 
-    pub(crate) fn fold_label(&self) -> Option<&str> {
-        (!self.summary.is_empty() && self.is_foldable()).then_some(self.summary.as_str())
+    /// Whether a preview arrived since this was last asked.
+    pub(crate) fn take(&self) -> bool {
+        self.arrived.swap(false, Ordering::Acquire)
+    }
+}
+
+impl Answer {
+    fn new(late: Late) -> Self {
+        Self {
+            state: Mutex::new(Making::Started),
+            made: Condvar::new(),
+            late,
+        }
     }
 
-    /// Fold an auxiliary help section (`section_rows` + `map`) underneath `self`, inserting a
-    /// titled divider rule when `self` already has content of its own.
-    fn fold_section(
-        &mut self,
-        examples: &mut RowMap,
-        section_rows: Vec<String>,
-        map: RowMap,
-        section_summary: String,
-        rule_fn: impl FnOnce(&str) -> String,
-    ) {
-        if section_rows.is_empty() {
+    /// Settle on `preview`, unless something was settled on already.
+    fn make(&self, preview: Option<PanelPreview>) {
+        let mut state = lock(&self.state);
+        if matches!(*state, Making::Made(_)) {
             return;
         }
-        if !self.is_empty() {
-            self.more.push(rule_fn(&section_summary));
+        let before = std::mem::replace(&mut *state, Making::Made(preview));
+        drop(state);
+        self.made.notify_all();
+        if matches!(before, Making::Left) {
+            self.late.arrive();
         }
-        let at = self.rows.len() + self.more.len();
-        examples.extend(map.into_iter().map(|(r, c)| (at + r.start..at + r.end, c)));
-        self.more.extend(section_rows);
-        if !section_summary.is_empty() {
-            if !self.summary.is_empty() {
-                self.summary.push_str(" · ");
-            }
-            self.summary.push_str(&section_summary);
+    }
+
+    /// The preview, if it is made in `patience`, or what to show `meanwhile`.
+    fn wait(
+        &self,
+        patience: Duration,
+        meanwhile: impl FnOnce() -> Option<PanelPreview>,
+    ) -> Option<PanelPreview> {
+        let (mut state, _) = self
+            .made
+            .wait_timeout_while(lock(&self.state), patience, |state| {
+                !matches!(state, Making::Made(_))
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Making::Made(preview) = &*state {
+            return preview.clone();
+        }
+        *state = Making::Left;
+        drop(state);
+        meanwhile()
+    }
+}
+
+impl Asked {
+    fn is(&self, item: &Suggestion, width: u16) -> bool {
+        let detail = |item: &Suggestion| item.data_ref::<Detail>().map(std::ptr::from_ref);
+        self.width == width
+            && self.item.value == item.value
+            && self.item.description == item.description
+            && detail(&self.item) == detail(item)
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.upgrade() {
+            run.stop();
         }
     }
 }
 
-impl From<Vec<String>> for Preview {
-    fn from(rows: Vec<String>) -> Self {
+impl Previews {
+    pub(crate) fn new(engine_state: Arc<EngineState>, stack: &Stack, late: Late) -> Self {
         Self {
-            rows,
-            ..Self::default()
+            on_demand: OnDemand::of_session(&engine_state),
+            stack: isolated_stack(&engine_state, Arc::new(stack.clone()), true),
+            engine_state,
+            worker: LatestSlot::new("completion preview"),
+            asked: None,
+            late,
         }
+    }
+
+    /// The preview of `item` in `width` columns, `…` while it is being made, or none.
+    pub(crate) fn of(&mut self, item: &Suggestion, width: u16) -> Option<PanelPreview> {
+        let last = self.asked.take_if(|asked| !asked.is(item, width));
+        let (asked, patience) = match self.asked.take() {
+            Some(asked) => (asked, Duration::ZERO),
+            None => (self.ask(item, width, last), PATIENCE),
+        };
+        let asked = self.asked.insert(asked);
+        let waiting = || PanelPreview::new(vec!["…".into()]);
+        asked.answer.wait(patience, || {
+            Some(asked.meanwhile.clone().unwrap_or_else(waiting))
+        })
+    }
+
+    fn ask(&self, item: &Suggestion, width: u16, last: Option<Asked>) -> Asked {
+        let (run, answer) = (Stop::default(), Arc::new(Answer::new(self.late.clone())));
+        let asked = Asked {
+            item: item.clone(),
+            width,
+            run: run.downgrade(),
+            answer: Arc::clone(&answer),
+            meanwhile: last
+                .filter(|last| last.item.value == item.value)
+                .and_then(|last| last.answer.wait(Duration::ZERO, || last.meanwhile.clone())),
+        };
+        // The suggestion may name a command of a module that was loaded to complete the line.
+        let engine_state = with_modules(Some(&self.on_demand), &self.engine_state, "", Wait::No);
+        let (stack, item) = (Arc::clone(&self.stack), item.clone());
+        self.worker.submit(move || {
+            if run.is_stopped() {
+                return;
+            }
+            let expired = Arc::clone(&answer);
+            stop_after(RUN_LIMIT, &run, move |run| {
+                let said = format!("stopped after {} s", RUN_LIMIT.as_secs());
+                expired.make(Some(PanelPreview::new(vec![said])));
+                run.stop();
+            });
+            let mut engine_state = EngineState::clone(&engine_state);
+            engine_state.set_editor_owned_output(true);
+            stopped_by(&mut engine_state, &run);
+            let canvas = Canvas {
+                engine_state: &engine_state,
+                stack: &stack,
+                width: usize::from(width).max(8),
+            };
+            let made = match catch_completion_panic(|| canvas.preview(&item)) {
+                _ if run.is_stopped() => return,
+                Ok(Ok(preview)) => Some(preview),
+                Ok(Err(err)) => {
+                    report(format!("a preview failed: {err}"));
+                    None
+                }
+                Err(_) => None,
+            };
+            answer.make(made.filter(|preview| !preview.is_empty()));
+        });
+        asked
     }
 }
 
-pub(super) fn inner_width(width: u16) -> usize {
-    usize::from(width.saturating_sub(FRAME_COLUMNS)).max(8)
+/// What a preview is made from, and the columns it is drawn in.
+#[derive(Clone, Copy)]
+pub(super) struct Canvas<'a> {
+    pub(super) engine_state: &'a EngineState,
+    pub(super) stack: &'a Stack,
+    pub(super) width: usize,
+}
+
+/// Add `block` to `lines`, a blank line after what they hold.
+pub(super) fn add_block(lines: &mut Vec<String>, block: Vec<String>) {
+    if !lines.is_empty() && !block.is_empty() {
+        lines.push(String::new());
+    }
+    lines.extend(block);
 }
 
 pub(super) fn after_first_line(text: &str) -> &str {
     text.split_once('\n').map_or("", |(_, rest)| rest.trim())
 }
 
-pub(super) fn example_summary(count: usize, more: bool, using: Option<&str>) -> String {
-    if count == 0 {
-        return String::new();
+impl Canvas<'_> {
+    /// The style of what is said beside the content.
+    pub(super) fn quiet(&self) -> Style {
+        StatusStyles::text_style(self.engine_state, self.stack, &self.config())
     }
-    let mid = if more { " more" } else { "" };
-    let noun = if count == 1 { "example" } else { "examples" };
-    using.map_or_else(
-        || format!("{count}{mid} {noun}"),
-        |l| format!("{count}{mid} {noun} using {l}"),
-    )
-}
 
-pub(super) fn quiet(engine_state: &EngineState, stack: &Stack) -> Style {
-    StatusStyles::text_style(engine_state, stack, &stack.get_config(engine_state))
-}
+    fn config(&self) -> Arc<Config> {
+        self.stack.get_config(self.engine_state)
+    }
 
-fn rule(engine_state: &EngineState, stack: &Stack, title: &str, cols: usize) -> String {
-    let title = cut(title, cols.saturating_sub(5));
-    let fill = cols.saturating_sub(title.width() + 3);
-    quiet(engine_state, stack)
-        .paint(format!("─ {title} {}", "─".repeat(fill)))
-        .to_string()
-}
+    fn rule(&self, title: &str) -> String {
+        let title = cut(title, self.width.saturating_sub(5));
+        let fill = self.width.saturating_sub(title.width() + 3);
+        self.quiet()
+            .paint(format!("─ {title} {}", "─".repeat(fill)))
+            .to_string()
+    }
 
-fn command_of(engine_state: &EngineState, detail: &Detail) -> Option<String> {
-    match (&detail.kind, detail.help_at.as_deref()) {
-        (Some(SuggestionKind::Command(_, Some(id))), _) => {
-            Some(engine_state.get_decl(*id).name().to_owned())
+    /// The preview of `item`: what it is, then its help, the rest of its description, and the
+    /// examples that use it.
+    fn preview(&self, item: &Suggestion) -> Result<PanelPreview, ShellError> {
+        let Some(detail) = item.data_ref::<Detail>() else {
+            return Ok(PanelPreview::default());
+        };
+        let mode = self.config().completions.examples;
+        let command = match &detail.kind {
+            Some(SuggestionKind::Command(_, id)) => *id,
+            _ => None,
+        };
+        let mut out = match (self.content(item, detail)?, command) {
+            (Some(lines), _) => PanelPreview::new(lines),
+            (None, Some(id)) => command_help::command(self, id, detail.input.as_deref(), mode)?,
+            (None, None) => PanelPreview::default(),
+        };
+        if let Some(help) = &detail.help {
+            add_block(&mut out.lines, self.custom(help)?);
         }
-        (_, Some(at)) => Some(match &at.command {
-            HelpFor::Decl(id) => engine_state.get_decl(*id).name().to_owned(),
-            HelpFor::External(name) => name.clone(),
-        }),
-        _ => None,
-    }
-}
-
-/// Evaluate `$env.config.completions.previewers` closure for `item`'s kind if configured.
-fn previewed_by_config(
-    engine_state: &EngineState,
-    stack: &Stack,
-    item: &Suggestion,
-    detail: &Detail,
-    width: usize,
-) -> Result<Option<Vec<String>>, ShellError> {
-    let config = stack.get_config(engine_state);
-    let Some(kind) = &detail.kind else {
-        return Ok(None);
-    };
-    let (name, of) = kind_name(kind);
-    let Some(previewer) = of
-        .as_deref()
-        .and_then(|k| config.completions.previewers.get(k))
-        .or_else(|| config.completions.previewers.get(name))
-    else {
-        return Ok(None);
-    };
-    let span = Span::unknown();
-    let display = item.display_value();
-    let path = matches!(kind, SuggestionKind::File | SuggestionKind::Directory)
-        .then(|| engine_state.cwd(Some(stack)).ok())
-        .flatten()
-        .map(|cwd| nu_path::expand_path_with(display, cwd, true));
-    let opt_str = |s: Option<&str>| s.map_or(Value::nothing(span), |s| Value::string(s, span));
-    let arg = Value::record(
-        record! {
-            "value" => Value::string(&item.value, span),
-            "display" => Value::string(display, span),
-            "kind" => Value::string(of.unwrap_or_else(|| name.to_owned()), span),
-            "description" => opt_str(item.description.as_deref()),
-            "path" => opt_str(path.as_ref().and_then(|p| p.to_str())),
-            "width" => Value::int(i64::try_from(width).unwrap_or(i64::MAX), span),
-        },
-        span,
-    );
-    let value = ClosureEvalOnce::try_new(engine_state, stack, previewer.clone(), span)?
-        .add_arg(arg)?
-        .run_with_input(PipelineData::empty())?
-        .into_value(span)?;
-    Ok(match value {
-        Value::Nothing { .. } => None,
-        Value::String { val, .. } => Some(val.lines().map(str::to_owned).collect()),
-        Value::List { vals, .. } if vals.iter().all(|v| matches!(v, Value::String { .. })) => Some(
-            vals.iter()
-                .filter_map(|v| v.as_str().ok().map(str::to_owned))
-                .collect(),
-        ),
-        other => Some(draw(engine_state, stack, other, width, ROWS)?),
-    })
-}
-
-/// Build the structured [`Preview`] for `item` within `width` columns (including frame).
-pub(crate) fn preview(
-    engine_state: &EngineState,
-    stack: &Stack,
-    item: &Suggestion,
-    width: u16,
-    place: Option<(&str, usize)>,
-) -> Preview {
-    let detail = item.data_ref::<Detail>();
-    let cols = inner_width(width);
-    let mode = stack.get_config(engine_state).completions.examples;
-    let made = catch_completion_panic(|| -> Result<(Preview, RowMap), ShellError> {
-        let Some(detail) = detail else {
-            return Ok(Default::default());
-        };
-        let name = item.display_value();
-        let command = command_of(engine_state, detail);
-        let element =
-            place.and_then(|(line, cur)| line.get(super::examples::command_at(line, cur)));
-        let typed = command_help::Typed {
-            input: detail.input.as_deref(),
-            args: element
-                .zip(command.as_deref())
-                .map(|(el, c)| command_help::args_of(el, c))
-                .unwrap_or_default(),
-        };
-
-        let (mut out, mut examples) =
-            primary_preview(engine_state, stack, item, detail, name, cols, mode, &typed)?;
-
-        let own_help = matches!(&detail.kind, Some(SuggestionKind::Command(_, Some(_))));
-        let mut extra = match &detail.help {
-            Some(help) => custom_rows(engine_state, stack, help, cols)?,
-            None => Vec::new(),
-        };
-        if let Some(rest) = item
-            .description
-            .as_deref()
-            .filter(|_| !own_help)
-            .map(after_first_line)
-            && !rest.is_empty()
+        if command.is_none()
+            && let Some(description) = &item.description
         {
-            if !extra.is_empty() {
-                extra.push(String::new());
-            }
-            extra.extend(draw(
-                engine_state,
-                stack,
-                Value::string(rest, Span::unknown()),
-                cols,
-                ROWS,
-            )?);
+            add_block(
+                &mut out.lines,
+                wrap(after_first_line(description), self.width, None),
+            );
         }
-        if !extra.is_empty() {
-            if !out.more.is_empty() {
-                out.more.push(String::new());
-            }
-            out.more.extend(extra);
-        }
-
         if mode != ExamplesMode::Off
             && let Some(at) = &detail.help_at
-            && let Some(c) = command_help::at(
-                engine_state,
-                stack,
+            && let Some(examples) = command_help::at(
+                self.engine_state,
                 at,
                 item.value.trim(),
-                cols,
+                detail.input.as_deref(),
                 out.is_empty(),
-                &typed,
-            )?
+            )
         {
-            out.fold_section(&mut examples, c.rows, c.map, c.summary, |t| {
-                rule(engine_state, stack, t, cols)
-            });
+            let summary = examples.summary();
+            if out.is_empty() {
+                out.lines = examples.draw(self)?;
+            } else if mode == ExamplesMode::Shown {
+                out.lines.push(self.rule(&summary));
+                out.lines.extend(examples.draw(self)?);
+                return Ok(out);
+            }
+            out.footer = Some(summary);
         }
-        if mode == ExamplesMode::Shown && !out.more.is_empty() {
-            out.rows.extend(std::mem::take(&mut out.more));
-            out.summary.clear();
-        }
-        Ok((out, examples))
-    });
+        Ok(out)
+    }
 
-    let (mut out, examples) = match made {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(err)) => {
-            report(format!("a preview failed: {err}"));
-            return Preview::default();
-        }
-        Err(_) => return Preview::default(),
-    };
-    if let Some((line, cursor)) = place {
-        let head = detail.and_then(|d| command_of(engine_state, d));
-        out.picks = examples
-            .into_iter()
-            .map(|(r, code)| {
-                (
-                    r,
-                    super::examples::take_into(&code, head.as_deref(), line, cursor),
+    /// What `item` itself is: what its completer says, then what `completions.previewers` says,
+    /// then what there is to show of one of its kind.
+    fn content(
+        &self,
+        item: &Suggestion,
+        detail: &Detail,
+    ) -> Result<Option<Vec<String>>, ShellError> {
+        let name = item.display_value();
+        if let Some(custom) = &detail.preview {
+            if detail.kind == Some(SuggestionKind::CellPath)
+                && let Value::Record { val, .. } = custom
+                && let Some(doc) = sources::config_section_for_member(
+                    name,
+                    &val.columns().map(String::as_str).collect::<Vec<_>>(),
                 )
-            })
-            .collect();
+            {
+                return Ok(Some(wrap(&doc, self.width, None)));
+            }
+            return self.custom(custom).map(Some);
+        }
+        if let Some(lines) = self.previewer(item, detail)? {
+            return Ok(Some(lines));
+        }
+        match &detail.kind {
+            Some(SuggestionKind::Directory | SuggestionKind::File) => self.path(name),
+            Some(SuggestionKind::Variable) => self.variable(name),
+            Some(SuggestionKind::Value(_)) if detail.source.as_deref() == Some(ENV_VAR_SOURCE) => {
+                self.stack
+                    .get_env_var(self.engine_state, name)
+                    .map(|value| self.draw(value.clone(), ROWS))
+                    .transpose()
+            }
+            _ => Ok(None),
+        }
     }
-    out
-}
 
-#[expect(clippy::too_many_arguments)]
-fn primary_preview(
-    engine_state: &EngineState,
-    stack: &Stack,
-    item: &Suggestion,
-    detail: &Detail,
-    name: &str,
-    width: usize,
-    mode: ExamplesMode,
-    typed: &command_help::Typed,
-) -> Result<(Preview, RowMap), ShellError> {
-    if let Some(custom) = &detail.preview {
-        let rows = if detail.kind == Some(SuggestionKind::CellPath)
-            && let Value::Record { val, .. } = custom
-            && let Some(doc) = sources::config_section_for_member(
-                name,
-                &val.columns().map(String::as_str).collect::<Vec<_>>(),
-            ) {
-            draw(
-                engine_state,
-                stack,
-                Value::string(doc, Span::unknown()),
-                width,
-                ROWS,
-            )?
-        } else {
-            custom_rows(engine_state, stack, custom, width)?
+    /// What the closure of `$env.config.completions.previewers` for the kind of `item` gives.
+    fn previewer(
+        &self,
+        item: &Suggestion,
+        detail: &Detail,
+    ) -> Result<Option<Vec<String>>, ShellError> {
+        let config = self.config();
+        let Some(kind) = &detail.kind else {
+            return Ok(None);
         };
-        return Ok((Preview::from(rows), RowMap::new()));
-    }
-    if let Some(rows) = previewed_by_config(engine_state, stack, item, detail, width)? {
-        return Ok((Preview::from(rows), RowMap::new()));
-    }
-    let plain = |rows: Vec<String>| (Preview::from(rows), RowMap::new());
-    Ok(match &detail.kind {
-        Some(SuggestionKind::Command(_, Some(id))) => {
-            if mode == ExamplesMode::Off {
-                Default::default()
-            } else {
-                command_help::command(engine_state, stack, *id, width, typed)?
+        let (name, of) = kind_name(kind);
+        let Some(previewer) = of
+            .as_deref()
+            .and_then(|k| config.completions.previewers.get(k))
+            .or_else(|| config.completions.previewers.get(name))
+        else {
+            return Ok(None);
+        };
+        let span = Span::unknown();
+        let display = item.display_value();
+        let path = matches!(kind, SuggestionKind::File | SuggestionKind::Directory)
+            .then(|| self.engine_state.cwd(Some(self.stack)).ok())
+            .flatten()
+            .map(|cwd| nu_path::expand_path_with(display, cwd, true));
+        let opt_str = |s: Option<&str>| s.map_or(Value::nothing(span), |s| Value::string(s, span));
+        let arg = Value::record(
+            record! {
+                "value" => Value::string(&item.value, span),
+                "display" => Value::string(display, span),
+                "kind" => Value::string(of.unwrap_or_else(|| name.to_owned()), span),
+                "description" => opt_str(item.description.as_deref()),
+                "path" => opt_str(path.as_ref().and_then(|p| p.to_str())),
+                "width" => Value::int(i64::try_from(self.width).unwrap_or(i64::MAX), span),
+            },
+            span,
+        );
+        Ok(match self.run(previewer, Some(arg))? {
+            Value::Nothing { .. } => None,
+            Value::String { val, .. } => Some(val.lines().map(str::to_owned).collect()),
+            Value::List { vals, .. } if vals.iter().all(|v| matches!(v, Value::String { .. })) => {
+                Some(vals.iter().filter_map(|v| v.coerce_string().ok()).collect())
             }
+            other => Some(self.draw(other, ROWS)?),
+        })
+    }
+
+    fn run(&self, closure: &Closure, arg: Option<Value>) -> Result<Value, ShellError> {
+        let span = Span::unknown();
+        let mut eval =
+            ClosureEvalOnce::try_new(self.engine_state, self.stack, closure.clone(), span)?;
+        if let Some(arg) = arg {
+            eval = eval.add_arg(arg)?;
         }
-        Some(SuggestionKind::Directory | SuggestionKind::File) => {
-            plain(path_rows(engine_state, stack, name, width)?)
+        eval.run_with_input(PipelineData::empty())?.into_value(span)
+    }
+
+    /// What a completer gave as `preview` or `help`: a value, or a closure that gives it.
+    fn custom(&self, custom: &Value) -> Result<Vec<String>, ShellError> {
+        let value = match custom {
+            Value::Closure { val, .. } => self.run(val, None)?,
+            value => value.clone(),
+        };
+        self.draw(value, ROWS)
+    }
+
+    fn variable(&self, name: &str) -> Result<Option<Vec<String>>, ShellError> {
+        StateWorkingSet::new(self.engine_state)
+            .find_variable(name.as_bytes())
+            .map(|id| {
+                let value = eval_variable(self.engine_state, self.stack, id, Span::unknown())?;
+                self.draw(value, ROWS)
+            })
+            .transpose()
+    }
+
+    fn path(&self, name: &str) -> Result<Option<Vec<String>>, ShellError> {
+        let Ok(cwd) = self.engine_state.cwd(Some(self.stack)) else {
+            return Ok(None);
+        };
+        let path = nu_path::expand_path_with(name.trim_end_matches(['/', '\\']), cwd, true);
+        if path.is_dir() {
+            let span = Span::unknown();
+            let list = entries(&path)
+                .into_iter()
+                .map(|(is_dir, entry_name, size)| {
+                    let sz = if is_dir {
+                        Value::nothing(span)
+                    } else {
+                        Value::filesize(i64::try_from(size).unwrap_or(i64::MAX), span)
+                    };
+                    Value::record(
+                        record! {
+                            "name" => Value::string(entry_name, span),
+                            "type" => Value::string(if is_dir { "dir" } else { "file" }, span),
+                            "size" => sz,
+                        },
+                        span,
+                    )
+                })
+                .collect();
+            return self.draw(Value::list(list, span), ROWS).map(Some);
         }
-        Some(SuggestionKind::Variable) => plain(variable_rows(engine_state, stack, name, width)?),
-        Some(SuggestionKind::Value(_)) if detail.source.as_deref() == Some(ENV_VAR_SOURCE) => {
-            match stack.get_env_var(engine_state, name) {
-                Some(val) => plain(draw(engine_state, stack, val.clone(), width, ROWS)?),
-                None => Default::default(),
+        let Some(meta) = fs::metadata(&path).ok().filter(fs::Metadata::is_file) else {
+            return Ok(None);
+        };
+        let mut lines = self.draw(file_record(&meta), ROWS)?;
+        let room = ROWS.saturating_sub(lines.len() + 1);
+        let mut body = match self.parsed(&path, &meta) {
+            Some(value) => self.draw(value, room)?,
+            None => file(&path, self.width),
+        };
+        body.truncate(room);
+        add_block(&mut lines, body);
+        Ok(Some(lines))
+    }
+
+    /// The value the file at `path` holds, where its name says how it is written.
+    fn parsed(&self, path: &Path, metadata: &fs::Metadata) -> Option<Value> {
+        if metadata.len() > PARSED {
+            return None;
+        }
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        let fmt = match ext.as_str() {
+            "json" | "toml" | "csv" | "tsv" | "nuon" => ext.as_str(),
+            "yaml" | "yml" => "yaml",
+            _ => return None,
+        };
+        let text = fs::read_to_string(path).ok()?;
+        let decl_id = self.builtin(&format!("from {fmt}"))?;
+        let span = Span::unknown();
+        let mut stack = self.stack.clone().collect_value();
+        eval_ir_call(
+            self.engine_state,
+            &mut stack,
+            ir::Call::build(decl_id, span),
+            PipelineData::value(Value::string(text, span), None),
+        )
+        .ok()?
+        .into_value(span)
+        .ok()
+    }
+
+    fn builtin(&self, name: &str) -> Option<DeclId> {
+        let id = self.engine_state.find_decl(name.as_bytes(), &[])?;
+        (self.engine_state.get_decl(id).command_type() == CommandType::Builtin).then_some(id)
+    }
+
+    /// `value` as text or as a table, in at most `rows` lines, saying how much is left out.
+    pub(super) fn draw(&self, value: Value, rows: usize) -> Result<Vec<String>, ShellError> {
+        if let Value::String { val, .. } = &value {
+            let mut wrapped = wrap(val, self.width, None);
+            wrapped.truncate(rows);
+            return Ok(wrapped);
+        }
+        let total = match &value {
+            Value::List { vals, .. } => vals.len(),
+            Value::Record { val, .. } => val.len(),
+            _ => 1,
+        };
+        let mut keep = total.min(rows).max(1);
+        loop {
+            let hidden = total.saturating_sub(keep);
+            let mut lines = self.table(first(&value, keep))?;
+            let extra = usize::from(hidden > 0);
+            if lines.len() + extra <= rows || keep == 1 {
+                if lines.iter().all(|l| l.trim().is_empty()) {
+                    return Ok(Vec::new());
+                }
+                if hidden > 0 {
+                    lines.push(format!("… {hidden} more"));
+                }
+                lines.truncate(rows);
+                return Ok(lines);
             }
+            keep = keep.saturating_sub(lines.len() + extra - rows).max(1);
         }
-        _ => Default::default(),
-    })
+    }
+
+    /// The lines that Nushell's own `table` draws `value` in.
+    fn table(&self, value: Value) -> Result<Vec<String>, ShellError> {
+        let span = Span::unknown();
+        let table = self.builtin("table").ok_or(ShellError::NotFound { span })?;
+        let mut stack = self.stack.clone().collect_value();
+        let mut config = Config::clone(&self.config());
+        let value = fit_columns(value, self.width, &config);
+        config.table.trim = TrimStrategy::Truncate {
+            suffix: Some("…".into()),
+        };
+        stack.config = Some(Arc::new(config));
+        let mut call = ir::Call::build(table, span);
+        for (name, value) in [
+            (
+                "width",
+                Value::int(i64::try_from(self.width).unwrap_or(i64::MAX), span),
+            ),
+            ("index", Value::bool(false, span)),
+            ("expand", Value::bool(true, span)),
+            ("theme", Value::string(THEME, span)),
+        ] {
+            call.add_named(&mut stack, name, "", span, value);
+        }
+        let drawn = eval_ir_call(
+            self.engine_state,
+            &mut stack,
+            call,
+            PipelineData::value(value, None),
+        )?
+        .collect_string("", &stack.get_config(self.engine_state))?;
+        Ok(drawn.lines().map(str::to_owned).collect())
+    }
 }
 
 /// Truncate `text` to at most `cols` terminal columns, appending `…` when clipped.
@@ -382,90 +605,6 @@ pub(crate) fn cut(text: &str, cols: usize) -> String {
         out.push('…');
     }
     out
-}
-
-fn custom_rows(
-    engine_state: &EngineState,
-    stack: &Stack,
-    custom: &Value,
-    width: usize,
-) -> Result<Vec<String>, ShellError> {
-    let span = Span::unknown();
-    let value = match custom {
-        Value::Closure { val, .. } => {
-            ClosureEvalOnce::try_new(engine_state, stack, (**val).clone(), span)?
-                .run_with_input(PipelineData::empty())?
-                .into_value(span)?
-        }
-        v => v.clone(),
-    };
-    draw(engine_state, stack, value, width, ROWS)
-}
-
-fn variable_rows(
-    engine_state: &EngineState,
-    stack: &Stack,
-    name: &str,
-    width: usize,
-) -> Result<Vec<String>, ShellError> {
-    let Some(var_id) = StateWorkingSet::new(engine_state).find_variable(name.as_bytes()) else {
-        return Ok(Vec::new());
-    };
-    draw(
-        engine_state,
-        stack,
-        eval_variable(engine_state, stack, var_id, Span::unknown())?,
-        width,
-        ROWS,
-    )
-}
-
-fn path_rows(
-    engine_state: &EngineState,
-    stack: &Stack,
-    name: &str,
-    width: usize,
-) -> Result<Vec<String>, ShellError> {
-    let Ok(cwd) = engine_state.cwd(Some(stack)) else {
-        return Ok(Vec::new());
-    };
-    let path = nu_path::expand_path_with(name.trim_end_matches(['/', '\\']), cwd, true);
-    if path.is_dir() {
-        let span = Span::unknown();
-        let list = entries(&path)
-            .into_iter()
-            .map(|(is_dir, entry_name, size)| {
-                let sz = if is_dir {
-                    Value::nothing(span)
-                } else {
-                    Value::filesize(i64::try_from(size).unwrap_or(i64::MAX), span)
-                };
-                Value::record(
-                    record! {
-                        "name" => Value::string(entry_name, span),
-                        "type" => Value::string(if is_dir { "dir" } else { "file" }, span),
-                        "size" => sz,
-                    },
-                    span,
-                )
-            })
-            .collect();
-        return draw(engine_state, stack, Value::list(list, span), width, ROWS);
-    }
-    let Some(meta) = fs::metadata(&path).ok().filter(fs::Metadata::is_file) else {
-        return Ok(Vec::new());
-    };
-    let mut rows = draw(engine_state, stack, file_record(&meta), width, ROWS)?;
-    let room = ROWS.saturating_sub(rows.len() + 1);
-    if room >= 3 {
-        rows.push(String::new());
-        let body = match parsed(engine_state, stack, &path, &meta) {
-            Some(val) => draw(engine_state, stack, val, width, room)?,
-            None => file(&path, width),
-        };
-        rows.extend(body.into_iter().take(room));
-    }
-    Ok(rows)
 }
 
 fn file_record(metadata: &fs::Metadata) -> Value {
@@ -495,41 +634,6 @@ fn file_record(metadata: &fs::Metadata) -> Value {
     Value::record(rec, span)
 }
 
-fn parsed(
-    engine_state: &EngineState,
-    stack: &Stack,
-    path: &Path,
-    metadata: &fs::Metadata,
-) -> Option<Value> {
-    if metadata.len() > PARSED {
-        return None;
-    }
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let fmt = match ext.as_str() {
-        "json" | "toml" | "csv" | "tsv" | "nuon" => ext.as_str(),
-        "yaml" | "yml" => "yaml",
-        _ => return None,
-    };
-    let text = fs::read_to_string(path).ok()?;
-    let decl_id = builtin(engine_state, &format!("from {fmt}"))?;
-    let span = Span::unknown();
-    let mut stack = stack.clone().collect_value();
-    eval_ir_call(
-        engine_state,
-        &mut stack,
-        ir::Call::build(decl_id, span),
-        PipelineData::value(Value::string(text, span), None),
-    )
-    .ok()?
-    .into_value(span)
-    .ok()
-}
-
-fn builtin(engine_state: &EngineState, name: &str) -> Option<DeclId> {
-    let id = engine_state.find_decl(name.as_bytes(), &[])?;
-    (engine_state.get_decl(id).command_type() == CommandType::Builtin).then_some(id)
-}
-
 pub(super) fn wrap(text: &str, width: usize, style: Option<Style>) -> Vec<String> {
     text.lines()
         .flat_map(|line| {
@@ -542,45 +646,6 @@ pub(super) fn wrap(text: &str, width: usize, style: Option<Style>) -> Vec<String
                 .collect::<Vec<_>>()
         })
         .collect()
-}
-
-pub(super) fn draw(
-    engine_state: &EngineState,
-    stack: &Stack,
-    value: Value,
-    width: usize,
-    rows: usize,
-) -> Result<Vec<String>, ShellError> {
-    if let Value::String { val, .. } = &value {
-        let mut wrapped = wrap(val, width, None);
-        wrapped.truncate(rows);
-        return Ok(wrapped);
-    }
-    let trim = TrimStrategy::Truncate {
-        suffix: Some("…".into()),
-    };
-    let total = match &value {
-        Value::List { vals, .. } => vals.len(),
-        Value::Record { val, .. } => val.len(),
-        _ => 1,
-    };
-    let mut keep = total.min(rows).max(1);
-    loop {
-        let hidden = total.saturating_sub(keep);
-        let mut lines = table_lines(engine_state, stack, first(&value, keep), width, &trim)?;
-        let extra = usize::from(hidden > 0);
-        if lines.len() + extra <= rows || keep == 1 {
-            if lines.iter().all(|l| l.trim().is_empty()) {
-                return Ok(Vec::new());
-            }
-            if hidden > 0 {
-                lines.push(format!("… {hidden} more"));
-            }
-            lines.truncate(rows);
-            return Ok(lines);
-        }
-        keep = keep.saturating_sub(lines.len() + extra - rows).max(1);
-    }
 }
 
 fn first(value: &Value, count: usize) -> Value {
@@ -681,54 +746,20 @@ fn fit_columns(value: Value, width: usize, config: &Config) -> Value {
     Value::list(rows, value.span())
 }
 
-fn table_lines(
-    engine_state: &EngineState,
-    stack: &Stack,
-    value: Value,
-    width: usize,
-    trim: &TrimStrategy,
-) -> Result<Vec<String>, ShellError> {
-    let span = Span::unknown();
-    let value = fit_columns(value, width, &stack.get_config(engine_state));
-    let table = builtin(engine_state, "table").ok_or(ShellError::NotFound { span })?;
-    let mut stack = stack.clone().collect_value();
-    let mut config = (*stack.get_config(engine_state)).clone();
-    config.table.trim = trim.clone();
-    stack.config = Some(Arc::new(config));
-    let mut call = ir::Call::build(table, span);
-    call.add_named(
-        &mut stack,
-        "width",
-        "",
-        span,
-        Value::int(i64::try_from(width).unwrap_or(i64::MAX), span),
-    )
-    .add_named(&mut stack, "index", "", span, Value::bool(false, span))
-    .add_named(&mut stack, "expand", "", span, Value::bool(true, span))
-    .add_named(&mut stack, "theme", "", span, Value::string(THEME, span));
-    let drawn = eval_ir_call(
-        engine_state,
-        &mut stack,
-        call,
-        PipelineData::value(value, None),
-    )?
-    .collect_string("", &stack.get_config(engine_state))?;
-    Ok(drawn.lines().map(str::to_owned).collect())
-}
-
-/// Plain-text preview of the directory or file at `path`, stripped of ANSI styling.
+/// What the directory at `path` holds, or how the file there begins, as plain text.
 pub fn preview_path(path: &Path, width: u16) -> Vec<String> {
     let width = usize::from(width).max(16);
-    let raw = if path.is_dir() {
-        directory(path, width)
-    } else if path.is_file() {
+    if path.is_dir() {
+        return entries(path)
+            .into_iter()
+            .map(|(is_dir, name, _)| cut(&(name + if is_dir { "/" } else { "" }), width))
+            .collect();
+    }
+    if path.is_file() {
         file(path, width)
     } else {
-        return Vec::new();
-    };
-    raw.iter()
-        .map(|row| nu_utils::strip_ansi_unlikely(row).into_owned())
-        .collect()
+        Vec::new()
+    }
 }
 
 fn entries(dir: &Path) -> Vec<(bool, String, u64)> {
@@ -752,48 +783,6 @@ fn entries(dir: &Path) -> Vec<(bool, String, u64)> {
     out
 }
 
-fn format_size(bytes: u64) -> String {
-    FilesizeFormatter::new()
-        .unit(nu_protocol::FilesizeUnitFormat::Metric)
-        .precision(1)
-        .format(Filesize::new(i64::try_from(bytes).unwrap_or(i64::MAX)))
-        .to_string()
-}
-
-fn directory(dir: &Path, width: usize) -> Vec<String> {
-    let rows = entries(dir);
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let mut tbl = NuTable::new(rows.len() + 1, 3);
-    for (col, name) in ["name", "type", "size"].into_iter().enumerate() {
-        tbl.insert((0, col), name.to_owned());
-    }
-    for (r, (is_dir, name, size)) in rows.into_iter().enumerate() {
-        let cells = [
-            name,
-            if is_dir { "dir" } else { "file" }.into(),
-            if is_dir {
-                String::new()
-            } else {
-                format_size(size)
-            },
-        ];
-        for (c, cell) in cells.into_iter().enumerate() {
-            tbl.insert((r + 1, c), cell.replace(['\n', '\r'], " "));
-        }
-    }
-    tbl.set_theme(TableTheme::rounded());
-    tbl.set_structure(false, true, false);
-    tbl.set_header_style(TextStyle::default_header());
-    tbl.set_trim(TrimStrategy::Truncate {
-        suffix: Some("…".into()),
-    });
-    tbl.draw(width)
-        .map(|d| d.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
-}
-
 fn file(file: &Path, width: usize) -> Vec<String> {
     let Ok(handle) = fs::File::open(file) else {
         return Vec::new();
@@ -803,10 +792,10 @@ fn file(file: &Path, width: usize) -> Vec<String> {
         .take(ROWS)
         .map(|l| {
             l.ok().map(|s| {
-                nu_utils::strip_ansi_unlikely(&s.replace('\t', "    "))
-                    .chars()
-                    .take(width)
-                    .collect()
+                cut(
+                    &nu_utils::strip_ansi_unlikely(&s.replace('\t', "    ")),
+                    width,
+                )
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -814,6 +803,7 @@ fn file(file: &Path, width: usize) -> Vec<String> {
 }
 
 #[cfg(test)]
+/// An engine with every command, its stack, and what `source` gives when it is run there.
 pub(super) fn test_engine(source: &str) -> (EngineState, Stack, Value) {
     static BASE: std::sync::OnceLock<EngineState> = std::sync::OnceLock::new();
     let mut engine = BASE
@@ -856,9 +846,12 @@ pub(super) fn test_engine(source: &str) -> (EngineState, Stack, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::completions::custom_completions::map_value_completions;
-    use crate::completions::{Detail, HelpAt, HelpFor, Kinds, SemanticSuggestion, Slot, SpanClamp};
+    use crate::completions::{
+        HelpAt, HelpFor, Kinds, SemanticSuggestion, Slot, SpanClamp,
+        custom_completions::map_value_completions,
+    };
     use nu_protocol::Type;
+    use nu_utils::time::Instant;
 
     /// `item` as the editor shows it under the default config.
     fn shown(item: SemanticSuggestion) -> Suggestion {
@@ -866,246 +859,204 @@ mod tests {
         item.into_suggestion(&Kinds::new(&config), &config)
     }
 
-    fn custom_items(vals: Value) -> Vec<Suggestion> {
-        let Value::List { vals, .. } = vals else {
-            panic!("expected list")
-        };
-        map_value_completions(
-            vals.into_iter(),
-            reedline::Span::new(0, 0),
-            SpanClamp::within(""),
-        )
-        .into_iter()
-        .map(shown)
-        .collect()
+    /// The suggestions a completer that returned `rows` makes.
+    fn rows(rows: Value) -> Vec<Suggestion> {
+        let rows = rows.into_list().expect("a list").into_iter();
+        map_value_completions(rows, reedline::Span::new(0, 0), SpanClamp::within(""))
+            .into_iter()
+            .map(shown)
+            .collect()
     }
 
-    fn cmd_preview(
-        engine: &EngineState,
-        stack: &Stack,
-        name: &str,
-        input: Option<&str>,
-        width: u16,
-    ) -> Preview {
-        let id = engine.find_decl(name.as_bytes(), &[]).expect("decl");
-        let decl = engine.get_decl(id);
-        let item = Suggestion {
-            value: name.into(),
-            description: Some(decl.description().into()),
-            ..Default::default()
-        }
-        .with_data(Detail {
-            kind: Some(SuggestionKind::Command(decl.command_type(), Some(id))),
-            input: input.map(Arc::from),
-            ..Default::default()
-        });
-        preview(engine, stack, &item, width, None)
-    }
-
-    fn slot_preview(
-        engine: &EngineState,
-        stack: &Stack,
-        name: &str,
-        value: &str,
-        slot: Slot<String>,
-    ) -> Preview {
-        let id = engine.find_decl(name.as_bytes(), &[]).expect("decl");
-        let kind = if value.starts_with('-') {
-            SuggestionKind::Flag
-        } else {
-            SuggestionKind::Value(Type::String)
-        };
-        let help_at = Some(Arc::new(HelpAt {
-            command: HelpFor::Decl(id),
-            slot,
-        }));
-        let item = Suggestion {
+    fn suggestion(value: &str, detail: Detail) -> Suggestion {
+        Suggestion {
             value: value.into(),
             ..Default::default()
         }
-        .with_data(Detail {
+        .with_data(detail)
+    }
+
+    /// What `item` shows on a canvas of 70 columns, without its colors, and its footer.
+    fn drawn(engine_state: &EngineState, stack: &Stack, item: &Suggestion) -> (String, String) {
+        let canvas = Canvas {
+            engine_state,
+            stack,
+            width: 70,
+        };
+        let preview = canvas.preview(item).expect("a preview");
+        let lines = nu_utils::strip_ansi_string_unlikely(preview.lines.join("\n"));
+        (lines, preview.footer.unwrap_or_default())
+    }
+
+    fn command(engine_state: &EngineState, name: &str) -> Suggestion {
+        let id = engine_state.find_decl(name.as_bytes(), &[]).expect("decl");
+        let kind = SuggestionKind::Command(engine_state.get_decl(id).command_type(), Some(id));
+        let detail = Detail {
             kind: Some(kind),
-            help_at,
-            ..Detail::default()
-        });
-        preview(engine, stack, &item, 70, None)
+            ..Default::default()
+        };
+        suggestion(name, detail)
     }
 
-    fn plain_all(p: &Preview) -> String {
-        nu_utils::strip_ansi_string_unlikely(
-            p.rows
-                .iter()
-                .chain(&p.more)
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+    fn at_slot(
+        engine_state: &EngineState,
+        name: &str,
+        value: &str,
+        slot: Slot<String>,
+    ) -> Suggestion {
+        let id = engine_state.find_decl(name.as_bytes(), &[]).expect("decl");
+        let detail = Detail {
+            kind: Some(SuggestionKind::Value(Type::String)),
+            help_at: Some(Arc::new(HelpAt {
+                command: HelpFor::Decl(id),
+                slot,
+            })),
+            ..Default::default()
+        };
+        suggestion(value, detail)
     }
 
-    #[test]
-    fn table_fitting_examples_modes_and_command_layout() {
-        let (cfg, span) = (Config::default(), Span::unknown());
-        let row = record! {
-            "commit" => Value::string("0123456789abcdef0123456789abcdef01234567", span),
-            "subject" => Value::string("a fairly long subject that goes on", span),
-            "n" => Value::int(1, span),
-        };
-        let tbl = Value::list(vec![Value::test_record(row)], span);
-        let rec = fit_columns(tbl.clone(), 50, &cfg).as_list().unwrap()[0]
-            .as_record()
-            .unwrap()
-            .clone();
-        let col_w = |key: &str| {
-            rec.get(key)
-                .map_or(0, |c| c.to_abbreviated_string(&cfg).width())
-        };
-        assert!(
-            col_w("commit") + col_w("subject") + col_w("n") + 9 <= 50
-                && col_w("commit").abs_diff(col_w("subject")) <= 1
-        );
-        assert_eq!(fit_columns(tbl.clone(), 200, &cfg), tbl);
-
-        let (eng, st, empty) = test_engine("[]");
-        assert!(
-            draw(&eng, &st, empty, 40, ROWS).is_ok()
-                && draw(&eng, &st, Value::nothing(span), 40, ROWS)
-                    .unwrap()
-                    .is_empty()
-        );
-
-        let ls_mode = |mode: &str| {
-            let (e, s, _) = test_engine(&format!("$env.config.completions.examples = '{mode}'"));
-            cmd_preview(&e, &s, "ls", None, 80)
-        };
-        let (folded, shown, off) = (ls_mode("folded"), ls_mode("shown"), ls_mode("off"));
-        assert!(!folded.more.is_empty() && folded.summary.ends_with("examples"));
-        assert!(shown.more.is_empty() && shown.rows.len() >= folded.rows.len() + folded.more.len());
-        assert!(off.more.is_empty() && off.summary.is_empty() && off.picks.is_empty());
-
-        let decl = eng.get_decl(eng.find_decl(b"where", &[]).unwrap());
-        let wp = cmd_preview(&eng, &st, "where", None, 60);
-        let all = plain_all(&wp);
-        assert!(
-            wp.rows
-                .join("\n")
-                .contains(decl.examples().remove(0).description)
-                && wp.is_foldable()
-        );
-        assert!(
-            !all.contains(decl.description().lines().next().unwrap())
-                && !all.contains("where {flags}")
-        );
-
-        let plain = plain_all(&cmd_preview(&eng, &st, "str substring", Some(""), 80));
-        for hdr in ["parameter", "input", "output"] {
-            assert!(
-                !plain
-                    .lines()
-                    .any(|l| l.split_whitespace().next() == Some(hdr))
-            );
+    /// Ask for the preview of `item` until it is made.
+    fn made(previews: &mut Previews, item: &Suggestion) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let lines = previews.of(item, 60).map_or(Vec::new(), |made| made.lines);
+            if lines != ["…"] {
+                return lines;
+            }
+            assert!(Instant::now() < deadline, "no preview of {}", item.value);
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
     #[test]
-    fn custom_records_lazy_closures_previewers_and_config_markdown() {
-        let (eng, st, vals) = test_engine(
-            "[{value: main, description: \"the default\\nnames the trunk\", \
-              preview: {branch: main, commits: 12}, help: \"merged from topics\"}, {value: other}]",
-        );
-        let items = custom_items(vals);
-        let p = preview(&eng, &st, &items[0], 60, None);
-        let more = p.more.join("\n");
-        assert!(p.rows.join("\n").contains("commits") && more.contains("merged from topics"));
-        assert!(more.contains("names the trunk") && !more.contains("the default"));
-        assert!(preview(&eng, &st, &items[1], 60, None).is_empty());
-
-        let dir = tempfile::tempdir().unwrap();
+    fn the_editor_goes_on_without_a_slow_preview_and_is_told_of_it() {
+        let dir = tempfile::tempdir().expect("a directory");
         let log = dir.path().join("log");
-        let (eng2, st2, lazy) = test_engine(&format!(
-            "[{{value: a, preview: {{|| 'a' | save --append '{0}'; {{ran: a}} }}}}, \
-              {{value: b, preview: {{|| 'b' | save --append '{0}'; {{ran: b}} }}}}]",
+        let (engine_state, stack, items) = test_engine(&format!(
+            "[{{value: endless, preview: {{|| loop {{ sleep 10ms }} }}}},
+              {{value: slow, preview: {{|| sleep 300ms; 'slow' | save --append '{0}'; 'made' }}}},
+              {{value: never, preview: {{|| 'never' | save --append '{0}' }}}}]",
             log.display()
         ));
-        let lazy_items = custom_items(lazy);
-        assert!(
-            !log.exists()
-                && preview(&eng2, &st2, &lazy_items[1], 60, None)
-                    .rows
-                    .join("\n")
-                    .contains("ran")
-        );
-        assert_eq!(fs::read_to_string(&log).unwrap(), "b");
-
-        let (mut cfg_eng, cfg_st, closure) =
-            test_engine(r#"{|item| $"seen ($item.display), a ($item.kind)" }"#);
-        let Value::Closure { val, .. } = closure else {
-            panic!("closure")
-        };
-        let mut cfg = cfg_eng.get_config().as_ref().clone();
-        cfg.completions.previewers.insert("file".into(), *val);
-        cfg_eng.set_config(cfg);
-        let (_, _, fvals) = test_engine("[{value: Cargo.toml, kind: file}]");
-        assert_eq!(
-            preview(&cfg_eng, &cfg_st, &custom_items(fvals)[0], 60, None).rows,
-            ["seen Cargo.toml, a file"]
-        );
-
-        let mut cfg_stack = st.clone();
-        cfg_stack.add_env_var(
-            "config".into(),
-            nu_protocol::IntoValue::into_value(eng.get_config().as_ref().clone(), Span::unknown()),
-        );
-        let err_sugg = crate::CompletionEngine::new(&eng, &cfg_stack)
-            .fetch_completions_at("$env.config.display_e", 21)
-            .into_iter()
-            .find(|s| s.suggestion.value == "display_errors")
-            .unwrap();
-        assert!(matches!(
-            err_sugg.detail.preview,
-            Some(Value::Record { .. })
-        ));
-        let md = preview(&eng, &cfg_stack, &shown(err_sugg), 80, None)
-            .rows
-            .join("\n");
-        assert!(
-            md.contains("# $env.config.display_errors.exit_code") && md.contains("Default: false")
-        );
-
-        // A command's preview is its help: what is piped into it is not run through it.
-        let lp = cmd_preview(&eng, &st, "length", Some("[1 2 3]"), 60);
-        assert!(lp.rows != ["3"] && plain_all(&lp).contains("length"));
-        assert!(
-            plain_all(&cmd_preview(
-                &eng,
-                &st,
-                "select",
-                Some("[[a b]; [1 2]]"),
-                60
-            ))
-            .contains("select")
-        );
+        let (items, late) = (rows(items), Late::new(RepaintSignal::default()));
+        let mut previews = Previews::new(Arc::new(engine_state), &stack, late.clone());
+        let started = Instant::now();
+        for item in [&items[0], &items[1], &items[1]] {
+            let preview = previews.of(item, 60).expect("something to show meanwhile");
+            assert_eq!(preview.lines, ["…"], "{}", item.value);
+        }
+        assert!(started.elapsed() < Duration::from_millis(280));
+        // `slow` is made only once the closure asked for before it is stopped.
+        while !late.take() {
+            assert!(started.elapsed() < Duration::from_secs(9), "never told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(made(&mut previews, &items[1]), ["made"]);
+        // The closure of a suggestion that isn't selected isn't run.
+        assert_eq!(fs::read_to_string(&log).expect("a log"), "slow");
     }
 
     #[test]
-    fn placeholders_scoped_slots_and_filesystem_previews() {
-        let (eng, st, _) = test_engine(
+    fn a_command_of_a_module_loaded_to_complete_the_line_has_a_preview() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let module = "# Drive the tool\n# Slowly, or `--fast`\nexport extern tool [--fast]\n";
+        fs::write(dir.path().join("tool-completions.nu"), module).expect("written");
+        let (engine_state, stack, _) = test_engine("");
+        let base = Arc::new(engine_state);
+        let on_demand = OnDemand::of_session(&base);
+        on_demand.index_now(&[dir.path()]);
+        let loaded = with_modules(Some(&on_demand), &base, "tool ", Wait::Yes);
+        let late = Late::new(RepaintSignal::default());
+        let mut previews = Previews::new(base, &stack, late);
+        let lines = made(&mut previews, &command(&loaded, "tool")).join("\n");
+        assert!(lines.contains("--fast"), "{lines}");
+    }
+
+    #[test]
+    fn a_preview_is_what_the_completer_says_then_help_and_the_rest_of_the_description() {
+        let (engine_state, stack, items) = test_engine(
+            "[{value: main, description: \"the default\\nnames the trunk\",
+               preview: {branch: main, commits: 12}, help: \"merged from topics\"},
+              {value: other}]",
+        );
+        let items = rows(items);
+        let (lines, _) = drawn(&engine_state, &stack, &items[0]);
+        let at = |text: &str| {
+            lines
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}: {lines}"))
+        };
+        assert!(at("commits") < at("merged from") && at("merged from") < at("names the trunk"));
+        assert!(!lines.contains("the default"), "{lines}");
+        assert_eq!(drawn(&engine_state, &stack, &items[1]).0, "");
+    }
+
+    #[test]
+    fn a_previewer_of_the_config_previews_its_kind() {
+        let (mut engine_state, stack, previewer) =
+            test_engine(r#"{|item| $"seen ($item.display), a ($item.kind)" }"#);
+        let mut config = Config::clone(engine_state.get_config());
+        let previewer = previewer.into_closure().expect("a closure");
+        config
+            .completions
+            .previewers
+            .insert("file".into(), previewer);
+        engine_state.set_config(config);
+        let (_, _, items) = test_engine("[{value: Cargo.toml, kind: file}]");
+        let (lines, _) = drawn(&engine_state, &stack, &rows(items)[0]);
+        assert_eq!(lines, "seen Cargo.toml, a file");
+    }
+
+    #[test]
+    fn a_setting_shows_what_the_default_config_says_of_it() {
+        let (engine_state, mut stack, _) = test_engine("");
+        let config = Config::clone(engine_state.get_config());
+        let config = nu_protocol::IntoValue::into_value(config, Span::unknown());
+        stack.add_env_var("config".into(), config);
+        let loaded = crate::Loaded::for_line(&engine_state, &stack, "");
+        let setting = crate::CompletionEngine::new(&loaded, &stack)
+            .fetch_completions_at("$env.config.display_e", 21)
+            .into_iter()
+            .find(|item| item.suggestion.value == "display_errors")
+            .expect("the setting");
+        let (lines, _) = drawn(&engine_state, &stack, &shown(setting));
+        assert!(lines.contains("# $env.config.display_errors.exit_code"));
+        assert!(lines.contains("Default: false"));
+    }
+
+    #[test]
+    fn examples_follow_their_setting() {
+        let drawn = |mode: &str| {
+            let (engine_state, stack, _) =
+                test_engine(&format!("$env.config.completions.examples = '{mode}'"));
+            drawn(&engine_state, &stack, &command(&engine_state, "where"))
+        };
+        let ((folded, more), (shown, no_more), (off, none)) =
+            (drawn("folded"), drawn("shown"), drawn("off"));
+        assert!(more.ends_with("more examples"), "{more}");
+        assert!(shown.starts_with(&folded) && shown.len() > folded.len());
+        let example = folded.lines().next().expect("an example");
+        assert!(!off.contains(example) && !off.is_empty(), "{off}");
+        assert_eq!((no_more, none), Default::default());
+    }
+
+    #[test]
+    fn an_argument_shows_the_examples_that_use_it() {
+        let (engine_state, stack, _) = test_engine(
             r#"@example "Create a branch" "git checkout -b <branch>"
                @example "Create a branch from a ref" "git checkout --branch <branch> <ref>"
                @example "Go back" "git checkout -"
-               @example "Restore a file" "git checkout -- <file>"
-               extern "git checkout" [--branch(-b): string, target?: string, file?: string]"#,
+               extern "git checkout" [--branch(-b): string, target?: string, file?: string]
+               @example "Make a branch" "tool -b <name>" --for [-b]
+               @example "List the rest" "tool -b x --list" --for [--list]
+               extern tool [-b: string, --list]"#,
         );
-        let raw = cmd_preview(&eng, &st, "git checkout", None, 60)
-            .rows
-            .join("\n");
-        let underlined = raw
-            .split("\u{1b}[")
-            .skip(1)
-            .filter_map(|s| s.split_once('m'))
-            .any(|(p, t)| p.split(';').any(|c| c == "4") && t.starts_with("<branch>"));
-        assert!(underlined, "{raw:?}");
-
-        for (val, slot, expected) in [
+        let drawn = |command, value, slot| {
+            let item = at_slot(&engine_state, command, value, slot);
+            drawn(&engine_state, &stack, &item)
+        };
+        for (value, slot, footer) in [
             ("-b", Slot::FlagName, "2 examples using -b"),
             ("--branch", Slot::FlagName, "2 examples using --branch"),
             ("main", Slot::Positional(0), "2 examples using target"),
@@ -1116,60 +1067,75 @@ mod tests {
                 "2 examples using --branch",
             ),
         ] {
-            assert_eq!(
-                slot_preview(&eng, &st, "git checkout", val, slot).summary,
-                expected
-            );
+            assert_eq!(drawn("git checkout", value, slot).1, footer, "{value}");
         }
+        let (lines, _) = drawn("tool", "-b", Slot::FlagName);
+        assert!(lines.contains("Make a branch") && !lines.contains("List the rest"));
 
-        let (s_eng, s_st, _) = test_engine(
-            r#"@example "Make a branch" "tool -b <name>" --for [-b]
-               @example "Listing rest" "tool -b x --list" --for [--list]
-               extern tool [-b: string, --list]"#,
-        );
-        let stxt = plain_all(&slot_preview(&s_eng, &s_st, "tool", "-b", Slot::FlagName));
-        assert!(stxt.contains("Make a branch") && !stxt.contains("Listing rest"));
+        let canvas = Canvas {
+            engine_state: &engine_state,
+            stack: &stack,
+            width: 60,
+        };
+        let lines = canvas
+            .preview(&command(&engine_state, "git checkout"))
+            .expect("a preview")
+            .lines
+            .join("\n");
+        let underlined = lines
+            .split("\u{1b}[")
+            .filter_map(|part| part.split_once('m'))
+            .any(|(style, text)| {
+                style.split(';').any(|code| code == "4") && text.starts_with("<branch>")
+            });
+        assert!(underlined, "{lines:?}");
+    }
 
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("sub")).unwrap();
-        fs::write(
-            dir.path().join("data.json"),
-            r#"{"name": "nu", "stars": 3}"#,
-        )
-        .unwrap();
-        fs::write(dir.path().join("notes.txt"), "first line\nsecond line\n").unwrap();
-        fs::write(dir.path().join("blob"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
-        let mut fst = st.clone();
-        fst.add_env_var(
-            "PWD".into(),
-            Value::string(dir.path().to_string_lossy(), Span::unknown()),
-        );
-        let file_item = |n: &str| {
-            Suggestion {
-                value: n.into(),
-                ..Default::default()
-            }
-            .with_data(Detail {
+    #[test]
+    fn paths_show_what_they_hold() {
+        let (engine_state, mut stack, _) = test_engine("");
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = |name: &str| dir.path().join(name);
+        fs::create_dir(path("sub")).expect("made");
+        fs::write(path("data.json"), r#"{"name": "nu", "stars": 3}"#).expect("written");
+        fs::write(path("notes.txt"), "first line\nsecond line\n").expect("written");
+        fs::write(path("blob"), [0xff, 0xfe, 0x00, 0x80]).expect("written");
+        let cwd = Value::test_string(dir.path().to_string_lossy());
+        stack.add_env_var("PWD".into(), cwd);
+        for (name, held) in [
+            ("data.json", &["size", "stars", "nu"][..]),
+            ("notes.txt", &["size", "first line\nsecond line"]),
+            (".", &["sub", "data.json"]),
+        ] {
+            let detail = Detail {
                 kind: Some(SuggestionKind::File),
                 ..Default::default()
-            })
-        };
-        let json = preview(&eng, &fst, &file_item("data.json"), 60, None)
-            .rows
-            .join("\n");
-        assert!(json.contains("nu") && json.contains("stars") && json.contains("size"));
-        assert!(
-            preview(&eng, &fst, &file_item("notes.txt"), 60, None)
-                .rows
-                .join("\n")
-                .contains("second line")
-        );
-        assert!(file(&dir.path().join("blob"), 60).is_empty());
-        let listing = directory(dir.path(), 60).join("\n");
-        assert!(listing.find("sub").unwrap() < listing.find("data.json").unwrap());
+            };
+            let (lines, _) = drawn(&engine_state, &stack, &suggestion(name, detail));
+            assert!(held.iter().all(|text| lines.contains(text)), "{lines}");
+        }
+        assert_eq!(preview_path(&path("blob"), 60), Vec::<String>::new());
         assert_eq!(
-            (format_size(999), format_size(2_300)),
-            ("999 B".into(), "2.3 kB".into())
+            preview_path(dir.path(), 60),
+            ["sub/", "blob", "data.json", "notes.txt"]
         );
+    }
+
+    #[test]
+    fn wide_text_columns_share_the_width() {
+        let table = Value::test_list(vec![Value::test_record(record! {
+            "commit" => Value::test_string("0123456789abcdef0123456789abcdef01234567"),
+            "subject" => Value::test_string("a fairly long subject that goes on"),
+            "n" => Value::test_int(1),
+        })]);
+        let config = Config::default();
+        assert_eq!(fit_columns(table.clone(), 200, &config), table);
+        let fitted = fit_columns(table, 50, &config).into_list().expect("a list");
+        let row = fitted[0].as_record().expect("a record");
+        let widths: Vec<_> = row
+            .values()
+            .map(|cell| cell.to_abbreviated_string(&config).width())
+            .collect();
+        assert_eq!(widths, [20, 20, 1]);
     }
 }

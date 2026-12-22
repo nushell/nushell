@@ -13,16 +13,17 @@
 use super::host::lock;
 use nu_parser::parse;
 use nu_protocol::{
-    Config, DeclId, ExternDecl,
-    engine::{EngineState, StateDelta, StateWorkingSet},
+    Config, DeclId,
+    engine::{EngineState, Stack, StateDelta, StateWorkingSet},
     report_parse_error, report_shell_error,
 };
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    ops::Deref,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, Weak,
+        Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime},
@@ -164,6 +165,94 @@ impl Stamp {
     }
 }
 
+/// An engine state with the completion modules that a line names loaded over it. The engine that
+/// completes a line is made of one, so whoever asks has the commands that the prompt would.
+#[derive(Clone)]
+pub struct Loaded {
+    engine_state: Arc<EngineState>,
+    /// The same for completions that leave the terminal to the line editor, which shows what they
+    /// print above the prompt. It is made the first time one runs.
+    routed: OnceLock<Arc<EngineState>>,
+}
+
+impl Loaded {
+    fn new(engine_state: Arc<EngineState>) -> Self {
+        Self {
+            engine_state,
+            routed: OnceLock::new(),
+        }
+    }
+
+    /// `engine_state` with the modules that `line`, up to the cursor, names.
+    pub fn for_line(engine_state: &EngineState, stack: &Stack, line: &str) -> Self {
+        Self::over(&Arc::new(engine_state.clone()), stack, line)
+    }
+
+    /// `engine_state` with the modules named before `position` on its line of the file that says
+    /// `contents`.
+    pub fn for_file(
+        engine_state: &EngineState,
+        stack: &Stack,
+        contents: &str,
+        position: usize,
+    ) -> Self {
+        let above = contents.get(..position).unwrap_or(contents);
+        let line = above.rsplit('\n').next().unwrap_or_default();
+        Self::for_line(engine_state, stack, line)
+    }
+
+    /// As [`for_line`](Self::for_line), where the modules are merged into `base` once for all the
+    /// lines that name them.
+    pub(crate) fn over(base: &Arc<EngineState>, stack: &Stack, line: &str) -> Self {
+        let on_demand = OnDemand::of_session(base);
+        on_demand.read_now(base, &stack.get_config(base));
+        Self::new(on_demand.beside(base).engine_for(base, line, Wait::Yes))
+    }
+
+    pub(crate) fn routed(&self) -> &EngineState {
+        self.routed.get_or_init(|| {
+            let mut engine_state = EngineState::clone(&self.engine_state);
+            engine_state.set_editor_owned_output(true);
+            Arc::new(engine_state)
+        })
+    }
+}
+
+impl Deref for Loaded {
+    type Target = EngineState;
+
+    fn deref(&self) -> &EngineState {
+        &self.engine_state
+    }
+}
+
+/// An engine state that is completed over a line at a time, with the modules of the last line.
+#[derive(Clone)]
+pub(crate) struct Loader {
+    base: Arc<EngineState>,
+    pub(crate) on_demand: Option<Arc<OnDemand>>,
+    pub(crate) loaded: Loaded,
+}
+
+impl Loader {
+    pub(crate) fn new(base: Arc<EngineState>, on_demand: Option<Arc<OnDemand>>) -> Self {
+        Self {
+            loaded: Loaded::new(Arc::clone(&base)),
+            base,
+            on_demand,
+        }
+    }
+
+    /// The base with the modules that `line` names, waiting for them where `wait` says.
+    pub(crate) fn load(&mut self, line: &str, wait: Wait) -> &Loaded {
+        let loaded = with_modules(self.on_demand.as_ref(), &self.base, line, wait);
+        if !Arc::ptr_eq(&loaded, &self.loaded.engine_state) {
+            self.loaded = Loaded::new(loaded);
+        }
+        &self.loaded
+    }
+}
+
 /// `base` with the modules that `line` names, where there is an `on_demand` to load them from.
 pub(crate) fn with_modules(
     on_demand: Option<&Arc<OnDemand>>,
@@ -180,6 +269,22 @@ pub(crate) fn with_modules(
 impl OnDemand {
     pub(crate) fn of_session(engine_state: &EngineState) -> Arc<Self> {
         engine_state.completion.shared()
+    }
+
+    /// These modules for lines completed over `base`: as they are, or on their own where a prompt
+    /// is under way over another engine state, as for a completer that asks what a line
+    /// completes to. What was loaded for the prompt stays.
+    fn beside(self: Arc<Self>, base: &EngineState) -> Arc<Self> {
+        let over = lock(&self.prompt).over;
+        let taken = over.is_some_and(|over| over != Stamp::of(base));
+        if !taken || lock(&self.repaint).is_none() {
+            return self;
+        }
+        Arc::new(Self {
+            index: Mutex::new(Arc::clone(&lock(&self.index))),
+            failed: Mutex::new(lock(&self.failed).clone()),
+            ..Self::default()
+        })
     }
 
     /// Start a prompt: read the directories again, on a thread of their own, when one of them
@@ -210,7 +315,7 @@ impl OnDemand {
     }
 
     /// Read the directories again where one of them changed, before going on: for a caller
-    /// with no prompt to have begun, as `debug complete` in a script.
+    /// with no prompt to have begun, as `commandline complete` in a script.
     pub(crate) fn read_now(&self, engine_state: &EngineState, config: &Config) {
         let read = to_read(engine_state, config);
         if lock(&self.index).read != read {
@@ -254,7 +359,7 @@ impl OnDemand {
                     let (waited, timeout) = self
                         .landed
                         .wait_timeout(prompt, PATIENCE)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        .unwrap_or_else(PoisonError::into_inner);
                     prompt = waited;
                     if timeout.timed_out() {
                         return prompt.merged_into(base);
@@ -335,7 +440,7 @@ impl OnDemand {
                 let (waited, timeout) = self
                     .landed
                     .wait_timeout(prompt, PATIENCE)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(PoisonError::into_inner);
                 prompt = waited;
                 if timeout.timed_out() {
                     break;
@@ -457,7 +562,7 @@ impl Prompt {
         let merged = self.merged_into(base);
         let handed = (base.num_decls()..merged.num_decls())
             .filter_map(|id| merged.get_decl(DeclId::new(id)).as_extern())
-            .flat_map(ExternDecl::handed_to);
+            .flat_map(|ext| ext.handed_to());
         handed
             .map(|command| command + ";")
             .chain([line.to_owned()])

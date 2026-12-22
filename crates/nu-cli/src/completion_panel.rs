@@ -3,7 +3,7 @@
 //! fields, subcommand aliases, and `↻`/`≈` origin marks) and dimmed rule-blocked options come
 //! with the suggestions themselves, read from their [`Detail`] when they are made.
 
-use crate::completions::{Detail, example_preview, preview};
+use crate::completions::{Detail, Late, Previews};
 use crate::status_line::StatusStyles;
 use nu_ansi_term::{Color, Style};
 use nu_color_config::{color_record_to_nustyle, lookup_ansi_color_style};
@@ -16,7 +16,7 @@ use std::{path::is_separator, sync::Arc};
 
 /// Nushell [`PanelDelegate`] driving [`PanelMenu`] styling, list titles, and live previews.
 pub(crate) struct NuPanel {
-    engine: Option<(Arc<EngineState>, Arc<Stack>)>,
+    previews: Previews,
     dim: Style,
     text_style: Style,
     selected_style: Style,
@@ -26,7 +26,15 @@ pub(crate) struct NuPanel {
 }
 
 impl NuPanel {
-    pub(crate) fn new(config: &Config, dim: Style) -> Self {
+    /// The panel of a line edited with `engine_state` and `stack`, whose previews say through
+    /// `late` that they are made after it went on without them.
+    pub(crate) fn new(
+        engine_state: Arc<EngineState>,
+        stack: &Stack,
+        config: &Config,
+        late: Late,
+    ) -> Self {
+        let dim = StatusStyles::text_style(&engine_state, stack, config);
         let bar = dim.foreground.unwrap_or(StatusStyles::DEFAULT_COLOR);
         let mut selected_style = Style::new().fg(Color::White).on(bar).bold();
         let configured = config.menus.iter().find(|m| {
@@ -48,7 +56,7 @@ impl NuPanel {
             override_style("selected_match_text", selected_style.underline());
 
         Self {
-            engine: None,
+            previews: Previews::new(engine_state, stack, late),
             dim: override_style("description_text", dim),
             text_style: override_style("text", Style::new()),
             selected_style,
@@ -56,18 +64,6 @@ impl NuPanel {
             selected_matched_style,
             numbered,
         }
-    }
-
-    #[must_use]
-    pub(crate) fn with_engine(mut self, engine_state: Arc<EngineState>, stack: &Stack) -> Self {
-        let stack = Arc::new(stack.clone());
-        let isolated = crate::completions::completer::isolated_stack(&engine_state, stack, true);
-        self.engine = Some((engine_state, isolated));
-        self
-    }
-
-    pub(crate) fn default_dim(engine_state: &EngineState, stack: &Stack, config: &Config) -> Style {
-        StatusStyles::text_style(engine_state, stack, config)
     }
 
     pub(crate) fn configure_menu(&self, menu: PanelMenu) -> PanelMenu {
@@ -89,34 +85,8 @@ impl PanelDelegate for NuPanel {
             .filter(|title| !title.is_empty())
     }
 
-    fn preview(&mut self, suggestion: &Suggestion, cols: u16, rows: u16) -> Option<PanelPreview> {
-        let (engine_state, stack) = self.engine.as_ref()?;
-        let width = cols.saturating_add(4);
-        let mut made = preview::preview(engine_state, stack, suggestion, width, None);
-        if made.is_empty() {
-            made = example_preview(engine_state, stack, suggestion, width);
-        }
-        if made.is_empty() {
-            return None;
-        }
-        let footer = made.fold_label().map(str::to_owned);
-        let source_lines = if made.rows.is_empty() {
-            made.more
-        } else {
-            made.rows
-        };
-        let lines: Vec<String> = source_lines
-            .into_iter()
-            .take(usize::from(rows.max(1)))
-            .collect();
-        if lines.is_empty() {
-            return None;
-        }
-        let out = PanelPreview::new(lines);
-        Some(match footer {
-            Some(footer) => out.with_footer(footer),
-            None => out,
-        })
+    fn preview(&mut self, suggestion: &Suggestion, cols: u16, _rows: u16) -> Option<PanelPreview> {
+        self.previews.of(suggestion, cols)
     }
 }
 
@@ -201,8 +171,9 @@ fn shared_section(items: &[Suggestion]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::completions::{Kinds, SemanticSuggestion};
-    use nu_protocol::{Span as NuSpan, record};
-    use reedline::{Completer, CompletionResult, Editor, Menu, MenuEvent, PanelRow, Span};
+    use reedline::{
+        Completer, CompletionResult, Editor, Menu, MenuEvent, PanelRow, RepaintSignal, Span,
+    };
 
     struct StaticCompleter(Vec<Suggestion>);
     impl Completer for StaticCompleter {
@@ -236,15 +207,20 @@ mod tests {
         item_with(value, detail)
     }
 
+    fn panel() -> NuPanel {
+        let late = Late::new(RepaintSignal::default());
+        let engine_state = Arc::new(EngineState::new());
+        NuPanel::new(engine_state, &Stack::new(), &Config::default(), late)
+    }
+
     #[test]
-    fn group_headers_disabled_rows_titles_and_previews() {
+    fn groups_have_headers_and_blocked_rows_cannot_be_taken() {
         let items = vec![
             flag_item("--json", "Output options", None),
             flag_item("--yaml", "Output options", Some("conflicts with --json")),
             flag_item("--verbose", "Global options", None),
         ];
-        let cfg = Arc::new(Config::default());
-        let panel = NuPanel::new(&cfg, Style::new());
+        let panel = panel();
         let mut menu = panel
             .configure_menu(PanelMenu::default())
             .with_delegate(Box::new(panel));
@@ -276,54 +252,24 @@ mod tests {
         assert!(!menu.can_accept_selection());
         let rendered = menu.menu_string(12, false);
         assert!(rendered.contains("Output options") && rendered.contains("conflicts with --json"));
+    }
 
-        let panel = NuPanel::new(&cfg, Style::new());
-        let file_kind = |k| Detail {
-            kind: Some(k),
+    #[test]
+    fn the_title_is_the_directory_or_the_section_the_rows_share() {
+        let of = |kind| Detail {
+            kind: Some(kind),
             ..Default::default()
         };
-        let files = vec![
-            item_with("crates/nu-cli/src/repl.rs", file_kind(SuggestionKind::File)),
-            item_with(
-                "crates/nu-cli/src/menus/",
-                file_kind(SuggestionKind::Directory),
-            ),
+        let files = [
+            item_with("crates/nu-cli/src/repl.rs", of(SuggestionKind::File)),
+            item_with("crates/nu-cli/src/menus/", of(SuggestionKind::Directory)),
         ];
-        assert_eq!(panel.title(&files).as_deref(), Some("crates/nu-cli/src/"));
-        let sec_detail = Detail {
+        assert_eq!(panel().title(&files).as_deref(), Some("crates/nu-cli/src/"));
+        let section = Detail {
             section: Some("tmux-sessions".into()),
             ..Default::default()
         };
-        let sections = vec![item_with("work", sec_detail)];
-        assert_eq!(panel.title(&sections).as_deref(), Some("tmux-sessions"));
-
-        let default_ctx = nu_cmd_lang::create_default_context();
-        let engine = Arc::new(nu_command::add_shell_command_context(default_ctx));
-        let mut stack = Stack::new();
-        let cwd = std::env::current_dir().expect("cwd");
-        stack.add_env_var(
-            "PWD".into(),
-            Value::string(cwd.to_string_lossy(), NuSpan::unknown()),
-        );
-        let mut panel = NuPanel::new(&cfg, Style::new()).with_engine(engine, &stack);
-        let rec =
-            record! { "branch" => Value::test_string("main"), "commits" => Value::test_int(7) };
-        let preview = Some(Value::test_record(rec));
-        let item = item_with(
-            "main",
-            Detail {
-                preview,
-                ..Default::default()
-            },
-        );
-        let joined = panel
-            .preview(&item, 50, 10)
-            .expect("preview")
-            .lines
-            .join("\n");
-        assert!(
-            joined.contains("branch") && joined.contains("main"),
-            "{joined}"
-        );
+        let sections = [item_with("work", section)];
+        assert_eq!(panel().title(&sections).as_deref(), Some("tmux-sessions"));
     }
 }

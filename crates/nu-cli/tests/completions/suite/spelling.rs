@@ -212,6 +212,26 @@ fn a_file_of_any_name_that_is_taken_is_the_file_that_is_opened() {
     assert!(checked > 20, "{checked} were checked");
 }
 
+/// **a key that is taken is the key that was offered**: one of the record beside another,
+/// whatever it is called.
+#[test]
+fn a_key_that_is_taken_is_the_key_that_was_offered() {
+    let shell = Shell::new();
+    for name in NAMES.iter().chain(PIECES) {
+        let key = nu_utils::escape_quote_string(name);
+        let asked = shell.at(&format!("[{{{key}: 1}}, {{⌶"));
+        let [offer] = &asked.offers[..] else {
+            panic!("`{}` offers {:?}", asked.shown(), asked.values());
+        };
+        let taken = offer.taken.replace(CURSOR, "");
+        let read = shell.evaluated(&format!("{taken}2}}] | last | columns | first"));
+        assert!(
+            matches!(&read, Ok(Value::String { val, .. }) if val == name),
+            "{name:?} taken as `{taken}` is read as {read:?}"
+        );
+    }
+}
+
 /// Every way a word is spelled: begun bare or in a quote, for a parameter that takes a pattern
 /// or one that does not, and as the name of a column.
 fn spellings() -> Vec<Spelling> {

@@ -3,31 +3,33 @@
 //! and Nushell's completion engine + `completion` CLI commands.
 
 use super::{
-    Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, Request, SemanticSuggestion, Slot,
-    Source, System, ask, ask_open,
-    cache::{CacheView, is_live},
+    Candidates, Context, Detail, HelpAt, HelpFor, Order, Origin, SemanticSuggestion, Slot, Source,
+    System, ask, ask_open,
+    cache::is_live,
     command_completions::is_executable_command,
-    completer::Notice,
+    completer::CompletionEngine,
+    completion_options::NuMatcher,
     custom_completions::{DeclaredInputs, UserCompletion, asked_inputs},
     data, delegation, host, tables, to_reedline_span,
 };
 use nu_completion::{
     Answer, Asked, At, Atom, CallHelp, Catalog, Declarations, Deferred, FileReads, Files,
-    Freshness, Offer, Part, Provided, RequestKind, Router, Section, Site, SourceKey, Stop,
+    Freshness, Kept, Offer, Part, Provided, Router, Section, Site, SourceKey, Stop,
     SyntaxOnlyCatalog, Table, TypeDef, Verdict, World,
 };
 use nu_engine::eval_ir_call;
+pub(crate) use nu_parser::WorkingSetCatalog as HighlightCatalog;
 use nu_parser::cursor::{self, Wants};
-pub(crate) use nu_parser::{WorkingSetCatalog as HighlightCatalog, head_stem};
 use nu_protocol::{
     BuiltinTable, Category, DeclId, ExternDecl, Hooks, PipelineData, PositionalArg, Signature,
     Span, SuggestionKind, SyntaxShape, Type, TypeAliasId, Value,
-    engine::{CommandType, EngineState, Stack, StateWorkingSet},
+    engine::{CommandType, Stack, StateWorkingSet},
     ir,
 };
 use reedline::Suggestion;
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{BTreeMap, HashSet},
     path::PathBuf,
     sync::{Arc, OnceLock},
@@ -126,78 +128,27 @@ fn parse_call_atoms<'a>(
     call_atoms(&site.wants, ws, base + cursor_pos, base, false)
 }
 
-/// [`Catalog`] backed by [`EngineState`], [`HighlightCatalog`], [`Admissions`], and Nu providers.
-pub(crate) struct NuCatalog<'a> {
-    engine_state: &'a EngineState,
-    syntax: HighlightCatalog<'a>,
-    stack: &'a Stack,
-    buffer: &'a str,
-    cache: Option<&'a CacheView>,
+/// The declarations of the parse a line is read in, and the values its commands give: what a
+/// [`Router`] answers a call of the line from.
+struct NuCatalog<'a> {
+    context: &'a Context<'a>,
     env: OnceLock<u64>,
-    notice: Option<&'a Notice>,
-    /// The type of what is piped into the call that is answered.
-    piped: Option<&'a Type>,
-    /// The request providers are run for.
-    asking: Option<&'a tables::TableRequest>,
+}
+
+impl<'a> std::ops::Deref for NuCatalog<'a> {
+    type Target = Context<'a>;
+
+    fn deref(&self) -> &Context<'a> {
+        self.context
+    }
 }
 
 impl<'a> NuCatalog<'a> {
-    pub(crate) fn new(
-        engine_state: &'a EngineState,
-        working_set: &'a StateWorkingSet<'a>,
-        stack: &'a Stack,
-    ) -> Self {
+    fn new(context: &'a Context<'a>) -> Self {
         Self {
-            engine_state,
-            syntax: HighlightCatalog(working_set),
-            stack,
-            buffer: "",
-            cache: None,
+            context,
             env: OnceLock::new(),
-            notice: None,
-            piped: None,
-            asking: None,
         }
-    }
-
-    fn working_set(&self) -> &'a StateWorkingSet<'a> {
-        self.syntax.0
-    }
-
-    pub(crate) fn with_cache(mut self, cache: &'a CacheView) -> Self {
-        self.cache = Some(cache);
-        self
-    }
-
-    pub(crate) fn with_buffer(mut self, buffer: &'a str) -> Self {
-        self.buffer = buffer;
-        self
-    }
-
-    pub(crate) fn with_notice(mut self, notice: &'a Notice) -> Self {
-        self.notice = Some(notice);
-        self
-    }
-
-    pub(crate) fn with_piped(mut self, piped: Option<&'a Type>) -> Self {
-        self.piped = piped;
-        self
-    }
-
-    pub(crate) fn asked_by(mut self, asking: Option<&'a tables::TableRequest>) -> Self {
-        self.asking = asking;
-        self
-    }
-
-    pub(crate) fn has_command(&self, head: &str) -> bool {
-        self.syntax.has_family(head)
-    }
-
-    pub(crate) fn is_user_command(&self, head: &str) -> bool {
-        let has_user = |name: &str| !self.working_set().extern_family(name.as_bytes()).is_empty();
-        let bare = head.trim_start_matches('^');
-        let stem = head_stem(bare);
-        has_user(bare) || (stem != bare && has_user(stem))
     }
 
     /// The directory a provider is run in: the one the call names, where it names one that
@@ -205,7 +156,7 @@ impl<'a> NuCatalog<'a> {
     fn cwd_for(&self, named: Option<&str>) -> Option<PathBuf> {
         let cwd = self
             .engine_state
-            .cwd(Some(self.stack))
+            .cwd(Some(&self.stack))
             .ok()?
             .into_std_path_buf();
         let named = named
@@ -224,11 +175,11 @@ impl<'a> NuCatalog<'a> {
         params: Vec<(String, Vec<String>)>,
         cwd: Option<PathBuf>,
     ) -> SourceKey {
-        let name = self.working_set().get_decl(decl_id).name();
-        let source = tables::source_name(self.working_set(), decl_id, name);
+        let name = self.working_set.get_decl(decl_id).name();
+        let source = tables::source_name(self.working_set, decl_id, name);
         let env = *self
             .env
-            .get_or_init(|| tables::env_signature(self.engine_state, self.stack));
+            .get_or_init(|| tables::env_signature(self.engine_state, &self.stack));
         SourceKey {
             source,
             params,
@@ -247,16 +198,16 @@ impl<'a> NuCatalog<'a> {
         cwd: Option<PathBuf>,
     ) -> tables::Fetched {
         let source_key = self.source_key(decl_id, key, cwd.clone());
-        let config = self.stack.get_config(self.engine_state);
+        let config = self.config();
         let refresh = if is_live(&config.completions.cache.live, self.buffer) {
             tables::Refresh::LIVE
         } else {
-            tables::provider_refresh(self.working_set(), decl_id, cwd.as_deref())
+            tables::provider_refresh(self.working_set, decl_id, cwd.as_deref())
         };
         tables::fetch(
             self.engine_state,
-            self.stack,
-            self.asking,
+            &self.stack,
+            &self.asking,
             source_key,
             refresh,
             || self.provider_run(decl_id, cwd, params, asked, legacy_buf),
@@ -271,20 +222,19 @@ impl<'a> NuCatalog<'a> {
         asked: Vec<(&'static str, Value)>,
         legacy_buf: Option<String>,
     ) -> impl FnOnce(Stop, FileReads) -> Option<tables::SourceRows> + Send + 'static {
-        let signature = self.working_set().get_decl(decl_id).signature();
+        let signature = self.working_set.get_decl(decl_id).signature();
         let parent_watcher = self
             .engine_state
             .is_watching_file_reads()
             .then(|| self.engine_state.clone());
         let mut engine = self.engine_state.clone();
         engine.signal_handlers = None;
-        let _ = engine.merge_delta(self.working_set().delta.clone());
+        let _ = engine.merge_delta(self.working_set.delta.clone());
         engine.is_interactive = false;
         let mut engine_config = (*engine.config).clone();
         engine_config.hooks = Hooks::default();
         engine.set_config(engine_config);
-        let isolated =
-            super::completer::isolated_stack(&engine, Arc::new(self.stack.clone()), true);
+        let isolated = super::completer::isolated_stack(&engine, Arc::clone(&self.stack), true);
         let mut stack = (*isolated).clone();
         if let Some(dir) = cwd {
             stack.add_env_var(
@@ -323,7 +273,7 @@ impl<'a> NuCatalog<'a> {
         params: &[(String, Vec<String>)],
         asked: &Asked<'_>,
     ) -> (Vec<(String, Vec<String>)>, bool, DeclaredInputs) {
-        let sig = self.working_set().get_decl_signature_shared(decl_id);
+        let sig = self.working_set.get_decl_signature_shared(decl_id);
         let legacy = is_legacy_completer(&sig, params);
         let wanted = DeclaredInputs::from_signature(&sig);
         let span_str = || format!("{}..{}", asked.span.start, asked.span.end);
@@ -342,7 +292,7 @@ impl<'a> NuCatalog<'a> {
                 Some(At::Positional { index, .. }) => index.to_string(),
                 None => String::new(),
             });
-            asked_vals.extend(self.piped.map(Type::to_string));
+            asked_vals.extend(self.piped().map(Type::to_string));
         }
         if wanted.buffer || legacy {
             asked_vals.push(self.buffer.to_owned());
@@ -374,19 +324,19 @@ fn is_legacy_completer(sig: &Signature, params: &[(String, Vec<String>)]) -> boo
 
 impl Declarations for NuCatalog<'_> {
     fn family(&self, head: &str) -> Vec<Arc<ExternDecl>> {
-        self.syntax.family(head)
+        HighlightCatalog(self.working_set).family(head)
     }
     fn resolve_type(&self, id: TypeAliasId) -> Option<TypeDef<'_>> {
-        Some(self.syntax.type_def(id))
+        Some(HighlightCatalog(self.working_set).type_def(id))
     }
     fn aliases(&self, head: &str) -> Vec<(Vec<String>, Vec<String>)> {
-        self.syntax.aliases(head)
+        HighlightCatalog(self.working_set).aliases(head)
     }
 }
 
 impl Catalog for NuCatalog<'_> {
     fn provider_signature(&self, decl_id: DeclId) -> Option<Arc<Signature>> {
-        Some(self.working_set().get_decl_signature_shared(decl_id))
+        Some(self.working_set.get_decl_signature_shared(decl_id))
     }
 
     fn provide_table(
@@ -396,17 +346,15 @@ impl Catalog for NuCatalog<'_> {
         asked: &Asked<'_>,
     ) -> Option<Provided> {
         let (key, legacy, wanted) = self.provider_key(decl_id, params, asked);
-        let inputs = asked_inputs(asked, self.buffer, self.piped, wanted);
+        let inputs = asked_inputs(asked, self.buffer, self.piped(), wanted);
         let legacy_buf = legacy.then(|| self.buffer.to_owned());
         let cwd = self.cwd_for(asked.cwd);
         let fetched = self.fetch_provider(decl_id, key, params.to_vec(), inputs, legacy_buf, cwd);
         let (table, envelope) = match fetched.rows {
             Some(Ok(given)) => {
-                if let Some(notice) = self.notice {
-                    let name = self.working_set().get_decl(decl_id).name();
-                    for said in [envelope_message(&given.value), given.left_out_notice(name)] {
-                        said.into_iter().for_each(|said| notice.say(said));
-                    }
+                let name = self.working_set.get_decl(decl_id).name();
+                for said in [envelope_message(&given.value), given.left_out_notice(name)] {
+                    said.into_iter().for_each(|said| self.notice.say(said));
                 }
                 // A record says for itself how what it lists is offered, and `null` declines.
                 let envelope = matches!(*given.value, Value::Record { .. } | Value::Nothing { .. });
@@ -420,10 +368,8 @@ impl Catalog for NuCatalog<'_> {
                 )
             }
             Some(Err(failure)) => {
-                if let Some(notice) = self.notice {
-                    let name = self.working_set().get_decl(decl_id).name();
-                    notice.fail(format!("{name} failed: {failure}"));
-                }
+                let name = self.working_set.get_decl(decl_id).name();
+                self.notice.fail(format!("{name} failed: {failure}"));
                 return None;
             }
             None => (Arc::default(), None),
@@ -443,7 +389,7 @@ impl Catalog for NuCatalog<'_> {
     }
 
     fn expand_names(&self, provider: DeclId) -> Vec<(String, Option<String>)> {
-        let sig = self.working_set().get_decl_signature_shared(provider);
+        let sig = self.working_set.get_decl_signature_shared(provider);
         if !sig.required_positional.is_empty()
             || sig.named.iter().any(|f| f.required && f.long != "help")
         {
@@ -460,15 +406,15 @@ impl Catalog for NuCatalog<'_> {
     fn kept_table(&self, decl_id: DeclId, cwd: Option<&str>) -> Option<Arc<Table>> {
         let dir = self.cwd_for(cwd);
         let key = self.source_key(decl_id, Vec::new(), dir);
-        tables::table_cache(self.engine_state)
-            .peek(&key)?
-            .ok()?
-            .table()
+        match self.asking.kept(&key) {
+            Kept::Own(rows) | Kept::Fresh(rows) => rows.ok()?.table(),
+            Kept::Stale(_) | Kept::Invalidated(_) | Kept::Missing => None,
+        }
     }
 
     fn system(&self, table: BuiltinTable, world: &World) -> Option<Vec<(String, Option<String>)>> {
         (*world == World::Local)
-            .then(|| crate::completions::system::list(table, self.engine_state, self.stack))
+            .then(|| crate::completions::system::list(table, self.engine_state, &self.stack))
             .flatten()
     }
 
@@ -482,8 +428,8 @@ impl Catalog for NuCatalog<'_> {
             return None;
         }
         let (mut seen, mut out) = (HashSet::new(), Vec::new());
-        self.working_set().traverse_commands(|name_bytes, decl_id| {
-            let decl = self.working_set().get_decl(decl_id);
+        self.working_set.traverse_commands(|name_bytes, decl_id| {
+            let decl = self.working_set.get_decl(decl_id);
             if !decl.is_known_external() || decl.signature().category == Category::Removed {
                 return;
             }
@@ -498,17 +444,12 @@ impl Catalog for NuCatalog<'_> {
         });
 
         // A limit below none is none.
-        let max_results = self
-            .stack
-            .get_config(self.engine_state)
-            .completions
-            .external
-            .max_results;
+        let max_results = self.config().completions.external.max_results;
         let max_results = usize::try_from(max_results).unwrap_or(0);
         let files = super::command_completions::scan_path_executables(
             self.engine_state,
-            self.stack,
-            self.cache,
+            &self.stack,
+            Some(&self.cache),
             None,
         );
         let mut path_count = 0usize;
@@ -648,10 +589,7 @@ fn expansion_of(value: &Value, word: &str) -> Option<Vec<String>> {
         value => {
             let table = Table::from_value(value)?;
             let (name, exp) = expand_columns(&table);
-            let row = table
-                .rows()
-                .iter()
-                .find(|r| table.cell(r, name) == Some(word))?;
+            let row = table.rows().find(|r| table.cell(r, name) == Some(word))?;
             Some(words(table.cell(row, exp?)?))
         }
     }
@@ -673,7 +611,6 @@ fn expand_names_of(value: &Value) -> Vec<(String, Option<String>)> {
             }
             table
                 .rows()
-                .iter()
                 .filter_map(|row| {
                     let name = table.cell(row, name_col).filter(|s| !s.is_empty())?;
                     let desc = table
@@ -691,81 +628,54 @@ fn expand_names_of(value: &Value) -> Vec<(String, Option<String>)> {
     }
 }
 
-/// Parse `line` at `cursor` and route it through `nu-completion` if a declared spec owns the call.
+/// How the declarations read `line` at `cursor_pos`, if they read the call there: what `engine`
+/// completes it from, with the sources run for the same request.
 pub(crate) fn answer_line(
-    engine_state: &EngineState,
-    stack: &Stack,
-    line: &str,
-    cursor_pos: usize,
-) -> Option<Answer> {
-    let _request = tables::table_cache(engine_state).begin_request(RequestKind::Script);
-    crate::completions::host::patiently(|| answer_line_now(engine_state, stack, line, cursor_pos))
-}
-
-fn answer_line_now(
-    engine_state: &EngineState,
-    stack: &Stack,
+    engine: &CompletionEngine,
     line: &str,
     cursor_pos: usize,
 ) -> Option<Answer> {
     let cursor_pos = line.floor_char_boundary(cursor_pos.min(line.len()));
-    let mut ws = StateWorkingSet::new(engine_state);
+    let mut ws = StateWorkingSet::new(engine.engine_state);
     ws.skip_module_load = true;
     let base = ws.next_span_start();
     let block = nu_parser::parse(&mut ws, None, line.as_bytes(), false);
     let (atoms, hole, typed_in_hole) = parse_call_atoms(&ws, &block, line, base, cursor_pos)?;
-    let catalog = NuCatalog::new(engine_state, &ws, stack).with_buffer(&line[..cursor_pos]);
-    if !catalog.has_command(atoms.first().and_then(|a| a.text)?) {
-        return None;
-    }
-    let fits = |t: &str, c: &str| {
-        t.is_empty() || c.to_ascii_lowercase().starts_with(&t.to_ascii_lowercase())
-    };
-    let router = Router {
-        catalog: &catalog,
-        world: &World::Local,
-    };
-    Some(router.answer(&atoms, hole, typed_in_hole, &fits))
+    let request = engine.request(&ws, &line[..cursor_pos], base);
+    let context = request.context();
+    let answer = || answer_atoms_in_world(&context, &World::Local, &atoms, hole, typed_in_hole);
+    engine.settled(answer).1
 }
 
-/// Answer an already-parsed external or wrapper call in `world`, returning `(answer, is_user)`.
+/// Answer an already-parsed external or wrapper call in `world`, where its command is declared.
 pub(crate) fn answer_atoms_in_world(
-    engine_state: &EngineState,
     context: &Context,
     world: &World,
     atoms: &[Atom<'_>],
     hole: usize,
     typed_in_hole: usize,
-) -> Option<(Answer, bool)> {
+) -> Option<Answer> {
     let head_name = atoms.first().and_then(|a| a.text)?;
-    let catalog = NuCatalog::new(engine_state, context.working_set, context.stack)
-        .with_buffer(context.buffer)
-        .with_cache(context.cache)
-        .with_notice(context.notice)
-        .with_piped(context.piped())
-        .asked_by(context.tables);
-    if !catalog.has_command(head_name) {
+    if !HighlightCatalog(context.working_set).has_family(head_name) {
         return None;
     }
-    let is_user = catalog.is_user_command(head_name);
+    // One text is typed in the hole, and every value is read for it: what reads one is kept.
+    let matcher = RefCell::new(None);
     let fits = |typed: &str, cand: &str| {
-        typed.is_empty()
-            || crate::completions::completion_options::NuMatcher::<()>::new(
-                typed,
-                context.options,
-                Order::Given,
-            )
-            .check_match(cand)
-            .is_some()
-    };
-    Some((
-        Router {
-            catalog: &catalog,
-            world,
+        let mut kept = matcher.borrow_mut();
+        if !matches!(&*kept, Some((of, _)) if of == typed) {
+            *kept = Some((typed.to_owned(), NuMatcher::new(typed, context.options)));
         }
-        .answer(atoms, hole, typed_in_hole, &fits),
-        is_user,
-    ))
+        typed.is_empty()
+            || kept
+                .as_mut()
+                .is_some_and(|(_, matcher)| matcher.matches(cand))
+    };
+    let router = Router {
+        catalog: &NuCatalog::new(context),
+        world,
+    };
+    Some(router.answer(atoms, hole, typed_in_hole, &fits))
 }
 
 pub(crate) fn has_delegation(answer: &Answer) -> bool {
@@ -1025,10 +935,10 @@ fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
     let Some(dir) = &files.cwd else {
         return ask(paths, &target);
     };
-    let Ok(base) = target.working_set.permanent_state.cwd(Some(target.stack)) else {
+    let Ok(base) = target.working_set.permanent_state.cwd(Some(&target.stack)) else {
         return ask(paths, &target);
     };
-    let mut stack = target.stack.clone();
+    let mut stack = Stack::clone(&target.stack);
     // As `cd bin/` would, without the separator Tab leaves after a directory's name.
     let pwd: PathBuf = nu_path::expand_path_with(dir, base, true)
         .components()
@@ -1037,14 +947,12 @@ fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
         "PWD".into(),
         Value::string(pwd.to_string_lossy(), Span::unknown()),
     );
-    let request = Request {
-        stack: &stack,
-        ..*target.request
-    };
+    let mut engine = target.engine.clone();
+    engine.stack = Arc::new(stack);
     ask(
         paths,
         &Context {
-            request: &request,
+            request: &engine.asked(target.request),
             ..target
         },
     )
@@ -1054,6 +962,7 @@ fn files_of(files: &Files, context: &Context) -> Vec<SemanticSuggestion> {
 mod tests {
     use super::*;
     use nu_completion::ActiveSlot;
+    use nu_protocol::engine::EngineState;
 
     /// An engine with the wrappers of `sudo`, `env`, `timeout` and the like declared, as
     /// nu_scripts declares them.
