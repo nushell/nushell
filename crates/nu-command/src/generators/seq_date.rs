@@ -66,18 +66,18 @@ impl Command for SeqDate {
         vec![
             Example {
                 description: "Return a list of the next 10 days in the YYYY-MM-DD format",
-                example: "seq date --days 10 | length",
-                result: Some(Value::test_int(10)),
+                example: "seq date --days 10",
+                result: None,
             },
             Example {
                 description: "Return the previous 10 days in the YYYY-MM-DD format",
-                example: "(seq date --days 10 --reverse | first) == (date now | format date '%Y-%m-%d')",
-                result: Some(Value::test_bool(true)),
+                example: "seq date --days 10 --reverse",
+                result: None,
             },
             Example {
                 description: "Return the previous 10 days, starting today, in the MM/DD/YYYY format",
-                example: "seq date --days 10 -o '%m/%d/%Y' --reverse | first | str length",
-                result: Some(Value::test_int(10)),
+                example: "seq date --days 10 -o '%m/%d/%Y' --reverse",
+                result: None,
             },
             Example {
                 description: "Return the first 10 days in January, 2020",

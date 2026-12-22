@@ -2,8 +2,8 @@
 //! opening, and reading elimination (`ruled_out`).
 
 use super::{
-    Atom, Catalog, Declarations, MAX_DEPTH, attached_slice, command_delegation, event_value_text,
-    last_terminated,
+    Atom, Catalog, Declarations, Inherited, MAX_DEPTH, attached_slice, command_delegation,
+    event_value_text, last_terminated, typed_prefix,
 };
 use crate::{
     call_view::{
@@ -16,11 +16,7 @@ use crate::{
     values::{Call, Given, filter_table_rows, given_options_upto, provider_params},
 };
 use nu_protocol::{Completion, ExternDecl, RoutePart, SyntaxShape, TableRef, TableSource};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-    sync::Arc,
-};
+use std::{cell::OnceCell, collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
 struct RouteNode {
@@ -159,8 +155,7 @@ pub(crate) enum Routed<'w> {
 pub(crate) struct Route<'w> {
     pub(crate) route_key: Vec<String>,
     pub(crate) node_claims_hole: bool,
-    pub(crate) selectors: Vec<(String, Option<String>)>,
-    pub(crate) selector_aliases: BTreeMap<String, Vec<String>>,
+    pub(crate) selectors: Vec<Selector>,
     pub(crate) readings: Vec<RouteReading>,
     pub(crate) keyed: Vec<Arc<ExternDecl>>,
     pub(crate) root_cwd: Option<&'w str>,
@@ -172,6 +167,60 @@ pub(crate) struct Route<'w> {
     pub(crate) unexpanded: bool,
     /// Whether the command reached has subcommands.
     pub(crate) subcommands: bool,
+}
+
+/// A subcommand that may come next.
+pub(crate) struct Selector {
+    pub(crate) word: String,
+    pub(crate) description: Option<String>,
+    pub(crate) aliases: Vec<String>,
+}
+
+impl Route<'_> {
+    /// The call of `atoms` as `reading` reads it, whose word at `hole` is matched by `fits`.
+    pub(crate) fn call<'c, 'a>(
+        &'c self,
+        reading: &'c RouteReading,
+        atoms: &'c [Atom<'a>],
+        words: &'c [Option<&'a str>],
+        hole: usize,
+        fits: &'c dyn Fn(&str, &str) -> bool,
+        depth: usize,
+    ) -> Call<'c, 'a> {
+        Call {
+            view: &reading.view,
+            atoms,
+            words,
+            scan: &reading.scan,
+            hole,
+            fits,
+            inherited: Inherited {
+                cwd: self.root_cwd,
+                values: &self.ancestors,
+            },
+            keyed: &self.keyed,
+            depth,
+            declared: OnceCell::new(),
+        }
+    }
+
+    /// The call as the first reading that its words don't rule out reads it, or the first of all
+    /// where they rule out each.
+    pub(crate) fn likely_call<'c, 'a>(
+        &'c self,
+        catalog: &dyn Catalog,
+        atoms: &'c [Atom<'a>],
+        words: &'c [Option<&'a str>],
+        hole: usize,
+        depth: usize,
+    ) -> Option<Call<'c, 'a>> {
+        let call = |reading| self.call(reading, atoms, words, hole, &|_, _| true, depth);
+        let possible = match self.readings.as_slice() {
+            [_] => None,
+            several => (several.iter().map(call)).find(|c| ruled_out(c, catalog).is_none()),
+        };
+        possible.or_else(|| self.readings.first().map(call))
+    }
 }
 
 pub(crate) struct RouteReading {
@@ -330,7 +379,7 @@ pub(crate) fn route<'w>(
         {
             if let Some((pview, pscan, reach)) = best_parent {
                 root_cwd = root_cwd.or_else(|| call_cwd(&pview, words, &pscan, hole, None));
-                ancestors.extend(given_options_upto(&pview, atoms, words, &pscan, reach));
+                ancestors.extend(given_options_upto(&pview, atoms, &pscan, reach));
                 if scan_from < reach {
                     leading.push((pview, pscan, scan_from..reach));
                 }
@@ -356,24 +405,25 @@ pub(crate) fn route<'w>(
             continue;
         }
 
-        let (mut selectors, mut selector_aliases) = (Vec::new(), BTreeMap::new());
+        let mut selectors: Vec<Selector> = Vec::new();
         if !node_claims_hole && max_reach == hole {
-            let mut seen_sel = BTreeSet::new();
-            for child in node.children.values() {
-                if !child_available(child, parent_depth, words, hole, &ancestor_scans) {
-                    continue;
-                }
-                if seen_sel.insert(child.word.clone()) {
-                    selectors.push((child.word.clone(), child.description()));
-                    if !child.aliases.is_empty() {
-                        selector_aliases.insert(child.word.clone(), child.aliases.clone());
-                    }
-                }
-            }
+            let available = |child: &&RouteNode| {
+                child_available(child, parent_depth, words, hole, &ancestor_scans)
+            };
+            let children = node.children.values().filter(available);
+            selectors.extend(children.map(|child| Selector {
+                word: child.word.clone(),
+                description: child.description(),
+                aliases: child.aliases.clone(),
+            }));
             if expand && let Some(provider) = node.expand {
-                for (name, desc) in catalog.expand_names(provider) {
-                    if seen_sel.insert(name.clone()) {
-                        selectors.push((name, desc));
+                for (word, description) in catalog.expand_names(provider) {
+                    if !selectors.iter().any(|s| s.word == word) {
+                        selectors.push(Selector {
+                            word,
+                            description,
+                            aliases: Vec::new(),
+                        });
                     }
                 }
             }
@@ -406,7 +456,6 @@ pub(crate) fn route<'w>(
             route_key,
             node_claims_hole,
             selectors,
-            selector_aliases,
             readings,
             keyed,
             root_cwd,
@@ -750,8 +799,7 @@ pub(crate) fn active_positionals(view: &CallView, scan: &Scan, hole: usize) -> (
 }
 
 pub(crate) fn is_written(call: &Call<'_, '_>, typed_in_hole: usize) -> bool {
-    let word = call.words[call.hole].unwrap_or("");
-    let at = word.floor_char_boundary(typed_in_hole.min(word.len()));
+    let at = typed_prefix(call.word(), typed_in_hole).len();
     call.scan.options_allowed_at_hole
         && !call.view.is_bare_empty()
         && !call.view.has_command_wide
@@ -763,7 +811,6 @@ pub(crate) fn is_written(call: &Call<'_, '_>, typed_in_hole: usize) -> bool {
 
 pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'static str> {
     let (view, words, scan, hole) = (call.view, call.words, call.scan, call.hole);
-    let given = std::cell::OnceCell::new();
     let cwd = call.cwd();
     let check_shape = |shape: &SyntaxShape, slot_name: Option<&str>, bind_key: &str, text: &str| {
         if is_sequence_shape(catalog, shape) {
@@ -783,7 +830,7 @@ pub(crate) fn ruled_out(call: &Call<'_, '_>, catalog: &dyn Catalog) -> Option<&'
                 text,
                 catalog,
                 cwd,
-                given.get_or_init(|| call.declared(catalog)),
+                call.declared(catalog),
             )
         {
             return Some("unknown-value");

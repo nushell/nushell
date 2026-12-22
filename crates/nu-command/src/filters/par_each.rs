@@ -126,8 +126,7 @@ impl Command for ParEach {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("par-each")
-            .handed(Handed::Row)
-            .follows(Follows::Each)
+            .hands_rows()
             .input_output_types(vec![
                 (
                     Type::List(Box::new(Type::Any)),
@@ -195,11 +194,6 @@ impl Command for ParEach {
                 description: "Iterate over each element, producing a list showing indexes of any 2s.",
                 result: Some(Value::test_list(vec![Value::test_string("found 2 at 1!")])),
             },
-            Example::with_result(
-                "Run the closure with two worker threads, then sort to restore the original order.",
-                "[1 2 3] | par-each --threads 2 {|e| $e * 2 } | sort",
-                [2, 4, 6],
-            ),
         ]
     }
 

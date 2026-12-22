@@ -180,10 +180,6 @@ impl Command for JobSpawn {
                 description: "Spawn a job that `exit` kills without warning about it.",
                 result: None,
             },
-            Example::plain(
-                "Spawn a described job that waits for a message.",
-                "job spawn -d 'waiting for input' { job recv }",
-            ),
         ]
     }
 

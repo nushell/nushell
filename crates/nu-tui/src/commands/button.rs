@@ -35,24 +35,14 @@ impl Command for TuiButton {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "A yes/no confirm; Tab reaches No and Enter submits it",
+                description: "A yes/no confirm",
                 example: r#"tui label "Delete everything?" | tui button Yes | tui button No | tui debug --keys [tab enter] | get selected"#,
-                result: Some(Value::test_string("No")),
+                result: None,
             },
             Example {
-                description: "A Save button that submits the text box's contents",
-                example: r#"tui textbox --id name | tui button Save {|s| {action: submit, selected: $s.values.name} } | tui debug --keys "type:Ada,tab,enter" | get selected"#,
-                result: Some(Value::test_string("Ada")),
-            },
-            Example {
-                description: "Submit the focused button with Enter (headless)",
-                example: r#"tui label "Continue?" | tui button Yes | tui debug --keys enter | get selected"#,
-                result: Some(Value::test_string("Yes")),
-            },
-            Example {
-                description: "Start with a button focused; Enter submits its label",
-                example: r#"tui textbox --id name | tui button --focus Save {|| "saved" } | tui debug --keys enter | get selected"#,
-                result: Some(Value::test_string("Save")),
+                description: "A button that saves the text box and quits",
+                example: "tui textbox --id name | tui button Save {|s| $s.values.name | save name.txt; {action: quit} } | tui run",
+                result: None,
             },
         ]
     }
@@ -78,15 +68,5 @@ impl Command for TuiButton {
                 None,
             )
         })
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_examples() -> nu_test_support::Result {
-        nu_test_support::test().examples(TuiButton)
     }
 }

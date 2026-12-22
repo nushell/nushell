@@ -587,168 +587,103 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
 
     engine_state
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nu_protocol::{
-        Example, PipelineData, ShellError, Signature,
-        engine::{Call, Command, Stack},
-    };
+    use nu_protocol::{DeclId, Type, engine::Command};
+    use nu_test_support::prelude::*;
 
-    #[derive(Clone)]
-    struct BoxedCmd(Box<dyn Command>);
-
-    impl Command for BoxedCmd {
-        fn name(&self) -> &str {
-            self.0.name()
-        }
-        fn signature(&self) -> Signature {
-            self.0.signature()
-        }
-        fn description(&self) -> &str {
-            self.0.description()
-        }
-        fn examples(&self) -> Vec<Example<'_>> {
-            self.0.examples()
-        }
-        fn run(
-            &self,
-            engine_state: &EngineState,
-            stack: &mut Stack,
-            call: &Call,
-            input: PipelineData,
-        ) -> Result<PipelineData, ShellError> {
-            self.0.run(engine_state, stack, call, input)
-        }
-    }
-
-    const ADDED_EXAMPLE_COMMANDS: &[&str] = &[
-        "bytes",
-        "cd",
-        "clear",
-        "clip copy",
-        "clip paste",
-        "complete",
-        "config",
-        "config env",
-        "config flatten",
-        "config nu",
-        "config reset",
-        "config use-colors",
-        "date",
-        "date list-timezone",
-        "date now",
-        "debug env",
-        "debug experimental-options",
-        "debug info",
-        "debug profile",
-        "detect",
-        "exec",
-        "exit",
-        "explain",
-        "format",
-        "from",
-        "from msgpackz",
-        "glob",
-        "hash",
-        "help",
-        "http",
-        "http pool",
-        "idx",
-        "idx dirs",
-        "idx drop",
-        "idx files",
-        "idx find",
-        "idx init",
-        "idx search",
-        "idx status",
-        "idx watch",
-        "inspect",
-        "into",
-        "into sqlite",
-        "into value",
-        "is-admin",
-        "is-redirected",
+    /// Commands with an example that needs a file, a terminal, or an external, that shows an error,
+    /// or whose result is not the value the code gives.
+    const SKIP_EXAMPLES: &[&str] = &[
+        "attr deprecated",
+        "def",
         "is-terminal",
-        "job",
-        "job describe",
-        "job flush",
-        "job id",
-        "job kill",
-        "job list",
-        "job recv",
-        "job send",
-        "job spawn",
-        "job unfreeze",
-        "load-env",
-        "ls",
-        "math",
-        "matrix",
-        "mkdir",
         "mktemp",
         "mv",
-        "nu-check",
-        "panic",
-        "path",
-        "port",
-        "ps",
-        "query",
-        "random",
-        "record",
-        "registry",
-        "registry query",
+        "overlay hide",
+        "overlay use",
+        "path self",
+        "query db",
         "run",
-        "run-internal",
-        "save",
-        "schema",
-        "semver",
-        "shuffle",
         "source",
         "source-env",
-        "split",
-        "stor",
-        "str",
-        "sys",
-        "sys cpu",
-        "sys disks",
-        "sys host",
-        "sys mem",
-        "sys net",
-        "sys temp",
-        "sys users",
         "table",
-        "term",
-        "term query",
-        "term size",
-        "to",
-        "to msgpackz",
-        "touch",
-        "ulimit",
-        "umask",
-        "uname",
         "unlet",
-        "url",
-        "version check",
-        "view",
-        "view blocks",
-        "view files",
-        "view ir",
-        "view span",
         "watch",
     ];
 
+    /// Commands that give columns once an index is there, or a key is pressed.
+    const NEEDS_SETUP: &[&str] = &["idx files", "idx watch", "input listen"];
+
+    /// Runs `test` on every command and reports all that fail.
+    fn each_command(mut test: impl FnMut(&dyn Command) -> Result) {
+        let engine = add_shell_command_context(nu_cmd_lang::create_default_context());
+        let failed: Vec<_> = (0..engine.num_decls())
+            .filter_map(|id| test(engine.get_decl(DeclId::new(id))).err())
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Runs the examples of every command.
     #[test]
-    fn added_command_examples() -> nu_test_support::Result {
-        let base = nu_cmd_lang::create_default_context();
-        let base_decls = base.num_decls();
-        let engine = add_shell_command_context(base);
-        let mut tester = nu_test_support::test();
-        for raw in base_decls..engine.num_decls() {
-            let decl = engine.get_decl(nu_protocol::DeclId::new(raw));
-            if ADDED_EXAMPLE_COMMANDS.contains(&decl.name()) {
-                tester.examples(BoxedCmd(decl.clone_box()))?;
+    fn examples_give_what_they_say() {
+        let written = tempfile::tempdir().expect("a directory for what examples write");
+        let mut tester = test().cwd(written.path());
+        each_command(|command| match SKIP_EXAMPLES.contains(&command.name()) {
+            true => Ok(()),
+            false => tester.examples_of(command),
+        });
+    }
+
+    /// The columns of `ls`, `sys cpu` and the like, whose output no example can pin down.
+    #[test]
+    fn commands_give_the_columns_they_declare() {
+        each_command(|command| {
+            let signature = command.signature();
+            let unpiped = signature.input_output_types.iter();
+            let mut unpiped = unpiped
+                .filter(|(input, _)| *input == Type::Nothing)
+                .peekable();
+            let gives_columns = unpiped.peek().is_some()
+                && (!signature.columns.is_empty()
+                    || unpiped.all(|(_, output)| !output.own_columns().is_empty()));
+            if !gives_columns
+                || !signature.required_positional.is_empty()
+                || NEEDS_SETUP.contains(&command.name())
+            {
+                return Ok(());
             }
-        }
-        Ok(())
+            let mut switches = vec![None];
+            switches.extend(
+                signature
+                    .columns
+                    .iter()
+                    .map(|column| column.flag.as_deref()),
+            );
+            switches.dedup();
+            switches.into_iter().try_for_each(|switch| {
+                let call = match switch {
+                    Some(switch) => format!("{} --{switch}", command.name()),
+                    None => command.name().to_string(),
+                };
+                test().run::<Value>(&call)?;
+                if signature.columns.is_empty() {
+                    return Ok(());
+                }
+                // The parser goes by `input_output_types` alone: it lets each column through, and
+                // one variable hold the output with the switch and without it.
+                let given = signature.columns.iter();
+                let columns = given
+                    .filter(|column| [None, switch].contains(&column.flag.as_deref()))
+                    .map(|column| (column.name.clone(), column.ty.clone()));
+                let table = Type::Table(columns.collect::<Vec<_>>().into());
+                test().run(format!(
+                    "def f []: {table} -> nothing {{ ignore }}; {call} | f; mut held = {}; $held = {call}",
+                    command.name()
+                ))
+            })
+        });
     }
 }

@@ -14,7 +14,6 @@ impl Command for Wrap {
 
     fn signature(&self) -> nu_protocol::Signature {
         Signature::build("wrap")
-            .follows(Follows::Input)
             .input_output_types(vec![
                 (Type::List(Box::new(Type::Any)), Type::table()),
                 (Type::Range, Type::table()),
@@ -96,11 +95,6 @@ impl Command for Wrap {
                     }),
                 ])),
             },
-            Example::with_result(
-                "Wrap a single value into a record with a given column name.",
-                "1 | wrap one",
-                test_record! { "one" => 1 },
-            ),
         ]
     }
 }

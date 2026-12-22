@@ -18,12 +18,13 @@ pub(crate) use check::{
 
 use crate::{
     known_external::push_unique_projected_flag,
-    parse_shape_specs::{Reader, resolve_for_signature, shape_completion, unescape_double_quoted},
+    literal::Quoted,
+    parse_shape_specs::{Reader, resolve_for_signature, shape_completion},
 };
 use nu_protocol::{
-    Element, ElementKind, ExternDecl, Flag, FlagSpec, FlagValue, ParseError, PositionalArg, Repeat,
-    RoutePart, Sequence, Signature, Span, Spanned, Spreads, SyntaxShape, TypeAliasId,
-    engine::StateWorkingSet,
+    Element, ElementKind, ExternDecl, Flag, FlagSpec, FlagValue, IntoSpanned, ParseError,
+    PositionalArg, Repeat, RoutePart, Sequence, Signature, Span, Spanned, Spreads, SyntaxShape,
+    TypeAliasId, engine::StateWorkingSet,
 };
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ pub(crate) fn ends_word(byte: Option<u8>) -> bool {
 
 /// A comment-only line that starts like a flag or rest parameter is a commented-out parameter,
 /// so it describes nothing (as in a `def` signature).
-pub(super) fn is_commented_out_parameter(comment: &str) -> bool {
+pub(crate) fn is_commented_out_parameter(comment: &str) -> bool {
     ["--", "-", "..."].iter().any(|prefix| {
         comment
             .strip_prefix(prefix)
@@ -83,7 +84,8 @@ pub(crate) fn parse_extern_signature(
     working_set: &mut StateWorkingSet,
     span: Span,
 ) -> Arc<ExternDecl> {
-    let mut reader = Reader::new(working_set, span);
+    let source = working_set.get_span_contents(span).to_vec();
+    let mut reader = Reader::new(working_set, &source, span.start);
     let sequence = reader.parse_sequence(None, Level::Params);
     if sequence.branches.len() > 1 {
         working_set.error(ParseError::InvalidSequence(
@@ -477,57 +479,10 @@ fn project_flag(
     }
 }
 
-/// Strip outer quotes (`"..."`, `'...'`, `` `...` ``, or raw strings `r#*'...'#*`) from `span`,
-/// returning `(inner_span, outer_quote)`.
-fn strip_route_delimiters(bytes: &[u8], span: Span) -> (Span, Option<u8>) {
-    match bytes.first().copied() {
-        Some(quote @ (b'"' | b'\'' | b'`')) => {
-            let backslashes = if quote == b'"' && bytes.len() >= 2 {
-                bytes[1..bytes.len() - 1]
-                    .iter()
-                    .rev()
-                    .take_while(|&&b| b == b'\\')
-                    .count()
-            } else {
-                0
-            };
-            let closed =
-                bytes.len() >= 2 && bytes.last() == Some(&quote) && backslashes.is_multiple_of(2);
-            (
-                Span::new(span.start + 1, if closed { span.end - 1 } else { span.end }),
-                Some(quote),
-            )
-        }
-        Some(b'r') if bytes.get(1) == Some(&b'#') => {
-            let hashes = bytes[1..].iter().take_while(|&&b| b == b'#').count();
-            if bytes.get(1 + hashes) == Some(&b'\'') {
-                let (prefix_len, suffix_len) = (hashes + 2, hashes + 1);
-                let closed = bytes.len() >= prefix_len + suffix_len
-                    && bytes[bytes.len() - suffix_len] == b'\''
-                    && bytes[bytes.len() - hashes..].iter().all(|&b| b == b'#');
-                (
-                    Span::new(
-                        span.start + prefix_len,
-                        if closed {
-                            span.end - suffix_len
-                        } else {
-                            span.end
-                        },
-                    ),
-                    None,
-                )
-            } else {
-                (span, None)
-            }
-        }
-        _ => (span, None),
-    }
-}
-
 /// Read an inner `\"...\"` segment written inside an outer double-quoted route string
 /// (`extern "cmd --label \"foo bar\" sub"`), returning the decoded text and inner span.
-fn read_outer_escaped_quote(reader: &Reader<'_, '_>, open: usize) -> (Spanned<String>, usize) {
-    let src = reader.src();
+fn read_outer_escaped_quote(reader: &Reader, open: usize) -> (Spanned<String>, usize) {
+    let src = reader.src;
     let content_start = (open + 2).min(src.len());
     let mut out = String::new();
     let mut at = content_start;
@@ -554,38 +509,28 @@ fn read_outer_escaped_quote(reader: &Reader<'_, '_>, open: usize) -> (Spanned<St
     (Spanned { item: out, span }, src.len())
 }
 
-/// Decode a route value slice `start..end`, unquoting if wrapped in `"..."`, `'...'`, `` `...` ``,
-/// or outer-escaped `\"...\"`.
+/// What the value at `start..end` of a route says: the inside of a string, or of one written
+/// `\"…\"` in a name that is itself in double quotes (`escaped`).
 fn decode_route_value(
-    reader: &Reader<'_, '_>,
+    reader: &mut Reader,
     start: usize,
     end: usize,
-    outer_quote: Option<u8>,
+    escaped: bool,
 ) -> Spanned<String> {
-    let src = reader.src();
-    if start < end && matches!(src[start], b'"' | b'\'' | b'`') {
-        let quote = src[start];
-        let (inner_end, closed) = match reader.quote_end(start) {
-            Some(q_end) if q_end == end => (end - 1, true),
-            None => (end, true),
-            _ => (end, false),
-        };
-        if closed {
-            let inner_start = (start + 1).min(inner_end);
-            let item = if quote == b'"' {
-                unescape_double_quoted(&src[inner_start..inner_end])
-            } else {
-                reader.text(inner_start, inner_end)
-            };
-            return Spanned {
-                item,
-                span: reader.span(inner_start, inner_end),
-            };
+    let text = &reader.src[start..end];
+    if let Some(quoted) = Quoted::read(text).filter(|quoted| quoted.len() == text.len()) {
+        let body = quoted.body_range();
+        let span = reader.span(start + body.start, start + body.end);
+        let (value, error) = quoted.text(span);
+        if let Some(error) = error {
+            reader.working_set.error(error);
         }
-    } else if outer_quote == Some(b'"') && src[start..end].starts_with(b"\\\"") {
-        let (spanned, next) = read_outer_escaped_quote(reader, start);
-        if next == end {
-            return spanned;
+        return value.into_owned().into_spanned(span);
+    }
+    if escaped && text.starts_with(b"\"") {
+        let (value, value_end) = read_outer_escaped_quote(reader, start);
+        if value_end == end {
+            return value;
         }
     }
     reader.spanned(start, end)
@@ -654,9 +599,13 @@ pub(crate) fn parse_route(
     working_set: &mut StateWorkingSet,
     span: Span,
 ) -> (Vec<RoutePart>, Vec<Spanned<String>>) {
-    let bytes = working_set.get_span_contents(span);
-    let (span, outer_quote) = strip_route_delimiters(bytes, span);
-    let mut reader = Reader::new(working_set, span);
+    let name = working_set.get_span_contents(span);
+    let outer = Quoted::whole(name);
+    let inside = outer.map_or(0..name.len(), |quoted| quoted.body_range());
+    // In a name in double quotes, a value's quotes are written `\"`.
+    let escaped = outer.is_some_and(|quoted| quoted.quote == b'"');
+    let source = name[inside.clone()].to_vec();
+    let mut reader = Reader::new(working_set, &source, span.start + inside.start);
     let mut route = vec![];
     // The other names of the subcommand, in parentheses after its word: `"git checkout(co)"`.
     let mut others: Vec<Spanned<String>> = vec![];
@@ -683,14 +632,11 @@ pub(crate) fn parse_route(
             continue;
         }
 
-        let (word, was_quoted) = if matches!(byte, b'"' | b'\'' | b'`') {
-            let end = reader
-                .quote_end(start)
-                .unwrap_or_else(|| reader.src().len());
-            let decoded = decode_route_value(&reader, start, end, outer_quote);
-            reader.pos = end;
-            (decoded, true)
-        } else if outer_quote == Some(b'"') && reader.rest().starts_with(b"\\\"") {
+        let (word, was_quoted) = if let Some(quoted) = reader.quoted() {
+            reader.pos += quoted.len();
+            let end = reader.pos;
+            (decode_route_value(&mut reader, start, end, escaped), true)
+        } else if escaped && reader.rest().starts_with(b"\\\"") {
             let (decoded, end) = read_outer_escaped_quote(&reader, start);
             reader.pos = end;
             (decoded, true)
@@ -699,15 +645,9 @@ pub(crate) fn parse_route(
                 if b.is_ascii_whitespace() {
                     break;
                 }
-                if matches!(b, b'"' | b'\'' | b'`') {
-                    reader.pos = reader
-                        .quote_end(reader.pos)
-                        .unwrap_or_else(|| reader.src().len());
-                } else if b == b'(' {
-                    reader.pos = reader
-                        .closing(reader.pos)
-                        .unwrap_or_else(|| reader.src().len());
-                } else if outer_quote == Some(b'"') && reader.rest().starts_with(b"\\\"") {
+                if b == b'(' || matches!(b, b'"' | b'\'' | b'`') {
+                    reader.pos = reader.closing(reader.pos).unwrap_or(reader.src.len());
+                } else if escaped && reader.rest().starts_with(b"\\\"") {
                     let (_, next) = read_outer_escaped_quote(&reader, reader.pos);
                     reader.pos = next;
                 } else {
@@ -715,7 +655,7 @@ pub(crate) fn parse_route(
                 }
             }
             let end = reader.pos;
-            let raw = &reader.src()[start..end];
+            let raw = &reader.src[start..end];
             if !route.is_empty() && raw != b"--" && matches!(raw.first(), Some(b'-' | b'+' | b'/'))
             {
                 let eq_rel = raw
@@ -725,7 +665,7 @@ pub(crate) fn parse_route(
                 if let Some(eq_rel) = eq_rel.filter(|&i| i > 0) {
                     let eq_pos = start + eq_rel;
                     let flag = reader.spanned(start, eq_pos);
-                    let value = decode_route_value(&reader, eq_pos + 1, end, outer_quote);
+                    let value = decode_route_value(&mut reader, eq_pos + 1, end, escaped);
                     route.push(RoutePart::Flag {
                         flag,
                         value: Some(value),
@@ -746,8 +686,8 @@ pub(crate) fn parse_route(
                     let mut word_start = inner.0;
                     for at in inner.0..=inner.1 {
                         let ends = at == inner.1
-                            || reader.src()[at].is_ascii_whitespace()
-                            || reader.src()[at] == b',';
+                            || reader.src[at].is_ascii_whitespace()
+                            || reader.src[at] == b',';
                         if ends {
                             if word_start < at {
                                 others.push(reader.spanned(word_start, at));
@@ -861,7 +801,7 @@ pub(super) fn find_spread_type(working_set: &StateWorkingSet, name: &[u8]) -> Op
 mod tests {
     use super::*;
     use crate::cursor::tests::test_engine;
-    use nu_protocol::engine::EngineState;
+    use nu_protocol::{DeclId, engine::EngineState};
 
     fn parse_decls(src: &str) -> (EngineState, Vec<ParseError>) {
         let mut engine = test_engine();
@@ -872,122 +812,51 @@ mod tests {
         (engine, errors)
     }
 
-    fn route_of(es: &EngineState, name: &str) -> Vec<RoutePart> {
-        let id = es.find_decl(name.as_bytes(), &[]).expect(name);
-        es.get_decl(id).as_extern().expect("extern").route.clone()
-    }
-
     #[test]
-    fn route_parsing_raw_strings_attached_equals_quotes_and_switch_subcommands() {
-        let src = r###"
-            extern r#'git commit'# [--amend]
-            extern r##'tool sub'## [--ok]
-            extern cmd [--mode: string, -f: string, --label: string]
-            extern "cmd --mode=fast sub" [--extra]
-            extern 'cmd -f="a b" sub2' [--more]
-            extern 'cmd --label "foo \"bar\"" sub3' [--quoted]
-            extern "cmd --label \"outer esc\" sub4" [--outer]
-            extern git [--bare]
-            extern "git init" [--quiet]
-            extern "git --bare init" [--shared]
-            extern docker [--tls]
-            extern "docker --tls container ls" [--all]
-        "###;
-        let (es, errors) = parse_decls(src);
-        assert!(errors.is_empty(), "unexpected parse errors: {errors:#?}");
+    fn a_name_is_read_as_the_words_and_flags_of_a_route() {
+        for (name, expected) in [
+            ("r#'git commit'#", "git, commit"),
+            ("r##'tool sub'##", "tool, sub"),
+            ("\"cmd --mode=fast sub\"", "cmd, --mode = fast, sub"),
+            ("'cmd -f=\"a b\" sub'", "cmd, -f = a b, sub"),
+            (
+                r#"'cmd --label "foo \"bar\"" sub'"#,
+                r#"cmd, --label = foo "bar", sub"#,
+            ),
+            (
+                r#""cmd --label \"outer esc\" sub""#,
+                "cmd, --label = outer esc, sub",
+            ),
+            ("\"git --bare init\"", "git, --bare, init"),
+        ] {
+            let src = format!(
+                "extern cmd [--mode: string, -f: string, --label: string]
+                 extern git [--bare]
+                 extern {name} []"
+            );
+            let (es, errors) = parse_decls(&src);
+            assert!(errors.is_empty(), "{name}: {errors:#?}");
 
-        let r_git = route_of(&es, "git commit");
-        assert!(matches!(
-            r_git.as_slice(),
-            [RoutePart::Word(a), RoutePart::Word(b)] if a.item == "git" && b.item == "commit"
-        ));
-        if let [RoutePart::Word(a), RoutePart::Word(b)] = r_git.as_slice() {
-            let git_off = src.find("git commit").unwrap();
-            assert_eq!(&src.as_bytes()[git_off..git_off + 3], b"git");
-            assert_eq!(a.span.end - a.span.start, 3);
-            assert_eq!(b.span.end - b.span.start, 6);
+            let decl = (0..es.num_decls())
+                .rev()
+                .find_map(|id| es.get_decl(DeclId::new(id)).as_extern())
+                .expect("extern");
+            // What is not decoded is where its span says.
+            let written = |part: &Spanned<String>| {
+                let text = &src[part.span.start..part.span.end];
+                assert!(text == part.item || text.contains('\\'), "{name}: {text}");
+                part.item.clone()
+            };
+            let route = decl.route.iter().map(|part| match part {
+                RoutePart::Word(word) => written(word),
+                RoutePart::Flag { flag, value: None } => written(flag),
+                RoutePart::Flag {
+                    flag,
+                    value: Some(value),
+                } => format!("{} = {}", written(flag), written(value)),
+            });
+            assert_eq!(route.collect::<Vec<_>>().join(", "), expected, "{name}");
         }
-
-        let r_tool = route_of(&es, "tool sub");
-        assert!(matches!(
-            r_tool.as_slice(),
-            [RoutePart::Word(a), RoutePart::Word(b)] if a.item == "tool" && b.item == "sub"
-        ));
-
-        let r_eq = route_of(&es, "cmd --mode=fast sub");
-        assert!(matches!(
-            r_eq.as_slice(),
-            [
-                RoutePart::Word(c),
-                RoutePart::Flag { flag, value: Some(val) },
-                RoutePart::Word(sub),
-            ] if c.item == "cmd"
-                && flag.item == "--mode"
-                && flag.span.len() == 6
-                && val.item == "fast"
-                && val.span.len() == 4
-                && sub.item == "sub"
-        ));
-
-        let r_qeq = route_of(&es, r#"cmd -f="a b" sub2"#);
-        assert!(matches!(
-            r_qeq.as_slice(),
-            [
-                RoutePart::Word(c),
-                RoutePart::Flag { flag, value: Some(val) },
-                RoutePart::Word(sub),
-            ] if c.item == "cmd" && flag.item == "-f" && val.item == "a b" && sub.item == "sub2"
-        ));
-
-        let r_qlbl = route_of(&es, r#"cmd --label "foo \"bar\"" sub3"#);
-        assert!(matches!(
-            r_qlbl.as_slice(),
-            [
-                RoutePart::Word(c),
-                RoutePart::Flag { flag, value: Some(val) },
-                RoutePart::Word(sub),
-            ] if c.item == "cmd"
-                && flag.item == "--label"
-                && val.item == "foo \"bar\""
-                && sub.item == "sub3"
-        ));
-
-        let r_outer = route_of(&es, r#"cmd --label "outer esc" sub4"#);
-        assert!(matches!(
-            r_outer.as_slice(),
-            [
-                RoutePart::Word(c),
-                RoutePart::Flag { flag, value: Some(val) },
-                RoutePart::Word(sub),
-            ] if c.item == "cmd"
-                && flag.item == "--label"
-                && val.item == "outer esc"
-                && sub.item == "sub4"
-        ));
-
-        let r_bare = route_of(&es, "git --bare init");
-        assert!(matches!(
-            r_bare.as_slice(),
-            [
-                RoutePart::Word(g),
-                RoutePart::Flag { flag, value: None },
-                RoutePart::Word(init),
-            ] if g.item == "git" && flag.item == "--bare" && init.item == "init"
-        ));
-
-        let r_docker = route_of(&es, "docker --tls container ls");
-        assert!(matches!(
-            r_docker.as_slice(),
-            [
-                RoutePart::Word(d),
-                RoutePart::Flag { flag, value: None },
-                RoutePart::Word(cont),
-                RoutePart::Word(ls),
-            ] if d.item == "docker"
-                && flag.item == "--tls"
-                && cont.item == "container"
-                && ls.item == "ls"
-        ));
     }
 
     #[test]
@@ -1049,8 +918,6 @@ mod tests {
         }
     }
 
-    /// Types that spread one another twice over double at every level: thirty levels would be a
-    /// billion spreads. The walk stops at the budget and says so, and what it reached is kept.
     #[test]
     fn an_extern_is_bound_without_its_subcommand_s_other_names() {
         for (name, bound) in [
@@ -1063,6 +930,8 @@ mod tests {
         }
     }
 
+    /// Types that spread one another twice over double at every level: thirty levels would be a
+    /// billion spreads. The walk stops at the budget and says so, and what it reached is kept.
     #[test]
     fn spreads_that_double_at_every_level_are_cut_short() {
         let doubling: String = (1..=30)

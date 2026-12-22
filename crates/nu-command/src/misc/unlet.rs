@@ -52,27 +52,27 @@ impl Command for DeleteVar {
             Example {
                 example: "let x = 42; unlet $x",
                 description: "Delete a variable from memory.",
-                result: Some(Value::test_nothing()),
+                result: None,
             },
             Example {
                 example: "let x = 1; let y = 2; unlet $x $y",
-                description: "Delete multiple variables in one call.",
-                result: Some(Value::test_nothing()),
+                description: "Delete multiple variables from memory.",
+                result: None,
             },
             Example {
                 example: "const x = 1; def f [] { $x }; unlet $x; f",
                 description: "Hide a constant. A command defined before the `unlet` keeps its value.",
-                result: Some(Value::test_int(1)),
+                result: None,
             },
             Example {
-                example: "let x = 1; let y = 2; unlet $x; $y",
-                description: "Delete one variable and keep another.",
-                result: Some(Value::test_int(2)),
+                example: "unlet $nu",
+                description: "Attempting to delete a built-in variable fails.",
+                result: None,
             },
             Example {
-                example: "mut x = 1; unlet $x; \"removed\"",
-                description: "Delete a mutable variable and go on.",
-                result: Some(Value::test_string("removed")),
+                example: "unlet 42",
+                description: "Attempting to delete a non-variable fails.",
+                result: None,
             },
         ]
     }

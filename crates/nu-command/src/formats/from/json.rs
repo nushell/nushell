@@ -37,14 +37,14 @@ impl Command for FromJson {
         vec![
             Example {
                 example: r#"'{ "a": 1 }' | from json"#,
-                description: "Convert a JSON object into a record.",
+                description: "Converts json formatted string to table.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                 })),
             },
             Example {
                 example: r#"'{ "a": 1, "b": [1, 2] }' | from json"#,
-                description: "Convert nested JSON arrays into lists.",
+                description: "Converts json formatted string to table.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_list(vec![Value::test_int(1), Value::test_int(2)]),
@@ -52,7 +52,7 @@ impl Command for FromJson {
             },
             Example {
                 example: r#"'{ "a": 1, "b": 2 }' | from json -s"#,
-                description: "Reject comments and trailing commas with strict parsing.",
+                description: "Parse json strictly which will error on comments and trailing commas.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                     "b" => Value::test_int(2),

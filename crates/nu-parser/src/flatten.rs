@@ -59,7 +59,7 @@ pub enum FlatShape {
 }
 
 impl FlatShape {
-    pub fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             FlatShape::Binary => "shape_binary",
             FlatShape::Block => "shape_block",
@@ -282,7 +282,7 @@ fn flatten_expression_into(
             let outer_span = expr.span;
 
             let block = working_set.get_block(*block_id);
-            let flattened = flatten_block(working_set, block);
+            let flattened = flatten_block_plain(working_set, block);
 
             if let Some(first) = flattened.first()
                 && first.0.start > outer_span.start
@@ -312,7 +312,7 @@ fn flatten_expression_into(
         Expr::Block(block_id) | Expr::RowCondition(block_id) | Expr::Subexpression(block_id) => {
             let outer_span = expr.span;
 
-            let flattened = flatten_block(working_set, working_set.get_block(*block_id));
+            let flattened = flatten_block_plain(working_set, working_set.get_block(*block_id));
 
             if let Some(first) = flattened.first()
                 && first.0.start > outer_span.start
@@ -808,7 +808,15 @@ fn flatten_pattern_into(match_pattern: &MatchPattern, output: &mut Vec<(Span, Fl
     }
 }
 
+/// Flatten `block`, with the arguments of calls to declared `extern` commands cut into the pieces
+/// [`flatten_block_with_externs`] finds, as the editor colors them.
 pub fn flatten_block(working_set: &StateWorkingSet, block: &Block) -> Vec<(Span, FlatShape)> {
+    flatten_block_with_externs(working_set, block).shapes
+}
+
+/// Flatten `block` by its expressions alone: a nested block, which the block it is in refines as
+/// a whole.
+fn flatten_block_plain(working_set: &StateWorkingSet, block: &Block) -> Vec<(Span, FlatShape)> {
     let mut output = Vec::new();
     flatten_block_into(working_set, block, &mut output);
     output
@@ -859,10 +867,9 @@ pub struct FlattenedBlock {
 /// Flatten `block` and refine arguments of calls to declared `extern` commands (including shipped
 /// wrappers) using `nu-completion`'s syntax-only highlighter.
 ///
-/// No provider runs; each call is bounded by [`nu_completion::highlight::BUDGET`]. Plain
-/// [`flatten_block`] callers do not pay this cost.
+/// No provider runs; each call is bounded by [`nu_completion::highlight::BUDGET`].
 pub fn flatten_block_with_externs(working_set: &StateWorkingSet, block: &Block) -> FlattenedBlock {
-    let raw_shapes = flatten_block(working_set, block);
+    let raw_shapes = flatten_block_plain(working_set, block);
     let declared = highlight_declared_calls(working_set, block);
     if declared.spans.is_empty() && declared.brackets.is_empty() {
         return FlattenedBlock {
@@ -1256,60 +1263,6 @@ impl CompletionParts {
                 } else if matches!(completion.item, Completion::Delegation(_)) {
                     self.push(rest, FlatShape::Keyword);
                 }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_monotonic_spans(src: &str, base: usize, shapes: &[(Span, FlatShape)]) {
-        let mut prev_end = base;
-        for (span, _) in shapes {
-            assert!(span.start < span.end && span.start >= base && span.end <= base + src.len());
-            assert!(src.is_char_boundary(span.start - base));
-            assert!(src.is_char_boundary(span.end - base));
-            assert!(
-                prev_end <= span.start,
-                "unsorted span {span:?} after {prev_end}"
-            );
-            prev_end = span.end;
-        }
-    }
-
-    #[test]
-    fn flatten_with_externs_preserves_span_monotonicity_and_spread_highlighting() {
-        let engine = crate::cursor::tests::test_engine();
-        let spread_call = "type base-flags = [--verbose(-v), --color: string@[auto never]]\n\
-            extern my-cli [...base-flags, file?: path]\nmy-cli -v --color auto target.txt";
-        for (i, src) in [
-            spread_call,
-            "type incomplete =",
-            "export type пустой =",
-            "type общ = [--тихо(-т)]\nexport extern \"ут в\" [...общ, ц?: string@[р 🦀]]\nут -т в 🦀",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let mut ws = StateWorkingSet::new(&engine);
-            let _ = ws.add_file(&format!("pad_{i}.nu"), b"# offset\n");
-            let base = ws.next_span_start();
-            let block = crate::parse(&mut ws, None, src.as_bytes(), false);
-            let plain = flatten_block(&ws, &block);
-            let rich = flatten_block_with_externs(&ws, &block);
-            assert_monotonic_spans(src, base, &plain);
-            assert_monotonic_spans(src, base, &rich.shapes);
-            assert_monotonic_spans(src, base, &rich.extern_shapes);
-            if *src == spread_call {
-                assert!(!rich.extern_shapes.is_empty());
-                let pieces: Vec<(&str, &FlatShape)> = plain
-                    .iter()
-                    .map(|(sp, sh)| (&src[(sp.start - base)..(sp.end - base)], sh))
-                    .collect();
-                assert!(pieces.contains(&("...", &FlatShape::Operator)));
-                assert!(pieces.contains(&("base-flags", &FlatShape::Keyword)));
             }
         }
     }

@@ -4996,7 +4996,6 @@ dependencies = [
 name = "nu-completion"
 version = "0.117.1"
 dependencies = [
- "filetime",
  "nu-protocol",
  "nu-utils",
 ]
@@ -5619,7 +5618,6 @@ version = "0.117.1"
 dependencies = [
  "gjson",
  "nu-plugin",
- "nu-plugin-test-support",
  "nu-protocol",
  "scraper",
  "serde",

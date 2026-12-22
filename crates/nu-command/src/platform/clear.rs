@@ -99,10 +99,6 @@ impl Command for Clear {
                 example: "clear --keep-scrollback",
                 result: None,
             },
-            Example::plain(
-                "Clear the terminal and then continue with another command.",
-                "clear; print 'cleared'",
-            ),
         ]
     }
 }

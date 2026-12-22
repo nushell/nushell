@@ -2,9 +2,9 @@
 //! (`-exec ... ;` / `--until` / `--placeholder`) expectations and completion helpers.
 
 use super::{
-    ActiveSlot, Atom, CallHelp, Inherited, Note, Part, ReadingHelp, Section, SlotSummary,
-    SyntaxOnlyCatalog, TailDelegation, Verdict, argv_of_atoms, command_delegation, push_offer,
-    route::{active_positionals, resolve_route, ruled_out},
+    ActiveSlot, Atom, CallHelp, Note, Part, ReadingHelp, Section, SlotSummary, SyntaxOnlyCatalog,
+    TailDelegation, Verdict, argv_of_atoms, command_delegation, push_offer,
+    route::{Selector, active_positionals, resolve_route, ruled_out},
     sub_range, tail_delegation, typed_prefix, unquoted_attached_range,
 };
 use crate::{
@@ -138,35 +138,17 @@ pub(super) fn describe_call(
         depth,
         false,
         &mut |atoms, words, route, hole, depth| {
-            let fits_all = |_: &str, _: &str| true;
-            let inherited = Inherited {
-                cwd: route.root_cwd,
-                values: &route.ancestors,
-            };
             let check_alive = route.readings.len() > 1;
-            let value = words[hole].unwrap_or("");
-            let at = value.floor_char_boundary(typed_in_hole.min(value.len()));
+            let at = typed_prefix(words[hole].unwrap_or(""), typed_in_hole).len();
             let (mut evaluated, mut strays) = (Vec::new(), Vec::new());
             for r in &route.readings {
-                let call = Call {
-                    view: &r.view,
-                    atoms,
-                    words,
-                    scan: &r.scan,
-                    hole,
-                    fits: &fits_all,
-                    inherited,
-                    keyed: &[],
-                    depth,
-                };
+                let call = route.call(r, atoms, words, hole, &|_, _| true, depth);
                 let alive = !check_alive || ruled_out(&call, catalog).is_none();
-                if let Some(delegated) =
-                    describe_delegated(catalog, &call, value, at, typed_in_hole)
-                {
+                if let Some(delegated) = describe_delegated(catalog, &call, at) {
                     return delegated;
                 }
                 evaluated.push((
-                    describe_reading(catalog, &r.view, words, &r.scan, hole, at, &route.selectors),
+                    describe_reading(catalog, &call, at, &route.selectors),
                     alive,
                 ));
                 strays.push(
@@ -233,11 +215,11 @@ pub(super) fn describe_call(
     )
 }
 
-fn subcommand_slot(selectors: &[(String, Option<String>)], prefix: &str) -> Option<ActiveSlot> {
+fn subcommand_slot(selectors: &[Selector], prefix: &str) -> Option<ActiveSlot> {
     let choices: Vec<String> = selectors
         .iter()
-        .filter(|(s, _)| prefix.is_empty() || s.starts_with(prefix))
-        .map(|(s, _)| s.clone())
+        .filter(|s| s.word.starts_with(prefix))
+        .map(|s| s.word.clone())
         .collect();
     (!choices.is_empty()).then_some(ActiveSlot::Subcommand { choices })
 }
@@ -245,44 +227,32 @@ fn subcommand_slot(selectors: &[(String, Option<String>)], prefix: &str) -> Opti
 fn describe_delegated(
     catalog: &SyntaxOnlyCatalog<'_>,
     cx: &Call<'_, '_>,
-    value: &str,
     at: usize,
-    typed_in_hole: usize,
 ) -> Option<CallHelp> {
     match cx.scan.at(cx.hole, at)?.kind {
-        Kind::Tail { slot } if !(is_leader(cx.view, value) && cx.scan.options_allowed_at_hole) => {
+        Kind::Tail { slot }
+            if !(is_leader(cx.view, cx.word()) && cx.scan.options_allowed_at_hole) =>
+        {
             let start = cx.scan.tail_start()?;
             let pos = &cx.view.positionals[slot];
             match &pos.shape {
                 PosShape::Single(shape) => match tail_delegation(catalog, shape)? {
-                    TailDelegation::Command(_) if cx.hole > start => describe_call(
-                        catalog,
-                        cx.atoms,
-                        start,
-                        cx.hole,
-                        typed_in_hole,
-                        cx.depth + 1,
-                    ),
+                    TailDelegation::Command(_) if cx.hole > start => {
+                        describe_call(catalog, cx.atoms, start, cx.hole, at, cx.depth + 1)
+                    }
                     TailDelegation::ArgvWords(cmd) => {
                         let (syn, prefix) = argv_of_atoms(&cmd, &cx.atoms[start..]);
                         let offset = cx.hole.checked_sub(start)?;
                         (prefix > 0)
                             .then(|| {
-                                describe_call(
-                                    catalog,
-                                    &syn,
-                                    0,
-                                    prefix + offset,
-                                    typed_in_hole,
-                                    cx.depth + 1,
-                                )
+                                describe_call(catalog, &syn, 0, prefix + offset, at, cx.depth + 1)
                             })
                             .flatten()
                     }
                     _ => None,
                 },
                 PosShape::Words(holes) if cx.hole > start => {
-                    describe_words_body(catalog, cx, holes, start, at, typed_in_hole, &pos.name)
+                    describe_words_body(catalog, cx, holes, start, at, &pos.name)
                 }
                 _ => None,
             }
@@ -302,7 +272,7 @@ fn describe_delegated(
                 &cx.words[..range.end],
                 range.start,
                 cx.hole,
-                typed_in_hole,
+                at,
                 cx.depth,
                 opt.name.clone(),
                 until,
@@ -320,21 +290,12 @@ fn describe_words_body(
     holes: &[nu_protocol::Hole],
     start: usize,
     at: usize,
-    typed_in_hole: usize,
     fallback_slot: &str,
 ) -> Option<CallHelp> {
     let (tail, rel_hole) = (cx.words.get(start..)?, cx.hole.checked_sub(start)?);
-    let compiled = Compiled::for_words(catalog, holes, &cx.view.join_keys, true);
-    let fits = |typed: &str, cand: &str| cand.starts_with(typed);
+    let compiled = Compiled::for_words(catalog, holes, &cx.view.join_keys);
     let parse = compiled
-        .parse(
-            Input::Words(tail),
-            Some(Cursor {
-                at: rel_hole,
-                offset: at,
-                fits: &fits,
-            }),
-        )
+        .parse(Input::Words(tail), Some(Cursor::new(rel_hole, at)))
         .ok()?;
     for cand in &parse.candidates {
         if let Expect::Hole(hid) = cand.expect
@@ -362,7 +323,7 @@ fn describe_words_body(
                 cx.words,
                 cmd_start,
                 cx.hole,
-                typed_in_hole,
+                at,
                 cx.depth,
                 slot_name,
                 &cmd.until,
@@ -382,7 +343,7 @@ fn describe_body_help(
     words: &[Option<&str>],
     cmd_start: usize,
     hole: usize,
-    typed_in_hole: usize,
+    at: usize,
     depth: usize,
     slot_name: String,
     until: &[String],
@@ -419,9 +380,7 @@ fn describe_body_help(
             description,
         })
     });
-    if let Some(mut inner) =
-        describe_call(catalog, atoms, cmd_start, hole, typed_in_hole, depth + 1)
-    {
+    if let Some(mut inner) = describe_call(catalog, atoms, cmd_start, hole, at, depth + 1) {
         if let Some(b) = body_reading
             && !inner.readings.contains(&b)
         {
@@ -456,13 +415,11 @@ fn summarize_pos(catalog: &SyntaxOnlyCatalog<'_>, p: &PositionalView) -> SlotSum
 
 fn describe_reading(
     catalog: &SyntaxOnlyCatalog<'_>,
-    view: &CallView,
-    words: &[Option<&str>],
-    scan: &Scan,
-    hole: usize,
+    cx: &Call<'_, '_>,
     at: usize,
-    selectors: &[(String, Option<String>)],
+    selectors: &[Selector],
 ) -> ReadingHelp {
+    let (view, scan, hole) = (cx.view, cx.scan, cx.hole);
     let seq_slot = |name: &str,
                     shape: String,
                     expected: Expected,
@@ -481,13 +438,8 @@ fn describe_reading(
                 return None;
             }
             let c = Compiled::chars(catalog, shape, None, &view.join_keys);
-            let exp = expected_in_parse(
-                catalog,
-                &c,
-                Input::Chars(word),
-                typed_prefix(word, cursor).len(),
-                0,
-            );
+            let cursor = Cursor::new(typed_prefix(word, cursor).len(), 0);
+            let exp = expected_in_parse(catalog, &c, Input::Chars(word), cursor);
             (!exp.labels.is_empty()).then(|| (exp, word_form(catalog, shape).unwrap_or_default()))
         };
     let describe_pos = |pos: &PositionalView, value: &str| match &pos.shape {
@@ -513,7 +465,7 @@ fn describe_reading(
             .collect()
     };
 
-    let value = words[hole].unwrap_or("");
+    let value = cx.word();
     let (active, remaining) = match scan.at(hole, at).map(|e| (e.kind, e.sub.clone())) {
         Some((kind @ (Kind::Operand { slot } | Kind::Attached { slot }), sub)) => {
             let opt = &view.options[slot];
@@ -527,14 +479,8 @@ fn describe_reading(
                 (value, at)
             };
             let active = if opt.is_glued() {
-                let c = Compiled::for_glued(catalog, &opt.flag, &view.join_keys, true);
-                let exp = expected_in_parse(
-                    catalog,
-                    &c,
-                    Input::Chars(value),
-                    typed_prefix(value, at).len(),
-                    0,
-                );
+                let c = Compiled::for_glued(catalog, &opt.flag, &view.join_keys);
+                let exp = expected_in_parse(catalog, &c, Input::Chars(value), Cursor::new(at, 0));
                 seq_slot(&opt.name, String::new(), exp, Vec::new(), &opt.description)
             } else if let Some(shape) = opt.value_shape()
                 && let Some((exp, form)) = seq_for_shape(shape, val_text, val_at)
@@ -551,7 +497,7 @@ fn describe_reading(
                         .map(|h| {
                             format!(
                                 "{}: {}",
-                                h.name.as_ref().map_or("_", |x| x.item.as_str()),
+                                h.name().unwrap_or("_"),
                                 format_shape_label(catalog, &h.shape)
                             )
                         })
@@ -571,7 +517,7 @@ fn describe_reading(
         Some((Kind::Positional { slot: Some(slot) }, _)) => {
             if is_leader(view, value) && scan.options_allowed_at_hole {
                 (ActiveSlot::OptionName, remaining_from(None))
-            } else if taken == 0 && selectors.iter().any(|(sel, _)| sel.starts_with(value)) {
+            } else if taken == 0 && selectors.iter().any(|s| s.word.starts_with(value)) {
                 (
                     subcommand_slot(selectors, "").unwrap_or(ActiveSlot::None),
                     Vec::new(),
@@ -588,14 +534,9 @@ fn describe_reading(
             let active = match &pos.shape {
                 PosShape::Words(holes) => {
                     let start = scan.tail_start().unwrap_or(hole);
-                    let c = Compiled::for_words(catalog, holes, &view.join_keys, true);
-                    let exp = expected_in_parse(
-                        catalog,
-                        &c,
-                        Input::Words(&words[start..]),
-                        hole - start,
-                        at,
-                    );
+                    let c = Compiled::for_words(catalog, holes, &view.join_keys);
+                    let words = Input::Words(&cx.words[start..]);
+                    let exp = expected_in_parse(catalog, &c, words, Cursor::new(hole - start, at));
                     // The hole of the tail the word is in: the one whose flags it begins, or the
                     // first that is still to come.
                     let typed = typed_prefix(value, at);
@@ -607,8 +548,8 @@ fn describe_reading(
                     let (name, shape) = in_hole.map_or_else(
                         || (pos.name.clone(), String::new()),
                         |h| {
-                            let name = h.name.as_ref().map_or(&pos.name, |n| &n.item);
-                            (name.clone(), format_shape_label(catalog, &h.shape))
+                            let name = h.name().unwrap_or(&pos.name).to_owned();
+                            (name, format_shape_label(catalog, &h.shape))
                         },
                     );
                     let description = (exp.labels.len() == 1)
@@ -668,18 +609,9 @@ fn expected_in_parse(
     catalog: &SyntaxOnlyCatalog<'_>,
     compiled: &Compiled,
     input: Input<'_>,
-    at: usize,
-    offset: usize,
+    cursor: Cursor<'_>,
 ) -> Expected {
-    let fits = |typed: &str, cand: &str| cand.starts_with(typed);
-    let Ok(parse) = compiled.parse(
-        input,
-        Some(Cursor {
-            at,
-            offset,
-            fits: &fits,
-        }),
-    ) else {
+    let Ok(parse) = compiled.parse(input, Some(cursor)) else {
         return Expected::default();
     };
     let mut out = Expected::default();

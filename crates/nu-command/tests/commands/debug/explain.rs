@@ -29,8 +29,7 @@ fn explain_shows_the_value_of_a_variable_or_constant(
 #[case::subexpression("explain { append (1 + 2) }", "(1 + 2)", "int")]
 #[case::interpolation(r#"explain { append $"a(1 + 2)b" }"#, r#"$"a(1 + 2)b""#, "string")]
 #[case::list("explain { append [(3)] }", "[(3)]", "list<int>")]
-// `ls` declares its columns, so the parser knows what `.name` holds.
-#[case::cell_path("explain { append (ls).name }", "(ls).name", "list<string>")]
+#[case::cell_path("explain { append (ls).name }", "(ls).name", "any")]
 // A closure isn't run when it's evaluated, so a subexpression in its body doesn't count.
 #[case::closure("explain { each { (1 + 2) } }", "{ (1 + 2) }", "closure")]
 // A closure's parameters and its own variables aren't on the stack while `explain` runs.

@@ -1,6 +1,9 @@
 use crate::{
-    known_external::{KnownExternal, StructuredOutput, project_extern_signature},
+    known_external::{
+        KnownExternal, StructuredOutput, project_declared_signature, project_extern_signature,
+    },
     lite_parser::LiteCommand,
+    literal::code,
     parse_captures_compile::discover_closure_captures,
     parse_helpers::{SPREAD_OPERATOR, garbage},
     parse_keywords::{find_keyword_decl, is_uncallable_name, reject_parser_keyword_name},
@@ -8,7 +11,7 @@ use crate::{
     parse_pipelines::redirecting_builtin_error,
     parse_sequence::{
         check_declaration, check_route_flags, extern_bound_name, parse_route,
-        project_elements_with_working_set, sequence_of_type_alias,
+        sequence_of_type_alias,
     },
     parse_shape_specs::BUILTIN_TYPE_NAMES,
     parse_type_alias::is_valid_type_alias_name,
@@ -26,12 +29,11 @@ use nu_protocol::{
     Signature, Span, Spanned, Spreads, SyntaxShape, Type, Value,
     ast::{Argument, AttributeBlock, Call, Expr, Expression, Pipeline},
     category_from_string,
-    engine::Command,
     engine::{CommandType, StateWorkingSet},
     eval_const::eval_constant,
     shell_error::generic::GenericError,
 };
-use std::{any::Any, collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 fn rest_param_is_type_annotated(signature_source: &[u8], rest_name: &str) -> bool {
     let mut needle = Vec::with_capacity(rest_name.len() + 3);
@@ -170,7 +172,7 @@ pub fn parse_def_predecl(working_set: &mut StateWorkingSet, spans: &[Span]) -> O
     let mut signature = match sig.expr {
         Expr::Signature(sig) => *sig,
         Expr::ExternSignature(decl) => {
-            project_extern_signature(working_set, &decl, &[], Category::Default)
+            project_extern_signature(working_set, &decl, Signature::new(&name))
         }
         _ => return None,
     };
@@ -396,49 +398,10 @@ pub fn parse_def(
     working_set: &mut StateWorkingSet,
     lite_command: &LiteCommand,
     module_name: Option<&[u8]>,
-) -> (Pipeline, Option<(Vec<u8>, DeclId)>) {
-    let mut attributes = vec![];
-    let mut attribute_vals = vec![];
-
-    for attr_cmd in lite_command.attribute_commands() {
-        let (attr, name) = parse_attribute(working_set, &attr_cmd);
-        if let Some(name) = name {
-            let val = eval_constant(working_set, &attr.expr);
-            match val {
-                Ok(val) => attribute_vals.push((name, val)),
-                Err(e) => working_set.error(e.wrap(working_set, attr.expr.span)),
-            }
-        }
-        attributes.push(attr);
-    }
-
-    let (expr, decl) = parse_def_inner(working_set, attribute_vals, lite_command, module_name);
-
-    let ty = expr.ty.clone();
-
-    let attr_block_span = Span::merge_many(
-        attributes
-            .first()
-            .map(|x| x.expr.span)
-            .into_iter()
-            .chain(Some(expr.span)),
-    );
-
-    let expr = if attributes.is_empty() {
-        expr
-    } else {
-        Expression::new(
-            working_set,
-            Expr::AttributeBlock(AttributeBlock {
-                attributes,
-                item: Box::new(expr),
-            }),
-            attr_block_span,
-            ty,
-        )
-    };
-
-    (Pipeline::from_vec(vec![expr]), decl)
+) -> (Pipeline, Defined) {
+    parse_attributed(working_set, lite_command, |working_set, attributes| {
+        parse_def_inner(working_set, attributes, lite_command, module_name)
+    })
 }
 
 /// Parse an `extern` definition. Like `parse_def`, it also returns the name and id of the
@@ -447,7 +410,24 @@ pub fn parse_extern(
     working_set: &mut StateWorkingSet,
     lite_command: &LiteCommand,
     module_name: Option<&[u8]>,
-) -> (Pipeline, Option<(Vec<u8>, DeclId)>) {
+) -> (Pipeline, Defined) {
+    parse_attributed(working_set, lite_command, |working_set, attributes| {
+        parse_extern_inner(working_set, attributes, lite_command, module_name)
+    })
+}
+
+/// The name and id of the declaration a definition adds, if it adds one.
+type Defined = Option<(Vec<u8>, DeclId)>;
+
+/// What the attributes above a definition return, by name.
+type AttributeValues = Vec<(String, Value)>;
+
+/// Parse a definition with `parse_inner`, which takes the values of the attributes above it.
+fn parse_attributed(
+    working_set: &mut StateWorkingSet,
+    lite_command: &LiteCommand,
+    parse_inner: impl FnOnce(&mut StateWorkingSet, AttributeValues) -> (Expression, Defined),
+) -> (Pipeline, Defined) {
     let mut attributes = vec![];
     let mut attribute_vals = vec![];
 
@@ -463,7 +443,7 @@ pub fn parse_extern(
         attributes.push(attr);
     }
 
-    let (expr, decl) = parse_extern_inner(working_set, attribute_vals, lite_command, module_name);
+    let (expr, decl) = parse_inner(working_set, attribute_vals);
 
     let ty = expr.ty.clone();
 
@@ -497,7 +477,7 @@ fn parse_def_inner(
     attributes: Vec<(String, Value)>,
     lite_command: &LiteCommand,
     module_name: Option<&[u8]>,
-) -> (Expression, Option<(Vec<u8>, DeclId)>) {
+) -> (Expression, Defined) {
     let spans = lite_command.command_parts();
 
     let (desc, extra_desc) = working_set.build_desc(&lite_command.comments);
@@ -783,7 +763,7 @@ fn parse_extern_inner(
     attributes: Vec<(String, Value)>,
     lite_command: &LiteCommand,
     module_name: Option<&[u8]>,
-) -> (Expression, Option<(Vec<u8>, DeclId)>) {
+) -> (Expression, Defined) {
     let spans = lite_command.command_parts();
 
     let (description, extra_description) = working_set.build_desc(&lite_command.comments);
@@ -975,19 +955,7 @@ fn parse_extern_inner(
 
                 if let Some(block_id) = block_id {
                     if let Some(decl_id) = predecl {
-                        let mut signature = attr_sig;
-                        signature.description = decl.description().to_owned();
-                        signature.extra_description = decl.extra_description().to_owned();
-                        signature.allows_unknown_args = true;
-                        signature.rejects_unknown_flags = strict;
-                        signature.input_output_types = decl.input_output_types.clone();
-                        if let Some(reading) = decl.readings.first() {
-                            project_elements_with_working_set(
-                                working_set,
-                                &reading.elements,
-                                &mut signature,
-                            );
-                        }
+                        let signature = project_declared_signature(working_set, &decl, attr_sig);
                         if signature.rest_positional.is_none() {
                             working_set.error(ParseError::InternalError(
                                 "Extern block must have a rest positional argument".into(),
@@ -1006,62 +974,32 @@ fn parse_extern_inner(
                         result = Some((name.as_bytes().to_vec(), decl_id));
                     }
                 } else if let Some(decl_id) = predecl {
-                    let projected_signature = project_extern_signature(
-                        working_set,
-                        &decl,
-                        &attr_sig.search_terms,
-                        attr_sig.category.clone(),
-                    );
                     let known = KnownExternal {
+                        projected_signature: project_extern_signature(working_set, &decl, attr_sig),
                         decl,
-                        projected_signature,
                         attributes: attribute_vals,
                         examples,
-                        search_terms: attr_sig.search_terms,
-                        category: attr_sig.category,
                         structured,
                         span: call_span,
                     };
                     *working_set.get_decl_mut(decl_id) = Box::new(known);
                     result = Some((name.as_bytes().to_vec(), decl_id));
                 } else if let Some(existing_id) = existing_id {
-                    let mut updated = None;
+                    if let Some(mut known) = KnownExternal::find(working_set, existing_id).cloned()
                     {
-                        let cmd: &mut dyn Command = &mut **working_set.get_decl_mut(existing_id);
-                        if let Some(existing) =
-                            (cmd as &mut dyn Any).downcast_mut::<KnownExternal>()
-                        {
-                            Arc::make_mut(&mut existing.decl)
-                                .merge_reading(Arc::unwrap_or_clone(decl));
-                            existing.attributes.extend(attribute_vals);
-                            existing.examples.extend(examples);
-                            existing.search_terms.extend(attr_sig.search_terms);
-                            if attr_sig.category != Category::Default {
-                                existing.category = attr_sig.category;
-                            }
-                            if structured.is_some() {
-                                existing.structured = structured;
-                            }
-                            updated = Some((
-                                Arc::clone(&existing.decl),
-                                existing.search_terms.clone(),
-                                existing.category.clone(),
-                            ));
+                        Arc::make_mut(&mut known.decl).merge_reading(Arc::unwrap_or_clone(decl));
+                        known.attributes.extend(attribute_vals);
+                        known.examples.extend(examples);
+                        let signature = &mut known.projected_signature;
+                        signature.search_terms.extend(attr_sig.search_terms);
+                        if attr_sig.category != Category::Default {
+                            signature.category = attr_sig.category;
                         }
-                    }
-                    if let Some((merged_decl, merged_terms, merged_cat)) = updated {
-                        let projected = project_extern_signature(
-                            working_set,
-                            &merged_decl,
-                            &merged_terms,
-                            merged_cat,
-                        );
-                        let cmd: &mut dyn Command = &mut **working_set.get_decl_mut(existing_id);
-                        if let Some(existing) =
-                            (cmd as &mut dyn Any).downcast_mut::<KnownExternal>()
-                        {
-                            existing.projected_signature = projected;
+                        if structured.is_some() {
+                            known.structured = structured;
                         }
+                        known.project(working_set);
+                        *working_set.get_decl_mut(existing_id) = Box::new(known);
                     }
                     result = Some((name.as_bytes().to_vec(), existing_id));
                 }
@@ -1119,111 +1057,83 @@ fn handle_special_attributes(
     let mut category = String::new();
     let mut refresh = None;
 
+    // The value isn't what the standard attribute returns, so another command took its name.
+    let shadowed =
+        |working_set: &mut StateWorkingSet, code, error: &'static str, attribute, span| {
+            let error = GenericError::new(code, error, span)
+                .with_help(format!("Is `attr {attribute}` shadowed?"));
+            working_set.error(nu_protocol::ShellError::Generic(error).wrap(working_set, span));
+        };
+
     for (name, value) in attributes {
         let val_span = value.span();
         match name.as_str() {
             "example" => match CustomExample::from_value(value) {
                 Ok(example) => examples.push(example),
-                Err(_) => {
-                    let e = nu_protocol::ShellError::Generic(
-                        GenericError::new(
-                            "nu::shell::invalid_example",
-                            "Value couldn't be converted to an example",
-                            val_span,
-                        )
-                        .with_help("Is `attr example` shadowed?"),
-                    );
-                    working_set.error(e.wrap(working_set, val_span));
-                }
+                Err(_) => shadowed(
+                    working_set,
+                    "nu::shell::invalid_example",
+                    "Value couldn't be converted to an example",
+                    "example",
+                    val_span,
+                ),
             },
             "search-terms" => match <Vec<String>>::from_value(value) {
-                Ok(mut terms) => {
-                    search_terms.append(&mut terms);
-                }
-                Err(_) => {
-                    let e = nu_protocol::ShellError::Generic(
-                        GenericError::new(
-                            "nu::shell::invalid_search_terms",
-                            "Value couldn't be converted to search-terms",
-                            val_span,
-                        )
-                        .with_help("Is `attr search-terms` shadowed?"),
-                    );
-                    working_set.error(e.wrap(working_set, val_span));
-                }
+                Ok(mut terms) => search_terms.append(&mut terms),
+                Err(_) => shadowed(
+                    working_set,
+                    "nu::shell::invalid_search_terms",
+                    "Value couldn't be converted to search-terms",
+                    "search-terms",
+                    val_span,
+                ),
             },
             "category" => match <String>::from_value(value) {
-                Ok(term) => {
-                    category.push_str(&term);
-                }
-                Err(_) => {
-                    let e = nu_protocol::ShellError::Generic(
-                        GenericError::new(
-                            "nu::shell::invalid_category",
-                            "Value couldn't be converted to category",
-                            val_span,
-                        )
-                        .with_help("Is `attr category` shadowed?"),
-                    );
-                    working_set.error(e.wrap(working_set, val_span));
-                }
+                Ok(term) => category.push_str(&term),
+                Err(_) => shadowed(
+                    working_set,
+                    "nu::shell::invalid_category",
+                    "Value couldn't be converted to category",
+                    "category",
+                    val_span,
+                ),
             },
             "complete" => match <Spanned<String>>::from_value(value) {
-                Ok(Spanned { item, span }) => {
-                    if let Some(decl) = working_set.find_decl(item.as_bytes()) {
-                        signature.complete = Some(CommandWideCompleter::Command(decl));
-                    } else {
-                        working_set.error(ParseError::UnknownCommand(span));
-                    }
-                }
-                Err(_) => {
-                    let e = nu_protocol::ShellError::Generic(
-                        GenericError::new(
-                            "nu::shell::invalid_completer",
-                            "Value couldn't be converted to a completer",
-                            val_span,
-                        )
-                        .with_help("Is `attr complete` shadowed?"),
-                    );
-                    working_set.error(e.wrap(working_set, val_span));
-                }
+                Ok(Spanned { item, span }) => match working_set.find_decl(item.as_bytes()) {
+                    Some(decl) => signature.complete = Some(CommandWideCompleter::Command(decl)),
+                    None => working_set.error(ParseError::UnknownCommand(span)),
+                },
+                Err(_) => shadowed(
+                    working_set,
+                    "nu::shell::invalid_completer",
+                    "Value couldn't be converted to a completer",
+                    "complete",
+                    val_span,
+                ),
+            },
+            "complete external" => match value {
+                Value::Nothing { .. } => signature.complete = Some(CommandWideCompleter::External),
+                _ => shadowed(
+                    working_set,
+                    "nu::shell::invalid_completer",
+                    "This attribute shouldn't return anything",
+                    "complete",
+                    val_span,
+                ),
             },
             "refresh" => match refresh_policy(&value) {
                 Ok(policy) => refresh = Some(policy),
                 Err(err) => working_set.error(err),
             },
-            name if EXTERN_ATTRIBUTES.contains(&name) => {
+            // `parse_extern_inner` takes these out before they get here.
+            name if name == "structured" || EXTERN_ATTRIBUTES.contains(&name) => {
                 working_set.error(ParseError::LabeledError(
-                    format!("`@{name}` only applies to an `extern`"),
+                    format!("`@{name}` only applies to `extern`"),
                     "not an extern".into(),
                     val_span,
                 ))
             }
-            // `parse_extern_inner` takes `@structured` out before it gets here.
-            "structured" => working_set.error(ParseError::LabeledError(
-                "`@structured` only applies to `extern`".into(),
-                "not an extern".into(),
-                val_span,
-            )),
-            "complete external" => match value {
-                nu_protocol::Value::Nothing { .. } => {
-                    signature.complete = Some(CommandWideCompleter::External);
-                }
-                _ => {
-                    let e = nu_protocol::ShellError::Generic(
-                        GenericError::new(
-                            "nu::shell::invalid_completer",
-                            "This attribute shouldn't return anything",
-                            val_span,
-                        )
-                        .with_help("Is `attr complete` shadowed?"),
-                    );
-                    working_set.error(e.wrap(working_set, val_span));
-                }
-            },
-            _ => {
-                attribute_vals.push((name, value));
-            }
+            _ => attribute_vals.push((name, value)),
         }
     }
 
@@ -1433,7 +1343,7 @@ fn canonical_declared_flags(
             _ => None,
         })
         .collect();
-    let ancestors: Vec<&ExternDecl> = (1..words.len())
+    let ancestors: Vec<&Arc<ExternDecl>> = (1..words.len())
         .filter_map(|len| working_set.find_decl(words[..len].join(" ").as_bytes()))
         .filter_map(|id| working_set.get_decl(id).as_extern())
         .filter(|ancestor| ancestor.has_global())
@@ -1536,45 +1446,24 @@ fn detect_params_in_name(
     is_extern: bool,
 ) -> Option<ParseError> {
     let name = working_set.get_span_contents(name_span);
-    if is_extern && name.starts_with(b"r#") && name.ends_with(b"#") {
-        return None;
-    }
+    let opens = |byte: u8| matches!(byte, b'[' | b'(');
     // A quoted extern name may hold parentheses (`"git checkout(co)"`); only an unquoted `[` or
     // `(` says a space is missing.
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    for (offset, &byte) in name.iter().enumerate() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if q == b'"' && byte == b'\\' {
-                escaped = true;
-            } else if byte == q {
-                quote = None;
-            }
-            continue;
-        }
-        if is_extern && matches!(byte, b'"' | b'\'' | b'`') {
-            quote = Some(byte);
-            continue;
-        }
-        if byte == b'[' || byte == b'(' {
-            return Some(ParseError::LabeledErrorWithHelp {
-                error: "no space between name and parameters".into(),
-                label: "expected space".into(),
-                help: format!(
-                    "consider adding a space between the `{}` command's name and its parameters",
-                    working_set.get_decl(decl_id).name()
-                ),
-                span: Span::new(
-                    (offset + name_span.start).saturating_sub(1),
-                    (offset + name_span.start).saturating_sub(1),
-                ),
-            });
-        }
-    }
-
-    None
+    let offset = if is_extern {
+        code(name).find_map(|(at, byte)| opens(byte).then_some(at))
+    } else {
+        name.iter().position(|byte| opens(*byte))
+    }?;
+    let before = (offset + name_span.start).saturating_sub(1);
+    Some(ParseError::LabeledErrorWithHelp {
+        error: "no space between name and parameters".into(),
+        label: "expected space".into(),
+        help: format!(
+            "consider adding a space between the `{}` command's name and its parameters",
+            working_set.get_decl(decl_id).name()
+        ),
+        span: Span::new(before, before),
+    })
 }
 
 pub(crate) fn has_flag_const(

@@ -74,10 +74,6 @@ impl Command for ClipPaste {
                 description: "Paste raw clipboard text without JSON parsing.",
                 result: None,
             },
-            Example::plain(
-                "Copy a value and paste it back in the same pipeline.",
-                "'hello' | clip copy; clip paste",
-            ),
         ]
     }
 }

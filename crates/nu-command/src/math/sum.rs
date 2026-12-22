@@ -76,14 +76,14 @@ impl Command for MathSum {
                 result: Some(Value::test_int(0)),
             },
             Example {
-                description: "Get the total size of the current directory's entries.",
+                description: "Get the disk usage for the current directory.",
                 example: "ls | get size | math sum",
                 result: None,
             },
             Example {
-                description: "Sum a list of durations.",
-                example: "[1hr 30min 45sec] | math sum",
-                result: Some(Value::test_duration(5_445_000_000_000)),
+                description: "Get the disk usage as a record with a `size` column.",
+                example: "ls | math sum size",
+                result: None,
             },
             Example {
                 description: "Compute the sum of each column in a table.",

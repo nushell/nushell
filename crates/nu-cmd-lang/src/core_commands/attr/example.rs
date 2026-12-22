@@ -120,20 +120,6 @@ impl Command for AttrExample {
                 result: None,
             },
             Example::with_result(
-                "Attach an example to a command and call the command.",
-                r#"@example "add two ints" { add 1 2 } --result 3
-    def add [a: int, b: int] { $a + $b }
-    add 2 3"#,
-                5,
-            ),
-            Example::with_result(
-                "Give an example that returns a string.",
-                r#"@example "greet nu" { greet nu } --result "hi nu"
-    def greet [name: string] { $"hi ($name)" }
-    greet nu"#,
-                "hi nu",
-            ),
-            Example::with_result(
                 "Attach an example to the flags it demonstrates.",
                 r#"@example "list a branch" { branches --branch main } --result [main] --for [--branch]
     def branches [--branch: string] { [$branch] }

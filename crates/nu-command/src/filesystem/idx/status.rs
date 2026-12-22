@@ -20,17 +20,11 @@ impl Command for IdxStatus {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![
-            Example::plain("Show the current idx runtime status.", "idx status"),
-            Example::plain(
-                "Check whether idx has been initialized in this session.",
-                "idx status | get initialized",
-            ),
-            Example::plain(
-                "List the fields reported by idx status.",
-                "idx status | columns",
-            ),
-        ]
+        vec![Example {
+            description: "Show the current idx runtime status.",
+            example: "idx status",
+            result: None,
+        }]
     }
 
     fn run(

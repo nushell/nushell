@@ -37,7 +37,7 @@ impl Command for FromToml {
         vec![
             Example {
                 example: "'a = 1' | from toml",
-                description: "Convert a TOML table into a record.",
+                description: "Converts toml formatted string to record.",
                 result: Some(Value::test_record(record! {
                     "a" => Value::test_int(1),
                 })),
@@ -45,7 +45,7 @@ impl Command for FromToml {
             Example {
                 example: "'a = 1
 b = [1, 2]' | from toml",
-                description: "Parse a TOML array into a list.",
+                description: "Converts toml formatted string to record.",
                 result: Some(Value::test_record(record! {
                     "a" =>  Value::test_int(1),
                     "b" =>  Value::test_list(vec![
@@ -53,13 +53,6 @@ b = [1, 2]' | from toml",
                         Value::test_int(2)],),
                 })),
             },
-            Example::with_result(
-                "Nested TOML tables become nested records.",
-                "'[server]
-host = \"localhost\"
-port = 8080' | from toml",
-                test_record! { "server" => test_record! { "host" => "localhost", "port" => 8080 } },
-            ),
         ]
     }
 }

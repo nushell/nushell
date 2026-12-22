@@ -86,6 +86,11 @@ impl Command for SplitWords {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "A real-world example of splitting words.",
+                example: "http get https://www.gutenberg.org/files/11/11-0.txt | str downcase | split words --min-word-length 2 | uniq --count | sort-by count --reverse | first 10",
+                result: None,
+            },
             Example::with_result(
                 "Measure the minimum word length in grapheme clusters, so a wide character counts once.",
                 "'漢字 test' | split words --min-word-length 4 --grapheme-clusters",
@@ -96,11 +101,6 @@ impl Command for SplitWords {
                 "'漢字 test' | split words --min-word-length 4 --utf-8-bytes",
                 ["漢字", "test"],
             ),
-            Example {
-                description: "A real-world example of splitting words.",
-                example: "\"The quick brown fox jumps over the lazy dog. The dog barks.\" | str lowercase | split words | uniq --count | sort-by count --reverse | first 3",
-                result: None,
-            },
         ]
     }
 

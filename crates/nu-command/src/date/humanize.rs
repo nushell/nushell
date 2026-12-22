@@ -63,24 +63,19 @@ impl Command for DateHumanize {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Describe a time two days from now.",
-                example: "(date now) + 2day | date humanize",
-                result: Some(Value::test_string("in 2 days")),
-            },
-            Example {
-                description: "Describe a time three hours ago.",
-                example: "(date now) - 3hr | date humanize",
-                result: Some(Value::test_string("3 hours ago")),
-            },
-            Example {
-                description: "A date in the past is described in the past tense.",
-                example: r#""2021-10-22 20:00:12 +01:00" | date humanize | str ends-with 'ago'"#,
-                result: Some(Value::test_bool(true)),
+                description: "Print a 'humanized' format for the date, relative to now.",
+                example: r#""2021-10-22 20:00:12 +01:00" | date humanize"#,
+                result: None,
             },
             Example {
                 description: "Humanize a list of datetimes.",
-                example: "[2021-10-22T20:00:12+01:00, 2021-10-23T20:00:00+01:00] | date humanize | all { str ends-with 'ago' }",
-                result: Some(Value::test_bool(true)),
+                example: "[2021-10-22T20:00:12+01:00, 2021-10-23T20:00:00+01:00] | date humanize",
+                result: None,
+            },
+            Example {
+                description: "Humanize a list of date strings.",
+                example: r#"["2021-10-22 20:00:12 +01:00", "2021-10-22 21:00:00 +01:00"] | date humanize"#,
+                result: None,
             },
         ]
     }

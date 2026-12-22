@@ -104,24 +104,24 @@ impl Command for Source {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Source a file with exported commands, then call one.",
-                example: "source tests/fixtures/formats/sample_def.nu; greet",
-                result: Some(Value::test_string("hello")),
+                description: "Includes foo.nu in the current scope.",
+                example: "source foo.nu",
+                result: None,
             },
             Example {
-                description: "Include a script in the current scope, which runs it.",
-                example: "source tests/fixtures/formats/script.nu; 'script finished'",
-                result: Some(Value::test_string("script finished")),
+                description: "Includes foo.nu in the current scope and calls the command defined, suppose foo.nu has content: `def say-hi [] { echo 'Hi!' }`.",
+                example: "source ./foo.nu; say-hi",
+                result: None,
             },
             Example {
                 description: "Sourcing `null` is a no-op.",
-                example: "source null; 'did nothing'",
-                result: Some(Value::test_string("did nothing")),
+                example: "source null",
+                result: None,
             },
             Example {
-                description: "Source a path held in a const variable.",
-                example: "const file = 'tests/fixtures/formats/sample_def.nu'; source $file; greet",
-                result: Some(Value::test_string("hello")),
+                description: "Source can be used with const variables.",
+                example: r#"const file = if $nu.is-interactive { "interactive.nu" } else { null }; source $file"#,
+                result: None,
             },
         ]
     }

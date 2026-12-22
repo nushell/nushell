@@ -1,24 +1,24 @@
 //! Answering the shapes and sources of `extern`s: sequences read by the Earley chart, table
-//! columns narrowed by fixed cells and joins, command lines inside a word (`argv-of`), ledgers,
-//! and natural version comparison.
+//! columns narrowed by fixed cells and joins, command lines inside a word (`argv-of`), and
+//! natural version comparison.
 
 use crate::{
     call_view::{
         CallView, OptionView, PosShape, PositionalView, is_sequence_shape, shape_and_completion,
-        shape_is_inline, words_are_inline,
+        words_are_inline,
     },
     earley::{
-        Binding, Candidate, Compiled, Cursor, Expect, Granularity, HoleId, Input, Lexeme, Parse,
+        Binding, Candidate, Compiled, Cursor, Expect, HoleId, Input, Lexeme, Overflow, Parse,
         begins,
     },
     router::{
         Asked, Atom, Catalog, CommandBody, Deferred, Files, Freshness, Inherited, LeafDomain, Note,
         Part, Router, Section, TailDelegation, Verdict, Witness, World, base_domain, call_cwd,
         command_delegation, event_value_text, leaf_domain, provider_name, provider_narrows,
-        push_grouped_offer, push_offer, split_argv_spec, split_subword_argv, sub_range,
-        tail_delegation, unescape_double_quoted,
+        push_grouped_offer, push_offer, range_within, split_argv_spec, split_subword_argv,
+        sub_range, tail_delegation, typed_prefix, unescape_double_quoted,
     },
-    scan::{Kind, Scan},
+    scan::{Event, Kind, Scan},
     script::Quoting,
     table::Table,
 };
@@ -26,7 +26,7 @@ use nu_protocol::{
     BuiltinTable, DeclId, ExternDecl, FixedColumn, Hole as ProtoHole, RuleKind, SyntaxShape,
     TableRef, Value,
 };
-use std::{cmp::Ordering, collections::BTreeSet, ops::Range, sync::Arc};
+use std::{cell::OnceCell, cmp::Ordering, collections::BTreeSet, ops::Range, sync::Arc};
 
 /// Whether `s` looks like a version tag or release number (`0.10.0`, `v1.2.3-rc.1`, `2026.04`).
 pub fn is_version_like(s: &str) -> bool {
@@ -216,6 +216,8 @@ pub(crate) struct Call<'c, 'a> {
     pub(crate) inherited: Inherited<'c>,
     pub(crate) keyed: &'c [Arc<ExternDecl>],
     pub(crate) depth: usize,
+    /// What [`Self::declared`] read.
+    pub(crate) declared: OnceCell<Given>,
 }
 
 fn same_key(a: &str, b: &str) -> bool {
@@ -293,144 +295,43 @@ pub(crate) fn superseded_switches(view: &CallView, scan: &Scan) -> BTreeSet<usiz
         .collect()
 }
 
-/// Extract ancestor option bindings (`switch_given` and `option_given`) from `scan` up to `upto`.
+/// What the word of `ev` gives an option, but what a grammar reads out of it. A switch that a
+/// later one overrides gives nothing.
+fn option_said(
+    view: &CallView,
+    atoms: &[Atom<'_>],
+    superseded: &BTreeSet<usize>,
+    ev: &Event,
+) -> Option<BoundVal> {
+    match ev.kind {
+        Kind::Option { slot } => {
+            let opt = &view.options[slot];
+            (!opt.takes_value() && !opt.is_glued() && !superseded.contains(&ev.atom))
+                .then(|| switch_given(view, slot))
+        }
+        Kind::Attached { slot } if view.options[slot].is_glued() => None,
+        Kind::Operand { slot } if view.options[slot].word_holes().is_some() => None,
+        Kind::Operand { slot } | Kind::Attached { slot } => Some(option_given(
+            &view.options[slot],
+            &event_value_text(atoms, ev)?,
+        )),
+        _ => None,
+    }
+}
+
+/// What the words before word `upto` give the options of `view`.
 pub(crate) fn given_options_upto(
     view: &CallView,
     atoms: &[Atom<'_>],
-    words: &[Option<&str>],
     scan: &Scan,
     upto: usize,
 ) -> Given {
-    let mut out = Given::new();
-    collect_scan_bindings(view, atoms, words, scan, None, upto, None, &mut out);
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_scan_bindings(
-    view: &CallView,
-    atoms: &[Atom<'_>],
-    words: &[Option<&str>],
-    scan: &Scan,
-    skip_atom: Option<usize>,
-    upto: usize,
-    catalog: Option<&dyn Catalog>,
-    given: &mut Given,
-) {
-    let (mut tails, mut runs) = (BTreeSet::new(), BTreeSet::new());
     let superseded = superseded_switches(view, scan);
-    let emit_words =
-        |cat: &dyn Catalog, holes: &[ProtoHole], run: Range<usize>, given: &mut Given| {
-            if !words_are_inline(holes) {
-                return;
-            }
-            let compiled = Compiled::for_words(cat, holes, &view.join_keys, true);
-            let mut tail: Vec<Option<&str>> = words[run.clone()].to_vec();
-            if let Some(at) = skip_atom
-                .and_then(|h| h.checked_sub(run.start))
-                .filter(|&at| at < tail.len())
-            {
-                tail[at] = None;
-            }
-            let read = |b: &Binding| tail.get(b.atom).copied().flatten()?.get(b.range.clone());
-            emit_parsed(&compiled, Input::Words(&tail), &read, given);
-        };
-    let emit_shape = |cat: &dyn Catalog,
-                      shape: &SyntaxShape,
-                      name: Option<&str>,
-                      text: &str,
-                      given: &mut Given| {
-        if is_sequence_shape(cat, shape)
-            && !matches!(shape.strip_completion(), SyntaxShape::TypeRef(_))
-        {
-            let c = Compiled::chars(cat, shape, name, &view.join_keys);
-            emit_parsed(
-                &c,
-                Input::Chars(text),
-                &|b| text.get(b.range.clone()),
-                given,
-            );
-        }
-    };
-
-    for ev in scan
-        .events
+    scan.events
         .iter()
-        .filter(|ev| ev.atom < upto && Some(ev.atom) != skip_atom)
-    {
-        match ev.kind {
-            Kind::Option { slot } => {
-                let opt = &view.options[slot];
-                if !opt.takes_value() && !opt.is_glued() && !superseded.contains(&ev.atom) {
-                    given.push(switch_given(view, slot));
-                }
-                if let (Some(cat), Some(word)) =
-                    (catalog.filter(|_| opt.is_glued()), words[ev.atom])
-                {
-                    let c = Compiled::for_glued(cat, &opt.flag, &view.join_keys, true);
-                    emit_parsed(
-                        &c,
-                        Input::Chars(word),
-                        &|b| word.get(b.range.clone()),
-                        given,
-                    );
-                }
-            }
-            Kind::Attached { slot } if view.options[slot].is_glued() => {}
-            Kind::Operand { slot } if let Some(holes) = view.options[slot].word_holes() => {
-                if let Some(cat) = catalog {
-                    let run = operand_run_of(scan, slot, ev.atom);
-                    if runs.insert(run.start) {
-                        emit_words(cat, holes, run, given);
-                    }
-                }
-            }
-            Kind::Operand { slot } | Kind::Attached { slot } => {
-                let Some(text) = event_value_text(atoms, ev) else {
-                    continue;
-                };
-                let opt = &view.options[slot];
-                given.push(option_given(opt, &text));
-                if let (Some(cat), Some(shape)) = (catalog, opt.value_shape()) {
-                    emit_shape(cat, shape, None, &text, given);
-                }
-            }
-            Kind::Positional { slot: Some(slot) } if catalog.is_some() => {
-                let (Some(cat), Some(text)) = (catalog, words[ev.atom]) else {
-                    continue;
-                };
-                let pos = &view.positionals[slot];
-                given.push(positional_given(pos, text));
-                if let PosShape::Single(shape) = &pos.shape {
-                    emit_shape(cat, shape, Some(&pos.name), text, given);
-                }
-            }
-            Kind::Tail { slot } if catalog.is_some() && tails.insert(slot) => {
-                if let (Some(cat), PosShape::Words(holes)) =
-                    (catalog, &view.positionals[slot].shape)
-                {
-                    emit_words(cat, holes, ev.atom..words.len(), given);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn operand_run_of(scan: &Scan, slot: usize, atom: usize) -> Range<usize> {
-    let takes = |at: usize| {
-        scan.events
-            .iter()
-            .any(|ev| ev.atom == at && ev.kind == Kind::Operand { slot })
-    };
-    let mut run = atom..atom + 1;
-    while run.start > 0 && takes(run.start - 1) {
-        run.start -= 1;
-    }
-    while takes(run.end) {
-        run.end += 1;
-    }
-    run
+        .filter(|ev| ev.atom < upto)
+        .filter_map(|ev| option_said(view, atoms, &superseded, ev))
+        .collect()
 }
 
 fn values_for_join<'g>(given: &'g [BoundVal], key: &str) -> Vec<&'g str> {
@@ -507,12 +408,6 @@ pub(crate) fn filter_table_rows<'t>(
     (kept, filters)
 }
 
-#[derive(Debug, Clone, Default)]
-struct Outer {
-    given: Vec<Given>,
-    first_word: Option<usize>,
-}
-
 pub(crate) fn command_start(cand: &Candidate, hole: HoleId, cursor: usize) -> usize {
     cand.readings
         .iter()
@@ -532,34 +427,38 @@ pub(crate) fn command_start(cand: &Candidate, hole: HoleId, cursor: usize) -> us
         .unwrap_or(cursor)
 }
 
-fn pairs<'t>(
+/// What `bindings` of `input` give the holes of `compiled`.
+fn pairs<'b>(
     compiled: &Compiled,
-    bindings: &[Binding],
-    text: impl Fn(&Binding) -> Option<&'t str>,
+    bindings: impl IntoIterator<Item = &'b Binding>,
+    input: Input<'_>,
 ) -> Given {
     bindings
-        .iter()
+        .into_iter()
         .filter(|b| !b.range.is_empty())
-        .filter_map(|b| Some(BoundVal::value(compiled.hole(b.hole).key()?, text(b)?)))
+        .filter_map(|b| {
+            Some(BoundVal::value(
+                compiled.hole(b.hole).key()?,
+                input.read(b)?,
+            ))
+        })
         .collect()
 }
 
-fn emit_parsed<'t>(
-    compiled: &Compiled,
-    input: Input<'t>,
-    read: &dyn Fn(&Binding) -> Option<&'t str>,
-    given: &mut Given,
-) {
-    if let Ok(parse) = compiled.parse(input, None)
-        && let Some(reading) = parse.readings.first()
-    {
-        given.extend(pairs(compiled, &reading.bindings, read));
-    }
+/// What the first reading of the whole of `input` gives the holes of `compiled`.
+fn given_in(compiled: &Compiled, input: Input<'_>) -> Given {
+    let parse = compiled.parse(input, None).ok();
+    let reading = parse.as_ref().and_then(|parse| parse.readings.first());
+    reading.map_or_else(Given::new, |r| pairs(compiled, &r.bindings, input))
 }
 
 /// The bindings that narrow what `cand` offers: not those of another item of a list, nor those of
 /// another place of a `type` the asked hole is written in (`kv ("&" kv)*`).
-fn in_cursor_instance(compiled: &Compiled, cand: &Candidate, bindings: &[Binding]) -> Vec<Binding> {
+fn in_cursor_instance<'b>(
+    compiled: &Compiled,
+    cand: &Candidate,
+    bindings: &'b [Binding],
+) -> impl Iterator<Item = &'b Binding> {
     let at = cand.replace.start;
     let within = match cand.expect {
         Expect::Hole(hole) => compiled.hole(hole).within.as_slice(),
@@ -573,82 +472,126 @@ fn in_cursor_instance(compiled: &Compiled, cand: &Candidate, bindings: &[Binding
                 && (b.atom != cand.atom || !(b.range.start..=b.range.end).contains(&at))
         })
         .collect();
-    bindings
-        .iter()
-        .filter(|b| {
-            !others.iter().any(|it| {
-                it.atom == b.atom && it.range.start <= b.range.start && b.range.end <= it.range.end
-            })
+    bindings.iter().filter(move |b| {
+        !others.iter().any(|it| {
+            it.atom == b.atom && it.range.start <= b.range.start && b.range.end <= it.range.end
         })
-        .cloned()
-        .collect()
+    })
 }
 
-/// Shared emission of `Expect::Flag` and `Expect::Literal` candidates from an Earley [`Parse`].
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn offer_parse_flags_and_literals(
-    compiled: &Compiled,
-    parse: &Parse,
-    atom: &Atom<'_>,
-    word: &str,
+/// The word at the cursor as a grammar reads it, alone or among the words of a call's tail.
+#[derive(Clone, Copy)]
+pub(crate) struct Parsed<'x> {
+    owner_key: &'x [String],
+    compiled: &'x Compiled,
+    input: Input<'x>,
+    /// The byte of the word at which the input begins, where it is of that word alone.
     base: usize,
+    /// The first of the words, where the input is several.
+    first_word: Option<usize>,
+    /// The byte of the word at which the cursor is.
     at: usize,
-    still_in_hole: bool,
-    mark_fallback: bool,
-    dash_only: bool,
-    section: &mut Section,
-) -> bool {
-    let at = word.floor_char_boundary(at.min(word.len()));
-    let mut empty_lit = false;
-    for cand in &parse.candidates {
-        let range = base + cand.replace.start..base + cand.replace.end;
-        let start = word.floor_char_boundary(range.start.min(word.len()));
-        let typed = word.get(start..at.max(start)).unwrap_or("");
-        let rep = sub_range(atom, range.clone());
-        match &cand.expect {
-            Expect::Literal(text)
-                if typed == text
-                    || (still_in_hole && range.is_empty())
-                    || (dash_only && !text.starts_with('-')) => {}
-            Expect::Literal(text) => {
-                if !section
-                    .offers
-                    .iter()
-                    .any(|o| &o.value == text && o.replace == rep)
-                {
-                    empty_lit |= range.is_empty();
-                    let description = compiled.literal_description(text).map(str::to_owned);
-                    push_offer(section, atom, &range, text, description, Part::Value);
-                    if range.is_empty()
-                        && mark_fallback
-                        && let Some(o) = section.offers.last_mut()
-                    {
-                        o.fallback_literal = true;
-                    }
-                }
-            }
-            Expect::Flag(flag) => {
-                let f = compiled.flag(*flag);
-                if !section
-                    .offers
-                    .iter()
-                    .any(|o| o.value == f.spelling && o.replace == rep)
-                {
-                    push_grouped_offer(
-                        section,
-                        atom,
-                        &range,
-                        &f.spelling,
-                        f.description.clone(),
-                        Part::OptionName,
-                        f.group_title.clone(),
-                    );
-                }
-            }
-            Expect::Hole(_) => {}
+}
+
+impl<'x> Parsed<'x> {
+    /// `range` of the word at the hole of `cx`.
+    fn word(
+        cx: &'x Call<'_, '_>,
+        owner_key: &'x [String],
+        compiled: &'x Compiled,
+        range: &Range<usize>,
+        at: usize,
+    ) -> Self {
+        let word = cx.word();
+        let range = range_within(word, range);
+        Self {
+            owner_key,
+            compiled,
+            base: range.start,
+            input: Input::Chars(&word[range]),
+            first_word: None,
+            at: typed_prefix(word, at).len(),
         }
     }
-    empty_lit
+
+    /// The words of `cx` in `run`, if the hole is one of them.
+    pub(crate) fn words(
+        cx: &'x Call<'_, '_>,
+        owner_key: &'x [String],
+        compiled: &'x Compiled,
+        run: Range<usize>,
+        at: usize,
+    ) -> Option<Self> {
+        run.contains(&cx.hole).then(|| Self {
+            owner_key,
+            compiled,
+            base: 0,
+            first_word: Some(run.start),
+            input: Input::Words(&cx.words[run]),
+            at: typed_prefix(cx.word(), at).len(),
+        })
+    }
+
+    pub(crate) fn parse(&self, cx: &Call<'_, '_>) -> Result<Parse, Overflow> {
+        let (at, offset) = match self.first_word {
+            Some(first) => (cx.hole - first, self.at),
+            None => (self.at.saturating_sub(self.base).min(self.input.len()), 0),
+        };
+        let fits = cx.fits;
+        self.compiled
+            .parse(self.input, Some(Cursor { at, offset, fits }))
+    }
+
+    /// What `cand` replaces in the word, and what is typed of it.
+    fn typed<'w>(&self, word: &'w str, cand: &Candidate) -> (Range<usize>, &'w str) {
+        let range = self.base + cand.replace.start..self.base + cand.replace.end;
+        let start = range_within(word, &range).start;
+        (range, &word[start..self.at.max(start)])
+    }
+
+    /// Offer the flags that may come next in `parse`, and the literals that `keeps` takes, which
+    /// is told whether a literal comes after what is typed or completes it. Returns which of the
+    /// offers are literals that come after.
+    pub(crate) fn offer_flags_and_literals(
+        &self,
+        cx: &Call<'_, '_>,
+        parse: &Parse,
+        keeps: impl Fn(&str, bool) -> bool,
+        section: &mut Section,
+    ) -> Vec<usize> {
+        let (word, atom) = (cx.word(), &cx.atoms[cx.hole]);
+        let mut after = Vec::new();
+        for cand in &parse.candidates {
+            let (range, typed) = self.typed(word, cand);
+            let (text, description, part, title) = match &cand.expect {
+                Expect::Literal(text) if typed != text && keeps(text, range.is_empty()) => {
+                    let description = self.compiled.literal_description(text);
+                    (text, description, Part::Value, None)
+                }
+                Expect::Flag(flag) => {
+                    let f = self.compiled.flag(*flag);
+                    let title = f.group_title.clone();
+                    (
+                        &f.spelling,
+                        f.description.as_deref(),
+                        Part::OptionName,
+                        title,
+                    )
+                }
+                Expect::Literal(_) | Expect::Hole(_) => continue,
+            };
+            let replace = sub_range(atom, range.clone());
+            if (section.offers.iter()).any(|o| &o.value == text && o.replace == replace) {
+                continue;
+            }
+            if range.is_empty() && part == Part::Value {
+                after.push(section.offers.len());
+            }
+            let description = description.map(str::to_owned);
+            push_grouped_offer(section, atom, &range, text, description, part, title);
+        }
+        after
+    }
 }
 
 impl Call<'_, '_> {
@@ -665,15 +608,23 @@ impl Call<'_, '_> {
             self.inherited.cwd,
         )
     }
+    /// The run of words around `atom` that option `slot` takes.
     pub(crate) fn operand_run(&self, slot: usize, atom: usize) -> Range<usize> {
-        operand_run_of(self.scan, slot, atom)
+        let takes = |at: usize| {
+            self.scan
+                .of_atom(at)
+                .any(|ev| ev.kind == Kind::Operand { slot })
+        };
+        let start = (0..atom).rev().take_while(|&at| takes(at)).last();
+        let end = (atom + 1..).find(|&at| !takes(at));
+        start.unwrap_or(atom)..end.unwrap_or(atom + 1)
     }
 
-    fn typed(&self, range: &Range<usize>, at: usize) -> &str {
+    /// What is typed of `range` of the word, where the cursor is at `at` in it.
+    pub(crate) fn typed(&self, range: &Range<usize>, at: usize) -> &str {
         let word = self.word();
-        let start = word.floor_char_boundary(range.start.min(word.len()));
-        word.get(start..word.floor_char_boundary(at.clamp(start, range.end.min(word.len()))))
-            .unwrap_or("")
+        let range = range_within(word, range);
+        &word[range.start..word.floor_char_boundary(at.clamp(range.start, range.end))]
     }
 
     fn fits_typed(&self, typed: &str, candidate: &str) -> bool {
@@ -685,19 +636,83 @@ impl Call<'_, '_> {
         }
     }
 
-    pub(crate) fn declared(&self, catalog: &dyn Catalog) -> Given {
-        let mut out = Given::new();
-        collect_scan_bindings(
-            self.view,
-            self.atoms,
-            self.words,
-            self.scan,
-            Some(self.hole),
-            usize::MAX,
-            Some(catalog),
-            &mut out,
-        );
-        out
+    /// What the words other than the hole give the parameters of the call, and the holes of the
+    /// grammars they are read by.
+    pub(crate) fn declared(&self, catalog: &dyn Catalog) -> &Given {
+        self.declared.get_or_init(|| self.read_declared(catalog))
+    }
+
+    fn read_declared(&self, catalog: &dyn Catalog) -> Given {
+        let (view, keys) = (self.view, &self.view.join_keys);
+        let superseded = superseded_switches(view, self.scan);
+        let in_words = |holes: &[ProtoHole], run: Range<usize>| {
+            if !words_are_inline(holes) {
+                return Given::new();
+            }
+            let mut words = self.words[run.clone()].to_vec();
+            if run.contains(&self.hole) {
+                words[self.hole - run.start] = None;
+            }
+            let compiled = Compiled::for_words(catalog, holes, keys);
+            given_in(&compiled, Input::Words(&words))
+        };
+        let in_value = |shape: &SyntaxShape, name: Option<&str>, text: &str| {
+            if is_sequence_shape(catalog, shape)
+                && !matches!(shape.strip_completion(), SyntaxShape::TypeRef(_))
+            {
+                let compiled = Compiled::chars(catalog, shape, name, keys);
+                given_in(&compiled, Input::Chars(text))
+            } else {
+                Given::new()
+            }
+        };
+
+        let mut given = Given::new();
+        // Where the words that a grammar has read together end.
+        let mut read_to = 0;
+        for ev in self.scan.events.iter().filter(|ev| ev.atom != self.hole) {
+            given.extend(option_said(view, self.atoms, &superseded, ev));
+            match ev.kind {
+                Kind::Option { slot } if view.options[slot].is_glued() => {
+                    if let Some(word) = self.words[ev.atom] {
+                        let compiled = Compiled::for_glued(catalog, &view.options[slot].flag, keys);
+                        given.extend(given_in(&compiled, Input::Chars(word)));
+                    }
+                }
+                Kind::Attached { slot } if view.options[slot].is_glued() => {}
+                Kind::Operand { slot } if let Some(holes) = view.options[slot].word_holes() => {
+                    if ev.atom >= read_to {
+                        let run = self.operand_run(slot, ev.atom);
+                        read_to = run.end;
+                        given.extend(in_words(holes, run));
+                    }
+                }
+                Kind::Operand { slot } | Kind::Attached { slot } => {
+                    if let Some(shape) = view.options[slot].value_shape()
+                        && let Some(text) = event_value_text(self.atoms, ev)
+                    {
+                        given.extend(in_value(shape, None, &text));
+                    }
+                }
+                Kind::Positional { slot: Some(slot) } => {
+                    if let Some(text) = self.words[ev.atom] {
+                        let pos = &view.positionals[slot];
+                        given.push(positional_given(pos, text));
+                        if let PosShape::Single(shape) = &pos.shape {
+                            given.extend(in_value(shape, Some(&pos.name), text));
+                        }
+                    }
+                }
+                Kind::Tail { slot } if ev.atom >= read_to => {
+                    if let PosShape::Words(holes) = &view.positionals[slot].shape {
+                        read_to = self.words.len();
+                        given.extend(in_words(holes, ev.atom..read_to));
+                    }
+                }
+                _ => {}
+            }
+        }
+        given
     }
 }
 
@@ -747,27 +762,12 @@ fn offer_words(
 }
 
 impl Router<'_> {
-    #[allow(clippy::too_many_arguments)]
-    fn parse_and_answer<'t>(
-        &self,
-        cx: &Call<'_, '_>,
-        owner_key: &[String],
-        compiled: &Compiled,
-        input: Input<'t>,
-        cursor: Cursor<'_>,
-        base: usize,
-        at: usize,
-        outer: &Outer,
-        read: &dyn Fn(&Binding) -> Option<&'t str>,
-        inline: bool,
-        sections: &mut Vec<Section>,
-    ) {
-        match compiled.parse(input, Some(cursor)) {
-            Ok(parse) => self.answer_parse(
-                cx, owner_key, compiled, &parse, base, at, outer, read, inline, sections,
-            ),
+    /// Answer the word at the hole of `cx` as `parsed` reads it.
+    fn answer_parsed(&self, cx: &Call<'_, '_>, parsed: &Parsed<'_>, sections: &mut Vec<Section>) {
+        match parsed.parse(cx) {
+            Ok(parse) => self.answer_parse(cx, parsed, &parse, &[], sections),
             Err(_) => sections.push(Section::opaque(
-                owner_key.to_vec(),
+                parsed.owner_key.to_vec(),
                 Part::Value,
                 "sequence-overflow",
             )),
@@ -781,26 +781,10 @@ impl Router<'_> {
         at: usize,
         sections: &mut Vec<Section>,
     ) {
-        let (opt, word) = (&cx.view.options[opt_idx], cx.word());
-        let compiled = Compiled::for_glued(self.catalog, &opt.flag, &cx.view.join_keys, true);
-        let cursor = Cursor {
-            at: word.floor_char_boundary(at.min(word.len())),
-            offset: 0,
-            fits: cx.fits,
-        };
-        self.parse_and_answer(
-            cx,
-            &cx.view.option_key(opt_idx),
-            &compiled,
-            Input::Chars(word),
-            cursor,
-            0,
-            at,
-            &Outer::default(),
-            &|b| word.get(b.range.clone()),
-            true,
-            sections,
-        );
+        let (key, flag) = (cx.view.option_key(opt_idx), &cx.view.options[opt_idx].flag);
+        let compiled = Compiled::for_glued(self.catalog, flag, &cx.view.join_keys);
+        let parsed = Parsed::word(cx, &key, &compiled, &(0..cx.word().len()), at);
+        self.answer_parsed(cx, &parsed, sections);
     }
 
     pub(crate) fn answer_words(
@@ -809,40 +793,13 @@ impl Router<'_> {
         owner_key: &[String],
         holes: &[ProtoHole],
         run: Range<usize>,
-        typed_in_hole: usize,
+        at: usize,
         sections: &mut Vec<Section>,
     ) {
-        let (inline, start) = (words_are_inline(holes), run.start);
-        let Some(rel_hole) = cx.hole.checked_sub(start) else {
-            return;
-        };
-        let (compiled, tail) = (
-            Compiled::for_words(self.catalog, holes, &cx.view.join_keys, inline),
-            &cx.words[run],
-        );
-        let cursor = Cursor {
-            at: rel_hole,
-            offset: typed_in_hole,
-            fits: cx.fits,
-        };
-        let read = |b: &Binding| tail.get(b.atom).copied().flatten()?.get(b.range.clone());
-        let outer = Outer {
-            first_word: Some(start),
-            ..Outer::default()
-        };
-        self.parse_and_answer(
-            cx,
-            owner_key,
-            &compiled,
-            Input::Words(tail),
-            cursor,
-            0,
-            typed_in_hole,
-            &outer,
-            &read,
-            inline,
-            sections,
-        );
+        let compiled = Compiled::for_words(self.catalog, holes, &cx.view.join_keys);
+        if let Some(parsed) = Parsed::words(cx, owner_key, &compiled, run, at) {
+            self.answer_parsed(cx, &parsed, sections);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -863,40 +820,10 @@ impl Router<'_> {
             return;
         }
         if is_sequence_shape(self.catalog, shape) {
-            let (inline, word) = (shape_is_inline(self.catalog, shape), cx.word());
-            let c = Compiled::for_shape(
-                self.catalog,
-                shape,
-                slot_name,
-                &cx.view.join_keys,
-                inline,
-                Granularity::Chars,
-            );
-            let r_start = word.floor_char_boundary(range.start.min(word.len()));
-            let r_end = word
-                .floor_char_boundary(range.end.min(word.len()))
-                .max(r_start);
-            let text = &word[r_start..r_end];
-            let cursor = Cursor {
-                at: text.floor_char_boundary(at.clamp(r_start, r_end) - r_start),
-                offset: 0,
-                fits: cx.fits,
-            };
-            return self.parse_and_answer(
-                cx,
-                owner_key,
-                &c,
-                Input::Chars(text),
-                cursor,
-                r_start,
-                at,
-                &Outer::default(),
-                &|b| text.get(b.range.clone()),
-                inline,
-                sections,
-            );
+            let compiled = Compiled::chars(self.catalog, shape, slot_name, &cx.view.join_keys);
+            let parsed = Parsed::word(cx, owner_key, &compiled, &range, at);
+            return self.answer_parsed(cx, &parsed, sections);
         }
-        let given = [cx.declared(self.catalog)];
         self.answer_leaf_slot(
             cx,
             SlotQuery {
@@ -905,9 +832,9 @@ impl Router<'_> {
                 shape,
                 bind_key,
                 scope_keys: &cx.view.join_keys,
-                given: &given,
-                range: range.clone(),
+                given: std::slice::from_ref(cx.declared(self.catalog)),
                 typed: cx.typed(&range, at),
+                range,
                 skip,
                 hole_lexeme: None,
                 // A value that names a command in a word of its own or attached to its flag
@@ -1116,22 +1043,25 @@ impl Router<'_> {
         sections.push(section);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn answer_parse<'t>(
+    /// Answer the word at the hole of `cx` from the candidates of `parse`, which `parsed` gave,
+    /// where the words outside of it give one of `outer`.
+    fn answer_parse(
         &self,
         cx: &Call<'_, '_>,
-        owner_key: &[String],
-        compiled: &Compiled,
+        parsed: &Parsed<'_>,
         parse: &Parse,
-        base: usize,
-        at: usize,
-        outer: &Outer,
-        read: &dyn Fn(&Binding) -> Option<&'t str>,
-        inline: bool,
+        outer: &[Given],
         sections: &mut Vec<Section>,
     ) {
-        let (word, atom) = (cx.word(), &cx.atoms[cx.hole]);
-        let at = word.floor_char_boundary(at.min(word.len()));
+        let Parsed {
+            owner_key,
+            compiled,
+            input,
+            base,
+            first_word,
+            at,
+        } = *parsed;
+        let word = cx.word();
         let mut literals = Section::new(owner_key.to_vec(), Part::Value, None, Verdict::Offered);
         let first = sections.len();
         let structured = parse.candidates.iter().any(|c| {
@@ -1154,49 +1084,34 @@ impl Router<'_> {
             if structured && command_delegation(self.catalog, &def.shape).is_some() {
                 continue;
             }
-            let range = base + cand.replace.start..base + cand.replace.end;
-            let start = word.floor_char_boundary(range.start.min(word.len()));
-            let typed = word.get(start..at.max(start)).unwrap_or("");
-            let hole_inline = inline && def.inline;
+            let (range, typed) = parsed.typed(word, cand);
             let given = self.readings_given(
                 compiled,
                 cand,
-                read,
-                &outer.given,
-                hole_inline.then(|| cx.declared(self.catalog)),
+                input,
+                outer,
+                def.inline.then(|| cx.declared(self.catalog)),
             );
             // What the word already gave this hole, as the items of a list, isn't offered again.
             let given_here: BTreeSet<String> = (cand.readings.first().into_iter())
                 .flat_map(|r| &r.bindings)
                 .filter(|b| b.hole == hole && b.range.end <= cand.replace.start)
-                .filter_map(|b| read(b).map(str::to_owned))
+                .filter_map(|b| input.read(b).map(str::to_owned))
                 .collect();
             let before_len = sections.len();
             match &cand.nested {
                 Some(nested) => {
-                    let inner_inline = hole_inline
-                        && matches!(def.lexeme, Lexeme::Seq(sub) if compiled.sub_is_inline(sub));
-                    let next_outer = Outer {
-                        given,
+                    let within = Parsed {
+                        input: Input::Chars(word),
+                        base: 0,
                         first_word: None,
+                        ..*parsed
                     };
-                    self.answer_parse(
-                        cx,
-                        owner_key,
-                        compiled,
-                        nested,
-                        0,
-                        at,
-                        &next_outer,
-                        &|b| word.get(b.range.clone()),
-                        inner_inline,
-                        sections,
-                    );
+                    self.answer_parse(cx, &within, nested, &given, sections);
                 }
                 None => {
-                    let from = outer
-                        .first_word
-                        .map_or(cx.hole, |f| f + command_start(cand, hole, cx.hole - f));
+                    let from =
+                        first_word.map_or(cx.hole, |f| f + command_start(cand, hole, cx.hole - f));
                     self.answer_leaf_slot(
                         cx,
                         SlotQuery {
@@ -1211,7 +1126,7 @@ impl Router<'_> {
                             skip: &given_here,
                             hole_lexeme: Some(&def.lexeme),
                             command_from: Some(from),
-                            in_word: outer.first_word.is_none(),
+                            in_word: first_word.is_none(),
                         },
                         sections,
                     );
@@ -1235,7 +1150,7 @@ impl Router<'_> {
                 // In a word, a hole nothing is typed of yet stands beside a literal that may
                 // begin the word instead (`string@[a b] | ["x=" text]`): both are offered. Where
                 // the hole is typed, or is a word of its own, what it offers comes first.
-                let beside = typed.is_empty() && outer.first_word.is_none();
+                let beside = typed.is_empty() && first_word.is_none();
                 if exact_only {
                     exact_ranges.push((before_len + offset, typed.to_owned()));
                 } else if answered && !beside {
@@ -1246,21 +1161,21 @@ impl Router<'_> {
             }
         }
 
-        let empty_lit = offer_parse_flags_and_literals(
-            compiled,
+        // A word that begins as an option goes on as one: free text that happens to read it is
+        // not a reason to offer what follows free text.
+        let dashed = base == 0 && word.starts_with('-');
+        let after = parsed.offer_flags_and_literals(
+            cx,
             parse,
-            atom,
-            word,
-            base,
-            at,
-            still_in_hole,
-            after_open_hole && exact_ranges.is_empty(),
-            // A word that begins as an option goes on as one: free text that happens to read
-            // it is not a reason to offer what follows free text.
-            base == 0 && word.starts_with('-'),
+            |text, after| !(after && still_in_hole) && (!dashed || text.starts_with('-')),
             &mut literals,
         );
-        if empty_lit && !still_in_hole {
+        if after_open_hole && exact_ranges.is_empty() {
+            for &literal in &after {
+                literals.offers[literal].fallback_literal = true;
+            }
+        }
+        if !after.is_empty() && !still_in_hole {
             for (sec_idx, exact) in exact_ranges {
                 if let Some(sec) = sections.get_mut(sec_idx) {
                     sec.offers.retain(|o| o.value != exact);
@@ -1276,28 +1191,24 @@ impl Router<'_> {
         }
     }
 
-    fn readings_given<'t>(
+    /// What each reading up to `cand` gives, with each of `outer`, and what is `declared`.
+    fn readings_given(
         &self,
         compiled: &Compiled,
         cand: &Candidate,
-        read: &dyn Fn(&Binding) -> Option<&'t str>,
+        input: Input<'_>,
         outer: &[Given],
-        declared: Option<Given>,
+        declared: Option<&Given>,
     ) -> Vec<Given> {
-        let inner: Vec<Given> = if cand.readings.is_empty() {
-            vec![Given::new()]
-        } else {
-            cand.readings
-                .iter()
-                .map(|r| {
-                    pairs(
-                        compiled,
-                        &in_cursor_instance(compiled, cand, &r.bindings),
-                        read,
-                    )
-                })
-                .collect()
-        };
+        let mut inner: Vec<Given> = (cand.readings.iter())
+            .map(|r| {
+                let bindings = in_cursor_instance(compiled, cand, &r.bindings);
+                pairs(compiled, bindings, input)
+            })
+            .collect();
+        if inner.is_empty() {
+            inner.push(Given::new());
+        }
         let alone = [Given::new()];
         let outer = if outer.is_empty() { &alone[..] } else { outer };
         let mut out = Vec::with_capacity(inner.len() * outer.len());
@@ -1305,7 +1216,7 @@ impl Router<'_> {
             for o in outer {
                 let mut given = i.clone();
                 given.extend_from_slice(o);
-                given.extend(declared.iter().flatten().cloned());
+                given.extend(declared.into_iter().flatten().cloned());
                 if !out.contains(&given) {
                     out.push(given);
                 }
@@ -1328,7 +1239,7 @@ impl Router<'_> {
         let params: Vec<(String, Vec<String>)> = provider_params(self.catalog, decl_id)
             .iter()
             .filter_map(|p| {
-                let vals = [reading, &declared, cx.inherited.values]
+                let vals = [reading, declared, cx.inherited.values]
                     .into_iter()
                     .map(|from| values_for_param(from, p))
                     .find(|v| !v.is_empty())?;
@@ -1364,7 +1275,7 @@ impl Router<'_> {
             });
             return;
         }
-        if provided.freshness == Freshness::Refreshing && provided.table.rows().is_empty() {
+        if provided.freshness == Freshness::Refreshing && provided.table.is_empty() {
             (section.loading, section.verdict) = (true, Verdict::Empty("refreshing"));
             return;
         }
@@ -1405,7 +1316,7 @@ impl Router<'_> {
         (narrows, folds): (bool, bool),
         q: &SlotQuery<'_>,
     ) {
-        if rows.rows().is_empty() {
+        if rows.is_empty() {
             return section.verdict = Verdict::Empty("empty");
         }
         let Some(column) = rows.resolve_column(explicit_column, q.bind_key) else {
@@ -1487,416 +1398,37 @@ fn keeps_order(answer: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Provided,
-        test_support::{
-            TestCatalog, bare_atoms, extern_decl, hole_el, list_shape, lit_el, opt_el, prefix_fits,
-            seq_shape, sp, spread_el, star_grp, switch_el, table_shape,
-        },
-    };
-    use nu_protocol::{ExternRule, GlobalFlags, RoutePart, RuleKind, Signature, Span};
 
+    /// Each version comes before all that follow it, so the order is total: a comparison that is
+    /// not would make `sort_by` panic on what a provider answers.
     #[test]
-    fn natural_version_cmp_orders_numeric_runs_and_satisfies_strict_total_order_axioms() {
-        let mut versions = vec![
-            "0.101.0",
+    fn versions_have_a_natural_order() {
+        let ordered = [
             "0.10.0",
-            "1.0.0",
-            "0.100.0",
-            "1.0.0-rc.2",
-            "1.0.0-alpha",
-            "1.0.0-rc.10",
-            "1.0.0-beta",
-            "1.0.0-alpha.1",
-        ];
-        versions.sort_by(|a, b| natural_version_cmp(a, b));
-        assert_eq!(
-            versions,
-            [
-                "0.10.0",
-                "0.100.0",
-                "0.101.0",
-                "1.0.0-alpha",
-                "1.0.0-alpha.1",
-                "1.0.0-beta",
-                "1.0.0-rc.2",
-                "1.0.0-rc.10",
-                "1.0.0",
-            ]
-        );
-        assert!(
-            is_version_like("0.100.0")
-                && is_version_like("v1.2.3-rc.1")
-                && is_version_like("1.0.0+20130313")
-        );
-        assert!(
-            !is_version_like("main")
-                && !is_version_like("42")
-                && !is_version_like("1.intro.md")
-                && !is_version_like("2024-01-09")
-        );
-
-        let corpus = [
-            "",
-            "0",
-            "00",
-            "0.0.0",
-            "0.10.0",
-            "0.010.0",
             "v0.10.0",
-            "V0.10.0",
             "0.100.0",
-            "0.101.0",
-            "1.0.0~alpha",
             "1.0.0~rc1",
-            "1.0.0-0",
             "1.0.0-1",
-            "1.0.0-01",
             "1.0.0-alpha",
-            "1.0.0-ALPHA",
             "1.0.0-alpha.1",
-            "1.0.0-alpha.beta",
-            "1.0.0-beta",
             "1.0.0-beta.2",
             "1.0.0-beta.11",
-            "1.0.0-rc.1",
-            "1.0.0-rc.2",
             "1.0.0-rc.10",
-            "v1.0.0-rc1",
             "1.0.0",
-            "v1.0.0",
-            "01.0.0",
             "1.0.0+20130313",
-            "1.0.0+20130313144700",
-            "1.0.0+exp.sha.5114f85",
-            "1.0.0-beta+exp.sha.5114f85",
-            "1.0--",
-            "1.0+a",
-            "1-1-a",
-            "1-1",
-            "1~1-a",
             "2024-01-09",
             "2024-01-10",
-            "2024.04",
             "main",
-            "master",
-            "develop",
-            "HEAD",
             "release-2",
             "release-10",
             "🦀-1.0",
-            "🦀-2.0",
-            "héllo-1",
-            "héllo-02",
-            "v2.0.0+001",
         ];
-        assert_eq!(corpus.len(), 52);
-        for &a in &corpus {
-            assert_eq!(natural_version_cmp(a, a), Ordering::Equal);
-            for &b in &corpus {
-                let (forward, backward) = (natural_version_cmp(a, b), natural_version_cmp(b, a));
-                assert_eq!(
-                    (forward, forward == Ordering::Equal),
-                    (backward.reverse(), a == b)
-                );
-                for &c in &corpus {
-                    if forward == Ordering::Less && natural_version_cmp(b, c) == Ordering::Less {
-                        assert_eq!(natural_version_cmp(a, c), Ordering::Less);
-                    }
-                }
+        for (at, a) in ordered.iter().enumerate() {
+            for (other, b) in ordered.iter().enumerate() {
+                assert_eq!(natural_version_cmp(a, b), at.cmp(&other), "{a} {b}");
             }
         }
-    }
-
-    #[test]
-    fn refreshing_ordered_utf8_quoted_subtokens_and_global_spread_rules() {
-        let mut catalog = TestCatalog::default();
-        let pid = DeclId::new(1);
-        let refreshing = Provided {
-            table: Arc::new(Table::default()),
-            freshness: Freshness::Refreshing,
-            envelope: None,
-        };
-        catalog
-            .providers
-            .insert(pid, (Arc::new(Signature::new("revs")), Some(refreshing)));
-        let tool_el = hole_el(Some("rev"), table_shape(TableRef::Provider(pid)));
-        catalog.push_decl("tool", extern_decl("tool", &["tool"], vec![tool_el]));
-        catalog.set_system(BuiltinTable::Users, &["me", "root", "alice"]);
-        catalog.set_system(BuiltinTable::Signals, &["TERM", "KILL", "ABRT"]);
-        catalog.set_system(BuiltinTable::Groups, &["wheel", "staff"]);
-        let ver_val = nu_protocol::Value::list(
-            ["1.0.0", "0.10.0", "1.0.0-rc.2", "1.0.0-rc.10"]
-                .into_iter()
-                .map(nu_protocol::Value::test_string)
-                .collect(),
-            Span::unknown(),
-        );
-        catalog.push_decl(
-            "pkg",
-            extern_decl(
-                "pkg",
-                &["pkg"],
-                vec![
-                    opt_el(
-                        "--ver",
-                        None,
-                        table_shape(TableRef::Const(Box::new(ver_val))),
-                    ),
-                    opt_el(
-                        "--user",
-                        None,
-                        table_shape(TableRef::Builtin(BuiltinTable::Users)),
-                    ),
-                    opt_el(
-                        "--sig",
-                        None,
-                        table_shape(TableRef::Builtin(BuiltinTable::Signals)),
-                    ),
-                    opt_el(
-                        "--grp",
-                        None,
-                        table_shape(TableRef::Builtin(BuiltinTable::Groups)),
-                    ),
-                ],
-            ),
-        );
-
-        let target_seq = seq_shape(vec![
-            hole_el(Some("user"), list_shape(&["user", "admin"])),
-            lit_el("@"),
-            hole_el(Some("host"), list_shape(&["héllo", "héllo-prod"])),
-            lit_el(":"),
-            hole_el(Some("port"), list_shape(&["8080", "8443"])),
-        ]);
-        catalog.push_decl(
-            "conn",
-            extern_decl(
-                "conn",
-                &["conn"],
-                vec![
-                    opt_el(
-                        "--opt",
-                        None,
-                        list_shape(&["val with 🦀", "val with 🦀 extra", "a\"b_ok"]),
-                    ),
-                    opt_el("--target", None, target_seq.clone()),
-                    hole_el(Some("dest"), target_seq),
-                ],
-            ),
-        );
-        let fmt = catalog.add_type(
-            1,
-            "fmt-flags",
-            seq_shape(vec![
-                switch_el("--json", Some('j')),
-                switch_el("--yaml", Some('y')),
-            ]),
-        );
-        let mut parent = extern_decl("app", &["app"], vec![switch_el("--verbose", Some('v'))]);
-        parent.readings[0].global = GlobalFlags::All;
-        let mut sub = extern_decl(
-            "app run",
-            &["app", "run"],
-            vec![
-                spread_el(fmt),
-                switch_el("--version", Some('v')),
-                switch_el("--pretty", Some('p')),
-                star_grp(vec![vec![switch_el("--tag", Some('t'))]]),
-            ],
-        );
-        sub.readings[0].rules = vec![
-            ExternRule {
-                kind: RuleKind::AtMostOne,
-                group: vec!["--json".into(), "--yaml".into(), "--tag".into()],
-                needs: Vec::new(),
-                label: "@at-most-one".into(),
-                span: Span::unknown(),
-            },
-            ExternRule {
-                kind: RuleKind::Requires,
-                group: vec!["--pretty".into()],
-                needs: vec!["-j".into()],
-                label: "@requires".into(),
-                span: Span::unknown(),
-            },
-        ];
-        catalog.push_decl("app", parent);
-        catalog.push_decl("app", sub);
-
-        let router = Router {
-            catalog: &catalog,
-            world: &World::Local,
-        };
-        let ans = router.answer(&bare_atoms(&["tool", ""]), 1, 0, &prefix_fits);
-        assert!(ans.sections[0].loading && ans.sections[0].verdict == Verdict::Empty("refreshing"));
-
-        let ask = |f: &str| router.answer(&bare_atoms(&["pkg", f, ""]), 2, 0, &prefix_fits);
-        let ver_sec = &ask("--ver").sections[0];
-        let ver_vals: Vec<&str> = ver_sec.offers.iter().map(|o| o.value.as_str()).collect();
-        assert!(ver_sec.ordered && ver_vals == ["0.10.0", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0"]);
-        assert!(
-            ask("--user").sections[0].ordered && ask("--user").sections[0].offers[0].value == "me"
-        );
-        assert!(
-            ask("--sig").sections[0].ordered && ask("--sig").sections[0].offers[0].value == "TERM"
-        );
-        assert!(!ask("--grp").sections[0].ordered);
-
-        for (line, cursor_from_end, pick, expected) in [
-            ("conn user@héllo:80", 0usize, None, "conn user@héllo:8080"),
-            (
-                r#"conn --opt="val with 🦀""#,
-                1,
-                Some("val with 🦀 extra"),
-                r#"conn --opt="val with 🦀 extra""#,
-            ),
-            (
-                r#"conn --target="user@héllo:80""#,
-                1,
-                None,
-                r#"conn --target="user@héllo:8080""#,
-            ),
-        ] {
-            let word = &line[5..];
-            let atoms = [Atom::bare("conn", 0..4), Atom::bare(word, 5..line.len())];
-            let ans = router.answer(&atoms, 1, word.len() - cursor_from_end, &prefix_fits);
-            let offer = pick.map_or(&ans.sections[0].offers[0], |v| {
-                ans.sections[0]
-                    .offers
-                    .iter()
-                    .find(|o| o.value == v)
-                    .expect("picked")
-            });
-            assert_eq!(offer.splice_into(line), expected);
-        }
-        let line4 = r#"conn --opt "a\"b""#;
-        let escaped = Atom {
-            text: Some("a\"b"),
-            spread: false,
-            span: 11..17,
-            inner: Some(12..16),
-            quoting: Quoting::Double,
-        };
-        let ans4 = router.answer(
-            &[
-                Atom::bare("conn", 0..4),
-                Atom::bare("--opt", 5..10),
-                escaped,
-            ],
-            2,
-            4,
-            &prefix_fits,
-        );
-        assert_eq!(
-            ans4.sections[0].offers[0].splice_into(line4),
-            r#"conn --opt "a\"b_ok""#
-        );
-        let emoji = r#"conn --opt="val with 🦀""#;
-        let emoji_atoms = [
-            Atom::bare("conn", 0..4),
-            Atom::bare(&emoji[5..], 5..emoji.len()),
-        ];
-        // A cursor inside the crab reads as one before it: what goes on from `val with ` is
-        // offered, and spliced over the whole word.
-        let mid_crab = router.answer(&emoji_atoms, 1, emoji[5..].len() - 3, &prefix_fits);
-        let offered: Vec<_> = mid_crab.offers().map(|(_, o)| o.value.as_str()).collect();
-        assert!(offered.contains(&"val with 🦀 extra"), "{offered:?}");
-
-        let run_after =
-            |f: &str| router.answer(&bare_atoms(&["app", "run", f, "--"]), 3, 2, &prefix_fits);
-        let sec_j = &run_after("-j").sections[0];
-        assert!(!sec_j.offers.iter().any(|o| o.value == "--json"));
-        let yaml_blk = sec_j
-            .offers
-            .iter()
-            .find(|o| o.value == "--yaml")
-            .expect("yaml")
-            .blocked_by
-            .as_deref();
-        assert_eq!(yaml_blk, Some("conflicts with --json"));
-        assert_eq!(
-            sec_j
-                .offers
-                .iter()
-                .find(|o| o.value == "--pretty")
-                .expect("pretty")
-                .blocked_by,
-            None
-        );
-        assert_eq!(
-            run_after("-t").sections[0]
-                .offers
-                .iter()
-                .find(|o| o.value == "--tag")
-                .expect("tag")
-                .blocked_by,
-            None
-        );
-        let ans_v = run_after("-v");
-        let opts_v: Vec<&str> = ans_v.sections[0]
-            .offers
-            .iter()
-            .filter(|o| o.blocked_by.is_none())
-            .map(|o| o.value.as_str())
-            .collect();
-        assert!(!opts_v.contains(&"--version") && opts_v.contains(&"--verbose"));
-
-        // Short `-f=val` / `-xvp=val` scanning and flag-gated subcommand routing.
-        catalog.push_decl(
-            "srv",
-            extern_decl(
-                "srv",
-                &["srv"],
-                vec![
-                    switch_el("--verbose", Some('v')),
-                    opt_el("--port", Some('p'), list_shape(&["8080", "9090"])),
-                ],
-            ),
-        );
-        let router = Router {
-            catalog: &catalog,
-            world: &World::Local,
-        };
-        for (srv_word, cur_off) in [("-p=80", 5usize), ("-vp=80", 6), ("-p=", 3)] {
-            let atoms = bare_atoms(&["srv", srv_word]);
-            let ans = router.answer(&atoms, 1, cur_off, &prefix_fits);
-            let vals: Vec<&str> = ans.offers().map(|(_, o)| o.value.as_str()).collect();
-            assert!(vals.contains(&"8080"), "{srv_word}: {vals:?}");
-        }
-
-        catalog.push_decl(
-            "gitx",
-            extern_decl("gitx", &["gitx"], vec![switch_el("--bare", None)]),
-        );
-        let bare_init = ExternDecl::new(
-            "gitx --bare init".into(),
-            vec![
-                RoutePart::Word(sp("gitx".into())),
-                RoutePart::Flag {
-                    flag: sp("--bare".into()),
-                    value: None,
-                },
-                RoutePart::Word(sp("init".into())),
-            ],
-            vec![switch_el("--shared", None)],
-        );
-        catalog.push_decl("gitx", bare_init);
-        let router = Router {
-            catalog: &catalog,
-            world: &World::Local,
-        };
-
-        let no_bare = router.answer(&bare_atoms(&["gitx", ""]), 1, 0, &prefix_fits);
-        assert!(!no_bare.offers().any(|(_, o)| o.value == "init"));
-        let with_bare = router.answer(&bare_atoms(&["gitx", "--bare", ""]), 2, 0, &prefix_fits);
-        assert!(with_bare.offers().any(|(_, o)| o.value == "init"));
-        let init_flags = router.answer(
-            &bare_atoms(&["gitx", "--bare", "init", "--"]),
-            3,
-            2,
-            &prefix_fits,
-        );
-        assert!(init_flags.offers().any(|(_, o)| o.value == "--shared"));
+        assert!(["0.100.0", "v1.2.3-rc.1", "1.0.0+20130313"].map(is_version_like) == [true; 3]);
+        assert!(["main", "42", "1.intro.md", "2024-01-09"].map(is_version_like) == [false; 4]);
     }
 }

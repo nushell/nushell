@@ -46,18 +46,18 @@ impl Command for FromOds {
     fn examples(&self) -> Vec<Example<'_>> {
         vec![
             Example {
-                description: "Read every sheet of a spreadsheet into a record of tables.",
-                example: "open --raw sample_data.ods | from ods",
+                description: "Convert binary .ods data to a table.",
+                example: "open --raw test.ods | from ods",
                 result: None,
             },
             Example {
-                description: "Read a single named sheet.",
-                example: "open --raw sample_data.ods | from ods --sheets [SalesOrders]",
+                description: "Convert binary .ods data to a table, specifying the tables.",
+                example: "open --raw test.ods | from ods --sheets [Spreadsheet1]",
                 result: None,
             },
             Example {
-                description: "Keep the first row as data instead of using it for column names.",
-                example: "open --raw sample_data.ods | from ods --sheets [SalesOrders] --noheaders",
+                description: "Convert binary .ods data to a table, specifying the tables and specifying no header row.",
+                example: "open --raw test.ods | from ods --sheets [Spreadsheet1] --noheaders",
                 result: None,
             },
             Example {

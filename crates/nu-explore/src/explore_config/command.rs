@@ -233,23 +233,18 @@ TUI Keybindings:
                 result: None,
             },
             Example {
-                description: "Edit a JSON value you build in the command line",
-                example: r#"'{ "name": "nu", "version": "0.116.2" }' | explore config"#,
+                description: "Explore JSON data interactively",
+                example: "open --raw data.json | explore config",
                 result: None,
             },
             Example {
-                description: "Try the editor with example data instead of your own config",
+                description: "Explore with example data to see TUI features",
                 example: "explore config --use-example-data",
                 result: None,
             },
             Example {
                 description: "Print the example configuration as a tree instead of opening the TUI",
                 example: "explore config --use-example-data --tree",
-                result: None,
-            },
-            Example {
-                description: "Edit JSON and save the result to a temporary file",
-                example: r#"'{ "name": "nu" }' | explore config --output (mktemp)"#,
                 result: None,
             },
         ]
