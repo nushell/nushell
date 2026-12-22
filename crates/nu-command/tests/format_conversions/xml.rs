@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn table_to_xml_text_and_from_xml_text_back_into_table() -> Result {
@@ -288,4 +289,39 @@ fn from_xml_namespaces_round_trips_prefix_bound_on_ancestor() -> Result {
     test()
         .run(code)
         .expect_value_eq(r#"<a xmlns:dc="X"><b xmlns:x="X"><dc:t></dc:t></b></a>"#)
+}
+
+#[rstest]
+#[case::comment_with_dashes("!", "a--b", "Comments can not contain")]
+#[case::comment_ending_in_dash("!", "a-", "Comments can not contain")]
+#[case::pi_with_end_marker("?pi", "a?>b", "PIs can not contain")]
+#[case::pi_target_with_end_marker("?pi?>x", "", "PIs can not contain")]
+fn to_xml_error_content_that_ends_the_entry(
+    #[case] tag: &str,
+    #[case] content: &str,
+    #[case] expected: &str,
+) -> Result {
+    let code = format!("{{tag: a, content: [{{tag: '{tag}', content: '{content}'}}]}} | to xml");
+
+    let err = test().run(code).expect_shell_error()?;
+    let ShellError::CantConvert {
+        help: Some(help), ..
+    } = err
+    else {
+        return Err(err.into());
+    };
+    assert_contains(expected, help);
+    Ok(())
+}
+
+#[test]
+fn to_xml_single_dashes_in_comment_round_trip() -> Result {
+    let code = "
+        {tag: a, content: [{tag: '!', content: '-a - b'}]}
+        | to xml
+        | from xml --keep-comments
+        | get content.0.content
+    ";
+
+    test().run(code).expect_value_eq("-a - b")
 }
