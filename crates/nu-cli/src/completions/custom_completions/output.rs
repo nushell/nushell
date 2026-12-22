@@ -331,15 +331,28 @@ impl CompleterOutput {
         for suggestion in self.suggestions {
             let value =
                 strip_ansi_string_unlikely(suggestion.suggestion.display_value().to_string());
-            if matcher.check_match(&value).is_some() {
-                matcher.add(value, suggestion);
-            } else if self.options.match_description
-                && let Some(description) = suggestion.suggestion.description.as_deref()
+            let description = suggestion
+                .suggestion
+                .description
+                .as_deref()
+                .filter(|_| self.options.match_description);
+            // In fallback mode a description prefix must beat a fuzzy value match.
+            let haystack = if self.options.match_algorithm == MatchAlgorithm::Fallback
+                && let Some(description) = description
+                && matcher.has_prefix_match(description)
+                && !matcher.has_prefix_match(&value)
+            {
+                description.to_owned()
+            } else if matcher.check_match(&value).is_some() {
+                value
+            } else if let Some(description) = description
                 && matcher.check_match(description).is_some()
             {
-                let description = description.to_string();
-                matcher.add(description, suggestion);
-            }
+                description.to_owned()
+            } else {
+                continue;
+            };
+            matcher.add(haystack, suggestion);
         }
 
         outcome(matcher.suggestion_results())
