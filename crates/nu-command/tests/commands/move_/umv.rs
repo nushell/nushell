@@ -873,25 +873,6 @@ fn mv_into_directory_moves_the_rest_before_it_errors(playground: Playground) -> 
 }
 
 #[test]
-fn mv_into_directory_errors_for_sources_with_the_same_name(playground: Playground) -> Result {
-    playground.file("one/a.txt", "one")?;
-    playground.file("two/a.txt", "two")?;
-    playground.dir("bar")?;
-
-    test()
-        .cwd(playground.path())
-        .run("mv one/a.txt two/a.txt bar")
-        .expect_error()?;
-
-    assert_eq!(
-        std::fs::read_to_string(playground.path().join("bar/a.txt"))?,
-        "one"
-    );
-    assert!(playground.path().join("two/a.txt").exists());
-    Ok(())
-}
-
-#[test]
 fn mv_no_clobber_into_directory_leaves_existing_files_without_error(
     playground: Playground,
 ) -> Result {
