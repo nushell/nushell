@@ -224,6 +224,7 @@ impl ErrorInfo {
                 raw: None,
                 ..
             } => ShellError::OutsideSource {
+                orig_src: Some(Box::new(src.metadata())),
                 src: src.into(),
                 labels: labels.into_iter().map(|l| l.into()).collect(),
                 msg,
@@ -239,6 +240,7 @@ impl ErrorInfo {
                 raw: None,
                 ..
             } => ShellError::OutsideSourceNoUrl {
+                orig_src: Some(Box::new(src.metadata())),
                 src: src.into(),
                 labels: labels.into_iter().map(|l| l.into()).collect(),
                 msg,
@@ -265,6 +267,7 @@ impl ErrorInfo {
                 url: ei.url,
                 help: ei.help,
                 inner: inner.into(),
+                src: None,
             }
             .into(),
             // Error error with a raw error value somewhere

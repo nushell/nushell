@@ -1013,7 +1013,11 @@ impl Router<'_> {
                 };
                 section.verdict = Verdict::Opaque(reason.into());
             }
-            LeafDomain::Any if !is_hole => section.verdict = path_verdict(false),
+            // An untyped value may be a path, unless the command has a completer of its own
+            // (`@complete`), which is asked instead, as below.
+            LeafDomain::Any if !is_hole && !cx.view.has_command_wide => {
+                section.verdict = path_verdict(false)
+            }
             _ if let Some(Lexeme::OneOf { words, .. }) = q.hole_lexeme => {
                 offer_words(
                     cx,

@@ -52,6 +52,12 @@ impl DirBuilder {
             long,
         }
     }
+
+    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
+        self.exclude
+            .as_ref()
+            .is_some_and(|pattern| pattern.matches_path(path))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +234,12 @@ impl DirInfo {
             }
         }
 
+        // Prune before opening the directory or counting any of its contents.
+        let path = path.into();
+        if params.is_excluded(&path) {
+            return Ok(self);
+        }
+
         let d = DirInfo::new(path, params, depth, span, signals, seen)?;
         self.size += d.size;
         self.blocks += d.blocks;
@@ -237,8 +249,7 @@ impl DirInfo {
 
     fn add_file(mut self, f: impl Into<PathBuf>, params: &DirBuilder, seen: &mut SeenSet) -> Self {
         let f = f.into();
-        let include = params.exclude.as_ref().is_none_or(|x| !x.matches_path(&f));
-        if include {
+        if !params.is_excluded(&f) {
             match FileInfo::new(f, params.deref, self.tag, self.long) {
                 Ok(file) => {
                     // A file reached through multiple hard links must only be

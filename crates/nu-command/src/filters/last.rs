@@ -226,7 +226,23 @@ fn last_helper(
 
     match input {
         PipelineData::ListStream(_, _) | PipelineData::Value(Value::Range { .. }, _) => {
-            let iterator = input.into_iter_strict(head)?;
+            let iterator: Box<dyn Iterator<Item = Value>> = match input {
+                // A range can jump straight to its last `rows` items.
+                PipelineData::Value(
+                    Value::Range {
+                        val, internal_span, ..
+                    },
+                    _,
+                ) if rows > 0 => {
+                    let count = val.item_count().unwrap_or(0);
+                    let skip = usize::try_from(count.saturating_sub(rows as u128));
+                    Box::new(
+                        val.into_range_iter(internal_span, signals.clone())
+                            .skip(skip.unwrap_or(0)),
+                    )
+                }
+                input => Box::new(input.into_iter_strict(head)?),
+            };
 
             // only keep the last `rows` in memory
             // With `--strict` and `rows == 0`, we need at least 1 slot to see if the input is non-empty.

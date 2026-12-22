@@ -588,18 +588,24 @@ impl LanguageServer {
 
     fn get_workspace_folder_by_uri(&self, uri: &Uri) -> Option<&WorkspaceFolder> {
         let uri_string = uri.to_string();
-        self.workspace_folders.iter().find_map(|(_, folder)| {
-            uri_string
-                .starts_with(&folder.uri.to_string())
-                .then_some(folder)
-        })
+        self.workspace_folders
+            .values()
+            .filter(|folder| {
+                let folder_uri = folder.uri.to_string();
+                let folder_uri = folder_uri.trim_end_matches('/');
+                let Some(rest) = uri_string.strip_prefix(folder_uri) else {
+                    return false;
+                };
+                rest.is_empty() || rest.starts_with('/')
+            })
+            .min_by_key(|folder| folder.uri.to_string().len())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::path_to_uri;
     use crate::tests::{initialize_language_server, open, open_unchecked, send_hover_request};
+    use crate::{LanguageServer, path_to_uri};
     use assert_json_diff::assert_json_eq;
     use lsp_server::{Connection, Message};
     use lsp_types::notification::{LogMessage, Notification, Progress};
@@ -608,6 +614,7 @@ mod tests {
         ReferenceParams, RenameParams, TextDocumentIdentifier, TextDocumentPositionParams, Uri,
         WorkDoneProgressParams, WorkspaceFolder, request, request::Request,
     };
+    use nu_protocol::engine::EngineState;
     use nu_test_support::prelude::*;
     use rstest::rstest;
 
@@ -790,6 +797,54 @@ mod tests {
             .receiver
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap()
+    }
+
+    #[test]
+    fn workspace_folder_uri_prefix_is_not_a_parent() {
+        let (_client_connection, server_connection) = Connection::memory();
+        let mut server =
+            LanguageServer::initialize_connection(server_connection, None, EngineState::new())
+                .unwrap();
+
+        let mut folder_path = FIXTURES.clone();
+        folder_path.push("lsp/work");
+        server.workspace_folders.insert(
+            "a".to_string(),
+            WorkspaceFolder {
+                name: "a".to_string(),
+                uri: path_to_uri(&folder_path),
+            },
+        );
+
+        let mut document_path = FIXTURES.clone();
+        document_path.push("lsp/workspace/foo.nu");
+        let document_uri = path_to_uri(&document_path);
+        assert!(server.get_workspace_folder_by_uri(&document_uri).is_none());
+
+        let mut inner_path = FIXTURES.clone();
+        inner_path.push("lsp/workspace");
+        server.workspace_folders.insert(
+            "a_inner".to_string(),
+            WorkspaceFolder {
+                name: "a_inner".to_string(),
+                uri: path_to_uri(&inner_path),
+            },
+        );
+
+        let mut outer_path = FIXTURES.clone();
+        outer_path.push("lsp");
+        let outer_folder = WorkspaceFolder {
+            name: "z_outer".to_string(),
+            uri: path_to_uri(&outer_path),
+        };
+        server
+            .workspace_folders
+            .insert("z_outer".to_string(), outer_folder.clone());
+
+        assert_eq!(
+            server.get_workspace_folder_by_uri(&document_uri),
+            Some(&outer_folder)
+        );
     }
 
     /// Should not exit on malformed init_params

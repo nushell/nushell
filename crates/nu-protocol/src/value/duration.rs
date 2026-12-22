@@ -43,29 +43,50 @@ impl Display for TimePeriod {
 }
 
 pub fn format_duration(duration: i64, max_unit: DurationMaxUnit) -> String {
+    // With only nanoseconds, keep the sign on the value. The magnitude of i64::MIN
+    // cannot be represented by a single positive i64 component.
+    if max_unit == DurationMaxUnit::Nanosecond {
+        return format_duration_for_conversion(duration, max_unit);
+    }
+
     let (sign, periods) = format_duration_as_timeperiod(duration, max_unit);
 
-    let text = periods
-        .into_iter()
-        .map(|p| p.to_text().to_string().replace(' ', ""))
-        .collect::<Vec<String>>();
+    let prefix = if sign < 0 { "-" } else { "" };
+    format!("{prefix}{}", format_periods(periods))
+}
 
-    format!(
-        "{}{}",
-        if sign == -1 { "-" } else { "" },
-        text.join(" ").trim()
-    )
+/// Format for `into string`. The duration parser adds the components, so
+/// each component of a negative duration needs its own minus sign.
+pub fn format_duration_for_conversion(duration: i64, max_unit: DurationMaxUnit) -> String {
+    format_periods(split_duration(duration, max_unit, |n| n))
+}
+
+fn format_periods(periods: Vec<TimePeriod>) -> String {
+    periods
+        .into_iter()
+        .map(|p| p.to_text().replace(' ', ""))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn format_duration_as_timeperiod(
     duration: i64,
     max_unit: DurationMaxUnit,
 ) -> (i32, Vec<TimePeriod>) {
+    let sign = if duration >= 0 { 1 } else { -1 };
+    let periods = split_duration(duration, max_unit, i64::saturating_abs);
+    (sign, periods)
+}
+
+// Split the signed value before taking component magnitudes. Taking the absolute
+// value of i64::MIN up front loses a nanosecond.
+fn split_duration(
+    duration: i64,
+    max_unit: DurationMaxUnit,
+    map_component: impl Fn(i64) -> i64,
+) -> Vec<TimePeriod> {
     // Current duration doesn't know a date it's based on, weeks is the max time unit it can normalize into.
     // Don't guess or estimate how many years or months it might contain.
-
-    let sign = if duration >= 0 { 1 } else { -1 };
-    let duration = duration.max(-i64::MAX).abs();
 
     // Each unit and its length in nanoseconds, largest first. Units above `max_unit` are skipped,
     // so their time is counted in the largest unit allowed.
@@ -104,7 +125,7 @@ pub fn format_duration_as_timeperiod(
             let wholes = remainder / length;
             remainder -= wholes * length;
             if wholes != 0 {
-                periods.push(period(wholes));
+                periods.push(period(map_component(wholes)));
             }
         }
     }
@@ -113,5 +134,5 @@ pub fn format_duration_as_timeperiod(
         periods.push(TimePeriod::Seconds(0));
     }
 
-    (sign, periods)
+    periods
 }

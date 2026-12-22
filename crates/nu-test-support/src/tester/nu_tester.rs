@@ -411,8 +411,8 @@ impl NuTester {
     ///
     /// Panics if `PATH` is not set in the current process environment.
     pub fn inherit_path(self) -> Self {
-        let path = env::var("PATH").expect("PATH not available in env");
-        self.append_path(path.split(ENV_PATH_SEPARATOR_CHAR))
+        let path = env::var_os("PATH").expect("PATH not available in env");
+        self.append_path(env::split_paths(&path))
     }
 
     /// Inherit an environment variable from the running process, but only if it is set.
@@ -434,7 +434,6 @@ impl NuTester {
     /// is configured through environment variables.
     ///
     /// The following variables are inherited when present:
-    /// - `PATH`
     /// - `CARGO_HOME`
     /// - `RUSTUP_HOME`
     /// - `RUSTUP_TOOLCHAIN`
@@ -446,11 +445,14 @@ impl NuTester {
     /// - `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`
     /// - `http_proxy`, `https_proxy`, `no_proxy`
     ///
+    /// Unlike those variables, the process `PATH` is always appended to the tester's existing
+    /// `PATH` via [`NuTester::inherit_path`], so entries added by [`test()`] or
+    /// [`NuTester::prepend_path`] are preserved.
+    ///
     /// This does not guarantee identical behavior to an interactive shell since the
     /// current working directory can still affect rustup toolchain resolution.
     pub fn inherit_rust_toolchain_env(self) -> Self {
         self.inherit_path()
-            .inherit_env_if_set("PATH")
             .inherit_env_if_set("CARGO_HOME")
             .inherit_env_if_set("RUSTUP_HOME")
             .inherit_env_if_set("RUSTUP_TOOLCHAIN")
@@ -664,5 +666,31 @@ fn is_typed_as(value: &Value, ty: &Type) -> bool {
         }
         (Type::OneOf(types), value) => types.iter().any(|ty| is_typed_as(value, ty)),
         (ty, value) => value.get_type().is_subtype_of(ty),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+
+    use nu_protocol::Value;
+
+    use super::test;
+
+    #[test]
+    fn inherit_rust_toolchain_env_preserves_path() {
+        let inherited: Vec<Value> =
+            env::split_paths(&env::var_os("PATH").expect("PATH not available in env"))
+                .map(|entry| Value::test_string(entry.to_string_lossy()))
+                .collect();
+        let marker = "/nu/test/support/deps";
+
+        let path = test()
+            .prepend_path([marker])
+            .inherit_rust_toolchain_env()
+            .path();
+
+        assert_eq!(path.first(), Some(&Value::test_string(marker)));
+        assert!(path.ends_with(&inherited));
     }
 }

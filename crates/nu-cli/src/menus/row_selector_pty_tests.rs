@@ -90,10 +90,14 @@ fn run_child(scenario: &str) {
             captures: Vec::new(),
         }),
     };
-    let config = Arc::new(Config {
+    let mut config = Config {
         menus: vec![menu],
         ..Config::default()
-    });
+    };
+    // The editor waits for each answer, as `completions.background = false` has it, so the Enter
+    // after `!2` takes the row instead of racing the answer for the line `pick !2`.
+    config.completions.background = false;
+    let config = Arc::new(config);
     let mut keybindings = default_emacs_keybindings();
     keybindings.add_binding(
         KeyModifiers::NONE,
@@ -104,7 +108,9 @@ fn run_child(scenario: &str) {
         .with_edit_mode(Box::new(Emacs::new(keybindings)))
         .with_frame_painter(true)
         .with_ansi_colors(false);
-    let (engine_state, stack) = (Arc::new(engine_state), Stack::new());
+    let mut stack = Stack::new();
+    stack.config = Some(Arc::clone(&config));
+    let engine_state = Arc::new(engine_state);
     let completer = NuCompleter::new(Arc::clone(&engine_state), Arc::new(stack.clone()));
     let mut editor = crate::reedline_config::add_menus(
         editor.with_completer(Box::new(completer)),

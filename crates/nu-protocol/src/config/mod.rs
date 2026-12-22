@@ -405,6 +405,14 @@ impl Config {
         self.max_last_result_size.get().max(0) as usize
     }
 
+    /// Returns `float_precision` as a precision that is safe to pass to `format!`.
+    ///
+    /// Negative values become `0`. Larger values are capped at `u16::MAX`, because `format!`
+    /// panics on anything above it.
+    pub fn float_format_precision(&self) -> usize {
+        self.float_precision.clamp(0, i64::from(u16::MAX)) as usize
+    }
+
     pub fn update_from_value(
         &mut self,
         old: &Config,

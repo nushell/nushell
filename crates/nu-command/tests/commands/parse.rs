@@ -161,7 +161,7 @@ mod regex {
         let code = r#"
             $in
             | parse --regex "(\\w+) (.+) \\(#(\\d+)\\)"
-            | get 1.capture0
+            | get 1.capture1
         "#;
 
         test()
@@ -174,7 +174,7 @@ mod regex {
         let code = r#"
             $in
             | parse --regex "(?P<Hash>\\w+) (.+) \\(#(?P<PR>\\d+)\\)"
-            | get 1.capture1
+            | get 1.capture2
         "#;
 
         test()

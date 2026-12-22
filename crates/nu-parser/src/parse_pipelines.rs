@@ -30,6 +30,9 @@ fn parse_redirection_target(
             span: *connector,
         },
         LiteRedirectionTarget::Pipe { connector } => RedirectionTarget::Pipe { span: *connector },
+        LiteRedirectionTarget::Incomplete { connector } => {
+            RedirectionTarget::Incomplete { span: *connector }
+        }
     }
 }
 

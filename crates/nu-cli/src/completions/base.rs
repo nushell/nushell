@@ -45,6 +45,9 @@ pub(crate) enum Source<'a> {
     Paths {
         directories: bool,
     },
+    /// The paths an external program's argument may name: the word as a whole, else, where it
+    /// reads `--name=value` or `key=value` and the whole names nothing, its value (#10783).
+    ExternalPaths,
     Modules(NuFile),
     ModuleFiles(NuFile),
     Variables,
@@ -83,7 +86,7 @@ impl Source<'_> {
             Self::Dynamic(_) => "dynamic",
             Self::Commands { .. } | Self::Subcommands { .. } => "command",
             Self::Paths { directories: true } => "directory",
-            Self::Paths { directories: false } => "file",
+            Self::Paths { directories: false } | Self::ExternalPaths => "file",
             Self::Modules { .. } | Self::ModuleFiles { .. } => "module",
             Self::Variables => "variable",
             Self::EnvVars => ENV_VAR_SOURCE,
@@ -138,6 +141,13 @@ fn candidates(source: &Source, ctx: &Context) -> Option<Candidates> {
             found
         }
         Source::Paths { directories } => paths(ctx, *directories),
+        Source::ExternalPaths => {
+            let whole = paths(ctx, false);
+            match ctx.assigned_value() {
+                Some(value) if whole.items.is_empty() => paths(&value, false),
+                _ => whole,
+            }
+        }
         Source::Modules(file) => modules(*file, ctx),
         Source::ModuleFiles(file) => module_files(*file, ctx),
         Source::Variables => variables(ctx),

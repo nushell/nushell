@@ -61,6 +61,7 @@ use std::{
     time::Duration,
 };
 use sysinfo::System;
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
 fn semantic_markers_from_config(
@@ -1220,7 +1221,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
             // Don't use `println!`: it panics on a broken stdout (parent terminal closed).
             let _ = stdout_write_all_and_flush("\n");
 
-            cleanup_exit((), engine_state, 0);
+            line_editor = cleanup_exit(line_editor, engine_state, 0);
 
             // if cleanup_exit didn't exit, we should keep running
             return (true, stack, line_editor);
@@ -1230,7 +1231,7 @@ fn loop_iteration(ctx: LoopContext) -> (bool, Stack, Reedline) {
         Err(err) => {
             if !err.to_string().contains("duration") {
                 write_repl_error_details(&err);
-                cleanup_exit((), engine_state, 1);
+                line_editor = cleanup_exit(line_editor, engine_state, 1);
                 return (true, stack, line_editor);
             }
 
@@ -1708,15 +1709,23 @@ fn flush_engine_state_repl_buffer(
     mut line_editor: Reedline,
 ) -> Reedline {
     let mut repl = engine_state.repl_state.lock().expect("repl state mutex");
+    // Snap mid-cluster or out-of-bounds positions forward to the next grapheme boundary so
+    // reedline doesn't move the cursor backward to the start of a merged cluster.
+    let position = repl
+        .buffer
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .find(|&i| i >= repl.cursor_pos)
+        .unwrap_or(repl.buffer.len());
     let unchanged = repl.buffer == line_editor.current_buffer_contents()
-        && repl.cursor_pos == line_editor.current_insertion_point()
+        && position == line_editor.current_insertion_point()
         && repl.selection == line_editor.current_selection();
     if !unchanged {
         line_editor.run_edit_commands(&[
             EditCommand::Clear,
             EditCommand::InsertString(repl.buffer.to_string()),
             EditCommand::MoveToPosition {
-                position: repl.cursor_pos,
+                position,
                 select: false,
             },
         ]);
@@ -3197,5 +3206,24 @@ mod test_recover_cwd {
             parent.as_std_path().to_string_lossy()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test_flush_repl_buffer {
+    use super::*;
+
+    #[test]
+    fn flush_snaps_mid_grapheme_cursor_to_cluster_end() {
+        let mut engine_state = EngineState::new();
+        {
+            let mut repl = engine_state.repl_state.lock().expect("repl lock");
+            repl.buffer = "\r\n".to_string();
+            repl.cursor_pos = 1;
+        }
+
+        let line_editor = flush_engine_state_repl_buffer(&mut engine_state, Reedline::create());
+        assert_eq!(line_editor.current_buffer_contents(), "\r\n");
+        assert_eq!(line_editor.current_insertion_point(), 2);
     }
 }

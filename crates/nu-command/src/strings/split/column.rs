@@ -253,7 +253,9 @@ fn split_column_helper(
                     .map(|x| (x.start(), x.end()))
                     .collect();
                 // get the last `max_split` separators and split `s` with them
-                split(s, sep_bounds.into_iter().rev().take(max_split - 1).rev()).collect()
+                split(s, sep_bounds.into_iter().rev().take(max_split - 1).rev())
+                    .filter(|x| !(collapse_empty && x.is_empty()))
+                    .collect()
             }
             (Some(max_split), false) => separator
                 .splitn(s, max_split)
