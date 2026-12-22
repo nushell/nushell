@@ -327,19 +327,22 @@ fn test_tabs_indent_flag() -> Result {
         .expect_value_eq(expected_output)
 }
 
-#[test]
-fn test_from_json_content_type_metadata() -> Result {
-    let code = r#"
-        '{"a": 1, "b": 2}'
-        | metadata set --content-type 'application/json' --path-columns [name]
+#[rstest]
+#[case::object(r#"{"a": 1, "b": 2}"#)]
+#[case::empty_input("")]
+fn test_from_json_content_type_metadata(#[case] json: &str) -> Result {
+    let code = "
+        metadata set --content-type 'application/json' --path-columns [name]
         | from json
         | metadata
         | reject span
-    "#;
+    ";
 
-    test().run(code).expect_value_eq(test_record! {
-        "path_columns" => vec![Value::test_string("name")]
-    })
+    test()
+        .run_with_data(code, json)
+        .expect_value_eq(test_record! {
+            "path_columns" => vec![Value::test_string("name")]
+        })
 }
 
 #[test]
@@ -352,6 +355,63 @@ fn test_to_json_content_type_metadata() -> Result {
     ";
 
     test().run(code).expect_value_eq("application/json")
+}
+
+#[test]
+fn to_json_preserves_metadata() -> Result {
+    let code = "
+        {a: 1}
+        | metadata set --content-type 'text/plain' --path-columns [name]
+        | to json
+        | metadata
+        | reject span
+    ";
+
+    test().run(code).expect_value_eq(test_record! {
+        "path_columns" => vec![Value::test_string("name")],
+        "content_type" => "application/json",
+    })
+}
+
+#[test]
+fn to_json_can_save_back_to_the_input_file(playground: Playground) -> Result {
+    playground.file("d.json", r#"[{"a": 1}, {"a": 2}]"#)?;
+
+    test()
+        .cwd(playground.path())
+        .run("open d.json | to json | from json | where a > 1 | save -f d.json | describe")
+        .expect_value_eq("nothing")
+}
+
+#[test]
+fn to_json_keeps_metadata_on_a_range() -> Result {
+    let code = "
+        1..3
+        | metadata set --path-columns [x]
+        | to json
+        | metadata
+        | reject span
+    ";
+
+    test().run(code).expect_value_eq(test_record! {
+        "path_columns" => vec![Value::test_string("x")],
+        "content_type" => "application/json",
+    })
+}
+
+#[test]
+fn to_json_drops_the_kdl_format_hint() -> Result {
+    let code = "
+        'a 1; b x=2'
+        | from kdl
+        | to json
+        | from json
+        | each {|n| {title: $n.name}}
+        | to kdl
+        | str contains 'title=a'
+    ";
+
+    test().run(code).expect_value_eq(true)
 }
 
 #[test]

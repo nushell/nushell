@@ -58,6 +58,34 @@ fn moves_a_directory(playground: Playground) -> Result {
 
 #[test]
 #[deps(NU)]
+fn moving_directory_containing_cwd_errors(playground: Playground) -> Result {
+    playground.dir("parent/child")?;
+
+    let code = "cd parent/child; mv . ../../moved";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_contains("current working directory", result.stderr);
+    assert!(playground.path().join("parent/child").is_dir());
+    assert!(!playground.path().join("moved").exists());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
+fn moving_symlink_holding_cwd_errors(playground: Playground) -> Result {
+    playground.dir("real")?;
+    playground.symlink("real", "link")?;
+
+    let code = "cd link; mv . ../moved";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0, "stderr: {}", result.stderr);
+    assert_contains("current working directory", result.stderr);
+    assert!(playground.path().join("link").is_symlink());
+    Ok(())
+}
+
+#[test]
+#[deps(NU)]
 fn moves_the_file_inside_directory_if_path_to_move_is_existing_directory(
     playground: Playground,
 ) -> Result {
@@ -393,12 +421,8 @@ fn mv_directory_with_same_name(playground: Playground) -> Result {
 // Test that changing the case of a file/directory name works;
 // this is an important edge case on Windows (and any other case-insensitive file systems).
 // We were bitten badly by this once: https://github.com/nushell/nushell/issues/6583
-//
-// Currently as we are using `uutils` and have no say in the behavior, this should succeed on Linux,
-// but fail on both macOS and Windows.
 #[test]
 #[deps(NU)]
-#[cfg_attr(target_os = "macos", ignore)]
 fn mv_change_case_of_directory(playground: Playground) -> Result {
     playground.empty_file("somedir/somefile.txt")?;
 
@@ -409,44 +433,30 @@ fn mv_change_case_of_directory(playground: Playground) -> Result {
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        // Doing this instead of `Path::exists()` because we need to check file existence in
-        // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())
-            .unwrap()
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+    // Doing this instead of `Path::exists()` because we need to check file existence in
+    // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
+    let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())
+        .unwrap()
+        .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
 
-        assert!(
-            !files_in_test_directory.contains(&original_dir)
-                && files_in_test_directory.contains(&new_dir)
-        );
+    assert!(
+        !files_in_test_directory.contains(&original_dir)
+            && files_in_test_directory.contains(&new_dir)
+    );
 
-        assert!(
-            playground
-                .path()
-                .join(new_dir)
-                .join("somefile.txt")
-                .exists()
-        );
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())?
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-
-        assert!(files_in_test_directory.contains(&original_dir));
-    }
+    assert!(
+        playground
+            .path()
+            .join(new_dir)
+            .join("somefile.txt")
+            .exists()
+    );
     Ok(())
 }
 
-// Currently as we are using `uutils` and have no say in the behavior, this is platform-dependent.
 #[test]
 #[deps(NU)]
-#[cfg_attr(target_os = "macos", ignore)]
 fn mv_change_case_of_file(playground: Playground) -> Result {
     playground.empty_file("somefile.txt")?;
 
@@ -457,27 +467,30 @@ fn mv_change_case_of_file(playground: Playground) -> Result {
     let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
     assert_eq!(result.exit_code, 0, "stderr: {}", result.stderr);
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        // Doing this instead of `Path::exists()` because we need to check file existence in
-        // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())
-            .unwrap()
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            !files_in_test_directory.contains(&original_file_name)
-                && files_in_test_directory.contains(&new_file_name)
-        );
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())?
-            .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+    // Doing this instead of `Path::exists()` because we need to check file existence in
+    // a case-sensitive way. `Path::exists()` is understandably case-insensitive on NTFS
+    let files_in_test_directory: Vec<String> = std::fs::read_dir(playground.path())?
+        .map(|de| de.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !files_in_test_directory.contains(&original_file_name)
+            && files_in_test_directory.contains(&new_file_name)
+    );
+    Ok(())
+}
 
-        assert!(files_in_test_directory.contains(&new_file_name));
-    }
+#[test]
+#[deps(NU)]
+fn mv_symlink_onto_its_target_keeps_target(playground: Playground) -> Result {
+    playground.file("data.txt", "payload")?;
+    playground.symlink("data.txt", "link.txt")?;
+
+    let code = "mv link.txt data.txt";
+    let result: CompleteResult = test().cwd(playground.path()).run_with_data(RUNNER, code)?;
+    assert_ne!(result.exit_code, 0);
+
+    let data = std::fs::read_to_string(playground.path().join("data.txt"))?;
+    assert_eq!(data, "payload");
     Ok(())
 }
 

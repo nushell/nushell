@@ -69,7 +69,7 @@ pub fn parse_type(working_set: &mut StateWorkingSet, span: Span) -> Type {
     let source = working_set.get_span_contents(span).to_vec();
     let mut reader = Reader::new(working_set, &source, span.start);
     let shape = reader.parse_type(Place::Value).item;
-    reader.expect_end();
+    reader.expect_end(Place::Value);
     shape.to_type()
 }
 
@@ -92,7 +92,7 @@ pub(crate) fn parse_parameter_type(
     }
     let shape = reader.parse_name_or_generic(Place::Value);
     if reader.peek() != Some(b'@') {
-        reader.expect_end();
+        reader.expect_end(Place::Value);
         let alias = working_set.find_type_alias(&source);
         let completion = alias
             .and_then(|id| shape_completion(working_set, &working_set.get_type_alias(id).shape));
@@ -296,7 +296,7 @@ fn parse_completer(working_set: &mut StateWorkingSet, span: Span) -> Option<Comp
                         .get("value")
                         .ok_or(ShellError::CantFindColumn {
                             col_name: "value".into(),
-                            span: None,
+                            span,
                             src_span: span,
                         })
                         .and_then(Value::coerce_str)
@@ -310,7 +310,7 @@ fn parse_completer(working_set: &mut StateWorkingSet, span: Span) -> Option<Comp
 
         // Command completions
         Value::String { val, .. } => working_set
-            .find_decl(val.as_bytes())
+            .find_command_decl(val.as_bytes(), span, &[])
             .map(Completion::Command)
             .ok_or(ParseError::UnknownCommand(span)),
 
@@ -477,13 +477,27 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
         }
     }
 
-    /// Report anything but whitespace, commas and comments that is left.
-    fn expect_end(&mut self) {
+    /// Report anything but whitespace, commas and comments that is left after what was read at
+    /// `place`.
+    fn expect_end(&mut self, place: Place) {
         self.skip_whitespace();
         if self.pos < self.src.len() {
             let extra = self.span(self.pos, self.src.len());
-            self.working_set.error(ParseError::ExtraTokens(extra));
+            match place {
+                Place::Value => self.extra_characters(extra),
+                _ => self.working_set.error(ParseError::ExtraTokens(extra)),
+            }
         }
+    }
+
+    /// Report `span` as written after a whole value's type, as `>extra` is in
+    /// `record<a: int> >extra`, whether a space comes before it or not.
+    fn extra_characters(&mut self, span: Span) {
+        self.working_set.error(ParseError::LabeledError(
+            "Extra characters in the parameter name".into(),
+            "extra characters".into(),
+            span,
+        ));
     }
 
     pub(crate) fn read_name(&mut self) -> Spanned<&'t [u8]> {
@@ -807,11 +821,7 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
             let extra = self.pos;
             self.skip_to_type_end();
             let span = self.span(extra, self.pos);
-            self.working_set.error(ParseError::LabeledError(
-                "Extra characters in the parameter name".into(),
-                "extra characters".into(),
-                span,
-            ));
+            self.extra_characters(span);
         }
         shape
     }
@@ -824,7 +834,9 @@ impl<'t, 'a, 'b> Reader<'t, 'a, 'b> {
         if let Some(shape) = builtin_shape(self.working_set, name, span) {
             return shape;
         }
-        if let Some(id) = self.working_set.find_type_alias(name) {
+        if let Some(id) = (self.working_set.find_type_alias(name))
+            .or_else(|| self.working_set.importer_type_alias(name, span))
+        {
             let shape = &self.working_set.get_type_alias(id).shape;
             if place == Place::Value {
                 return resolve_for_signature(self.working_set, shape);
@@ -1380,7 +1392,7 @@ pub(crate) fn parse_type_alias_rhs(
             _ => reader.parse_shape(Place::Alias),
         })
     };
-    reader.expect_end();
+    reader.expect_end(Place::Alias);
     let shape = parsed.item;
     if !resolves_to_sequence(working_set, &shape) {
         return (working_set.parse_errors.len() == starting_errors).then_some(shape);
@@ -1621,6 +1633,31 @@ mod tests {
     use super::*;
     use crate::cursor::tests::test_engine;
     use nu_protocol::{FlagValue, Signature};
+
+    /// Extra characters after a type's closing `>` are reported from just after it, however its
+    /// brackets nest, are quoted, or are commented out (#19890).
+    #[test]
+    fn extra_characters_after_a_type_are_the_rest_of_it() {
+        let engine = nu_protocol::engine::EngineState::new();
+        for ty in [
+            "list<int>extra",
+            "list<list<int>>extra",
+            "record<\"<\": int>extra",
+            "record<\">\": int>extra",
+            "record<a: int # <\n>extra",
+        ] {
+            let mut ws = StateWorkingSet::new(&engine);
+            let file = ws.add_file("type", ty.as_bytes());
+            let span = ws.get_span_for_file(file);
+            parse_type(&mut ws, span);
+            let mut extra = (ws.parse_errors.iter()).map(|e| ws.get_span_contents(e.span()));
+            assert!(
+                extra.any(|text| text == b"extra"),
+                "{ty}: {:?}",
+                ws.parse_errors
+            );
+        }
+    }
 
     /// What `src`, one statement, declares as read by `read`, and the errors it has.
     fn declared<T>(src: &str, read: impl Fn(&StateWorkingSet) -> T) -> (T, Vec<ParseError>) {

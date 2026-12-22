@@ -1,4 +1,4 @@
-use crate::parse_sequence::project_elements_with_working_set;
+use crate::{parse_calls::asks_for_help, parse_sequence::project_elements_with_working_set};
 use nu_engine::{ClosureEvalOnce, command_prelude::*};
 use nu_protocol::{
     CustomExample, DeclId, ExternDecl, Flag, OutDest, SyntaxShape,
@@ -154,10 +154,15 @@ impl Command for KnownExternal {
             });
         }
 
+        // `--help` asks for the program's own help, which is text to show, not data to decode. The
+        // parser reads it as a word; a caller that names flags (`call_decl`) passes a flag.
+        let asks_for_help = call.has_flag(engine_state, stack, "help")?
+            || words(call, stack)
+                .any(|word| asks_for_help(word.as_bytes(), &self.projected_signature));
         let structured = self
             .structured
             .as_ref()
-            .filter(|structured| structured.applies_to(stack));
+            .filter(|structured| !asks_for_help && structured.applies_to(stack));
         // The structured-output arguments follow the name words, before the user's arguments.
         if let Some(structured) = structured {
             extern_name.extend(structured.args.iter().map(String::as_str));
@@ -173,7 +178,8 @@ impl Command for KnownExternal {
             } else {
                 stack
             };
-            let extern_call = ir_call_to_extern_call(stack, call, &extern_name)?;
+            let extern_call =
+                ir_call_to_extern_call(stack, call, &extern_name, &self.projected_signature)?;
             command.run(engine_state, stack, &extern_call, input)
         }?;
 
@@ -305,11 +311,50 @@ pub(crate) fn project_declared_signature(
     signature
 }
 
+/// The words of `call` before any `--`, as the parser reads a known extern's arguments.
+fn words<'a>(call: &ir::Call, stack: &'a Stack) -> impl Iterator<Item = &'a str> {
+    (call.arguments(stack).iter())
+        .filter_map(|argument| match argument {
+            engine::Argument::Positional {
+                val: Value::String { val, .. } | Value::Glob { val, .. },
+                ..
+            } => Some(val.as_str()),
+            _ => None,
+        })
+        .take_while(|word| *word != "--")
+}
+
+/// `word` with `~` and `...` expanded after its `=`, where it is `--name=value` (or `-n=value`)
+/// and `signature` gives the flag a glob or a path, as they are in a value written apart from
+/// it: `run-external` expands them only at the start of a word.
+fn expand_attached(word: &str, signature: &Signature) -> Option<String> {
+    let (flag, value) = word.split_once('=')?;
+    let declared = match flag.strip_prefix("--") {
+        Some(long) => signature.get_long_flag(long),
+        None => {
+            let mut short = flag.strip_prefix('-')?.chars();
+            match (short.next(), short.next()) {
+                (Some(short), None) => signature.get_short_flag(short),
+                _ => None,
+            }
+        }
+    }?;
+    let takes_path = matches!(
+        declared.arg.as_ref().map(SyntaxShape::strip_completion),
+        Some(SyntaxShape::GlobPattern | SyntaxShape::Filepath | SyntaxShape::Directory)
+    );
+    takes_path.then(|| {
+        let value = nu_path::dots::expand_ndots_safe(nu_path::expand_tilde(value));
+        format!("{flag}={}", value.to_string_lossy())
+    })
+}
+
 /// Transform the args from an `ir::Call` onto a `run-external` call
 fn ir_call_to_extern_call(
     stack: &mut Stack,
     call: &ir::Call,
     extern_name: &[&str],
+    signature: &Signature,
 ) -> Result<ir::Call, ShellError> {
     let mut extern_call = ir::Call::build(call.decl_id, call.head);
 
@@ -337,12 +382,43 @@ fn ir_call_to_extern_call(
                 short,
                 span,
                 val,
-                ..
+                attached,
             } => {
-                let (span, val) = (*span, val.clone());
-                let option = Value::string(option_name(data, *name, *short), span);
-                extern_call.add_positional(stack, span, option);
-                extern_call.add_positional(stack, span, val);
+                let flag = option_name(data, *name, *short);
+                // Preserve `--flag=value` as a single argument instead of splitting it into
+                // `--flag` and `value`.
+                if *attached {
+                    let combined = match val {
+                        // `run-external` expands `~` only at the start of a word, so expand the
+                        // value before the `--flag=` prefix goes on.
+                        Value::Glob {
+                            val,
+                            no_expand: false,
+                            ..
+                        } => {
+                            let val = nu_path::dots::expand_ndots_safe(nu_path::expand_tilde(val));
+                            Value::string(format!("{flag}={}", val.to_string_lossy()), *span)
+                        }
+                        val => Value::string(format!("{flag}={}", val.coerce_string()?), *span),
+                    };
+                    extern_call.add_positional(stack, *span, combined);
+                } else {
+                    let (span, val) = (*span, val.clone());
+                    extern_call.add_positional(stack, span, Value::string(flag, span));
+                    extern_call.add_positional(stack, span, val);
+                }
+            }
+            engine::Argument::Positional {
+                span,
+                val:
+                    Value::Glob {
+                        val,
+                        no_expand: false,
+                        ..
+                    },
+            } if let Some(word) = expand_attached(val, signature) => {
+                let span = *span;
+                extern_call.add_positional(stack, span, Value::string(word, span));
             }
             a @ (engine::Argument::Positional { .. }
             | engine::Argument::Spread { .. }
@@ -381,7 +457,9 @@ mod tests {
             .add_positional(&mut stack, span, word("push"))
             .add_spread(&mut stack, span, Value::test_list(vec![word("a")]))
             .finish();
-        let call = ir_call_to_extern_call(&mut stack, &call, &["git", "x"]).expect("a call");
+        let signature = Signature::new("git x");
+        let call =
+            ir_call_to_extern_call(&mut stack, &call, &["git", "x"], &signature).expect("a call");
         let words = call.rest_iter_flattened(&stack, 0).expect("words");
         assert_eq!(
             words,

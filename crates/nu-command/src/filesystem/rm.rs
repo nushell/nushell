@@ -472,7 +472,13 @@ fn rm(
             Err(_) => false,
         };
 
-        if let Ok(metadata) = f.symlink_metadata() {
+        let metadata = f.symlink_metadata();
+        // Another task may have removed the path after it was collected; `--force`
+        // ignores files that no longer exist.
+        if matches!(&metadata, Err(e) if force && e.kind() == ErrorKind::NotFound) {
+            continue;
+        }
+        if let Ok(metadata) = metadata {
             #[cfg(unix)]
             let is_socket = metadata.file_type().is_socket();
             #[cfg(unix)]
@@ -544,19 +550,23 @@ fn rm(
                 };
 
                 if let Err(e) = result {
-                    let original_error = e.to_string();
-                    let error = ShellError::Io(IoError::new_with_additional_context(
-                        e,
-                        span,
-                        f.clone(),
-                        original_error,
-                    ));
-                    collect_rm_result(
-                        f.to_string_lossy().into_owned(),
-                        false,
-                        Some(error),
-                        call.head,
-                    );
+                    // The entry may have disappeared between inspecting and removing it,
+                    // for example when parallel `rm` calls remove a directory and its children.
+                    if !(force && e.kind() == ErrorKind::NotFound) {
+                        let original_error = e.to_string();
+                        let error = ShellError::Io(IoError::new_with_additional_context(
+                            e,
+                            span,
+                            f.clone(),
+                            original_error,
+                        ));
+                        collect_rm_result(
+                            f.to_string_lossy().into_owned(),
+                            false,
+                            Some(error),
+                            call.head,
+                        );
+                    }
                 } else {
                     collect_rm_result(
                         f.to_string_lossy().into_owned(),

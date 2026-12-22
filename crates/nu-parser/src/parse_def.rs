@@ -1099,10 +1099,14 @@ fn handle_special_attributes(
                 ),
             },
             "complete" => match <Spanned<String>>::from_value(value) {
-                Ok(Spanned { item, span }) => match working_set.find_decl(item.as_bytes()) {
-                    Some(decl) => signature.complete = Some(CommandWideCompleter::Command(decl)),
-                    None => working_set.error(ParseError::UnknownCommand(span)),
-                },
+                Ok(Spanned { item, span }) => {
+                    match working_set.find_command_decl(item.as_bytes(), span, &[]) {
+                        Some(decl) => {
+                            signature.complete = Some(CommandWideCompleter::Command(decl))
+                        }
+                        None => working_set.error(ParseError::UnknownCommand(span)),
+                    }
+                }
                 Err(_) => shadowed(
                     working_set,
                     "nu::shell::invalid_completer",

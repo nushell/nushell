@@ -1,6 +1,7 @@
 use nu_protocol::Filesize;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
+use rstest::rstest;
 
 #[test]
 fn int() -> Result {
@@ -165,6 +166,24 @@ fn invalid_str() -> Result {
         err,
         ShellError::CantConvert { to_type, from_type, .. }
             if to_type == "filesize" && from_type == "string"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::too_large("1e30")]
+#[case::too_small("-1e30")]
+#[case::infinite("inf")]
+#[case::nan("NaN")]
+fn float_out_of_range(#[case] float: &str) -> Result {
+    let err = test()
+        .run(format!("{float} | into filesize"))
+        .expect_shell_error()?;
+
+    assert_matches!(
+        err,
+        ShellError::CantConvert { to_type, from_type, .. }
+            if to_type == "filesize" && from_type == "float"
     );
     Ok(())
 }

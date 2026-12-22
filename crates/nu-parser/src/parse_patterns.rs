@@ -4,7 +4,7 @@ use crate::{
     TokenContents,
     lex_once::lex_span,
     lite_parse,
-    parse_helpers::is_variable,
+    parse_helpers::{invalid_variable_name, is_variable},
     parser::{ensure_not_reserved_variable_name, parse_value, unescape_unquote_string},
     type_check::type_compatible,
 };
@@ -414,7 +414,7 @@ fn parse_variable_pattern_helper(
     let bytes = working_set.get_span_contents(span);
 
     if !is_variable(bytes) {
-        working_set.error(ParseError::Expected("valid variable name", span));
+        working_set.error(invalid_variable_name(bytes, span));
         return None;
     }
     let mutable = match ctx {

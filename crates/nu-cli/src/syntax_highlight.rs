@@ -155,21 +155,33 @@ impl Highlighter for NuHighlighter {
     }
 
     fn should_expand_abbr(&self, line: &str, cursor: usize, context: AbbrExpandContext) -> bool {
-        let parsed = self.parsed_line(line);
-        let global_cursor = cursor + parsed.global_span_offset;
-        !parsed.shapes.iter().any(|(span, shape)| {
-            span.contains(global_cursor)
-                && match context {
-                    AbbrExpandContext::WordAbbreviation => matches!(
-                        shape,
-                        FlatShape::String
-                            | FlatShape::RawString
-                            | FlatShape::StringInterpolation
-                            | FlatShape::ExternalArg
-                    ),
-                    AbbrExpandContext::BangExpansion => false,
-                }
-        })
+        match context {
+            AbbrExpandContext::WordAbbreviation => {
+                let parsed = self.parsed_line(line);
+                let global_cursor = cursor + parsed.global_span_offset;
+                !parsed.shapes.iter().any(|(span, shape)| {
+                    span.contains(global_cursor)
+                        && matches!(
+                            shape,
+                            FlatShape::String
+                                | FlatShape::RawString
+                                | FlatShape::StringInterpolation
+                                | FlatShape::ExternalArg
+                        )
+                })
+            }
+            AbbrExpandContext::BangExpansion => {
+                // Use the lexer on the prefix before `cursor` rather than `FlatShape`, because
+                // bareword args to internal commands parse as `FlatShape::String`/`GlobPattern`
+                // while quoted external args parse as `FlatShape::ExternalArg`, and neither
+                // unclosed quotes nor comments produce reliable shapes. Note that reedline's
+                // `parse_bang_command` only asks about the first `!` marker on the line, so a
+                // later bare `!$` after a quoted `!!` won't expand until reedline scans past
+                // rejected markers.
+                let prefix = &line[..line.floor_char_boundary(cursor.min(line.len()))];
+                string_or_comment_at_end(prefix).is_none()
+            }
+        }
     }
 
     fn should_auto_pair(&self, context: &AutoPairContext<'_>) -> bool {
@@ -1149,17 +1161,51 @@ mod tests {
     #[case("!ls", 0, true)]
     #[case("!ls", 2, true)]
     #[case("!-1", 1, true)]
-    // bang inside string literals does not suppress expansion
-    #[case("\"!!\"", 1, true)]
-    #[case("\"!ls\"", 2, true)]
-    #[case("r#'!!'#", 3, true)]
-    #[case("$\"!!\"", 2, true)]
-    // bang as external arg does not suppress expansion
+    // unquoted arguments allow expansion
+    #[case("bash -c !!", 8, true)]
     #[case("bash -c !!", 9, true)]
     #[case("bash -c !ls", 9, true)]
-    // bang inside a string that is itself an external arg — shape is ExternalArg, not String.
-    // currently there is no way to avoid this
-    #[case("echo \"hi !!\"", 9, true)]
+    #[case("echo !$", 5, true)]
+    #[case("echo foo&bar !!", 13, true)]
+    #[case("echo \"a\" !!", 9, true)]
+    #[case("ls `a` !!", 7, true)]
+    #[case("ls `a\\` !!", 8, true)]
+    #[case("echo 'a\\' !!", 10, true)]
+    #[case("echo \"a\\\\\" !!", 11, true)]
+    #[case("echo foo#bar !!", 13, true)]
+    #[case("# comment\n!!", 10, true)]
+    // backtick-quoted strings and external args suppress expansion
+    #[case("ls `test & test !! test.txt`", 16, false)]
+    #[case("ls `a` `b !!`", 10, false)]
+    // single, double, and raw strings suppress expansion
+    #[case("print 'a !! b'", 9, false)]
+    #[case("print \"a !! b\"", 9, false)]
+    #[case("print r#'a !! b'#", 11, false)]
+    #[case("print r##'a '# !! b'##", 15, false)]
+    #[case("echo --flag=\"a !! b\"", 15, false)]
+    #[case("echo --flag=`a !! b`", 15, false)]
+    #[case("echo \"a\\\" !! \"", 10, false)]
+    // string interpolation: literal segments suppress expansion, subexpressions allow it
+    #[case("$\"a !! b\"", 4, false)]
+    #[case("$'a !! b'", 4, false)]
+    #[case("$\"a (1) !! b\"", 8, false)]
+    #[case("$\"a \\( !! b\"", 7, false)]
+    #[case("$\"a (!!) b\"", 5, true)]
+    #[case("$\"a (echo !!) b\"", 10, true)]
+    #[case("$'a (echo !!) b'", 10, true)]
+    #[case("$\"a (echo '!!') b\"", 11, false)]
+    #[case("$\"a (echo `!!`) b\"", 11, false)]
+    #[case("$\"a (echo \"!!\") b\"", 11, false)]
+    #[case("$\"a (echo r#'!!'#) b\"", 13, false)]
+    #[case("$\"a (echo # !!\n) b\"", 12, false)]
+    #[case("$\"a ($\"b !! c\") d\"", 9, false)]
+    #[case("$\"a ($\"b (!!) c\") d\"", 10, true)]
+    // comments suppress expansion
+    #[case("echo foo # !!", 11, false)]
+    #[case("def f [] {\n  # !!", 15, false)]
+    // non-char-boundary and out-of-bounds cursors do not panic
+    #[case("\"🎉 !!\"", 2, false)]
+    #[case("\"foo !!", 100, false)]
     fn test_should_expand_abbr_bang(
         #[case] line: &str,
         #[case] cursor: usize,

@@ -1,7 +1,8 @@
 #![allow(unused_assignments)]
 use super::chained_error::ChainedError;
 use crate::{
-    ConfigError, FromValue, LabeledError, ParseError, Span, Spanned, Type, Value,
+    ConfigError, ErrorSource as ErrorSourceMetadata, FromValue, LabeledError, ParseError, Span,
+    Spanned, Type, Value,
     ast::Operator,
     engine::{Stack, StateWorkingSet},
     format_cli_error, record,
@@ -109,6 +110,29 @@ pub enum ShellError {
         src_span: Span,
     },
 
+    /// A `null` was piped into a command that expects a list or a table.
+    ///
+    /// Same as [`ShellError::OnlySupportsThisInputType`], but with a hint on how to replace the
+    /// `null`, which usually comes from an optional access such as `$x.a?`.
+    ///
+    /// ## Resolution
+    ///
+    /// Replace the `null` first with a value the command takes, for example with `default []`.
+    #[error("Input type not supported.")]
+    #[diagnostic(
+        code(nu::shell::only_supports_this_input_type),
+        help(
+            "The input is null, for example from an optional access like `$x.a?`. Replace it first with a value this command takes, for example `... | default [] | ...`"
+        )
+    )]
+    NothingInputNotSupported {
+        exp_input_type: String,
+        #[label("only {exp_input_type} input data is supported")]
+        dst_span: Span,
+        #[label("input type: nothing")]
+        src_span: Span,
+    },
+
     /// No input value was piped into the command.
     ///
     /// ## Resolution
@@ -188,7 +212,7 @@ pub enum ShellError {
     /// `CompileError::AssignmentRequiresVar`. Kept for compatibility, and will be removed in a
     /// future release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresVar`"
     )]
     #[error("Assignment operations require a variable.")]
@@ -208,7 +232,7 @@ pub enum ShellError {
     /// `CompileError::AssignmentRequiresMutableVar`. Kept for compatibility, and will be removed in
     /// a future release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::AssignmentRequiresMutableVar`"
     )]
     #[error("Assignment to an immutable variable.")]
@@ -540,7 +564,7 @@ pub enum ShellError {
     /// `CompileError::CannotReplaceEnv`. Kept for compatibility, and will be removed in a future
     /// release.
     #[deprecated(
-        since = "0.117.1",
+        since = "0.118.0",
         note = "the engine no longer raises this; compiling an assignment reports `CompileError::CannotReplaceEnv`"
     )]
     #[error("Cannot replace environment.")]
@@ -672,7 +696,7 @@ pub enum ShellError {
     CantFindColumn {
         col_name: String,
         #[label = "column '{col_name}' is missing in one or more values"]
-        span: Option<Span>,
+        span: Span,
         #[label = "value originates here"]
         src_span: Span,
     },
@@ -1148,6 +1172,8 @@ pub enum ShellError {
     OutsideSource {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         url: String,
         #[help]
@@ -1166,6 +1192,8 @@ pub enum ShellError {
     OutsideSourceNoUrl {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         #[help]
         help: Option<String>,
@@ -1594,7 +1622,7 @@ impl ShellError {
             "debug" => Value::string(format!("{self:?}"), span),
             "raw" => Value::error(self.clone(), span),
             "rendered" => Value::string(format_cli_error(Some(stack), working_set, &self, Some("nu::shell::error")), span),
-            "details" => LabeledError::from(self).into_value(span, working_set),
+            "details" => LabeledError::from_shell_error(&self).into_value(span, working_set),
         };
 
         if let Some(code) = exit_code {
@@ -1710,7 +1738,7 @@ impl Serialize for ShellError {
     where
         S: serde::Serializer,
     {
-        LabeledError::from_diagnostic(self).serialize(serializer)
+        LabeledError::from_shell_error(self).serialize(serializer)
     }
 }
 

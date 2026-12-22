@@ -83,6 +83,34 @@ impl PluginCommand for AppendDF {
                 ),
             },
             Example {
+                description: "Appends a dataframe with duplicate column names, generating unique names",
+                example: r#"let a = ([[a]; [1] [3]] | polars into-df);
+    let b = ([[a a_x]; [2 5] [4 6]] | polars into-df);
+    $a | polars append $b"#,
+                result: Some(
+                    NuDataFrame::try_from_columns(
+                        vec![
+                            Column::new(
+                                "a".to_string(),
+                                vec![Value::test_int(1), Value::test_int(3)],
+                            ),
+                            Column::new(
+                                "a_x_x".to_string(),
+                                vec![Value::test_int(2), Value::test_int(4)],
+                            ),
+                            Column::new(
+                                "a_x".to_string(),
+                                vec![Value::test_int(5), Value::test_int(6)],
+                            ),
+                        ],
+                        None,
+                        Span::test_data(),
+                    )
+                    .expect("simple df for test should not fail")
+                    .into_value(Span::test_data()),
+                ),
+            },
+            Example {
                 description: "Appends a dataframe merging at the end of columns",
                 example: r#"let a = ([[a b]; [1 2] [3 4]] | polars into-df); $a | polars append $a --col"#,
                 result: Some(

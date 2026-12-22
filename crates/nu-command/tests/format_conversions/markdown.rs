@@ -78,6 +78,14 @@ fn md_table_pretty_keeps_row_order_with_missing_columns() -> Result {
 }
 
 #[test]
+fn md_table_with_only_an_empty_column_name() -> Result {
+    let code = r#"[{"": 1} {"": 2}] | to md"#;
+    test()
+        .run(code)
+        .expect_value_eq("|  |\n| --- |\n| 1 |\n| 2 |")
+}
+
+#[test]
 fn md_table_with_empty_column_name_after_other_rows() -> Result {
     let code = r#"[{a: 1} {a: 2} {"": 5}] | to md"#;
     test()

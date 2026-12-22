@@ -152,3 +152,14 @@ fn split_column_duplicate_column_const_error() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn split_column_collapse_empty_number_right() -> Result {
+    let code = "'a,,,b' | split column --collapse-empty --number 3 --right ','";
+    let expected = vec![Value::test_record(record! {
+        "column0" => Value::test_string("a,"),
+        "column1" => Value::test_string("b"),
+    })];
+    test().run(code).expect_value_eq(expected)?;
+    Ok(())
+}

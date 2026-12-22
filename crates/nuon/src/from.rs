@@ -31,6 +31,7 @@ fn with_nuon_source(src: &str, err_span: Span, err: &ShellError) -> ShellError {
         .unwrap_or_default();
     ShellError::OutsideSourceNoUrl {
         src: ErrorSource::new(Some("nuon".into()), src).into(),
+        orig_src: None,
         msg,
         help,
         labels: vec![ErrorLabel { text, span }.into()],

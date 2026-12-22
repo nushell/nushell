@@ -270,6 +270,8 @@ pub fn add_shell_command_context(mut engine_state: EngineState) -> EngineState {
             IdxFind,
             IdxSearch,
             IdxWatch,
+            IdxSave,
+            IdxLoad,
             IdxDrop,
             IdxDirs,
             IdxFiles,
@@ -598,6 +600,7 @@ mod tests {
     /// or whose result is not the value the code gives.
     const SKIP_EXAMPLES: &[&str] = &[
         "attr deprecated",
+        "debug profile",
         "def",
         "is-terminal",
         "mktemp",

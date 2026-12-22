@@ -1,4 +1,6 @@
+use indexmap::IndexMap;
 use nu_engine::command_prelude::*;
+use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Rotate;
@@ -148,42 +150,10 @@ pub fn rotate(
     let col_given_names: Vec<String> = call.rest(engine_state, stack, 0)?;
     let input_span = input.span().unwrap_or(call.head);
     let mut values = input.into_iter().collect_values()?;
-    let mut old_column_names = vec![];
-    let mut new_values = vec![];
-    let mut not_a_record = false;
     let mut total_rows = values.len();
     let ccw: bool = call.has_flag(engine_state, stack, "ccw")?;
 
-    if !ccw {
-        values.reverse();
-    }
-
-    if !values.is_empty() {
-        for val in values.into_iter() {
-            let span = val.span();
-            match val {
-                Value::Record { val: record, .. } => {
-                    let (cols, vals): (Vec<_>, Vec<_>) = record.into_owned().into_iter().unzip();
-                    old_column_names = cols;
-                    new_values.extend_from_slice(&vals);
-                }
-                Value::List { vals, .. } => {
-                    not_a_record = true;
-                    for v in vals {
-                        new_values.push(v);
-                    }
-                }
-                Value::String { val, .. } => {
-                    not_a_record = true;
-                    new_values.push(Value::string(val, span))
-                }
-                x => {
-                    not_a_record = true;
-                    new_values.push(x)
-                }
-            }
-        }
-    } else {
+    if values.is_empty() {
         return Err(ShellError::UnsupportedInput {
             msg: "list input is empty".to_string(),
             input: "value originates from here".into(),
@@ -192,33 +162,40 @@ pub fn rotate(
         });
     }
 
-    let total_columns = old_column_names.len();
+    let has_non_record = values.iter().any(|v| !matches!(v, Value::Record { .. }));
 
-    // we use this for building columns names, but for non-records we get an extra row so we remove it
-    if total_columns == 0 {
-        total_rows -= 1;
-    }
-
-    // holder for the new column names, particularly if none are provided by the user we create names as column0, column1, etc.
-    let mut new_column_names = {
-        let mut res = vec![];
-        for idx in 0..(total_rows + 1) {
-            res.push(format!("column{idx}"));
+    if has_non_record {
+        if !ccw {
+            values.reverse();
         }
-        res.to_vec()
-    };
 
-    // we got new names for columns from the input, so we need to swap those we already made
-    if !col_given_names.is_empty() {
-        for (idx, val) in col_given_names.into_iter().enumerate() {
-            if idx > new_column_names.len() - 1 {
-                break;
+        let mut old_column_names = Vec::new();
+        let mut new_values = Vec::new();
+        for val in values {
+            let span = val.span();
+            match val {
+                Value::Record { val: record, .. } => {
+                    old_column_names = record.columns().cloned().collect();
+                    new_values.extend(record.into_owned().into_iter().map(|(_, v)| v));
+                }
+                Value::List { vals, .. } => {
+                    new_values.extend(vals);
+                }
+                Value::String { val, .. } => {
+                    new_values.push(Value::string(val, span));
+                }
+                x => {
+                    new_values.push(x);
+                }
             }
-            new_column_names[idx] = val;
         }
-    }
 
-    if not_a_record {
+        // we use this for building columns names, but for non-records we get an extra row so we remove it
+        if old_column_names.is_empty() {
+            total_rows -= 1;
+        }
+
+        let new_column_names = build_new_column_names(total_rows, col_given_names);
         let record =
             Record::from_raw_cols_vals(new_column_names, new_values, input_span, call.head)?;
 
@@ -229,47 +206,59 @@ pub fn rotate(
         );
     }
 
-    // holder for the new records
-    let mut final_values = vec![];
+    let records: Vec<Record> = values
+        .into_iter()
+        .map(Value::into_record)
+        .collect::<Result<_, _>>()?;
 
-    // the number of initial columns will be our number of rows, so we iterate through that to get the new number of rows that we need to make
-    // for counter clockwise, we're iterating from right to left and have a pair of (index, value)
-    let columns_iter = if ccw {
-        old_column_names
-            .iter()
-            .enumerate()
-            .rev()
-            .collect::<Vec<_>>()
-    } else {
-        // as we're rotating clockwise, we're iterating from left to right and have a pair of (index, value)
-        old_column_names.iter().enumerate().collect::<Vec<_>>()
-    };
+    let new_column_names = build_new_column_names(total_rows, col_given_names);
 
-    for (idx, val) in columns_iter {
-        // when rotating counter clockwise, the old columns names become the first column's values
-        let mut res = if ccw {
-            vec![Value::string(val, call.head)]
-        } else {
-            vec![]
-        };
+    // Rows with the same columns line up by position, so only the first one needs hashing.
+    let same_columns = records
+        .windows(2)
+        .all(|pair| pair[0].columns().eq(pair[1].columns()));
 
-        let new_vals = {
-            // move through the array with a step, which is every new_values size / total rows, starting from our old column's index
-            // so if initial data was like this [[a b]; [1 2] [3 4]] - we basically iterate on this [3 4 1 2] array, so we pick 3, then 1, and then when idx increases, we pick 4 and 2
-            for i in (idx..new_values.len()).step_by(new_values.len() / total_rows) {
-                res.push(new_values[i].clone());
+    // Cells grouped by column in first-seen order; the counter disambiguates repeated names in one row.
+    let mut columns: IndexMap<(String, usize), Vec<Value>> = IndexMap::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+
+    for (row, rec) in records.into_iter().enumerate() {
+        engine_state.signals().check(&call.head)?;
+
+        let cell_idx = if ccw { row + 1 } else { total_rows - 1 - row };
+        if same_columns && row > 0 {
+            for (cells, (_, cell)) in columns.values_mut().zip(rec) {
+                cells[cell_idx] = cell;
             }
-            // when rotating clockwise, the old column names become the last column's values
-            if !ccw {
-                res.push(Value::string(val, call.head));
-            }
-            res.to_vec()
-        };
+            continue;
+        }
+        seen.clear();
+        for (name, cell) in rec {
+            let nth = seen.entry(name.clone()).or_insert(0);
+            let cells = columns
+                .entry((name, *nth))
+                .or_insert_with(|| vec![Value::nothing(call.head); total_rows + 1]);
+            cells[cell_idx] = cell;
+            *nth += 1;
+        }
+    }
+
+    if ccw {
+        columns.reverse();
+    }
+
+    let name_idx = if ccw { 0 } else { total_rows };
+    let mut final_values = Vec::with_capacity(columns.len());
+
+    for ((name, _), mut cells) in columns {
+        engine_state.signals().check(&call.head)?;
+
+        cells[name_idx] = Value::string(name, call.head);
 
         let record =
-            Record::from_raw_cols_vals(new_column_names.clone(), new_vals, input_span, call.head)?;
+            Record::from_raw_cols_vals(new_column_names.clone(), cells, input_span, call.head)?;
 
-        final_values.push(Value::record(record, call.head))
+        final_values.push(Value::record(record, call.head));
     }
 
     Ok(Value::list(final_values, call.head)
@@ -277,12 +266,90 @@ pub fn rotate(
         .set_metadata(metadata))
 }
 
+fn build_new_column_names(total_rows: usize, col_given_names: Vec<String>) -> Vec<String> {
+    let mut new_column_names: Vec<String> = (0..(total_rows + 1))
+        .map(|idx| format!("column{idx}"))
+        .collect();
+    for (col, given) in new_column_names.iter_mut().zip(col_given_names) {
+        *col = given;
+    }
+    new_column_names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nu_protocol::test_table;
+    use nu_test_support::TestResultExt;
 
     #[test]
     fn test_examples() -> nu_test_support::Result {
         nu_test_support::test().examples(Rotate)
+    }
+
+    #[test]
+    fn rotate_heterogeneous_records_does_not_panic() -> nu_test_support::Result {
+        nu_test_support::test()
+            .run("[{a: 1}, {}] | rotate")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                [(), 1, "a"],
+            ])?;
+
+        nu_test_support::test()
+            .run("[{}, {a: 1}] | rotate --ccw")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                ["a", (), 1],
+            ])?;
+
+        nu_test_support::test()
+            .run("[{a: 1}, {b: 2}] | rotate")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                [(), 1, "a"],
+                [2, (), "b"],
+            ])?;
+
+        nu_test_support::test()
+            .run("[{a: 1, b: 2}, {b: 3, a: 4}] | rotate")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                [4, 1, "a"],
+                [3, 2, "b"],
+            ])?;
+
+        nu_test_support::test()
+            .run("[{}, {}] | rotate")
+            .expect_value_eq(Value::test_list(vec![]))?;
+
+        // Repeated column names in uniform records keep all rows by positional lookup.
+        nu_test_support::test()
+            .run("[[a b]; [1 2]] | rotate x x | rotate")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                [2, 1, "x"],
+                ["b", "a", "x"],
+            ])?;
+
+        // Repeated column names in heterogeneous rows preserve every value without dropping cells.
+        nu_test_support::test()
+            .run("[([[a b]; [1 2]] | rotate x x | first), {x: 5, y: 6}] | rotate")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                [5, 1, "x"],
+                [(), "a", "x"],
+                [6, (), "y"],
+            ])?;
+
+        // Mixed record/non-record lists preserve the pre-existing single-record behavior.
+        nu_test_support::test()
+            .run("[{}, {a: 1, b: 2}, 3] | rotate")
+            .expect_value_eq(test_table![
+                ["column0", "column1", "column2"];
+                [3, 1, 2],
+            ])?;
+
+        Ok(())
     }
 }

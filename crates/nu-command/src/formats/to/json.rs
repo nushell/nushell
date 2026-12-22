@@ -1,5 +1,5 @@
 use nu_engine::command_prelude::*;
-use nu_protocol::{FromValue, PipelineMetadata};
+use nu_protocol::FromValue;
 
 #[derive(Clone)]
 pub struct ToJson;
@@ -46,7 +46,7 @@ impl Command for ToJson {
         engine_state: &EngineState,
         stack: &mut Stack,
         call: &Call,
-        input: PipelineData,
+        mut input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let raw = call.has_flag(engine_state, stack, "raw")?;
         let use_tabs = call.get_flag(engine_state, stack, "tabs")?;
@@ -54,6 +54,13 @@ impl Command for ToJson {
         let serialize_types = call.has_flag(engine_state, stack, "serialize")?;
 
         let span = call.head;
+        let mut metadata = input
+            .take_metadata()
+            .and_then(|md| md.for_collect())
+            .unwrap_or_default();
+        // The JSON output is a new value, so a KDL format hint no longer describes it.
+        crate::formats::kdl::KdlMetadata::clear(&mut metadata);
+        let metadata = metadata.with_content_type(Some(mime::APPLICATION_JSON.to_string()));
         // allow ranges to expand and turn into array
         let input = input.try_expand_range()?;
         let value = input.into_value(span)?;
@@ -75,11 +82,6 @@ impl Command for ToJson {
         match json_result {
             Ok(serde_json_string) => {
                 let res = Value::string(serde_json_string, span);
-                let metadata = PipelineMetadata {
-                    data_source: nu_protocol::DataSource::None,
-                    content_type: Some(mime::APPLICATION_JSON.to_string()),
-                    ..Default::default()
-                };
                 Ok(PipelineData::value(res, Some(metadata)))
             }
             _ => Err(ShellError::CantConvert {

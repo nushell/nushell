@@ -227,7 +227,13 @@ fn upsert_recursive(
                     } else {
                         replacement
                     }
-                } else if let Some(mut value) = stream.next() {
+                } else {
+                    // The loop above took `val` items, so a stream that ends here ends at the
+                    // next free index: start a new container there, as lists of values do.
+                    let mut value = stream.next().unwrap_or_else(|| match path.first() {
+                        Some(PathMember::String { .. }) => Value::record(Record::new(), head_span),
+                        _ => Value::list(vec![], head_span),
+                    });
                     if let Value::Closure { val, .. } = replacement {
                         upsert_single_value_by_closure(
                             &mut value,
@@ -240,13 +246,6 @@ fn upsert_recursive(
                         value.upsert_data_at_cell_path(path, replacement)?;
                     }
                     value
-                } else if pre_elems.is_empty() {
-                    return Err(ShellError::AccessEmptyContent { span: path_span });
-                } else {
-                    return Err(ShellError::AccessBeyondEnd {
-                        max_idx: pre_elems.len() - 1,
-                        span: path_span,
-                    });
                 };
 
                 pre_elems.push(value);

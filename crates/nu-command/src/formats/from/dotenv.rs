@@ -28,7 +28,8 @@ impl Command for FromDotenv {
         "Each line is `KEY=value`, optionally starting with `export`. Values can be unquoted, \
 single-quoted or double-quoted, and quoted values can span lines. In unquoted and double-quoted \
 values, `${NAME}` and `$NAME` expand to an earlier key of the file, or else to the environment \
-variable; names ignore case, as in `$env`, so `a=2` after `A=1` sets `A` again. A bare `$NAME` \
+variable. As in `$env`, names ignore case only on Windows, where `a=2` after `A=1` sets `A` \
+again, and for `PATH`. A bare `$NAME` \
 is letters, digits and `_`, so `$HOST.local` reads HOST, and a `$` before anything else, as in \
 `$5` or `$(command)`, stays as written: commands aren't run. Single quotes or `\\$` keep a `$`. As \
 in sh, `${NAME:-word}` gives `word` when NAME is unset or empty and `${NAME-word}` only when it's \
@@ -301,7 +302,7 @@ impl Parser<'_> {
     fn skip_line(&mut self) {
         self.pos = self
             .rest()
-            .find('\n')
+            .find(['\r', '\n'])
             .map_or(self.text.len(), |i| self.pos + i);
     }
 
@@ -622,6 +623,14 @@ mod tests {
     #[test]
     fn examples_work_as_expected() -> nu_test_support::Result {
         nu_test_support::test().examples(FromDotenv)
+    }
+
+    #[test]
+    fn reads_assignments_after_a_cr_only_comment_line() {
+        assert_eq!(
+            values("# note\rA=1\rB=2\r"),
+            pairs(&[("A", "1"), ("B", "2")])
+        );
     }
 
     #[test]

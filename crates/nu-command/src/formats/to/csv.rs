@@ -116,7 +116,7 @@ impl Command for ToCsv {
             .map(|v: Value| parse_single_char_flag(v, "escape"))
             .transpose()?;
         let columns: Option<Vec<String>> = call.get_flag(engine_state, stack, "columns")?;
-        let config = engine_state.config.clone();
+        let config = stack.get_config(engine_state);
 
         let sep = match separator {
             Some(Spanned { item: s, span, .. }) => {

@@ -26,7 +26,19 @@ export def with-extension [ext: string] {
   } else {
     $ext
   }
-  $path | with-field extension $ext_trim
+  $path
+  | path parse
+  # An empty extension leaves its separator in the stem. Replace just that
+  # separator, keeping any other dots in names like "report..txt".
+  | update stem {|p|
+    if $p.extension == "" and ($p.stem ends-with ".") {
+      $p.stem | str substring ..<-1
+    } else {
+      $p.stem
+    }
+  }
+  | update extension $ext_trim
+  | path join
 }
 
 alias "path with-stem" = with-stem

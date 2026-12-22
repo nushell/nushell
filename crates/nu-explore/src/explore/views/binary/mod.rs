@@ -138,7 +138,7 @@ fn report_mode_name() -> String {
     String::from("VIEW")
 }
 
-fn report_row_position(cursor: WindowCursor2D) -> String {
+pub(super) fn report_row_position(cursor: WindowCursor2D) -> String {
     if cursor.window_origin().row == 0 {
         return String::from("Top");
     }
