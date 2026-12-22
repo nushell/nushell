@@ -48,7 +48,7 @@ impl nu_protocol::CustomValue for SemverRangeValue {
         self.requirement.hash(&mut state);
     }
 
-    /// Requirements have no order, so only `==` and `!=` are supported, decided by `partial_cmp`.
+    /// Requirements have no order, so only `==` and `!=` are supported.
     fn operation(
         &self,
         lhs_span: Span,
@@ -56,15 +56,15 @@ impl nu_protocol::CustomValue for SemverRangeValue {
         op: Span,
         right: &Value,
     ) -> Result<Value, ShellError> {
+        let equal = || match right {
+            // Like `semver == '1.2.3'`, a string is parsed before comparing.
+            Value::String { val, .. } => super::parse::parse_version_req(val, true)
+                .is_ok_and(|requirement| requirement == self.requirement),
+            _ => CustomValue::partial_cmp(self, right) == Some(Ordering::Equal),
+        };
         match operator {
-            Operator::Comparison(Comparison::Equal) => Ok(Value::bool(
-                CustomValue::partial_cmp(self, right) == Some(Ordering::Equal),
-                op,
-            )),
-            Operator::Comparison(Comparison::NotEqual) => Ok(Value::bool(
-                CustomValue::partial_cmp(self, right) != Some(Ordering::Equal),
-                op,
-            )),
+            Operator::Comparison(Comparison::Equal) => Ok(Value::bool(equal(), op)),
+            Operator::Comparison(Comparison::NotEqual) => Ok(Value::bool(!equal(), op)),
             _ => Err(ShellError::OperatorUnsupportedType {
                 op: operator,
                 unsupported: nu_protocol::Type::Custom(self.type_name().into()),
@@ -175,12 +175,36 @@ mod tests {
         let a = range("^1.2");
         let b = range("^1.2");
         let c = range("~1.2");
-        let non_range = Value::string("^1.2", op);
+        let same_str = Value::string("^1.2", op);
+        let diff_str = Value::string("~1.2", op);
+        let invalid_str = Value::string("garbage", op);
+        let loose_range = Value::custom(
+            Box::new(SemverRangeValue::new(
+                crate::semver::parse::parse_version_req(">=v1.0", true).unwrap(),
+            )),
+            op,
+        );
+        let loose_str = Value::string(">=1.0", op);
+        let non_range = Value::int(1, op);
 
         assert_eq!(a.eq(op, &b, op).unwrap(), Value::bool(true, op));
         assert_eq!(a.ne(op, &b, op).unwrap(), Value::bool(false, op));
         assert_eq!(a.eq(op, &c, op).unwrap(), Value::bool(false, op));
         assert_eq!(a.ne(op, &c, op).unwrap(), Value::bool(true, op));
+        assert_eq!(a.eq(op, &same_str, op).unwrap(), Value::bool(true, op));
+        assert_eq!(a.ne(op, &same_str, op).unwrap(), Value::bool(false, op));
+        assert_eq!(a.eq(op, &diff_str, op).unwrap(), Value::bool(false, op));
+        assert_eq!(a.ne(op, &diff_str, op).unwrap(), Value::bool(true, op));
+        assert_eq!(a.eq(op, &invalid_str, op).unwrap(), Value::bool(false, op));
+        assert_eq!(a.ne(op, &invalid_str, op).unwrap(), Value::bool(true, op));
+        assert_eq!(
+            loose_range.eq(op, &loose_str, op).unwrap(),
+            Value::bool(true, op)
+        );
+        assert_eq!(
+            loose_range.ne(op, &loose_str, op).unwrap(),
+            Value::bool(false, op)
+        );
         assert_eq!(a.eq(op, &non_range, op).unwrap(), Value::bool(false, op));
         assert_eq!(a.ne(op, &non_range, op).unwrap(), Value::bool(true, op));
     }

@@ -684,37 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn test_operation_not_in() {
-        use crate::semver::range::SemverRangeValue;
-
-        let version = SemverValue::new(parse_version("1.2.3"));
-
-        let range = SemverRangeValue::new(semver::VersionReq::parse(">=2.0.0").unwrap());
-        let range_val = Value::custom(Box::new(range), Span::test_data());
-        let result = version
-            .operation(
-                Span::test_data(),
-                Operator::Comparison(Comparison::NotIn),
-                Span::test_data(),
-                &range_val,
-            )
-            .unwrap();
-        assert!(matches!(result, Value::Bool { val: true, .. }));
-
-        let range = SemverRangeValue::new(semver::VersionReq::parse(">=1.0.0").unwrap());
-        let range_val = Value::custom(Box::new(range), Span::test_data());
-        let result = version
-            .operation(
-                Span::test_data(),
-                Operator::Comparison(Comparison::NotIn),
-                Span::test_data(),
-                &range_val,
-            )
-            .unwrap();
-        assert!(matches!(result, Value::Bool { val: false, .. }));
-    }
-
-    #[test]
     fn test_operation_unsupported() {
         let version = SemverValue::new(parse_version("1.2.3"));
         let other = Value::int(42, Span::test_data());

@@ -1363,6 +1363,12 @@ fn semver_not_in_and_range_equality_delegate_to_custom_values() -> Result {
         .expect_value_eq(true)?;
     test()
         .run("('^1.2' | into semver-range) != ('~1.2' | into semver-range)")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) == '^1.2'")
+        .expect_value_eq(true)?;
+    test()
+        .run("('^1.2' | into semver-range) != '~1.2'")
         .expect_value_eq(true)
 }
 
