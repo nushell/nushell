@@ -178,23 +178,16 @@ fn i64_from_string(a_string: &str, span: Span) -> Result<i64, ShellError> {
 }
 
 fn parse_byte_size(input: &str, locale: &Locale) -> Option<bytesize::ByteSize> {
-    // Try the locale's formatted representation first, such as `1,234.5kB` in
+    // Parse the locale's formatted representation, such as `1,234.5kB` in
     // en_US or `1.234,5kB` in de_DE. A grouping separator only counts as one
     // when it forms a valid group, so ambiguous strings like `425,1528kB` are
     // rejected instead of being silently rescaled.
-    if let Some(grouped) = remove_grouping_separators(input, locale)
-        .as_deref()
-        .filter(|s| *s != input)
-    {
-        return grouped.replace(locale.decimal(), ".").parse().ok();
+    match remove_grouping_separators(input, locale) {
+        Some(ungrouped) => ungrouped.replace(locale.decimal(), ".").parse().ok(),
+        // A separator that doesn't form a group, like `.` in `3.50kB` under de_DE,
+        // is nushell's own decimal point.
+        None => input.parse().ok(),
     }
-
-    // Otherwise parse nushell's own numeric syntax, where `.` is the decimal
-    // separator, then the locale's decimal representation.
-    input
-        .parse()
-        .ok()
-        .or_else(|| input.replace(locale.decimal(), ".").parse().ok())
 }
 
 fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
@@ -225,6 +218,12 @@ fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
             .take_while(|byte| byte.is_ascii_digit())
             .count();
 
+        // A grouped number never starts with a lone `0`, so `0.500kB` keeps
+        // its decimal point.
+        if digits_before == 1 && bytes[index - 1] == b'0' {
+            return None;
+        }
+
         match grouping {
             Grouping::Posix => return Some(input.replace(separator, "")),
             Grouping::Standard => {
@@ -235,7 +234,9 @@ fn remove_grouping_separators(input: &str, locale: &Locale) -> Option<String> {
             Grouping::Indian => {
                 // The last group holds three digits; every preceding group
                 // holds two, except the leading group which may hold one or two.
-                let valid = matches!(digits_after, 2 | 3) && (1..=2).contains(&digits_before);
+                let is_last = !after[digits_after..].starts_with(separator.as_bytes());
+                let valid =
+                    digits_after == if is_last { 3 } else { 2 } && (1..=2).contains(&digits_before);
                 if !valid {
                     return None;
                 }
