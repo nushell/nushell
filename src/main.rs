@@ -248,7 +248,11 @@ fn main() -> Result<()> {
                 report_shell_error(None, &engine_state, &err);
             }
             ConfigWarning::OldConfigDirHasFiles { .. } => {
-                eprintln!("{w}");
+                if parsed_nu_cli_args.no_config_file.is_none()
+                    && (is_repl || parsed_nu_cli_args.login_shell.is_some())
+                {
+                    eprintln!("{w}");
+                }
             }
         }
     }

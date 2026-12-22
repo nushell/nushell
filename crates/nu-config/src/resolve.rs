@@ -162,6 +162,9 @@ fn resolve_config_home_with_source(
     if let Some(xdg) = env.var_os("XDG_CONFIG_HOME").map(PathBuf::from)
         && !xdg.as_os_str().is_empty()
         && xdg.is_absolute()
+        // APFS (macOS) refuses non-UTF-8 file names; fall back to the platform
+        // default instead of picking a directory that cannot be created.
+        && (cfg!(not(target_os = "macos")) || xdg.to_str().is_some())
     {
         let mut home = xdg;
         home.push("nushell");
@@ -182,6 +185,9 @@ fn resolve_xdg_base<E: EnvAccess>(
     if let Some(val) = env.var_os(var_name).map(PathBuf::from)
         && !val.as_os_str().is_empty()
         && val.is_absolute()
+        // APFS (macOS) refuses non-UTF-8 file names; fall back to the platform
+        // default instead of picking a directory that cannot be created.
+        && (cfg!(not(target_os = "macos")) || val.to_str().is_some())
     {
         return Some(val);
     }
@@ -293,6 +299,8 @@ fn resolve_vendor_autoload_dirs(env: &impl EnvAccess) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::env_access::TestEnv;
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    use nu_test_support::playground::{Playground, PlaygroundFs};
     use std::collections::HashMap;
 
     /// Helper: an absolute path for use in tests, on any platform.
@@ -475,7 +483,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn test_non_utf8_xdg_homes_are_honored() {
         use std::os::unix::ffi::OsStringExt;
@@ -731,33 +739,15 @@ mod tests {
     // platform default (`~/.config/nushell`) must not be derived from it.
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
     #[test]
-    fn test_xdg_migration_warning_on_linux() {
-        use std::fs;
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        struct TempDir(PathBuf);
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp = TempDir(std::env::temp_dir().join(format!(
-            "nu_config_xdg_migration_{}_{nanos}",
-            std::process::id()
-        )));
-        let home = tmp.0.join("home");
-        let xdg = tmp.0.join("xdg");
+    fn test_xdg_migration_warning_on_linux(playground: Playground) {
+        let home = playground.path().join("home");
+        let xdg = playground.path().join("xdg");
         let old_config = home.join(".config").join("nushell");
         let new_config = xdg.join("nushell");
 
-        fs::create_dir_all(&old_config).expect("old config dir should be created");
-        fs::write(old_config.join("config.nu"), "").expect("config.nu should be written");
-        fs::create_dir_all(&new_config).expect("new config dir should be created");
+        std::fs::create_dir_all(&old_config).expect("old config dir should be created");
+        std::fs::write(old_config.join("config.nu"), "").expect("config.nu should be written");
+        std::fs::create_dir_all(&new_config).expect("new config dir should be created");
 
         let mut vars = HashMap::new();
         vars.insert("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned());
@@ -765,8 +755,8 @@ mod tests {
             // dirs::config_dir() on Linux returns the XDG base itself.
             .with_config_dir(xdg.clone())
             .with_home_dir(home)
-            .with_data_dir(tmp.0.join("data"))
-            .with_cache_dir(tmp.0.join("cache"));
+            .with_data_dir(playground.path().join("data"))
+            .with_cache_dir(playground.path().join("cache"));
 
         let (_dirs, warnings) =
             resolve_paths(&env, &CliOverrides::default()).expect("resolve should succeed");
