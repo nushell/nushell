@@ -285,3 +285,33 @@ fn ctrl_c_at_rm_prompt_stops_the_command() -> Result {
 
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_at_verbose_rm_prompt_prints_what_was_done() -> Result {
+    let dir = tempfile::tempdir()?;
+    for name in ["a", "b"] {
+        std::fs::write(dir.path().join(name), "")?;
+    }
+    let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+    let code = format!(
+        "cd '{path}'; try {{ rm --permanent -i -v missing a b }} catch {{|e| print $e.msg }}"
+    );
+
+    with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"y")?;
+        read_until(output, |buf| buf.contains("[Y/N]: "))?;
+        terminal.write_all(b"\x03")?;
+
+        let mut rest = String::new();
+        output.read_to_string(&mut rest)?;
+        assert!(rest.contains("rm: removed '"), "{rest:?}");
+        assert!(rest.contains("rm: could not remove '"), "{rest:?}");
+        assert!(rest.contains("Operation interrupted"), "{rest:?}");
+        Ok(())
+    })?;
+
+    Ok(())
+}

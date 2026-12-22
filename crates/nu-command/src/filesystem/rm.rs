@@ -442,7 +442,15 @@ fn rm(
             call.head,
         ) {
             Ok(answer) => answer,
-            Err(err) => return Err(stop_early(err, first_error, engine_state, stack)),
+            Err(err) => {
+                return Err(stop_early(
+                    err,
+                    first_error,
+                    &verbose_out,
+                    engine_state,
+                    stack,
+                ));
+            }
         };
         if let Err(e) = interaction {
             return Err(ShellError::Generic(GenericError::new_internal(
@@ -462,7 +470,13 @@ fn rm(
 
     for (f, span) in all_targets {
         if let Err(err) = engine_state.signals().check(&call.head) {
-            return Err(stop_early(err, first_error, engine_state, stack));
+            return Err(stop_early(
+                err,
+                first_error,
+                &verbose_out,
+                engine_state,
+                stack,
+            ));
         }
 
         let is_empty = || match f.read_dir() {
@@ -500,7 +514,15 @@ fn rm(
                     call.head,
                 ) {
                     Ok(answer) => answer,
-                    Err(err) => return Err(stop_early(err, first_error, engine_state, stack)),
+                    Err(err) => {
+                        return Err(stop_early(
+                            err,
+                            first_error,
+                            &verbose_out,
+                            engine_state,
+                            stack,
+                        ));
+                    }
                 };
 
                 let result = if let Err(e) = interaction {
@@ -550,7 +572,15 @@ fn rm(
                         std::fs::remove_dir_all(&f)
                     }) {
                         Ok(result) => result,
-                        Err(err) => return Err(stop_early(err, first_error, engine_state, stack)),
+                        Err(err) => {
+                            return Err(stop_early(
+                                err,
+                                first_error,
+                                &verbose_out,
+                                engine_state,
+                                stack,
+                            ));
+                        }
                     }
                 };
 
@@ -620,16 +650,27 @@ fn rm(
     }
 }
 
-/// `rm` keeps the first error to return it at the end. When it stops early because of `err`, print
-/// that first error, so it isn't lost.
+/// `rm` keeps the first error, or with `--verbose` the table of results, to return it at the end.
+/// When it stops early because of `err`, print them instead, so they aren't lost.
 fn stop_early(
     err: ShellError,
     first_error: Option<ShellError>,
+    verbose_out: &[Value],
     engine_state: &EngineState,
     stack: &Stack,
 ) -> ShellError {
     if let Some(first_error) = first_error {
         nu_protocol::report_shell_error(Some(stack), engine_state, &first_error);
+    }
+    for row in verbose_out.iter().filter_map(|row| row.as_record().ok()) {
+        let path = row.get("path").and_then(|path| path.as_str().ok());
+        let error = row.get("error").and_then(|error| error.as_str().ok());
+        let deleted = row.get("deleted").is_some_and(Value::is_true);
+        match (path, error) {
+            (Some(path), Some(error)) => eprintln!("rm: could not remove '{path}': {error}"),
+            (Some(path), None) if deleted => eprintln!("rm: removed '{path}'"),
+            _ => {}
+        }
     }
     err
 }
