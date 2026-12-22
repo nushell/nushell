@@ -196,12 +196,17 @@ fn run_read_line_child(scenario: &str) {
     }
 
     let mut editor = Reedline::create();
-    let test_hinter = if external {
-        TestHinter::External(Box::new(make_external_hinter(editor.repaint_signal())))
+    let hinter: Box<dyn Hinter> = if external {
+        Box::new(RecordingHinter {
+            inner: make_external_hinter(editor.repaint_signal()),
+            answered: ExternalHinter::answers_current_query,
+        })
     } else {
-        TestHinter::Cwd(CwdAwareHinter::default())
+        Box::new(RecordingHinter {
+            inner: CwdAwareHinter::default(),
+            answered: |_| false,
+        })
     };
-    let hinter = RecordingHinter { inner: test_hinter };
 
     let mut editor = editor
         .with_edit_mode(Box::<Emacs>::default())
@@ -211,7 +216,7 @@ fn run_read_line_child(scenario: &str) {
             Arc::new(nu_cmd_lang::create_default_context()),
             Arc::new(Stack::new()),
         )))
-        .with_hinter(Box::new(hinter))
+        .with_hinter(hinter)
         .with_cwd(Some("/tmp".to_owned()))
         .with_ansi_colors(false);
     editor.run_edit_commands(&[
@@ -309,61 +314,13 @@ fn parse_closure(engine_state: &mut EngineState, source: &str) -> nu_protocol::e
     closure
 }
 
-enum TestHinter {
-    External(Box<ExternalHinter>),
-    Cwd(CwdAwareHinter),
+struct RecordingHinter<H> {
+    inner: H,
+    /// Whether the hint on display is the answer to the current query.
+    answered: fn(&H) -> bool,
 }
 
-impl TestHinter {
-    /// Returns the rendered hint and, for the asynchronous external hinter,
-    /// whether that hint is the answer to the current query.
-    fn handle(
-        &mut self,
-        line: &str,
-        pos: usize,
-        history: &dyn History,
-        use_ansi_coloring: bool,
-        cwd: &str,
-    ) -> (String, Option<bool>) {
-        match self {
-            TestHinter::External(hinter) => (
-                hinter.handle(line, pos, history, use_ansi_coloring, cwd),
-                Some(hinter.answers_current_query()),
-            ),
-            TestHinter::Cwd(hinter) => (
-                hinter.handle(line, pos, history, use_ansi_coloring, cwd),
-                None,
-            ),
-        }
-    }
-
-    fn complete_hint(&self) -> String {
-        match self {
-            TestHinter::External(hinter) => hinter.complete_hint(),
-            TestHinter::Cwd(hinter) => hinter.complete_hint(),
-        }
-    }
-
-    fn next_hint_token(&self) -> String {
-        match self {
-            TestHinter::External(hinter) => hinter.next_hint_token(),
-            TestHinter::Cwd(hinter) => hinter.next_hint_token(),
-        }
-    }
-
-    fn continues_text_before_cursor(&self) -> bool {
-        match self {
-            TestHinter::External(hinter) => hinter.continues_text_before_cursor(),
-            TestHinter::Cwd(hinter) => hinter.continues_text_before_cursor(),
-        }
-    }
-}
-
-struct RecordingHinter {
-    inner: TestHinter,
-}
-
-impl Hinter for RecordingHinter {
+impl<H: Hinter> Hinter for RecordingHinter<H> {
     fn handle(
         &mut self,
         line: &str,
@@ -372,16 +329,13 @@ impl Hinter for RecordingHinter {
         use_ansi_coloring: bool,
         cwd: &str,
     ) -> String {
-        let (rendered, answered) = self
+        let rendered = self
             .inner
             .handle(line, pos, history, use_ansi_coloring, cwd);
-        let marker = match answered {
-            // The external hinter answers on a background thread: the frame
-            // that carries its answer gets its own marker, so the test can
-            // wait for it instead of the frame that only carries the hint
-            // over from the previous query.
-            Some(true) => format!("\r\n__REEDLINE_QUERY__{line:?}@{pos} answered\r\n"),
-            Some(false) | None => format!("\r\n__REEDLINE_QUERY__{line:?}@{pos}\r\n"),
+        let marker = if (self.answered)(&self.inner) {
+            format!("\r\n__REEDLINE_QUERY__{line:?}@{pos} answered\r\n")
+        } else {
+            format!("\r\n__REEDLINE_QUERY__{line:?}@{pos}\r\n")
         };
         std::io::stderr()
             .write_all(marker.as_bytes())
@@ -401,7 +355,6 @@ impl Hinter for RecordingHinter {
         self.inner.continues_text_before_cursor()
     }
 }
-
 struct PtyChild {
     child: Child,
     master: File,
