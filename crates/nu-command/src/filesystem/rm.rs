@@ -439,7 +439,8 @@ fn rm(
         let (interaction, confirmed) = try_interaction(
             interactive_once,
             format!("rm: remove {} files? ", all_targets.len()),
-        );
+            call.head,
+        )?;
         if let Err(e) = interaction {
             return Err(ShellError::Generic(GenericError::new_internal(
                 format!("Error during interaction: {e:}"),
@@ -491,7 +492,8 @@ fn rm(
                 let (interaction, confirmed) = try_interaction(
                     interactive,
                     format!("rm: remove '{}'? ", f.to_string_lossy()),
-                );
+                    call.head,
+                )?;
 
                 let result = if let Err(e) = interaction {
                     Err(Error::other(&*e.to_string()))

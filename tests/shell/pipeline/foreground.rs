@@ -244,3 +244,42 @@ fn non_interactive_input_does_not_wait_for_producer() -> Result {
 
     Ok(())
 }
+
+#[test]
+#[deps(NU)]
+fn ctrl_c_at_rm_prompt_stops_the_command() -> Result {
+    // `-i` asks about each file, `-I` asks once.
+    for flag in ["-i", "-I"] {
+        let dir = tempfile::tempdir()?;
+        let files = ["a", "b", "c", "d"].map(|name| dir.path().join(name));
+        for file in &files {
+            std::fs::write(file, "")?;
+        }
+        let path = dir.path().to_str().expect("tempdir path should be UTF-8");
+
+        let code = format!(
+            "
+                cd '{path}'
+                try {{ rm --permanent {flag} a b c d; print finished }} catch {{|e| print $e.msg }}
+            "
+        );
+
+        with_nu(&["-n", "-i", "-c", &code], |terminal, output| {
+            read_until(output, |buf| buf.contains("[Y/N]: "))?;
+
+            terminal.write_all(b"\x03")?;
+
+            let mut rest = String::new();
+            output.read_to_string(&mut rest)?;
+            assert!(!rest.contains("[Y/N]"), "{flag} asked again: {rest:?}");
+            assert!(rest.contains("Operation interrupted"), "{rest:?}");
+            Ok(())
+        })?;
+
+        for file in &files {
+            assert!(file.exists(), "{flag} removed {file:?}");
+        }
+    }
+
+    Ok(())
+}
