@@ -26,11 +26,18 @@ impl Command for ToToml {
     }
 
     fn examples(&self) -> Vec<Example<'_>> {
-        vec![Example {
-            description: "Outputs an TOML string representing the contents of this record.",
-            example: "{foo: 1 bar: 'qwe'} | to toml",
-            result: Some(Value::test_string("foo = 1\nbar = \"qwe\"\n")),
-        }]
+        vec![
+            Example {
+                description: "Outputs an TOML string representing the contents of this record.",
+                example: "{foo: 1 bar: 'qwe'} | to toml",
+                result: Some(Value::test_string("foo = 1\nbar = \"qwe\"\n")),
+            },
+            Example {
+                description: "Fields that are null are left out, since TOML has no null.",
+                example: "{foo: 1 bar: null} | to toml",
+                result: Some(Value::test_string("foo = 1\n")),
+            },
+        ]
     }
 
     fn run(
@@ -93,7 +100,14 @@ pub(crate) fn nu_value_to_toml_value(
                 toml::Value::String(format!("closure_{}", val.block_id.get()))
             }
         }
-        Value::Nothing { .. } => toml::Value::String("<Nothing>".to_string()),
+        Value::Nothing { .. } => {
+            return Err(ShellError::CantConvert {
+                to_type: "TOML".into(),
+                from_type: v.get_type().to_string(),
+                span: v.span(),
+                help: Some("TOML has no null, and leaving it out of a list would move the items after it. Try `compact` to remove it".into()),
+            });
+        }
         Value::Error { error, .. } => return Err(*error.clone()),
         Value::Binary { val, .. } => toml::Value::Array(
             val.iter()
@@ -188,7 +202,8 @@ fn to_toml(
     serialize_types: bool,
 ) -> Result<PipelineData, ShellError> {
     let metadata = input.take_metadata();
-    let value = input.into_value(span)?;
+    let mut value = input.into_value(span)?;
+    remove_null_fields(&mut value)?;
 
     if !serialize_types
         && let Some(original_source) = read_toml_source_from_metadata(metadata.as_ref())
@@ -216,6 +231,19 @@ fn to_toml(
         },
         _ => toml_into_pipeline_data(&toml_value, value.get_type(), span, metadata),
     }
+}
+
+/// Removes the fields of records that are null, since TOML has no null: a missing key is the closest
+/// it has. Nulls in lists stay, and are an error later on.
+fn remove_null_fields(value: &mut Value) -> Result<(), ShellError> {
+    value.recurse_mut(&mut |value| {
+        if let Value::Record { val, .. } = value
+            && val.values().any(Value::is_nothing)
+        {
+            val.to_mut().retain(|_, field| !field.is_nothing());
+        }
+        Ok(())
+    })
 }
 
 /// Convert a nushell date into a toml::Value datetime. The latter uses its own ad-hoc datetime
@@ -332,7 +360,6 @@ mod tests {
 
         let mut m = indexmap::IndexMap::new();
         m.insert("rust".to_owned(), Value::test_string("editor"));
-        m.insert("is".to_owned(), Value::nothing(Span::test_data()));
         m.insert(
             "features".to_owned(),
             Value::list(
