@@ -233,9 +233,16 @@ impl SQLiteDatabase {
         }
     }
 
-    pub fn try_from_pipeline(input: PipelineData, span: Span) -> Result<Self, ShellError> {
+    /// Reads the database value from the pipeline. It gets the `signals` of the running command,
+    /// since the value may have been opened somewhere else, for example outside of a job.
+    pub fn try_from_pipeline(
+        input: PipelineData,
+        span: Span,
+        signals: Signals,
+    ) -> Result<Self, ShellError> {
         let value = input.into_value(span)?;
-        Self::try_from_value(value)
+        let db = Self::try_from_value(value)?;
+        Ok(Self { signals, ..db })
     }
 
     pub fn into_value(self, span: Span) -> Value {

@@ -464,6 +464,8 @@ fn sqlite_select_required_column_is_missing() -> Result {
 #[case::read_table("open test.db | get test_db | length")]
 #[case::query("open test.db | query db 'SELECT * FROM test_db'")]
 #[case::schema("open test.db | schema")]
+#[case::query_opened_outside("$db | query db 'SELECT * FROM test_db'")]
+#[case::schema_opened_outside("$db | schema")]
 #[case::write("[[name]; [a]] | into sqlite test.db --table-name test_db")]
 #[nu_test_support::test]
 fn waiting_for_a_locked_database_can_be_interrupted(
@@ -476,6 +478,7 @@ fn waiting_for_a_locked_database_can_be_interrupted(
 
     let code = format!(
         "
+            let db = open test.db
             let job = job spawn {{
                 'started' | job send 0
                 try {{ {command} | ignore }} finally {{ 'ended' | job send 0 }}
