@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use nu_test_support::prelude::*;
 use rstest::rstest;
@@ -72,6 +72,47 @@ fn bare_word_expand_path_glob(prefix: &str, #[ignore] playground: Playground) ->
     assert_contains("D&D_volume_1.txt", &actual);
     assert_contains("D&D_volume_2.txt", actual);
     Ok(())
+}
+
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn absolute_glob_expands_to_absolute_paths(
+    prefix: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("dir/a.txt")?;
+    let dir = playground.path().join("dir");
+
+    test()
+        .cwd(playground.path())
+        .run(format!(
+            "{prefix}cococo ('{}' | into glob)",
+            dir.join("*.txt").display()
+        ))
+        .expect_value_eq(dir.join("a.txt").display().to_string())
+}
+
+#[apply(run_external_prefixes)]
+#[nu_test_support::test]
+#[deps(TESTBIN_COCOCO)]
+fn relative_glob_expands_to_relative_paths(
+    prefix: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    playground.empty_file("dir/a.txt")?;
+    playground.dir("cwd")?;
+
+    test()
+        .cwd(playground.path().join("cwd"))
+        .run(format!("{prefix}cococo ../dir/*.txt"))
+        .expect_value_eq(
+            Path::new("..")
+                .join("dir")
+                .join("a.txt")
+                .display()
+                .to_string(),
+        )
 }
 
 /// With dc-glob, braces alternate in an argument that is a glob. A word with braces but no `*`,

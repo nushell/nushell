@@ -510,14 +510,21 @@ fn expand_glob(
     // We must use `nu_engine::glob_from` here, in order to ensure we get paths from the correct
     // dir
     let glob = NuGlob::Expand(arg.to_owned()).into_spanned(span);
+    // A path given from the root or the home directory stays absolute, like in other shells.
+    // A relative one could point somewhere else, for example in a link made by `ln -s`.
+    let is_rooted = expand_tilde(arg).has_root();
     if let Ok((prefix, matches)) = nu_engine::glob_from(&glob, cwd, span, None, signals.clone()) {
         let mut result: Vec<OsString> = vec![];
 
         for m in matches {
             signals.check(&span)?;
-            if let Ok(arg) = m {
-                let arg = resolve_globbed_path_to_cwd_relative(arg, prefix.as_ref(), cwd);
-                result.push(arg.into());
+            if let Ok(path) = m {
+                let path = if is_rooted {
+                    path
+                } else {
+                    resolve_globbed_path_to_cwd_relative(path, prefix.as_ref(), cwd)
+                };
+                result.push(path.into());
             } else {
                 result.push(fallback());
             }
