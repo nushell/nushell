@@ -287,13 +287,8 @@ impl Drop for ByteStreamTee {
 
         let mut prefix = std::mem::take(&mut self.prefix);
         let whole = self.capture.exhausted && !self.capture.overflowed;
-        if !whole
-            && !matches!(self.type_, ByteStreamType::Binary)
-            && let Err(err) = std::str::from_utf8(&prefix)
-            && err.error_len().is_none()
-            && err.valid_up_to() > 0
-        {
-            prefix.truncate(err.valid_up_to());
+        if !whole && !matches!(self.type_, ByteStreamType::Binary) {
+            trim_incomplete_utf8(&mut prefix);
         }
         // `Value::memory_size` counts capacity, so spare capacity would use up the budget.
         prefix.shrink_to_fit();
@@ -304,6 +299,20 @@ impl Drop for ByteStreamTee {
             self.trim_trailing_newline && whole,
         );
         self.capture.store(copy);
+    }
+}
+
+/// Drop a UTF-8 code point that was cut off at the end of `bytes`, so text whose copy stopped
+/// partway through a character is still stored as a string.
+///
+/// Bytes that are invalid for any other reason, or that hold nothing but the cut-off code point,
+/// are left alone.
+fn trim_incomplete_utf8(bytes: &mut Vec<u8>) {
+    if let Err(err) = std::str::from_utf8(bytes)
+        && err.error_len().is_none()
+        && err.valid_up_to() > 0
+    {
+        bytes.truncate(err.valid_up_to());
     }
 }
 
