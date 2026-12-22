@@ -135,27 +135,26 @@ fn seq(
         }
     }
 
+    let n = rest_nums.len();
+
     // Ints stay ints all the way: a float can't hold every int above 2^53.
     let stream = if let Some(ints) = rest_ints {
-        let (first, step, last) = first_step_last(&ints, 1);
         ListStream::new(
             IntSeq {
-                count: Some(first),
-                step,
-                last,
+                count: Some(ints[0]),
+                step: if n > 2 { ints[1] } else { 1 },
+                last: ints[n - 1],
                 span,
             },
             span,
             engine_state.signals().clone(),
         )
     } else {
-        let rest_nums: Vec<f64> = rest_nums.iter().map(|n| n.item).collect();
-        let (first, step, last) = first_step_last(&rest_nums, 1.0);
         ListStream::new(
             FloatSeq {
-                first,
-                step,
-                last,
+                first: rest_nums[0].item,
+                step: if n > 2 { rest_nums[1].item } else { 1.0 },
+                last: rest_nums[n - 1].item,
                 index: 0,
                 span,
             },
@@ -167,16 +166,6 @@ fn seq(
     Ok(stream.into())
 }
 
-/// Reads `NUMBER` (both first and last), `FIRST LAST` or `FIRST STEP LAST` from `nums`, which must not be empty.
-fn first_step_last<T: Copy>(nums: &[T], default_step: T) -> (T, T, T) {
-    let step = if nums.len() > 2 {
-        nums[1]
-    } else {
-        default_step
-    };
-    (nums[0], step, nums[nums.len() - 1])
-}
-
 struct FloatSeq {
     first: f64,
     step: f64,
@@ -186,8 +175,8 @@ struct FloatSeq {
 }
 
 impl FloatSeq {
-    /// How far past the end, in steps, a value still counts as the end itself.
-    const MAX_DRIFT: f64 = 1e-10;
+    /// How far past the end, in ULPs of the values' size, a value still counts as the end itself.
+    const MAX_DRIFT_ULPS: f64 = 4.0;
 }
 
 impl Iterator for FloatSeq {
@@ -197,21 +186,19 @@ impl Iterator for FloatSeq {
         // Accuracy guaranteed as far as possible; each time, the value is re-evaluated from the
         // base arguments
 
-        // How many steps the value lies past the end, whichever way the sequence counts
-        let steps_past_end = (count - self.last) / self.step;
+        // How far the value lies past the end, whichever way the sequence counts. Rounding error
+        // grows with the size of the values, not with the step.
+        let past_end = (count - self.last) * self.step.signum();
+        let max_drift = Self::MAX_DRIFT_ULPS * f64::EPSILON * self.first.abs().max(count.abs());
 
         // Stop iteration if the return value would be non-finite
-        if !count.is_finite() || steps_past_end > Self::MAX_DRIFT {
+        if !count.is_finite() || past_end > max_drift {
             return None;
         }
         self.index += 1;
 
         // Rounding can carry the last value just past the end: 3 * 0.1 is 0.30000000000000004
-        let count = if steps_past_end > 0.0 {
-            self.last
-        } else {
-            count
-        };
+        let count = if past_end > 0.0 { self.last } else { count };
         Some(Value::float(count, self.span))
     }
 }

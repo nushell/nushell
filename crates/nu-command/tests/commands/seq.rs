@@ -88,13 +88,17 @@ fn large_ints_are_exact(#[case] code: &str, #[case] expected: [i64; 3]) -> Resul
 #[rstest]
 #[case::up("seq 0 0.1 0.3", [0.0, 0.1, 0.2, 0.3])]
 #[case::down("seq 0 -0.1 -0.3", [0.0, -0.1, -0.2, -0.3])]
+#[case::far_from_zero("seq 1000.003 0.001 1000.006", [1000.003, 1000.004, 1000.005, 1000.006])]
 fn float_sequence_includes_its_end(#[case] code: &str, #[case] expected: [f64; 4]) -> Result {
     test().run(code).expect_value_eq(expected)
 }
 
-#[test]
-fn float_sequence_stops_before_an_end_between_steps() -> Result {
-    test()
-        .run("seq 0 0.25 0.6")
-        .expect_value_eq([0.0, 0.25, 0.5])
+#[rstest]
+#[case::between_steps("seq 0 0.5 1.2", [0.0, 0.5, 1.0])]
+#[case::just_below_a_step("seq 0 1 2.99999999999", [0.0, 1.0, 2.0])]
+fn float_sequence_stops_before_an_end_between_steps(
+    #[case] code: &str,
+    #[case] expected: [f64; 3],
+) -> Result {
+    test().run(code).expect_value_eq(expected)
 }
