@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use indoc::indoc;
 use nu_test_support::prelude::*;
+use rstest::rstest;
 use rusqlite::Connection;
 
 #[track_caller]
@@ -457,4 +458,38 @@ fn sqlite_select_required_column_is_missing() -> Result {
         .expect_shell_error()?;
     assert!(matches!(err, ShellError::CantFindColumn { col_name, .. } if col_name == "missing"));
     Ok(())
+}
+
+#[rstest]
+#[case::read_table("open test.db | get test_db | length")]
+#[case::query("open test.db | query db 'SELECT * FROM test_db'")]
+#[case::schema("open test.db | schema")]
+#[case::write("[[name]; [a]] | into sqlite test.db --table-name test_db")]
+#[nu_test_support::test]
+fn waiting_for_a_locked_database_can_be_interrupted(
+    #[case] command: &str,
+    #[ignore] playground: Playground,
+) -> Result {
+    let lock = Connection::open(database_init(playground.path())).expect("failed to open db");
+    lock.execute_batch("BEGIN EXCLUSIVE")
+        .expect("failed to lock db");
+
+    let code = format!(
+        "
+            let job = job spawn {{
+                'started' | job send 0
+                try {{ {command} | ignore }} finally {{ 'ended' | job send 0 }}
+            }}
+            let started = job recv --timeout 10sec
+            sleep 200ms
+            let still_waiting = $job in (job list | get id)
+            job kill $job
+            [$started $still_waiting (job recv --timeout 10sec)]
+        "
+    );
+
+    test()
+        .cwd(playground.path())
+        .run(code)
+        .expect_value_eq(("started", true, "ended"))
 }
