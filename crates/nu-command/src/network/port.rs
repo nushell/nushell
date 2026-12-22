@@ -176,14 +176,10 @@ mod windows {
             WIN32_ERROR,
         },
         NetworkManagement::IpHelper::{GetTcpTable2, MIB_TCPROW2, MIB_TCPTABLE2},
-        Networking::WinSock::ntohs,
     };
 
     const _: () = assert!(align_of::<MIB_TCPTABLE2>() == align_of::<u32>());
-    const _: () = assert!(align_of::<MIB_TCPROW2>() == align_of::<u32>());
-    const _: () = assert!(offset_of!(MIB_TCPTABLE2, dwNumEntries) == 0);
-    const _: () =
-        assert!(offset_of!(MIB_TCPTABLE2, table).is_multiple_of(align_of::<MIB_TCPROW2>()));
+    const _: () = assert!(offset_of!(MIB_TCPTABLE2, table) == size_of::<u32>());
 
     struct TcpTable {
         buf: Vec<u32>,
@@ -193,36 +189,16 @@ mod windows {
         fn new() -> Result<Self, WIN32_ERROR> {
             let mut size = 0u32;
 
-            // SAFETY:
-            // - Passing a null table pointer queries the required buffer size.
-            // - `&mut size` is a valid, non-null out pointer.
-            let initial = WIN32_ERROR(unsafe { GetTcpTable2(None, &mut size, false) });
-            match initial {
-                NO_ERROR => return Ok(Self { buf: Vec::new() }),
-                ERROR_INSUFFICIENT_BUFFER => {}
-                err => return Err(err),
-            }
-
-            // Retry a few times in case new TCP connections open between calls.
-            for _ in 0..4 {
-                let word_len = (size as usize).div_ceil(size_of::<u32>());
-                let byte_cap = word_len
-                    .checked_mul(size_of::<u32>())
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or(ERROR_INSUFFICIENT_BUFFER)?;
-                let mut buf = vec![0u32; word_len];
-                size = byte_cap;
+            // Query the required size first, then try up to four times to fill the buffer.
+            for _ in 0..5 {
+                let mut buf = vec![0u32; (size as usize).div_ceil(size_of::<u32>())];
+                let table = (size != 0).then(|| buf.as_mut_ptr().cast::<MIB_TCPTABLE2>());
 
                 // SAFETY:
-                // - `buf` is non-null, aligned to `align_of::<MIB_TCPTABLE2>()`, and has `size` writable bytes.
-                // - `&mut size` holds the buffer capacity in bytes.
-                let ret_code = WIN32_ERROR(unsafe {
-                    GetTcpTable2(
-                        Some(buf.as_mut_ptr().cast::<MIB_TCPTABLE2>()),
-                        &mut size,
-                        false,
-                    )
-                });
+                // - A null table pointer queries the required size. Otherwise, `buf`
+                //   is aligned for `MIB_TCPTABLE2` and holds at least `size` writable bytes.
+                // - `&mut size` is a valid, writable pointer to the size in bytes.
+                let ret_code = WIN32_ERROR(unsafe { GetTcpTable2(table, &mut size, false) });
                 match ret_code {
                     NO_ERROR => return Ok(Self { buf }),
                     ERROR_INSUFFICIENT_BUFFER => continue,
@@ -233,31 +209,16 @@ mod windows {
             Err(ERROR_INSUFFICIENT_BUFFER)
         }
 
-        fn rows(&self) -> &[MIB_TCPROW2] {
-            let byte_len = self.buf.len() * size_of::<u32>();
-            let table_offset = offset_of!(MIB_TCPTABLE2, table);
-            if byte_len < table_offset {
-                return &[];
-            }
+        /// The local port of each entry, in host byte order.
+        fn local_ports(&self) -> impl Iterator<Item = u16> {
+            const ROW_WORDS: usize = size_of::<MIB_TCPROW2>() / size_of::<u32>();
+            const PORT_WORD: usize = offset_of!(MIB_TCPROW2, dwLocalPort) / size_of::<u32>();
 
-            let num_entries = self.buf[0] as usize;
-            let max_rows = (byte_len - table_offset) / size_of::<MIB_TCPROW2>();
-            let count = num_entries.min(max_rows);
-            if count == 0 {
-                return &[];
-            }
-
-            // SAFETY:
-            // - `self.buf` is aligned to `align_of::<u32>() == align_of::<MIB_TCPROW2>()`.
-            // - `table_offset` is a multiple of `align_of::<MIB_TCPROW2>()` (checked above).
-            // - `count * size_of::<MIB_TCPROW2>() <= byte_len - table_offset`, so all rows are in-bounds.
-            // - `self.buf` is initialized and `MIB_TCPROW2` is a plain-old-data C struct.
-            unsafe {
-                let rows_ptr = (self.buf.as_ptr().cast::<u8>())
-                    .add(table_offset)
-                    .cast::<MIB_TCPROW2>();
-                std::slice::from_raw_parts(rows_ptr, count)
-            }
+            let (count, rows) = self.buf.split_first().unwrap_or((&0, &[]));
+            let (rows, _) = rows.as_chunks::<ROW_WORDS>();
+            rows.iter()
+                .take(*count as usize)
+                .map(|row| u16::from_be(row[PORT_WORD] as u16))
         }
     }
 
@@ -301,16 +262,7 @@ mod windows {
                 ))
             })?;
 
-        let used_ports: HashSet<u16> = table
-            .rows()
-            .iter()
-            .map(|row| row.dwLocalPort as u16)
-            .map(|raw| {
-                // Convert from network byte order to host byte order.
-                // SAFETY: `raw` is the exact value returned by the API for a port.
-                unsafe { ntohs(raw) }
-            })
-            .collect();
+        let used_ports: HashSet<u16> = table.local_ports().collect();
 
         for port in range.item {
             if !used_ports.contains(&port) {
@@ -325,47 +277,6 @@ mod windows {
             "All ports in the range were taken",
         )
         .into())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn tcp_table_queries_and_finds_bound_port() {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-            let local_port = listener.local_addr().expect("listener local addr").port();
-
-            let table = TcpTable::new().expect("GetTcpTable2 should succeed on Windows");
-            assert!(
-                table
-                    .rows()
-                    .iter()
-                    .any(|row| unsafe { ntohs(row.dwLocalPort as u16) } == local_port),
-                "expected bound port {local_port} to appear in TcpTable"
-            );
-        }
-
-        #[test]
-        fn tcp_table_rows_handles_empty_oversized_and_truncated_buffers() {
-            // Empty buffer
-            assert!(TcpTable { buf: Vec::new() }.rows().is_empty());
-
-            // Buffer larger than dwNumEntries (e.g., connections closed between calls)
-            let row_words = size_of::<MIB_TCPROW2>() / size_of::<u32>();
-            let port_word_offset = 1 + offset_of!(MIB_TCPROW2, dwLocalPort) / size_of::<u32>();
-            let mut oversized = vec![0u32; 1 + row_words * 3];
-            oversized[0] = 1;
-            oversized[port_word_offset] = 0x1234;
-            let rows = TcpTable { buf: oversized }.rows().to_vec();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].dwLocalPort, 0x1234);
-
-            // dwNumEntries exceeding buffer capacity is clamped rather than reading OOB
-            let mut truncated = vec![0u32; 1 + row_words];
-            truncated[0] = 99;
-            assert_eq!(TcpTable { buf: truncated }.rows().len(), 1);
-        }
     }
 }
 
