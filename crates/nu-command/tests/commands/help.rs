@@ -424,6 +424,53 @@ fn help_shows_module_qualified_usage() -> Result {
     Ok(())
 }
 
+/// `<cmd> --help` and `help <cmd>` show the same usage line for a module's commands.
+#[rstest]
+#[case::main("spam", "> spam <x>")]
+#[case::command("spam prefix", "> spam prefix <p>")]
+#[case::main_subcommand("spam main sub", "> spam main sub")]
+fn help_flag_shows_module_qualified_usage(#[case] command: &str, #[case] usage: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run(
+        r#"module spam {
+            export def main [x: int] { $x }
+            export def prefix [p: string] { $p }
+            export def "main sub" [] {}
+        }"#,
+    )?;
+    let () = tester.run("use spam")?;
+    let from_flag: String = tester.run(format!("{command} --help | ansi strip"))?;
+    let from_help: String = tester.run(format!("help {command} | ansi strip"))?;
+
+    assert_contains(usage, &from_flag);
+    assert_eq!(from_flag, from_help);
+    Ok(())
+}
+
+/// A command in scope by two names shows the one it is called by.
+#[rstest]
+#[case::qualified("spam prefix")]
+#[case::plain("prefix")]
+fn help_flag_shows_the_name_the_command_is_called_by(#[case] command: &str) -> Result {
+    let mut tester = test();
+    let () = tester.run("module spam { export def prefix [p: string] { $p } }")?;
+    let () = tester.run("use spam; use spam prefix")?;
+    let help: String = tester.run(format!("{command} --help | ansi strip"))?;
+    assert_contains(format!("  > {command} <p>"), &help);
+    Ok(())
+}
+
+/// Commands imported by their own name keep it.
+#[test]
+fn help_flag_shows_the_plain_name_of_an_imported_command() -> Result {
+    let mut tester = test();
+    let () = tester.run("module spam { export def prefix [p: string] { $p } }")?;
+    let () = tester.run("use spam prefix")?;
+    let help: String = tester.run("prefix --help | ansi strip")?;
+    assert_contains("  > prefix <p>", &help);
+    Ok(())
+}
+
 #[test]
 fn help_commands_shows_overlay_name_for_module_decls(playground: Playground) -> Result {
     playground.file(
