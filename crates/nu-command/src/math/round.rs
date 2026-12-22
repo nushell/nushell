@@ -234,12 +234,26 @@ fn operate(value: Value, head: Span, precision: Option<i64>) -> Value {
     }
 
     match precision {
-        Some(precision_number) => Value::float(
-            (float_val * ((10_f64).powi(precision_number as i32))).round()
-                / (10_f64).powi(precision_number as i32),
-            span,
-        ),
+        Some(precision) => Value::float(round_to_precision(float_val, precision), span),
         None => Value::int(float_val.round() as i64, span),
+    }
+}
+
+/// Rounds a finite `val` to `precision` decimal digits, without turning it into `inf` or `NaN`
+/// when scaling by the power of ten leaves the range of an `f64`.
+fn round_to_precision(val: f64, precision: i64) -> f64 {
+    let exponent = precision.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let factor = 10_f64.powi(exponent);
+    let rounded = (val * factor).round() / factor;
+
+    if rounded.is_finite() {
+        rounded
+    } else if factor == 0.0 {
+        // The rounding step is larger than any `f64`, so every value is closest to zero.
+        0.0
+    } else {
+        // The scaled value overflowed, so the last digit asked for is beyond what `val` can hold.
+        val
     }
 }
 

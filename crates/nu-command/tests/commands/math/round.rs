@@ -1,4 +1,5 @@
 use nu_test_support::prelude::*;
+use rstest::rstest;
 
 #[test]
 fn can_round_very_large_numbers() -> Result {
@@ -89,4 +90,21 @@ fn integers_above_2_pow_53_are_unchanged() -> Result {
     test()
         .run("9007199254740993 | math round | to nuon")
         .expect_value_eq("9007199254740993")
+}
+
+#[rstest]
+#[case::scaled_value_overflows("1e300", 10, 1e300)]
+#[case::factor_overflows("1.5", 400, 1.5)]
+#[case::zero_with_overflowing_factor("0.0", 400, 0.0)]
+#[case::factor_underflows("12345", -400, 0.0)]
+#[case::above_i32_max("1.5", 3_000_000_000, 1.5)]
+#[case::below_i32_min("1.5", -3_000_000_000, 0.0)]
+fn extreme_precision_stays_finite(
+    #[case] input: &str,
+    #[case] precision: i64,
+    #[case] expected: f64,
+) -> Result {
+    test()
+        .run(format!("{input} | math round --precision {precision}"))
+        .expect_value_eq(expected)
 }
