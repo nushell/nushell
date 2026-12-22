@@ -106,6 +106,8 @@ impl UpdateFromValue for ExternalCompleterConfig {
 pub struct CompletionConfig {
     pub sort: CompletionSort,
     pub case_sensitive: bool,
+    /// Let the editor process more input while waiting for completions.
+    pub background: bool,
     pub quick: bool,
     pub partial: bool,
     pub persistent_menus: bool,
@@ -121,6 +123,7 @@ impl Default for CompletionConfig {
         Self {
             sort: CompletionSort::default(),
             case_sensitive: false,
+            background: true,
             quick: true,
             partial: true,
             persistent_menus: false,
@@ -148,6 +151,7 @@ impl UpdateFromValue for CompletionConfig {
             let path = &mut path.push(col);
             match col.as_str() {
                 "sort" => self.sort.update(val, path, errors),
+                "background" => self.background.update(val, path, errors),
                 "quick" => self.quick.update(val, path, errors),
                 "partial" => self.partial.update(val, path, errors),
                 "persistent_menus" => self.persistent_menus.update(val, path, errors),

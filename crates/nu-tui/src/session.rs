@@ -56,9 +56,9 @@ pub enum Rows<'a> {
 #[derive(Debug)]
 pub struct SharedRows {
     rows: Vec<Value>,
-    /// Where each row sits in the unfiltered list. `None` when the rows do
-    /// not come from filtering a list (a tree's nodes).
-    sources: Option<Vec<usize>>,
+    /// Where each row sits in the unfiltered list, ascending. A tree's
+    /// unfiltered list is its open nodes (see [`TreeRow::source`]).
+    sources: Vec<usize>,
 }
 
 impl Rows<'_> {
@@ -66,7 +66,7 @@ impl Rows<'_> {
     /// when shown row `i` is row `i` of that list.
     fn sources(&self) -> Option<&[usize]> {
         match self {
-            Rows::Shared(shared) => shared.sources.as_deref(),
+            Rows::Shared(shared) => Some(&shared.sources),
             Rows::Borrowed(_) => None,
         }
     }
@@ -554,13 +554,16 @@ impl Session {
             return Rows::Shared(Rc::clone(rows));
         }
         match self.kind(id) {
-            Some(WidgetKind::Tree(_)) => self.share_rows(
-                id,
-                SharedRows {
-                    rows: self.tree_rows(id).iter().map(|r| r.value.clone()).collect(),
-                    sources: None,
-                },
-            ),
+            Some(WidgetKind::Tree(_)) => {
+                let nodes = self.tree_rows(id);
+                self.share_rows(
+                    id,
+                    SharedRows {
+                        rows: nodes.iter().map(|r| r.value.clone()).collect(),
+                        sources: nodes.iter().map(|r| r.source).collect(),
+                    },
+                )
+            }
             Some(_) => self.filtered(id, self.source_rows(id)),
             None => Rows::Borrowed(&[]),
         }
@@ -588,7 +591,7 @@ impl Session {
                 .iter()
                 .filter_map(|&i| rows.get(i).cloned())
                 .collect(),
-            sources: Some(sources),
+            sources,
         };
         self.share_rows(id, shared)
     }
@@ -694,8 +697,9 @@ impl Session {
     /// The table, tree, or select each follower follows, keyed by follower
     /// id. A follower follows its `--from`, unless that names itself, a
     /// widget that is not a table, tree, or select, or one whose `--from`
-    /// chain leads back to it. Every other follower takes the focused one,
-    /// else the nearest in an enclosing container, else the first visible,
+    /// chain leads back to it. Every other follower takes the focused one
+    /// (for a focused search box, the one its arrow keys move), else the
+    /// nearest in an enclosing container, else the first visible,
     /// else the first on a hidden tab page. It skips one that follows it,
     /// directly or along a chain, so followers never follow each other in a
     /// loop. A follower missing from the map has nothing to
@@ -730,8 +734,14 @@ impl Session {
         };
         /// The ids one tier offers a follower, best first.
         type Tier<'a> = &'a dyn Fn(&str) -> Vec<String>;
+        let focused = match &self.focused {
+            Some(id) if matches!(self.kind(id), Some(WidgetKind::Search(_))) => {
+                self.current_source()
+            }
+            focused => focused.clone(),
+        };
         let tiers: [Tier; 4] = [
-            &|_| self.focused.iter().cloned().collect(),
+            &|_| focused.iter().cloned().collect(),
             &nearest,
             &|_| self.visible_ids(),
             &|_| self.app.iter().map(|w| w.id.clone()).collect(),
@@ -801,16 +811,18 @@ impl Session {
         let scoped: Vec<&Widget> = sources
             .iter()
             .copied()
-            .filter(|w| {
-                self.focused.is_some()
-                    && self.scoping_search(&w.id).as_ref() == self.focused.as_ref()
-            })
+            .filter(|w| self.focus_filters(&w.id))
             .collect();
         let pool = if scoped.is_empty() { sources } else { scoped };
         pool.iter()
             .find(|w| self.row_of(&w.id).is_some())
             .or(pool.first())
             .map(|w| w.id.clone())
+    }
+
+    /// Whether the focused widget is the search box that filters `id`.
+    fn focus_filters(&self, id: &str) -> bool {
+        self.focused.is_some() && self.scoping_search(id) == self.focused
     }
 
     /// What `selected` holds on submit: the focused widget's selection, or
@@ -1074,7 +1086,14 @@ impl Session {
         let Some(mut list) = self.state(id).and_then(WidgetState::as_list).cloned() else {
             return;
         };
-        list.clamp(&self.rows(id), self.source_rows(id).len());
+        // Counting a tree's open nodes takes a second flatten. Its highlight
+        // does without the bound: that only matters while nothing is shown,
+        // and the clamp after it puts the highlight on a node again.
+        let total = match self.kind(id) {
+            Some(WidgetKind::Tree(_)) => usize::MAX,
+            _ => self.source_rows(id).len(),
+        };
+        list.clamp(&self.rows(id), total);
         if let Some(slot) = self.states.get_mut(id).and_then(WidgetState::as_list_mut) {
             *slot = list;
         }
@@ -1287,6 +1306,11 @@ impl Session {
                 "select: row {index} is out of range, `{id}` has {total} rows"
             ));
         }
+        // A tree's `index` counts shown nodes, its highlight open ones.
+        let index = match self.kind(&id) {
+            Some(WidgetKind::Tree(_)) => self.rows(&id).source(index).unwrap_or(index),
+            _ => index,
+        };
         let Some(list) = self.states.get_mut(&id).and_then(WidgetState::as_list_mut) else {
             return Err(format!("select: `{id}` is not a table, tree, or select"));
         };
@@ -1668,22 +1692,37 @@ impl Session {
             self.apply(effects);
             return;
         }
-        // Arrow keys with nothing useful focused move the first list.
+        // Movement keys the focused widget passed on move a list. A search box
+        // moves the one whose selection Enter submits and keeps the focus, so
+        // typing goes on; from anywhere else the first list takes the focus.
         if matches!(
             key.chord.as_str(),
             "up" | "k" | "down" | "j" | "pageup" | "pagedown" | "home" | "end"
-        ) && let Some(id) = self.first_scrollable()
+        ) && let Some(id) = capturing
+            .then(|| self.current_source())
+            .flatten()
+            .or_else(|| self.first_scrollable())
         {
-            self.focused = Some(id.clone());
+            if !capturing {
+                self.focused = Some(id.clone());
+            }
             if let Some(effects) = self.dispatch_key(&id, &key) {
                 self.apply(effects);
             }
         }
     }
 
+    /// The first visible list or log, one the focused search box filters
+    /// before any other.
     fn first_scrollable(&self) -> Option<String> {
-        self.visible_widgets()
-            .find(|w| w.kind.is_scrollable())
+        let scrollable: Vec<&Widget> = self
+            .visible_widgets()
+            .filter(|w| w.kind.is_scrollable())
+            .collect();
+        scrollable
+            .iter()
+            .find(|w| self.focus_filters(&w.id))
+            .or(scrollable.first())
             .map(|w| w.id.clone())
     }
 
@@ -1707,7 +1746,11 @@ impl Session {
 
     fn global_key(&mut self, key: &KeyPress) -> Option<Vec<Effect>> {
         let chord = key.chord.as_str();
-        if let Some(id) = self.search_bound_to(chord) {
+        // A search box passes its movement keys on while typing goes on, so
+        // a `--bind` on one of them must not take it from the list.
+        if !self.is_capturing()
+            && let Some(id) = self.search_bound_to(chord)
+        {
             return Some(vec![Effect::Focus(id)]);
         }
         // Alt+mnemonic opens a menu-bar item from anywhere.
@@ -3239,6 +3282,43 @@ mod tests {
             let expected = if colored { Color::Cyan } else { Color::Reset };
             assert_eq!(fg, Some(expected), "colored: {colored}");
         }
+    }
+
+    #[test]
+    fn a_filtered_tree_draws_the_highlight_on_its_node() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let fruit = ["apple", "banana", "cherry", "date"];
+        let tree = WidgetKind::Tree(TreeWidget {
+            walk: false,
+            column: "name".into(),
+            multi: false,
+        });
+        let mut session = Session::new(app(
+            vec![search("search-0", None), Widget::new("tree-0", tree)],
+            Value::test_list(fruit.map(Value::test_string).to_vec()),
+        ));
+        session.focused = Some("search-0".into());
+        // `e` hides banana; Down moves from apple to cherry.
+        key(&mut session, 'e');
+        press(&mut session, KeyCode::Down, KeyModifiers::NONE);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("terminal");
+        terminal
+            .draw(|f| crate::render::render(f, &mut session))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let style_of = |name: &str| {
+            let cells = |y| (0..40).filter_map(move |x| buffer.cell((x, y)));
+            let (y, at) = (0..10)
+                .find_map(|y| {
+                    let line: Vec<&str> = cells(y).map(|c| c.symbol()).collect();
+                    let at = (0..line.len()).find(|&x| line[x..].concat().starts_with(name))?;
+                    Some((y, at))
+                })
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            cells(y).nth(at).map(|c| c.style())
+        };
+        assert_eq!(style_of("apple"), style_of("date"));
+        assert_ne!(style_of("cherry"), style_of("apple"));
     }
 
     #[test]

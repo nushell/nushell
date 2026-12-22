@@ -473,6 +473,29 @@ pub enum HttpBody {
     ByteStream(ByteStream),
 }
 
+impl HttpBody {
+    /// Resolve an HTTP request body from an explicit argument (`data` positional or `--data` flag)
+    /// or pipeline input, collecting a piped [`PipelineData::ListStream`] into a list [`Value`].
+    pub fn from_input(
+        explicit: Option<Value>,
+        input: PipelineData,
+    ) -> Result<(Option<Self>, Option<PipelineMetadata>), ShellError> {
+        if let Some(v) = explicit {
+            return Ok((Some(Self::Value(v)), None));
+        }
+        match input {
+            PipelineData::Value(v, metadata) => Ok((Some(Self::Value(v)), metadata)),
+            PipelineData::ListStream(stream, metadata) => {
+                Ok((Some(Self::Value(stream.into_value()?)), metadata))
+            }
+            PipelineData::ByteStream(byte_stream, metadata) => {
+                Ok((Some(Self::ByteStream(byte_stream)), metadata))
+            }
+            PipelineData::Empty => Ok((None, None)),
+        }
+    }
+}
+
 pub fn send_request_no_body(
     request: RequestBuilder<WithoutBody>,
     request_span: Span,
@@ -756,6 +779,8 @@ fn send_cancellable_request(
     span: Span,
     signals: &Signals,
 ) -> Result<Response, ShellErrorOrRequestError> {
+    signals.check(&span)?;
+
     let (tx, rx) = mpsc::channel::<Result<Response, Error>>();
 
     // Make the blocking request on a background thread...
@@ -922,16 +947,18 @@ pub fn request_add_custom_headers<B>(
         };
 
         for (k, v) in custom_headers {
-            if let Ok(s) = v.coerce_into_string() {
-                // ureq refuses a request with two Host or Content-Length headers,
-                // so for those the last value given replaces the earlier one.
-                if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
-                    && let Some(headers) = request.headers_mut()
-                {
-                    headers.remove(k.as_str());
-                }
-                request = request.header(&k, &s);
+            if v.is_nothing() {
+                continue;
             }
+            let s = v.coerce_into_string()?;
+            // ureq refuses a request with two Host or Content-Length headers,
+            // so for those the last value given replaces the earlier one.
+            if (k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length"))
+                && let Some(headers) = request.headers_mut()
+            {
+                headers.remove(k.as_str());
+            }
+            request = request.header(&k, &s);
         }
     }
 
@@ -1650,6 +1677,33 @@ fn proxy_builder_from_env(
 mod test {
     use super::*;
     use nu_protocol::DeclId;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn pre_interrupted_request_is_not_sent() {
+        let span = Span::test_data();
+        let signals = Signals::new(Arc::new(AtomicBool::new(true)));
+        let (tx, rx) = mpsc::channel();
+        let request_fn = Box::new(move || {
+            let _ = tx.send(());
+            Err(Error::StatusCode(500))
+        });
+
+        let result = send_cancellable_request(
+            "http://localhost".into_spanned(span),
+            request_fn,
+            span,
+            &signals,
+        );
+
+        assert!(matches!(
+            result,
+            Err(ShellErrorOrRequestError::ShellError(
+                ShellError::Interrupted { .. }
+            ))
+        ));
+        assert!(rx.recv().is_err(), "request closure must not be invoked");
+    }
 
     #[test]
     fn pool_client_respects_no_proxy() {

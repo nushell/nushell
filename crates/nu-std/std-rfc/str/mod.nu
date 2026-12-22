@@ -55,7 +55,7 @@ export def dedent [
         # Skip lines with whitespace-only
         if $line.text like '^\s*$' { continue }
         # Error if any line doesn't start with enough indentation
-        if ($line.text | parse -r $"^\(($indent_chars)\)" | get capture0?.0?) != $indent_chars {
+        if ($line.text | parse -r $"^\(($indent_chars)\)" | get capture1?.0?) != $indent_chars {
             error make {
                 msg: $"Line ($line.lineNumber + 1) must have an indent of ($indent_chars | str length) or more."
             }
