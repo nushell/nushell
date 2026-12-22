@@ -242,14 +242,6 @@ mod tests {
 
         let res = left.append_df(&right, Axis::Row, span)?;
 
-        let names = res
-            .as_ref()
-            .get_column_names()
-            .iter()
-            .map(|name| name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["a", "a_x", "a_x_x"]);
-
         let columns = res.columns(span)?;
         assert_eq!(columns.len(), 3);
         assert_eq!(columns[0].name().as_str(), "a");
@@ -284,15 +276,8 @@ mod tests {
 
         let res = left.append_df(&right, Axis::Row, span)?;
 
-        let names = res
-            .as_ref()
-            .get_column_names()
-            .iter()
-            .map(|name| name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["a", "a_x_x_x", "a_x", "a_x_x"]);
-
         let columns = res.columns(span)?;
+        assert_eq!(columns.len(), 4);
         assert_eq!(columns[0].name().as_str(), "a");
         assert_eq!(*columns[0], vec![Value::test_int(1), Value::test_int(3)]);
         assert_eq!(columns[1].name().as_str(), "a_x_x_x");
