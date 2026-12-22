@@ -10,12 +10,12 @@ use polars::chunked_array::builder::AnonymousOwnedListBuilder;
 use polars::chunked_array::object::builder::ObjectChunkedBuilder;
 use polars::datatypes::{AnyValue, PlSmallStr};
 use polars::prelude::{
-    CatSize, CategoricalMapping, ChunkAnyValue, Column as PolarsColumn, DataFrame, DataType,
-    DatetimeChunked, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    IntoSeries, ListBooleanChunkedBuilder, ListBuilderTrait, ListPrimitiveChunkedBuilder,
-    ListStringChunkedBuilder, ListType, LogicalType, NamedFrom, NewChunkedArray, ObjectType,
-    PolarsError, Schema, SchemaExt, Series, StructChunked, TemporalMethods, TimeUnit,
-    TimeZone as PolarsTimeZone, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    ChunkAnyValue, Column as PolarsColumn, DataFrame, DataType, DatetimeChunked, Float32Type,
+    Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntoSeries, ListBooleanChunkedBuilder,
+    ListBuilderTrait, ListPrimitiveChunkedBuilder, ListStringChunkedBuilder, ListType, LogicalType,
+    NamedFrom, NewChunkedArray, ObjectType, PolarsError, Schema, SchemaExt, Series, StructChunked,
+    TemporalMethods, TimeUnit, TimeZone as PolarsTimeZone, UInt8Type, UInt16Type, UInt32Type,
+    UInt64Type,
 };
 
 use nu_protocol::shell_error::generic::GenericError;
@@ -1169,9 +1169,8 @@ fn series_to_values(
                     }
                     .map(|ca| {
                         let sublist: Vec<Value> = if let Some(arr) = ca {
-                            let dt = DataType::from_arrow_dtype(arr.dtype());
                             let s =
-                                Series::from_chunk_and_dtype("".into(), arr, &dt).map_err(|e| {
+                                Series::from_chunk_and_dtype("".into(), arr, x).map_err(|e| {
                                     ShellError::Generic(
                                         GenericError::new_internal(
                                             "Error creating series from list values",
@@ -1419,11 +1418,11 @@ fn any_value_to_value(any_value: &AnyValue, span: Span) -> Result<Value, ShellEr
         AnyValue::StringOwned(s) => Ok(Value::string(s.to_string(), span)),
         AnyValue::Binary(bytes) => Ok(Value::binary(*bytes, span)),
         AnyValue::BinaryOwned(bytes) => Ok(Value::binary(bytes.to_owned(), span)),
-        AnyValue::Categorical(cat, mapping) | AnyValue::Enum(cat, mapping) => {
-            Ok(category_to_value(*cat, mapping, span))
-        }
-        AnyValue::CategoricalOwned(cat, mapping) | AnyValue::EnumOwned(cat, mapping) => {
-            Ok(category_to_value(*cat, mapping, span))
+        AnyValue::Categorical(..)
+        | AnyValue::CategoricalOwned(..)
+        | AnyValue::Enum(..)
+        | AnyValue::EnumOwned(..) => {
+            Ok(Value::string(any_value.get_str().unwrap_or_default(), span))
         }
         e => Err(ShellError::Generic(
             GenericError::new("Error creating Value", "", span)
@@ -1530,13 +1529,6 @@ where
     }
 }
 
-fn category_to_value(cat: CatSize, mapping: &CategoricalMapping, span: Span) -> Value {
-    match mapping.cat_to_str(cat) {
-        Some(category) => Value::string(category, span),
-        None => Value::nothing(span),
-    }
-}
-
 pub fn convert_duration(v: Value) -> Result<PolarsDuration, ShellError> {
     match v {
         Value::Duration { val, .. } => Ok(PolarsDuration::new(val)),
@@ -1590,7 +1582,14 @@ mod tests {
             [null, low]
         );
 
-        // Rows inside a list or a struct are converted one value at a time.
+        // A list column converts the rows of each list as a series.
+        let list = series.implode().expect("one list row").into_series();
+        assert_eq!(
+            series_to_values(&list, None, None, span)?,
+            [Value::test_list(rows.clone())]
+        );
+
+        // Rows inside a struct are converted one value at a time.
         for (row, expected) in rows.iter().enumerate() {
             let value = series.get(row).expect("row exists");
             assert_eq!(&any_value_to_value(&value, span)?, expected);
