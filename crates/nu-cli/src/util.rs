@@ -23,6 +23,7 @@ use nu_utils::enable_vt_processing;
 use nu_utils::time::Instant;
 use nu_utils::{consts::NATIVE_PATH_ENV_VAR, escape_quote_string, perf};
 use std::{
+    ffi::{OsStr, OsString},
     io::{IsTerminal, Read},
     path::Path,
     sync::Arc,
@@ -47,11 +48,11 @@ use std::{
 //
 // In this scenario, the new `nushell`'s PWD should be "#{pane_current_path}" rather init_cwd.
 pub fn gather_parent_env_vars(engine_state: &mut EngineState, init_cwd: &Path) {
-    gather_env_vars(std::env::vars(), engine_state, init_cwd);
+    gather_env_vars(std::env::vars_os(), engine_state, init_cwd);
 }
 
 fn gather_env_vars(
-    vars: impl Iterator<Item = (String, String)>,
+    vars: impl Iterator<Item = (OsString, OsString)>,
     engine_state: &mut EngineState,
     init_cwd: &Path,
 ) {
@@ -76,20 +77,58 @@ fn gather_env_vars(
         fake_env_file.push('\n');
     }
 
+    // Keep the original search order without changing any directory names. Joining
+    // an empty iterator would introduce an empty PATH entry (the current directory).
+    fn unicode_path_entries(path: &OsStr) -> Option<String> {
+        let mut paths = std::env::split_paths(path)
+            .filter(|p| p.to_str().is_some())
+            .peekable();
+        paths.peek()?;
+        std::env::join_paths(paths).ok()?.into_string().ok()
+    }
+
     let vars: Vec<_> = vars.collect();
-    let has_native_path = vars.iter().any(|(name, _)| name == NATIVE_PATH_ENV_VAR);
+    // Another spelling of PATH can still be used if the native one is dropped entirely.
+    let has_native_path = vars.iter().any(|(name, val)| {
+        name == NATIVE_PATH_ENV_VAR
+            && (val.to_str().is_some() || unicode_path_entries(val).is_some())
+    });
 
     let mut fake_env_file = String::new();
-    // Write all the env vars into a fake file, but for the ones nushell can't take:
-    // - `config` and `ENV_CONVERSIONS` are nushell's own records, which a string from the parent
-    //   would replace.
-    // - Another spelling of `PATH` is the same variable in nushell, so it would replace the real
-    //   one when the parent has both.
-    for (name, val) in &vars {
+    // Only use lossy conversion to display a name. Never print the variable's value.
+    for (name, val) in vars {
+        let Some(name) = name.to_str() else {
+            report_capture_error(
+                engine_state,
+                &format!("{:?}", name.to_string_lossy()),
+                "The name is not valid Unicode.",
+            );
+            continue;
+        };
+        // Preserve Nu's own records and prefer the native spelling of PATH.
         let is_own = env_var_eq("config", name) || env_var_eq("ENV_CONVERSIONS", name);
-        let is_other_path = name != NATIVE_PATH_ENV_VAR && env_var_eq(name, NATIVE_PATH_ENV_VAR);
-        if !is_own && !(has_native_path && is_other_path) {
+        let is_path = env_var_eq(name, NATIVE_PATH_ENV_VAR);
+        if is_own || (has_native_path && is_path && name != NATIVE_PATH_ENV_VAR) {
+            continue;
+        }
+        if let Some(val) = val.to_str() {
             put_env_to_fake_file(name, val, &mut fake_env_file);
+        } else if is_path && let Some(path) = unicode_path_entries(&val) {
+            report_shell_error(
+                None,
+                engine_state,
+                &ShellError::Generic(GenericError::new_internal(
+                    "Skipped non-Unicode directories in PATH",
+                    "",
+                )),
+            );
+            put_env_to_fake_file(name, &path, &mut fake_env_file);
+        } else {
+            report_capture_error(
+                engine_state,
+                &format!("{name:?}"),
+                "The value is not valid Unicode.",
+            );
         }
     }
 
@@ -913,7 +952,7 @@ mod test {
             names
                 .into_iter()
                 .chain(path_names)
-                .map(|name| (name.to_string(), value(name))),
+                .map(|name| (name.into(), value(name).into())),
             &mut engine_state,
             Path::new("t"),
         );
@@ -927,6 +966,40 @@ mod test {
             .and_then(|path| path.as_str().ok());
         assert_eq!(path, Some(value(NATIVE_PATH_ENV_VAR).as_str()));
         assert!(!env.contains_key("pAtH"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[rstest::rstest]
+    fn gather_env_vars_prefers_the_native_path_only_if_usable(
+        #[values(true, false)] native_first: bool,
+    ) {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xd800])
+        };
+
+        let mixed = env::join_paths([OsStr::new("native"), &invalid]).unwrap();
+        for (native, expected) in [(invalid, "fallback"), (mixed, "native")] {
+            let mut vars = [
+                (NATIVE_PATH_ENV_VAR.into(), native),
+                ("pAtH".into(), "fallback".into()),
+            ];
+            if !native_first {
+                vars.reverse();
+            }
+            let mut engine_state = EngineState::new();
+            gather_env_vars(vars.into_iter(), &mut engine_state, Path::new("t"));
+            let path = engine_state
+                .get_env_var("PATH")
+                .and_then(|v| v.as_str().ok());
+            assert_eq!(path, Some(expected));
+        }
     }
 
     /// `unlet` on a constant in a nested block hides it only in that block, so the next source
