@@ -165,8 +165,30 @@ pub fn median(values: &[Value], span: Span, head: Span) -> Result<Value, ShellEr
             let idx_start = idx_end - 1;
             let left = sorted[idx_start].to_owned().to_owned();
             let right = sorted[idx_end].to_owned().to_owned();
-            average(&[left, right], span, head)
+            midpoint(left, right, span, head)
         }
+    }
+}
+
+/// Averages the two middle values. Their sum may not fit the type, but the result always does,
+/// since it lies between them.
+fn midpoint(left: Value, right: Value, span: Span, head: Span) -> Result<Value, ShellError> {
+    match (&left, &right) {
+        (Value::Int { val: left, .. }, Value::Int { val: right, .. }) => {
+            let sum = i128::from(*left) + i128::from(*right);
+            Ok(Value::float(sum as f64 / 2.0, head))
+        }
+        (Value::Float { val: left, .. }, Value::Float { val: right, .. }) => {
+            Ok(Value::float(left.midpoint(*right), head))
+        }
+        (Value::Duration { val: left, .. }, Value::Duration { val: right, .. }) => {
+            Ok(Value::duration(left.midpoint(*right), head))
+        }
+        (Value::Filesize { val: left, .. }, Value::Filesize { val: right, .. }) => {
+            Ok(Value::filesize(left.get().midpoint(right.get()), head))
+        }
+        // An int next to a float cannot overflow, and other mixes are rejected.
+        _ => average(&[left, right], span, head),
     }
 }
 
