@@ -14,8 +14,7 @@ use polars::prelude::{
     Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntoSeries, ListBooleanChunkedBuilder,
     ListBuilderTrait, ListPrimitiveChunkedBuilder, ListStringChunkedBuilder, ListType, LogicalType,
     NamedFrom, NewChunkedArray, ObjectType, PolarsError, Schema, SchemaExt, Series, StructChunked,
-    TemporalMethods, TimeUnit, TimeZone as PolarsTimeZone, UInt8Type, UInt16Type, UInt32Type,
-    UInt64Type,
+    TimeUnit, TimeZone as PolarsTimeZone, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 
 use nu_protocol::shell_error::generic::GenericError;
@@ -1306,14 +1305,14 @@ fn series_to_values(
             Ok(values)
         }
         DataType::Time => {
-            let casted = series.timestamp(TimeUnit::Nanoseconds).map_err(|e| {
+            let casted = series.time().map_err(|e| {
                 ShellError::Generic(
                     GenericError::new_internal("Error casting column to time", "")
                         .with_help(e.to_string()),
                 )
             })?;
 
-            let it = casted.iter();
+            let it = casted.physical().iter();
             let values = if let (Some(size), Some(from_row)) = (maybe_size, maybe_from_row) {
                 Either::Left(it.skip(from_row).take(size))
             } else {
@@ -1607,6 +1606,18 @@ mod tests {
     fn enum_converts_row_by_row() -> Result<(), ShellError> {
         let categories = FrozenCategories::new(["low", "mid", "high"]).expect("unique categories");
         assert_categories_convert_row_by_row(&DataType::from_frozen_categories(categories))
+    }
+
+    #[test]
+    fn time_converts_to_duration() -> Result<(), ShellError> {
+        let series = Series::new("t".into(), [Some(1_000_000_000i64), None])
+            .cast(&DataType::Time)
+            .expect("nanoseconds since midnight");
+        assert_eq!(
+            series_to_values(&series, None, None, Span::test_data())?,
+            [Value::test_duration(1_000_000_000), Value::test_nothing()]
+        );
+        Ok(())
     }
 
     #[test]
