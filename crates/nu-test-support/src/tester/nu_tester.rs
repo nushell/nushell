@@ -598,15 +598,17 @@ impl NuTester {
         for example in command.examples() {
             let outcome = match example.result {
                 None => self.parse_and_compile(example.example).map(|_| ()),
-                Some(expected) => self.clone().run(example.example).and_then(|got| {
-                    match got == expected {
-                        true => Ok(()),
-                        false => Err(TestError {
-                            location,
-                            kind: TestErrorKind::UnexpectedValue { expected, got },
-                        }),
-                    }
-                }),
+                Some(expected) => {
+                    self.clone()
+                        .run(example.example)
+                        .and_then(|got| match got == expected {
+                            true => Ok(()),
+                            false => Err(TestError {
+                                location,
+                                kind: TestErrorKind::UnexpectedValue { expected, got },
+                            }),
+                        })
+                }
             };
             outcome.map_err(|err| TestError {
                 location,
