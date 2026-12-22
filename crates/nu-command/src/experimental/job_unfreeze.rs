@@ -4,7 +4,7 @@ use nu_protocol::{
     engine::{FrozenJob, Job, ThreadJob},
     process::check_ok,
 };
-use nu_system::{ForegroundWaitStatus, kill_with_descendants};
+use nu_system::{ForegroundWaitStatus, kill_by_pid};
 
 #[derive(Clone)]
 pub struct JobUnfreeze;
@@ -103,7 +103,7 @@ fn unfreeze_job(
             if let Some(thread_job) = &state.current_thread_job()
                 && !thread_job.try_add_pid(pid)
             {
-                kill_with_descendants([pid]).map_err(|err| {
+                kill_by_pid(pid.into()).map_err(|err| {
                     ShellError::Io(IoError::new_internal(
                         err,
                         "job was interrupted; could not kill foreground process",

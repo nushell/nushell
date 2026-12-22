@@ -29,31 +29,30 @@ pub fn kill_with_descendants(pids: impl IntoIterator<Item = u32>) -> Result<(), 
             sys::signal::{Signal, kill, killpg},
             unistd::{Pid, getpgid, getpgrp},
         };
-        use std::collections::BTreeMap;
+        use std::collections::BTreeSet;
+
+        let pids: Vec<Pid> = pids
+            .into_iter()
+            .map(|pid| Pid::from_raw(pid as i32))
+            .collect();
 
         // The PIDs of a pipeline share a group. Look up all groups before killing anything,
         // since a killed process no longer has one.
         let own_group = getpgrp();
-        let mut groups: BTreeMap<Pid, Vec<Pid>> = BTreeMap::new();
-        let mut single = vec![];
-        for pid in pids {
-            let pid = Pid::from_raw(pid as i32);
-            match getpgid(Some(pid)) {
-                Ok(group) if group != own_group => groups.entry(group).or_default().push(pid),
-                _ => single.push(pid),
-            }
-        }
+        let groups: BTreeSet<Pid> = pids
+            .iter()
+            .filter_map(|&pid| getpgid(Some(pid)).ok())
+            .filter(|&group| group != own_group)
+            .collect();
 
-        for (group, members) in groups {
-            // macOS reports an error if a group only consists of exited processes that have not
-            // been waited for yet. Killing them one by one works.
-            if killpg(group, Signal::SIGKILL).is_err() {
-                single.extend(members);
-            }
+        // `killpg` succeeds once it reaches any member, so each PID is also killed on its own
+        // below to report the ones it couldn't kill.
+        for group in groups {
+            let _ = killpg(group, Signal::SIGKILL);
         }
 
         let mut result = Ok(());
-        for pid in single {
+        for pid in pids {
             match kill(pid, Signal::SIGKILL) {
                 // The process has already exited.
                 Ok(()) | Err(Errno::ESRCH) => {}
