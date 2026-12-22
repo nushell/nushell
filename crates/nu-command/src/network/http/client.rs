@@ -668,22 +668,6 @@ fn send_form_request(
     }
 }
 
-/// Percent-escapes `"`, `\r`, and `\n` per the WHATWG HTML `multipart/form-data` rules so a
-/// field name cannot break out of a `Content-Disposition` parameter or inject MIME headers.
-/// `%` is intentionally left unescaped to match browser encoding.
-fn escape_multipart_param(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '"' => escaped.push_str("%22"),
-            '\r' => escaped.push_str("%0D"),
-            '\n' => escaped.push_str("%0A"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
-}
-
 /// Serializes a record into a `multipart/form-data` boundary and raw request body.
 fn build_multipart_body(
     record: Record,
@@ -696,7 +680,11 @@ fn build_multipart_body(
     };
 
     for (col, val) in record {
-        let escaped_col = escape_multipart_param(&col);
+        // Match WHATWG multipart form encoding for quoted parameters and leave '%' intact.
+        let escaped_col = col
+            .replace('"', "%22")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
         if let Value::Binary { val, .. } = val {
             let headers = [
                 "Content-Type: application/octet-stream".to_string(),
@@ -2010,6 +1998,7 @@ mod test {
     #[test]
     fn test_multipart_body_escapes_header_injection_in_field_names() {
         let mut rec = Record::new();
+        rec.push("a%22b", Value::test_string("hello"));
         rec.push("field\"\r\nX-Injected: text", Value::test_string("hello"));
         rec.push(
             "file\"\r\nX-Injected: bin",
@@ -2032,14 +2021,6 @@ mod test {
         assert!(body.contains(
             "Content-Disposition: form-data; name=\"file%22%0D%0AX-Injected: bin\"; filename=\"file%22%0D%0AX-Injected: bin\""
         ));
-    }
-
-    #[test]
-    fn test_escape_multipart_param_covers_quotes_cr_lf_and_plain() {
-        assert_eq!(escape_multipart_param("plain_field-1"), "plain_field-1");
-        assert_eq!(escape_multipart_param("a\"b"), "a%22b");
-        assert_eq!(escape_multipart_param("a\rb"), "a%0Db");
-        assert_eq!(escape_multipart_param("a\nb"), "a%0Ab");
-        assert_eq!(escape_multipart_param("a%22b"), "a%22b");
+        assert!(body.contains(r#"Content-Disposition: form-data; name="a%22b""#));
     }
 }
