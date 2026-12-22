@@ -126,9 +126,9 @@ impl PluginCommand for DatetimeRanges {
             },
             Example {
                 description: "Create a column of per-row datetime ranges from start and end date columns",
-                example: r#"[[start end]; [2022-01-01 2022-01-03] [2022-01-02 2022-01-03]]
+                example: "[[start end]; [2022-01-01 2022-01-03] [2022-01-02 2022-01-03]]
     | polars into-df
-    | polars select (polars datetime-ranges --start (polars col start) --end (polars col end) --interval 1d | polars as date_range)"#,
+    | polars select (polars datetime-ranges --start (polars col start) --end (polars col end) --interval 1d | polars as date_range)",
                 result: Some(
                     NuDataFrame::new(
                         false,

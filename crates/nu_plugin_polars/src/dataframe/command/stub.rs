@@ -24,7 +24,7 @@ impl PluginCommand for PolarsCmd {
     }
 
     fn extra_description(&self) -> &str {
-        r#"
+        "
 You must use one of the subcommands below. Using this command as-is will only produce this help message.
 
 The following are the main datatypes (wrapped from Polars) that are used by these subcommands:
@@ -38,7 +38,7 @@ arithmetic, comparison and boolean logical.
 
 Groupbys (`NuLazyGroupBy`), the output of a `polars group-by`, represent a grouped dataframe and are typically piped
 to the `polars agg` command with some column expressions for aggregation which then returns a dataframe.
-"#
+"
     }
 
     fn run(

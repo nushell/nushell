@@ -39,7 +39,6 @@ bytes = { workspace = true }
 chrono = { workspace = true, features = ["std"], default-features = false, optional = true }
 derive_more = { workspace = true, features = ["debug"] }
 fancy-regex = { workspace = true }
-heck = { workspace = true }
 humantime = { workspace = true }
 indexmap = { workspace = true }
 itertools = { workspace = true }

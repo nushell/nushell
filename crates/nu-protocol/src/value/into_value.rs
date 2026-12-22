@@ -33,7 +33,7 @@ use std::{
 /// Only enums with no fields may derive this trait.
 /// The resulting value will be the name of the variant as a [`Value::String`].
 ///
-/// All case options from [`heck`] are supported, as well as the values allowed by
+/// All case options from `heck` are supported, as well as the values allowed by
 /// [`#[serde(rename_all)]`](https://serde.rs/container-attrs.html#rename_all).
 ///
 /// # Enum Example
