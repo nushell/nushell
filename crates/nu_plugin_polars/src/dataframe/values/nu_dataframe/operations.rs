@@ -120,24 +120,31 @@ impl NuDataFrame {
     ) -> Result<NuDataFrame, ShellError> {
         match axis {
             Axis::Row => {
-                let mut columns: HashSet<String> = HashSet::new();
+                // Reserve every original name so a generated name never takes one.
+                let mut columns: HashSet<String> = self
+                    .df
+                    .get_column_names()
+                    .into_iter()
+                    .chain(other.df.get_column_names())
+                    .map(|name| name.to_string())
+                    .collect();
 
                 let new_cols = self
                     .df
                     .columns()
                     .iter()
-                    .chain(other.df.columns())
-                    .map(|s| {
-                        let mut name = s.name().to_string();
-                        while columns.contains(&name) {
-                            name.push_str("_x");
-                        }
-                        columns.insert(name.clone());
-
+                    .cloned()
+                    .chain(other.df.columns().iter().map(|s| {
                         let mut series = s.clone();
-                        series.rename(name.into());
+                        if self.df.get_column_index(s.name()).is_some() {
+                            let mut name = format!("{}_x", s.name());
+                            while !columns.insert(name.clone()) {
+                                name.push_str("_x");
+                            }
+                            series.rename(name.into());
+                        }
                         series
-                    })
+                    }))
                     .collect::<Vec<PolarsColumn>>();
 
                 let df_new = DataFrame::new_infer_height(new_cols).map_err(|e| {
@@ -251,6 +258,49 @@ mod tests {
         assert_eq!(*columns[1], vec![Value::test_int(5), Value::test_int(6)]);
         assert_eq!(columns[2].name().as_str(), "a_x_x");
         assert_eq!(*columns[2], vec![Value::test_int(2), Value::test_int(4)]);
+
+        Ok(())
+    }
+    #[test]
+    fn append_df_row_preserves_right_frame_column_names() -> Result<(), ShellError> {
+        let span = Span::test_data();
+        let left = NuDataFrame::try_from_columns(
+            vec![Column::new(
+                "a",
+                vec![Value::test_int(1), Value::test_int(3)],
+            )],
+            None,
+            span,
+        )?;
+        let right = NuDataFrame::try_from_columns(
+            vec![
+                Column::new("a", vec![Value::test_int(2), Value::test_int(4)]),
+                Column::new("a_x", vec![Value::test_int(5), Value::test_int(6)]),
+                Column::new("a_x_x", vec![Value::test_int(7), Value::test_int(8)]),
+            ],
+            None,
+            span,
+        )?;
+
+        let res = left.append_df(&right, Axis::Row, span)?;
+
+        let names = res
+            .as_ref()
+            .get_column_names()
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["a", "a_x_x_x", "a_x", "a_x_x"]);
+
+        let columns = res.columns(span)?;
+        assert_eq!(columns[0].name().as_str(), "a");
+        assert_eq!(*columns[0], vec![Value::test_int(1), Value::test_int(3)]);
+        assert_eq!(columns[1].name().as_str(), "a_x_x_x");
+        assert_eq!(*columns[1], vec![Value::test_int(2), Value::test_int(4)]);
+        assert_eq!(columns[2].name().as_str(), "a_x");
+        assert_eq!(*columns[2], vec![Value::test_int(5), Value::test_int(6)]);
+        assert_eq!(columns[3].name().as_str(), "a_x_x");
+        assert_eq!(*columns[3], vec![Value::test_int(7), Value::test_int(8)]);
 
         Ok(())
     }

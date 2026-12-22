@@ -95,11 +95,11 @@ impl PluginCommand for AppendDF {
                                 vec![Value::test_int(1), Value::test_int(3)],
                             ),
                             Column::new(
-                                "a_x".to_string(),
+                                "a_x_x".to_string(),
                                 vec![Value::test_int(2), Value::test_int(4)],
                             ),
                             Column::new(
-                                "a_x_x".to_string(),
+                                "a_x".to_string(),
                                 vec![Value::test_int(5), Value::test_int(6)],
                             ),
                         ],
