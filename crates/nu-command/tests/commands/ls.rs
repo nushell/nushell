@@ -26,14 +26,14 @@ fn lists_multiple_directory_arguments(playground: Playground) -> Result {
 }
 
 #[test]
-fn later_glob_error_is_only_reported_when_reached(playground: Playground) -> Result {
-    // `*.nope` matches nothing. Its error only comes once `one` is consumed.
+fn missing_glob_later_path_is_rejected_up_front(playground: Playground) -> Result {
+    // `*.nope` matches nothing, so the glob is rejected along with the other patterns.
     playground.empty_file("one/a.txt")?;
 
     test()
         .cwd(playground.path())
         .run("ls one *.nope | first | get name | path basename")
-        .expect_value_eq("a.txt")
+        .expect_error_code_eq("nu::shell::error")
 }
 
 #[test]

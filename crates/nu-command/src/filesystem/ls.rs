@@ -313,10 +313,9 @@ impl Command for Ls {
             }
             Some(pattern) => {
                 let signals = engine_state.signals().clone();
-                // Reject invalid literal paths before yielding anything, like the eager loop
-                // did. Glob patterns are still checked as each one is reached.
+                // Reject invalid patterns before yielding anything, like the eager loop did.
                 for pat in &pattern {
-                    validate_literal_pattern(pat, &cwd, args.directory, &signals)?;
+                    validate_pattern(pat, &cwd, args, &signals)?;
                 }
 
                 let stream_signals = signals.clone();
@@ -608,10 +607,17 @@ fn no_matches_error(pattern: &NuGlob, span: Span) -> ShellError {
     )
 }
 
-fn validate_literal_pattern(
+fn glob_match_options(all: bool) -> Option<MatchOptions> {
+    (!all).then(|| MatchOptions {
+        recursive_match_hidden_dir: false,
+        ..Default::default()
+    })
+}
+
+fn validate_pattern(
     pattern: &Spanned<NuGlob>,
     cwd: &Path,
-    directory: bool,
+    args: Args,
     signals: &Signals,
 ) -> Result<(), ShellError> {
     if pattern.item.as_ref().is_empty() {
@@ -619,25 +625,29 @@ fn validate_literal_pattern(
     }
     // `ls_for_one_pattern` strips ANSI before it resolves the path, so do the same here.
     let pattern = pattern.clone().map(NuGlob::strip_ansi_string_unlikely);
-    if pattern.item.is_expand() && nu_glob::is_glob_with_backend(pattern.item.as_ref()) {
-        return Ok(());
-    }
+    let is_glob = pattern.item.is_expand() && nu_glob::is_glob_with_backend(pattern.item.as_ref());
 
     // Resolve the path the way `ls_for_one_pattern` does: open a directory, and look
     // anything else up with `glob_from`. Neither keeps a handle open.
     let path = expand_path_with(pattern.item.as_ref(), cwd, pattern.item.is_expand());
-    if !directory && path.is_dir() {
-        path.read_dir()
+    if !args.directory && path.is_dir() {
+        let mut entries = path
+            .read_dir()
             .map_err(|err| IoError::new(err, pattern.span, path.clone()))?;
-        return Ok(());
+        // An existing directory named like a glob (`[a]`) only lists as one when empty.
+        if !is_glob || entries.next().is_none() {
+            return Ok(());
+        }
     }
-    let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, None, signals.clone())?;
-    match paths.next() {
+    let options = glob_match_options(args.all);
+    let (_, mut paths) = glob_from(&pattern, cwd, pattern.span, options, signals.clone())?;
+    let first = paths.next();
+    signals.check(&pattern.span)?;
+    match first {
         Some(path) => path.map(drop),
         None => Err(no_matches_error(&pattern.item, pattern.span)),
     }
 }
-
 fn ls_for_one_pattern(
     pattern_arg: Option<Spanned<NuGlob>>,
     args: Args,
@@ -801,14 +811,8 @@ fn ls_for_one_pattern(
             absolute_path,
         } => {
             let path = pattern.into_spanned(p_tag);
-            let glob_options = if all {
-                None
-            } else {
-                Some(MatchOptions {
-                    recursive_match_hidden_dir: false,
-                    ..Default::default()
-                })
-            };
+            let glob_options = glob_match_options(all);
+
             let (prefix, glob_paths) =
                 glob_from(&path, &cwd, call_span, glob_options, signals.clone())?;
             let paths: LsEntryIter = Box::new(glob_paths.map(|r| r.map(LsEntry::from_path)));
