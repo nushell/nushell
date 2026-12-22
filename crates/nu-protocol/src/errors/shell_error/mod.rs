@@ -1,7 +1,8 @@
 #![allow(unused_assignments)]
 use super::chained_error::ChainedError;
 use crate::{
-    ConfigError, FromValue, LabeledError, ParseError, Span, Spanned, Type, Value,
+    ConfigError, ErrorSource as ErrorSourceMetadata, FromValue, LabeledError, ParseError, Span,
+    Spanned, Type, Value,
     ast::Operator,
     engine::{Stack, StateWorkingSet},
     format_cli_error, record,
@@ -1171,6 +1172,8 @@ pub enum ShellError {
     OutsideSource {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         url: String,
         #[help]
@@ -1189,6 +1192,8 @@ pub enum ShellError {
     OutsideSourceNoUrl {
         #[source_code]
         src: NamedSource<String>,
+        /// Original source metadata supplied by `error make`, kept for error serialization.
+        orig_src: Option<Box<ErrorSourceMetadata>>,
         msg: String,
         #[help]
         help: Option<String>,
@@ -1617,7 +1622,7 @@ impl ShellError {
             "debug" => Value::string(format!("{self:?}"), span),
             "raw" => Value::error(self.clone(), span),
             "rendered" => Value::string(format_cli_error(Some(stack), working_set, &self, Some("nu::shell::error")), span),
-            "details" => LabeledError::from(self).into_value(span, working_set),
+            "details" => LabeledError::from_shell_error(&self).into_value(span, working_set),
         };
 
         if let Some(code) = exit_code {
@@ -1733,7 +1738,7 @@ impl Serialize for ShellError {
     where
         S: serde::Serializer,
     {
-        LabeledError::from_diagnostic(self).serialize(serializer)
+        LabeledError::from_shell_error(self).serialize(serializer)
     }
 }
 
