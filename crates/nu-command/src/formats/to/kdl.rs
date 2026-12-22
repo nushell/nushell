@@ -489,4 +489,42 @@ mod test {
             "item 1 enabled=#true\n"
         );
     }
+
+    #[test]
+    fn pipeline_jik_preserves_plain_value_type_records() {
+        let span = Span::test_data();
+
+        // Plain nested record with `value` and `type` must not be corrupted into a typed scalar.
+        let nested = eval_kdl(
+            r#"{item: {value: 1024, type: "filesize"}} | to kdl | from kdl --format jik | $in"#,
+        );
+        assert_eq!(
+            nested,
+            Value::test_record(record! {
+                "item" => Value::test_record(record! {
+                    "value" => Value::int(1024, span),
+                    "type" => Value::string("filesize", span),
+                }),
+            })
+        );
+
+        // List element shaped like `{value, type}` must serialize as a plain record in JiK mode.
+        let in_list =
+            eval_kdl(r#"[{value: 42, type: "custom"}] | to kdl | from kdl --format jik | $in"#);
+        assert_eq!(
+            in_list,
+            Value::test_list(vec![Value::test_record(record! {
+                "value" => Value::int(42, span),
+                "type" => Value::string("custom", span),
+            })])
+        );
+    }
+
+    #[test]
+    fn pipeline_nodes_still_unwraps_wrapped_typed_values() {
+        let rendered = eval_kdl(
+            r#"'node (custom)42 k=(custom)"x"' | from kdl --format nodes | to kdl --format nodes | $in"#,
+        );
+        assert_eq!(rendered.as_str().unwrap(), "node (custom)42 k=(custom)x\n");
+    }
 }

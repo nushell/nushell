@@ -1,3 +1,4 @@
+use crate::formats::to::{ascii_char_flag, parse_single_char_flag};
 use csv::{ReaderBuilder, Trim};
 use nu_engine::CallExt;
 use nu_protocol::{
@@ -43,10 +44,10 @@ fn from_delimited_stream(
     let mut reader = ReaderBuilder::new()
         .has_headers(!noheaders)
         .flexible(flexible)
-        .delimiter(separator as u8)
-        .comment(comment.map(|c| c as u8))
-        .quote(quote as u8)
-        .escape(escape.map(|c| c as u8))
+        .delimiter(separator)
+        .comment(comment)
+        .quote(quote)
+        .escape(escape)
         .trim(trim)
         .from_reader(input_reader);
 
@@ -133,16 +134,30 @@ pub(crate) fn dedupe_headers(headers: Vec<String>) -> Vec<String> {
 }
 
 pub(super) struct DelimitedReaderConfig {
-    pub separator: char,
-    pub comment: Option<char>,
-    pub quote: char,
-    pub escape: Option<char>,
+    pub separator: u8,
+    pub comment: Option<u8>,
+    pub quote: u8,
+    pub escape: Option<u8>,
     pub noheaders: bool,
     pub flexible: bool,
     /// Turn fields that parse as numbers into ints and floats. Off, every
     /// field is a string.
     pub infer: bool,
     pub trim: Trim,
+}
+
+/// Reads a single-character flag as the ASCII byte the `csv` reader takes.
+pub(super) fn ascii_byte_flag(
+    engine_state: &EngineState,
+    stack: &mut Stack,
+    call: &Call,
+    flag_name: &str,
+) -> Result<Option<u8>, ShellError> {
+    call.get_flag(engine_state, stack, flag_name)?
+        .map(|v: Value| {
+            ascii_char_flag(parse_single_char_flag(v, flag_name)?, flag_name, call.head)
+        })
+        .transpose()
 }
 
 /// Help text of the `--infer` switch, shared by `from csv` and `from tsv`.

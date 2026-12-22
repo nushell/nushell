@@ -230,14 +230,14 @@ fn parse(path: &Path, span: Span, args: &Arguments) -> Value {
             }
         }
         None => {
-            let stem = path
-                .file_stem()
-                .unwrap_or_else(|| "".as_ref())
-                .to_string_lossy();
-            let extension = path
-                .extension()
-                .unwrap_or_else(|| "".as_ref())
-                .to_string_lossy();
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            // `path join` only adds a dot for a non-empty extension. Keep any
+            // trailing dot in the stem so joining the record preserves the name.
+            let stem = if extension.is_empty() {
+                basename
+            } else {
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            };
 
             record.push("stem", Value::string(stem, span));
             record.push("extension", Value::string(extension, span));

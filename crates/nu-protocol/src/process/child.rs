@@ -28,7 +28,9 @@ pub fn check_exit_status_future(
     Ok(())
 }
 
-fn check_exit_status_future_ok(exit_status_guard: ExitStatusGuard) -> Result<(), ShellError> {
+pub(crate) fn check_exit_status_future_ok(
+    exit_status_guard: ExitStatusGuard,
+) -> Result<(), ShellError> {
     let ignore_error = {
         let guard = exit_status_guard
             .ignore_error
@@ -139,10 +141,7 @@ impl ExitStatusFuture {
                         status @ ExitStatus::Signaled {
                             core_dumped: true, ..
                         },
-                    )) => {
-                        check_ok(status, false, span)?;
-                        Ok(status)
-                    }
+                    )) => check_ok(status, false, span).map(|()| status),
                     Ok(Ok(status)) => Ok(status),
                     Ok(Err(err)) => Err(ShellError::Io(IoError::new_with_additional_context(
                         err,
@@ -239,14 +238,18 @@ impl StdinFeed {
 /// Reads a child's stdout, then fails at the end of it if feeding the child's stdin failed.
 struct StdoutThenStdinFeed {
     stdout: ChildPipe,
-    stdin: StdinFeed,
+    /// Check the feed at the first EOF so a reader that retries sees the error only once.
+    stdin: Option<StdinFeed>,
 }
 
 impl Read for StdoutThenStdinFeed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.stdout.read(buf)?;
-        if read == 0 && !buf.is_empty() {
-            self.stdin.check().map_err(ShellErrorBridge)?;
+        if read == 0
+            && !buf.is_empty()
+            && let Some(stdin) = self.stdin.take()
+        {
+            stdin.check().map_err(ShellErrorBridge)?;
         }
         Ok(read)
     }
@@ -453,7 +456,10 @@ impl ChildProcess {
     pub(crate) fn take_stdout_to_read(&mut self) -> Option<ChildPipe> {
         let stdout = self.stdout.take()?;
         Some(match self.stdin.clone() {
-            Some(stdin) => ChildPipe::Tee(Box::new(StdoutThenStdinFeed { stdout, stdin })),
+            Some(stdin) => ChildPipe::Tee(Box::new(StdoutThenStdinFeed {
+                stdout,
+                stdin: Some(stdin),
+            })),
             None => stdout,
         })
     }
@@ -709,6 +715,26 @@ mod tests {
     }
 
     #[test]
+    fn stdout_reports_a_failed_stdin_feed_once_at_eof() {
+        let span = Span::test_data();
+        let failure = Arc::new(OnceLock::from(ShellError::NonUtf8 { span }));
+        let mut child = ChildProcess::from_raw(Some(pipe_with(b"x")), None, None, span)
+            .with_stdin_failure(Some(failure));
+        let mut stdout = child.take_stdout_to_read().expect("stdout");
+        let mut buf = [0];
+        stdout.read_exact(&mut buf).expect("read stdout");
+        assert_eq!(buf, *b"x");
+        // Reading into an empty buffer doesn't tell us whether stdout has ended.
+        assert_eq!(stdout.read(&mut []).expect("empty read"), 0);
+        let err = stdout.read(&mut buf).expect_err("stdin failure");
+        assert!(matches!(
+            ShellErrorBridge::unpack(err, span),
+            ShellError::NonUtf8 { .. }
+        ));
+        assert_eq!(stdout.read(&mut buf).expect("EOF"), 0);
+    }
+
+    #[test]
     fn buffer_pipes_keeps_both_outputs_readable() {
         let mut child = ChildProcess::from_raw(
             Some(pipe_with(b"out")),
@@ -737,5 +763,27 @@ mod tests {
         let output = child.wait_with_output().expect("wait_with_output");
         assert_eq!(output.stdout.as_deref(), Some(&b"out"[..]));
         assert_eq!(output.stderr.as_deref(), Some(&b"err"[..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_caches_core_dump_error() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok::<ExitStatus, io::Error>(ExitStatus::Signaled {
+            signal: 6,
+            core_dumped: true,
+        }))
+        .expect("send exit status");
+        drop(tx);
+
+        let mut future = ExitStatusFuture::Running(rx);
+        let span = Span::test_data();
+
+        let first = future.wait(span).expect_err("core dumped error");
+        assert!(matches!(first, ShellError::CoreDumped { signal: 6, .. }));
+        let second = future.wait(span).expect_err("cached core dumped error");
+        assert_eq!(first, second);
+        assert_eq!(future.try_wait(span).expect_err("cached poll error"), first);
+        assert!(matches!(future, ExitStatusFuture::Finished(Err(_))));
     }
 }

@@ -79,6 +79,13 @@ fn explain_alias_does_not_run_the_aliased_command(playground: Playground) -> Res
 }
 
 #[test]
+fn explain_accepts_closure_with_multiple_parameters() -> Result {
+    test()
+        .run("explain {|a, b| echo $a $b} | get 0.cmd_name")
+        .expect_value_eq("echo")
+}
+
+#[test]
 fn explain_does_not_run_a_subexpression(playground: Playground) -> Result {
     let code = "
         let args = explain { append (touch marker.txt) } | get 0.cmd_args.name

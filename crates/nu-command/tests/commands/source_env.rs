@@ -1,3 +1,4 @@
+use nu_protocol::ParseError;
 use nu_test_support::prelude::*;
 use pretty_assertions::assert_matches;
 use rstest::rstest;
@@ -269,5 +270,32 @@ fn use_after_source_should_not_error(playground: Playground) -> Result {
     let () = test()
         .cwd(playground.path())
         .run("source spam.nu; use spam.nu")?;
+    Ok(())
+}
+
+// The help of this error points at `run`, which runs a script as part of a pipeline.
+#[test]
+fn source_in_pipeline_is_a_parse_error() -> Result {
+    let err = test().run("source spam.nu | length").expect_parse_error()?;
+    assert_matches!(err, ParseError::SourceInPipeline(_));
+    Ok(())
+}
+
+/// Sourcing a directory says it is a directory, instead of failing at run time with
+/// "Cannot find column 'block_id'" (#12042).
+#[test]
+fn sourcing_a_directory_is_a_parse_error(playground: Playground) -> Result {
+    playground.file("lib/mod.nu", r#"export-env { $env.FOO = "foo" }"#)?;
+
+    for command in ["source-env", "source"] {
+        let err = test()
+            .cwd(playground.path())
+            .run(format!("{command} lib"))
+            .expect_parse_error()?;
+        assert_matches!(
+            err,
+            ParseError::LabeledErrorWithHelp { ref label, .. } if label == "lib is a directory"
+        );
+    }
     Ok(())
 }

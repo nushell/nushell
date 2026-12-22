@@ -27,7 +27,7 @@ impl Command for IntoSqliteDb {
             .allow_variants_without_examples(true)
             .required(
                 "file-name",
-                SyntaxShape::String,
+                SyntaxShape::Filepath,
                 "Specify the filename to save the database to.",
             )
             .named(
@@ -113,7 +113,10 @@ impl Table {
         let span = db_path.span;
         let db_path: Cow<'_, Path> = match db_path.item.as_str() {
             MEMORY_DB => Cow::Borrowed(Path::new(&db_path.item)),
-            item => engine_state.cwd(Some(stack))?.join(item).into(),
+            item => {
+                let cwd = engine_state.cwd(Some(stack))?;
+                Cow::Owned(nu_path::expand_path_with(item, cwd, true))
+            }
         };
 
         // create the sqlite database table

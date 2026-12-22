@@ -32,7 +32,7 @@ impl<'a> BinaryWidget<'a> {
     }
 
     pub fn count_lines(&self) -> usize {
-        self.data.len() / self.count_elements()
+        self.data.len().div_ceil(self.count_elements())
     }
 
     pub fn count_elements(&self) -> usize {
@@ -382,12 +382,19 @@ fn usize_to_hex(n: usize, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::usize_to_hex;
+    use super::{BinarySettings, BinaryStyle, BinaryWidget, usize_to_hex};
 
     #[test]
     fn test_to_hex() {
         assert_eq!(usize_to_hex(1, 2), "01");
         assert_eq!(usize_to_hex(16, 2), "10");
         assert_eq!(usize_to_hex(29, 2), "1d");
+    }
+
+    #[test]
+    fn count_lines_includes_the_last_partial_line() {
+        let data = vec![0u8; 17];
+        let widget = BinaryWidget::new(&data, BinarySettings::new(2, 8), BinaryStyle::default());
+        assert_eq!(widget.count_lines(), 2);
     }
 }

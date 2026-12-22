@@ -119,6 +119,8 @@ rustPlatform.buildRustPackage {
   preCheck = ''
     export HOME=$(mktemp -d)
   '';
+  # Lets `users.users.<name>.shell` take the package, as with nixpkgs' nushell.
+  passthru = lib.optionalAttrs (pname == "nushell") { shellPath = "/bin/nu"; };
   meta = {
     description = extraToml.package.description or cargoToml.package.description;
     homepage =

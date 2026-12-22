@@ -1,3 +1,4 @@
+use super::int::float_to_i64;
 use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
 use nu_engine::command_prelude::*;
 
@@ -121,7 +122,20 @@ fn action(input: &Value, _args: &CellPathOnlyArgs, span: Span) -> Value {
     match input {
         Value::Filesize { .. } => input.clone(),
         Value::Int { val, .. } => Value::filesize(*val, value_span),
-        Value::Float { val, .. } => Value::filesize(*val as i64, value_span),
+        Value::Float { val, .. } => match float_to_i64(*val) {
+            Some(val) => Value::filesize(val, value_span),
+            None => Value::error(
+                ShellError::CantConvert {
+                    to_type: "filesize".into(),
+                    from_type: "float".into(),
+                    span: value_span,
+                    help: Some(
+                        "the float is NaN, infinite, or outside the range of a filesize".into(),
+                    ),
+                },
+                span,
+            ),
+        },
         Value::String { val, .. } => match i64_from_string(val, value_span) {
             Ok(val) => Value::filesize(val, value_span),
             Err(error) => Value::error(error, value_span),

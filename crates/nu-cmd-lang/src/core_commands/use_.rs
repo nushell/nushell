@@ -97,9 +97,7 @@ This command is a parser keyword. For details, check:
             // Evaluate the export-env block if there is one
             let module = engine_state.get_module(module_id);
 
-            if let Some(block_id) = module.env_block {
-                let block = engine_state.get_block(block_id);
-
+            if !module.env_blocks.is_empty() {
                 // See if the module is a file
                 let module_arg_str = String::from_utf8_lossy(
                     engine_state.get_span_contents(import_pattern.head.span),
@@ -113,41 +111,14 @@ This command is a parser keyword. For details, check:
                 )?
                 // A bare module name isn't a path, but the module remembers its file.
                 .or_else(|| module.real_file().map(Path::to_path_buf));
-                // module_arg_str maybe a directory, in this case
-                // find_in_dirs_env returns a directory.
-                let maybe_parent = maybe_file_path_or_dir.as_ref().and_then(|path| {
-                    if path.is_dir() {
-                        Some(path.to_path_buf())
-                    } else {
-                        path.parent().map(|p| p.to_path_buf())
-                    }
-                });
-
-                let mut callee_stack = caller_stack
-                    .gather_captures(engine_state, &block.captures)
-                    .reset_pipes();
-
-                // If so, set the currently evaluated directory (file-relative PWD)
-                if let Some(parent) = maybe_parent {
-                    let file_pwd = Value::string(parent.to_string_lossy(), call.head);
-                    callee_stack.add_env_var("FILE_PWD".to_string(), file_pwd);
-                }
-
-                if let Some(path) = maybe_file_path_or_dir {
-                    let module_file_path = if path.is_dir() {
-                        // the existence of `mod.nu` is verified in parsing time
-                        // so it's safe to use it here.
-                        Value::string(path.join("mod.nu").to_string_lossy(), call.head)
-                    } else {
-                        Value::string(path.to_string_lossy(), call.head)
-                    };
-                    callee_stack.add_env_var("CURRENT_FILE".to_string(), module_file_path);
-                }
-
-                let eval_block = get_eval_block(engine_state);
-
-                // Run the block (discard the result)
-                let _ = eval_block(engine_state, &mut callee_stack, block, input)?;
+                let callee_stack = eval_env_blocks(
+                    engine_state,
+                    caller_stack,
+                    module,
+                    maybe_file_path_or_dir.as_deref(),
+                    call.head,
+                    input,
+                )?;
 
                 // Merge the block's environment to the current stack, apart from the file
                 // variables set above for the module. The guard puts those back when it's
@@ -203,6 +174,59 @@ This command is a parser keyword. For details, check:
             },
         ]
     }
+}
+
+/// Run all `export-env` blocks in declaration order on one stack so later blocks
+/// see earlier environment changes. Set `FILE_PWD` and `CURRENT_FILE` for file
+/// modules and pass the input only to the first block. On any error, return
+/// immediately without giving the caller a stack to merge.
+pub(super) fn eval_env_blocks(
+    engine_state: &EngineState,
+    caller: &Stack,
+    module: &nu_protocol::Module,
+    path: Option<&Path>,
+    span: Span,
+    input: PipelineData,
+) -> Result<Stack, ShellError> {
+    let blocks = module
+        .env_blocks
+        .iter()
+        .map(|id| engine_state.get_block(*id));
+    let captures: Vec<_> = blocks
+        .clone()
+        .flat_map(|block| block.captures.iter().copied())
+        .collect();
+    let mut stack = caller
+        .gather_captures(engine_state, &captures)
+        .reset_pipes();
+    if let Some(path) = path {
+        let file = if path.is_dir() {
+            path.join("mod.nu")
+        } else {
+            path.to_path_buf()
+        };
+        if let Some(parent) = file.parent() {
+            stack.add_env_var(
+                "FILE_PWD".into(),
+                Value::string(parent.to_string_lossy(), span),
+            );
+        }
+        stack.add_env_var(
+            "CURRENT_FILE".into(),
+            Value::string(file.to_string_lossy(), span),
+        );
+    }
+    let eval_block = get_eval_block(engine_state);
+    let mut input = Some(input);
+    for block in blocks {
+        let _ = eval_block(
+            engine_state,
+            &mut stack,
+            block,
+            input.take().unwrap_or_else(PipelineData::empty),
+        )?;
+    }
+    Ok(stack)
 }
 
 #[cfg(test)]

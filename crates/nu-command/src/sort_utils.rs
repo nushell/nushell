@@ -66,16 +66,30 @@ pub fn sort_by(
         )));
     }
 
+    // Key closures run lazily and at most once per item: only when a comparison reaches
+    // that key, and the result is cached for the rest of the sort.
+    let mut sort_keys: Vec<SortKey> = comparators
+        .iter_mut()
+        .map(|comparator| match comparator {
+            Comparator::CellPath(cell_path) => SortKey::CellPath(cell_path),
+            Comparator::KeyClosure(closure) => SortKey::Keys(closure, vec![None; vec.len()]),
+            Comparator::CustomClosure(closure) => SortKey::Custom(closure),
+        })
+        .collect();
+
+    // Sort item positions (the sort is stable), then move the items into place.
+    let mut order: Vec<usize> = (0..vec.len()).collect();
+
     // allow the comparator function to indicate error
     // by mutating this option captured by the closure,
     // since sort_by closure must be infallible
     let mut compare_err: Option<ShellError> = None;
 
-    vec.sort_by(|a, b| {
+    order.sort_by(|&a, &b| {
         compare_by(
-            a,
-            b,
-            &mut comparators,
+            (a, &vec[a]),
+            (b, &vec[b]),
+            &mut sort_keys,
             head_span,
             insensitive,
             natural,
@@ -84,10 +98,22 @@ pub fn sort_by(
     });
 
     if let Some(err) = compare_err {
-        Err(err)
-    } else {
-        Ok(())
+        return Err(err);
     }
+
+    // `vec[i]` becomes the old `vec[order[i]]`.
+    let mut sorted: Vec<Value> = order.iter().map(|&i| std::mem::take(&mut vec[i])).collect();
+    vec.swap_with_slice(&mut sorted);
+
+    Ok(())
+}
+
+/// A `Comparator` prepared for sorting.
+enum SortKey<'a> {
+    CellPath(&'a CellPath),
+    /// A key closure and the keys it has returned so far, indexed by the item's original position.
+    Keys(&'a mut ClosureEval, Vec<Option<Value>>),
+    Custom(&'a mut ClosureEval),
 }
 
 /// Sort a record's key-value pairs.
@@ -134,10 +160,11 @@ pub fn sort_record(
     Ok(input_pairs.into_iter().collect())
 }
 
-pub fn compare_by(
-    left: &Value,
-    right: &Value,
-    comparators: &mut [Comparator],
+/// Compare two items, given as (original position, value), by each sort key in turn.
+fn compare_by(
+    (left_idx, left): (usize, &Value),
+    (right_idx, right): (usize, &Value),
+    comparators: &mut [SortKey],
     span: Span,
     insensitive: bool,
     natural: bool,
@@ -149,15 +176,19 @@ pub fn compare_by(
     }
     for cmp in comparators.iter_mut() {
         let result = match cmp {
-            Comparator::CellPath(cell_path) => {
+            SortKey::CellPath(cell_path) => {
                 compare_cell_path(left, right, cell_path, insensitive, natural)
             }
-            Comparator::KeyClosure(closure) => {
-                compare_key_closure(left, right, closure, span, insensitive, natural)
-            }
-            Comparator::CustomClosure(closure) => {
-                compare_custom_closure(left, right, closure, span)
-            }
+            SortKey::Keys(closure, keys) => compare_key_closure(
+                (left_idx, left),
+                (right_idx, right),
+                closure,
+                keys,
+                span,
+                insensitive,
+                natural,
+            ),
+            SortKey::Custom(closure) => compare_custom_closure(left, right, closure, span),
         };
         match result {
             Ok(Ordering::Equal) => {}
@@ -242,6 +273,34 @@ pub fn compare_strings(left: &str, right: &str, insensitive: bool, natural: bool
     }
 }
 
+/// Compare two items by the keys a closure returns for them, running the closure only for
+/// items whose key is not cached yet (left first, then right).
+fn compare_key_closure(
+    (left_idx, left): (usize, &Value),
+    (right_idx, right): (usize, &Value),
+    closure_eval: &mut ClosureEval,
+    keys: &mut [Option<Value>],
+    span: Span,
+    insensitive: bool,
+    natural: bool,
+) -> Result<Ordering, ShellError> {
+    for (idx, item) in [(left_idx, left), (right_idx, right)] {
+        if keys[idx].is_none() {
+            let key = closure_eval
+                .run_with_value(item.clone())?
+                .into_value(span)?;
+            keys[idx] = Some(key);
+        }
+    }
+    match (&keys[left_idx], &keys[right_idx]) {
+        (Some(left_key), Some(right_key)) => {
+            compare_values(left_key, right_key, insensitive, natural)
+        }
+        // Both slots were filled above.
+        _ => Ok(Ordering::Equal),
+    }
+}
+
 pub fn compare_cell_path(
     left: &Value,
     right: &Value,
@@ -252,23 +311,6 @@ pub fn compare_cell_path(
     let left = left.follow_cell_path(&cell_path.members)?;
     let right = right.follow_cell_path(&cell_path.members)?;
     compare_values(&left, &right, insensitive, natural)
-}
-
-pub fn compare_key_closure(
-    left: &Value,
-    right: &Value,
-    closure_eval: &mut ClosureEval,
-    span: Span,
-    insensitive: bool,
-    natural: bool,
-) -> Result<Ordering, ShellError> {
-    let left_key = closure_eval
-        .run_with_value(left.clone())?
-        .into_value(span)?;
-    let right_key = closure_eval
-        .run_with_value(right.clone())?
-        .into_value(span)?;
-    compare_values(&left_key, &right_key, insensitive, natural)
 }
 
 pub fn compare_custom_closure(

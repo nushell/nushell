@@ -1,4 +1,4 @@
-use nu_protocol::{Span, Spanned, ast::*, engine::StateWorkingSet};
+use nu_protocol::{ParseError, Span, Spanned, ast::*, engine::StateWorkingSet};
 use std::{
     collections::{HashMap, hash_map::Entry},
     hash::Hash,
@@ -90,6 +90,56 @@ pub fn is_variable(bytes: &[u8]) -> bool {
         [b'$', var @ ..] | var if !var.is_empty() => is_identifier(var),
         _ => false,
     }
+}
+
+/// The characters that are not allowed in a variable name, for use in error messages.
+const FORBIDDEN_VARIABLE_NAME_CHARS: &str = ". [ ( { + - * ^ % / = ! < > & |";
+
+/// The characters that are not allowed in a long flag name. `-` is allowed and becomes `_` in
+/// the variable the flag sets.
+const FORBIDDEN_LONG_FLAG_NAME_CHARS: &str = ". [ ( { + * ^ % / = ! < > & |";
+
+fn invalid_name_error(
+    name: &[u8],
+    span: Span,
+    kind: &str,
+    forbidden_chars: &str,
+    examples: &str,
+) -> ParseError {
+    let (label, help) = match name.iter().find(|b| !is_identifier_byte(b)) {
+        Some(b) => (
+            format!("`{}` is not allowed in a {kind}", char::from(*b)),
+            format!("a {kind} cannot contain any of these characters: `{forbidden_chars}`"),
+        ),
+        None => (
+            format!("expected a non-empty {kind}"),
+            format!("add a name, such as {examples}"),
+        ),
+    };
+    ParseError::InvalidVariableName(span, label, help)
+}
+
+/// The parse error for a name that is not a valid variable name, such as `bar-bar`.
+///
+/// It names the first character in `name` that is not allowed, so the user can see what to change.
+pub(crate) fn invalid_variable_name(name: &[u8], span: Span) -> ParseError {
+    invalid_name_error(
+        name,
+        span,
+        "variable name",
+        FORBIDDEN_VARIABLE_NAME_CHARS,
+        "`x` or `my_var`",
+    )
+}
+
+/// The parse error for a name that is not a valid flag name.
+pub(crate) fn invalid_flag_name(name: &[u8], span: Span, long: bool) -> ParseError {
+    let forbidden_chars = if long {
+        FORBIDDEN_LONG_FLAG_NAME_CHARS
+    } else {
+        FORBIDDEN_VARIABLE_NAME_CHARS
+    };
+    invalid_name_error(name, span, "flag name", forbidden_chars, "`--verbose`")
 }
 
 #[rustfmt::skip]

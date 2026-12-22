@@ -3,7 +3,7 @@
 //! This module also handles conversions the [`ShellError`] <-> [`io::Error`](std::io::Error),
 //! so remember the usage of [`ShellErrorBridge`] where applicable.
 #[cfg(feature = "os")]
-use crate::process::{ChildPipe, ChildProcess};
+use crate::process::{ChildPipe, ChildProcess, ExitStatusGuard, check_exit_status_future_ok};
 use crate::{
     IntRange, PipelineData, ShellError, Signals, Span, Type, Value,
     shell_error::{bridge::ShellErrorBridge, io::IoError},
@@ -527,18 +527,35 @@ impl ByteStream {
     /// Convert the [`ByteStream`] into a [`Lines`] iterator where each element is a `Result<String, ShellError>`.
     ///
     /// There is no limit on how large each line will be. Ending new lines (`\n` or `\r\n`) are
-    /// stripped from each line. If a line fails to be decoded as utf-8, then it will become a [`ShellError`].
+    /// stripped from each line. A file read error ends iteration after yielding the error.
+    /// In strict mode, a UTF-8 decoding error affects only the line that was read.
     ///
     /// If the source of the [`ByteStream`] is [`ByteStreamSource::Child`] and the child has no stdout,
     /// then the stream is considered empty and `None` will be returned.
     pub fn lines(self) -> Option<Lines> {
-        let reader = self.stream.reader()?;
-        Some(Lines {
-            reader: BufReader::new(reader),
-            span: self.span,
-            signals: self.signals,
-            strict: false,
-        })
+        Some(Lines::new(self.stream.reader()?, self.span, self.signals))
+    }
+
+    /// Like [`Self::lines`], but report a failed child process once stdout reaches EOF,
+    /// even if it produced no output. Dropping the iterator early does not wait for the child.
+    pub fn lines_with_exit_check(self) -> Lines {
+        #[cfg(feature = "os")]
+        let exit_status = match &self.stream {
+            ByteStreamSource::Child(child) => Some(
+                ExitStatusGuard::new(child.clone_exit_status_future(), child.clone_ignore_error())
+                    .with_span(child.span()),
+            ),
+            _ => None,
+        };
+        let reader = self
+            .stream
+            .reader()
+            .unwrap_or_else(|| SourceReader::Read(Box::new(io::empty())));
+        Lines {
+            #[cfg(feature = "os")]
+            exit_status,
+            ..Lines::new(reader, self.span, self.signals)
+        }
     }
 
     /// Convert the [`ByteStream`] into a [`SplitRead`] iterator where each element is a `Result<String, ShellError>`.
@@ -917,6 +934,8 @@ pub struct Lines {
     reader: BufReader<SourceReader>,
     span: Span,
     signals: Signals,
+    #[cfg(feature = "os")]
+    exit_status: Option<ExitStatusGuard>,
     /// Controls UTF-8 decoding behavior for each line.
     ///
     /// When `false` (the default), invalid UTF-8 bytes are replaced with the Unicode
@@ -929,6 +948,17 @@ pub struct Lines {
 }
 
 impl Lines {
+    fn new(reader: SourceReader, span: Span, signals: Signals) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            span,
+            signals,
+            #[cfg(feature = "os")]
+            exit_status: None,
+            strict: false,
+        }
+    }
+
     pub fn span(&self) -> Span {
         self.span
     }
@@ -953,7 +983,15 @@ impl Iterator for Lines {
         } else {
             let mut buf = Vec::new();
             match self.reader.read_until(b'\n', &mut buf) {
-                Ok(0) => None,
+                Ok(0) => {
+                    #[cfg(feature = "os")]
+                    if let Some(status) = self.exit_status.take()
+                        && let Err(err) = check_exit_status_future_ok(status)
+                    {
+                        return Some(Err(err));
+                    }
+                    None
+                }
                 Ok(_) => {
                     let mut string = if self.strict {
                         match String::from_utf8(buf) {
@@ -966,7 +1004,21 @@ impl Iterator for Lines {
                     trim_end_newline(&mut string);
                     Some(Ok(string))
                 }
-                Err(err) => Some(Err(ShellErrorBridge::unpack(err, self.span))),
+                Err(err) => {
+                    // A file can return the same error forever. read_until already retries
+                    // Interrupted. Other streams can still yield lines after an error.
+                    let source = self.reader.get_mut();
+                    if matches!(source, SourceReader::File(_)) {
+                        *source = SourceReader::Read(Box::new(io::empty()));
+                    }
+                    // As in ChildProcess::check_exit, a failed stdin feed takes precedence
+                    // over the exit status it may have caused.
+                    #[cfg(feature = "os")]
+                    {
+                        self.exit_status = None;
+                    }
+                    Some(Err(ShellErrorBridge::unpack(err, self.span)))
+                }
             }
         }
     }
@@ -1336,6 +1388,33 @@ where
 mod tests {
     use super::*;
     use nu_utils::SharedCow;
+
+    #[cfg(unix)]
+    #[test]
+    fn lines_end_after_a_file_fails_to_read() {
+        let dir = File::open(".").expect("open directory");
+        let mut lines = ByteStream::file(dir, Span::test_data(), Signals::empty())
+            .lines()
+            .expect("lines");
+        assert!(matches!(lines.next(), Some(Err(_))));
+        assert!(lines.next().is_none());
+    }
+
+    #[cfg(feature = "os")]
+    #[test]
+    fn checked_lines_report_failure_once_even_without_a_stdout_pipe() {
+        let span = Span::test_data();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(nu_system::ExitStatus::Exited(42)))
+            .expect("send exit status");
+        let child = ChildProcess::from_raw(None, None, Some(rx), span);
+        let mut lines = ByteStream::child(child, span).lines_with_exit_check();
+        assert!(matches!(
+            lines.next(),
+            Some(Err(ShellError::NonZeroExitCode { exit_code, .. })) if exit_code.get() == 42
+        ));
+        assert!(lines.next().is_none());
+    }
 
     fn test_chunks<T>(data: Vec<T>, type_: ByteStreamType) -> Chunks
     where
