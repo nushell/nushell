@@ -4,7 +4,7 @@ use crate::{grapheme_flags, grapheme_flags_const};
 use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use nu_protocol::{IntRange, engine::StateWorkingSet};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 struct Arguments {
     end: bool,
@@ -235,30 +235,21 @@ fn action(
                 (s.as_str(), 0)
             };
 
-            // When the -e flag is present, search using rfind instead of find.s
-            if let Some(result) = if *end {
-                search_str.rfind(&**substring)
+            let hit = if *end {
+                search_str.rfind(substring)
             } else {
-                search_str.find(&**substring)
-            } {
-                let result = result + start_index;
-                Value::int(
-                    if *graphemes {
-                        // Having found the substring's byte index, convert to grapheme index.
-                        // grapheme_indices iterates graphemes alongside their UTF-8 byte indices, so .enumerate()
-                        // is used to get the grapheme index alongside it.
-                        s.grapheme_indices(true)
-                            .enumerate()
-                            .find(|e| e.1.0 >= result)
-                            .map_or(-1, |e| e.0 as i64)
-                    } else {
-                        result as i64
-                    },
-                    head,
-                )
-            } else {
-                Value::int(-1, head)
-            }
+                search_str.find(substring)
+            };
+            let index = hit.and_then(|offset| {
+                let offset = start_index + offset;
+                if *graphemes {
+                    let range = start_index..start_index + search_str.len();
+                    grapheme_index(s, substring, range, offset, *end)
+                } else {
+                    Some(offset)
+                }
+            });
+            Value::int(index.map_or(-1, |i| i as i64), head)
         }
         Value::Error { .. } => input.clone(),
         _ => Value::error(
@@ -271,6 +262,36 @@ fn action(
             head,
         ),
     }
+}
+
+// The first (or last) byte match is already a bound on valid starts. Only
+// walk other boundaries if it starts inside a cluster. Use the full input
+// for segmentation even when the search range cuts through a cluster.
+fn grapheme_index(
+    input: &str,
+    needle: &str,
+    range: std::ops::Range<usize>,
+    mut offset: usize,
+    from_end: bool,
+) -> Option<usize> {
+    let mut cursor = GraphemeCursor::new(offset, input.len(), true);
+    if !cursor.is_boundary(input, 0).ok()? {
+        loop {
+            let next = if from_end {
+                cursor.prev_boundary(input, 0)
+            } else {
+                cursor.next_boundary(input, 0)
+            };
+            offset = next.ok()??;
+            if offset < range.start || offset > range.end {
+                return None;
+            }
+            if input[offset..range.end].starts_with(needle) {
+                break;
+            }
+        }
+    }
+    Some(input[..offset].graphemes(true).count())
 }
 
 #[cfg(test)]

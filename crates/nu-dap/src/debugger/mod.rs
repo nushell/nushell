@@ -20,7 +20,7 @@ pub(crate) mod stepping;
 use crate::dap::protocol::DapWriter;
 use crate::dap::types::DapEvent;
 use crate::source_map::{SourceMap, SourcePos};
-use crate::state::{BpKind, BpPos, Breakpoint, DebugState, RunMode, SessionState};
+use crate::state::{BpKind, BpPos, Breakpoint, DebugState, IrView, RunMode, SessionState};
 use miette::Diagnostic;
 use nu_protocol::ast::Block;
 use nu_protocol::debugger::Debugger;
@@ -28,6 +28,7 @@ use nu_protocol::engine::{EngineState, Stack, StateWorkingSet};
 use nu_protocol::ir::{Instruction, IrBlock};
 use nu_protocol::{PipelineData, PipelineExecutionData, ShellError, Span, Value, format_cli_error};
 use parking_lot::MutexGuard;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -43,6 +44,9 @@ struct Frame {
     /// `$in` for this frame: register 0 at block entry. Register-based
     /// rather than on the Stack, so it is the one local read from IR.
     in_value: Option<Value>,
+    /// The call to the entry point nu-dap synthesizes. It has no source to
+    /// show, and `at` would otherwise point at whatever ran before it.
+    entry_call: bool,
 }
 
 /// Where execution is: IR block, instruction index, register file. The
@@ -111,6 +115,10 @@ pub(crate) struct DapDebugger {
     /// Block depth at the previous steppable instruction, so time-travel
     /// records on depth changes too and matches step-into granularity.
     last_depth: Option<usize>,
+    /// Each block's IR listing, rendered the first time a stop or a tape
+    /// entry needs it. See [`Self::ir_view`] for the key.
+    #[debug("{}", ir_texts.len())]
+    ir_texts: HashMap<(usize, usize, usize), Arc<str>>,
 }
 
 impl DapDebugger {
@@ -128,6 +136,7 @@ impl DapDebugger {
             just_entered_block: false,
             last_result: None,
             last_depth: None,
+            ir_texts: HashMap::new(),
         }
     }
 
@@ -178,20 +187,25 @@ impl DapDebugger {
     ///
     /// Takes the guard by value because the condvar wait needs it. Callers must
     /// therefore lock immediately before calling, once everything else that
-    /// takes this lock has run — the mutex is not reentrant.
+    /// takes this lock has run — the mutex is not reentrant. That includes
+    /// [`Self::ir_view`], which gives `ir`.
     fn pause(
         &self,
         mut session: MutexGuard<'_, SessionState>,
         engine_state: &EngineState,
         reason: &'static str,
         site: &Site<'_>,
+        ir: IrView,
         description: Option<&str>,
     ) {
         // So the Process scope tails are current.
         crate::stdio::flush_output(std::time::Duration::from_millis(300));
 
-        self.announce_ir(engine_state, site);
+        // For the extension's "Show IR" panel. A custom event, so clients that
+        // don't know it ignore it.
+        self.writer.event(ir.event());
         self.publish_stop(&mut session, engine_state, reason, site);
+        session.snapshot.ir = Some(ir);
         self.emit_stopped(reason, description);
 
         while !session.resume_requested {
@@ -207,14 +221,36 @@ impl DapDebugger {
         }
     }
 
-    /// IR listing for the extension's "Show IR" panel. A custom event, so
-    /// clients that don't know it ignore it.
-    fn announce_ir(&self, engine_state: &EngineState, site: &Site<'_>) {
-        self.writer.event(DapEvent::NuDapIr {
-            text: format!("{}", site.ir_block.display(engine_state)),
+    /// Where `site` is in its block's IR listing, for the extension's IR
+    /// panel. Each block's listing is rendered once and shared by every stop
+    /// in it, live or recorded for time travel, however often the block runs.
+    ///
+    /// Keyed by the block's address and its first instruction's span. Not by
+    /// the address alone: the `<entry-call>` block is freed once `main`
+    /// returns, and a block parsed later could reuse its memory. A new parse
+    /// always has new spans.
+    fn ir_view(&mut self, engine_state: &EngineState, site: &Site<'_>) -> IrView {
+        let first = site
+            .ir_block
+            .spans
+            .first()
+            .copied()
+            .unwrap_or(Span::unknown());
+        let key = (
+            std::ptr::from_ref(site.ir_block) as usize,
+            first.start,
+            first.end,
+        );
+        let text = self
+            .ir_texts
+            .entry(key)
+            .or_insert_with(|| Arc::from(site.ir_block.display(engine_state).to_string()))
+            .clone();
+        IrView {
+            text,
             instruction_index: site.instruction_index,
             instruction_count: site.ir_block.instructions.len(),
-        });
+        }
     }
 
     /// Record the stop in shared state — the snapshot and position the server
@@ -363,8 +399,9 @@ impl DapDebugger {
             self.writer.output("console", format!("nu-dap: {n}\n"));
         }
 
+        let ir = self.ir_view(engine_state, site);
         let session = self.state.session_state.lock();
-        self.pause(session, engine_state, reason, site, None);
+        self.pause(session, engine_state, reason, site, ir, None);
     }
 
     /// Whether this breakpoint pauses, plus a console note when its condition
@@ -451,38 +488,42 @@ impl DapDebugger {
     /// F11 would, pipe stages and same-line closure bodies included.
     ///
     /// Must run after `current_span` is set: `build_frames` reads it.
+    /// `time_travel` is the session's setting, as the pause gate read it.
     fn record_timeline(
         &mut self,
         engine_state: &EngineState,
         site: &Site<'_>,
         pos: &SourcePos,
         reason: Option<&'static str>,
+        time_travel: bool,
     ) {
         let depth = self.depth();
         let line_changed = self.last_line != Some(pos.line);
         let depth_changed = self.last_depth != Some(depth);
         let instruction = site.instruction();
         let is_call = matches!(instruction, Instruction::Call { .. });
-        let pipe_input = pipe_input_at(engine_state, instruction, site.registers);
+        let granular = line_changed || depth_changed || is_call;
+        if !(time_travel && granular) && reason.is_none() {
+            return;
+        }
 
+        let pipe_input = pipe_input_at(engine_state, instruction, site.registers);
         let frames = self.build_frames();
         let last_result = self.last_result.clone();
+        let ir = self.ir_view(engine_state, site);
         let mut session = self.state.session_state.lock();
-        let granular = line_changed || depth_changed || is_call;
-
-        if (session.time_travel && granular) || reason.is_some() {
-            let entry = crate::state::TimelineEntry {
-                frames,
-                shadow_vars: session.shadow_vars.clone(),
-                env_shadow: session.env_shadow.clone(),
-                last_result,
-                pipe_input,
-                depth,
-                is_breakpoint: reason == Some("breakpoint"),
-            };
-            session.push_timeline(entry);
-            session.view_index = None; // execution advanced: back at the frontier
-        }
+        let entry = crate::state::TimelineEntry {
+            frames,
+            shadow_vars: session.shadow_vars.clone(),
+            env_shadow: session.env_shadow.clone(),
+            last_result,
+            pipe_input,
+            depth,
+            is_breakpoint: reason == Some("breakpoint"),
+            ir,
+        };
+        session.push_timeline(entry);
+        session.view_index = None; // execution advanced: back at the frontier
     }
 
     /// Remember this line so later instructions on it don't refire the
@@ -613,13 +654,14 @@ impl DapDebugger {
         // Locked last and passed straight into `pause`: nothing in between
         // may take this lock again.
         let exception_id = exception_id(err);
+        let ir = self.ir_view(engine_state, site);
         let mut session = self.state.session_state.lock();
         session.exception_info = Some((exception_id, description));
 
         // The `stopped` event's text lands in narrow client UI, so it gets the
         // short message; `exceptionInfo` serves the whole report above.
         let summary = Self::with_external_stderr(format!("{err}"), tail.as_deref());
-        self.pause(session, engine_state, "exception", site, Some(&summary));
+        self.pause(session, engine_state, "exception", site, ir, Some(&summary));
     }
 }
 
@@ -698,7 +740,13 @@ impl Debugger for DapDebugger {
     fn enter_block(&mut self, engine_state: &EngineState, block: &Block) {
         self.source_map.refresh(engine_state);
 
-        // Name from the preceding `Call` (custom command), else `file.nu:line`.
+        let entry_call = block
+            .span
+            .and_then(|s| self.source_map.entry_call_text(s))
+            .map(|text| text.trim().to_string());
+
+        // Name from the preceding `Call` (custom command), else `file.nu:line`,
+        // else the entry-point call nu-dap synthesized, such as `main bob`.
         let name = self.pending_frame_name.take().unwrap_or_else(|| {
             block
                 .span
@@ -716,6 +764,7 @@ impl Debugger for DapDebugger {
                         p.line
                     )
                 })
+                .or_else(|| entry_call.clone())
                 .unwrap_or_else(|| "block".to_string())
         });
 
@@ -730,6 +779,7 @@ impl Debugger for DapDebugger {
             at: None,
             last_line: None,
             in_value: None,
+            entry_call: entry_call.is_some(),
         });
         self.last_line = None; // fresh frame: no line executed yet
         self.last_pos = None;
@@ -796,7 +846,7 @@ impl Debugger for DapDebugger {
 
         self.current_span = Some(span);
 
-        self.record_timeline(engine_state, &site, &position, reason);
+        self.record_timeline(engine_state, &site, &position, reason, gate.time_travel);
 
         if let Some(r) = reason {
             self.pause_at(engine_state, &site, r, note.as_deref());

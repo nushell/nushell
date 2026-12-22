@@ -22,8 +22,9 @@ static TARGET_LIST: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 fn extract_build_profile_and_target() {
-    // `<profile>/build/<crate>-<hash>/out`, or `<profile>/build/<crate>/<hash>/out` in cargo's
-    // newer layout: the profile is the directory that holds `build`.
+    // `OUT_DIR` is `<profile>/build/<crate>-<hash>/out` up to cargo 1.99 and
+    // `<profile>/build/<crate>/<hash>/out` from 1.100 on, so look for the
+    // `build` dir instead of counting components.
     let mut components = OUT_DIR.components().rev();
     components
         .find(|component| component.as_os_str() == "build")

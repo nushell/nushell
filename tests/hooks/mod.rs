@@ -1,5 +1,5 @@
 use nu_cmd_base::hook::eval_hook;
-use nu_protocol::{PipelineData, Span};
+use nu_protocol::{PipelineData, ShellError, Span};
 use nu_test_support::prelude::*;
 
 #[test]
@@ -256,6 +256,8 @@ fn env_change_block_condition_pwd() -> Result {
     tester.run_with_hooks("$env.SPAM").expect_value_eq("spam")
 }
 
+/// Windows ignores case in names, so there `pWD` is `PWD`.
+#[cfg(windows)]
 #[test]
 fn env_change_block_condition_pwd_is_case_insensitive() -> Result {
     let hook_config = "
@@ -589,4 +591,16 @@ fn failing_command_not_found_hook_gives_its_own_error(#[case] hook: &str) -> Res
     );
 
     test().run(code).expect_value_eq("boom")
+}
+
+#[rstest::rstest]
+#[case::record("{}")]
+#[case::binary("0x[]")]
+fn non_empty_command_not_found_hooks_are_not_skipped(#[case] hook: &str) -> Result {
+    let code = format!("$env.config.hooks.command_not_found = ({hook}); ferris_is_not_here");
+
+    // A skipped hook gives the plain not-found error, `ShellError::ExternalCommand`.
+    let err = test().run(code).expect_shell_error()?;
+    assert!(!matches!(err, ShellError::ExternalCommand { .. }));
+    Ok(())
 }

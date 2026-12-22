@@ -189,18 +189,17 @@ fn run_histogram(
             }
         }
         Some(ref col) => {
-            // some invalid input scenario needs to handle:
-            // * item in `input` is not a record, just skip it.
-            // * a record doesn't contain specific column, just skip it.
-            // * all records don't contain specific column, throw out error, indicate at least one row should contains specific column.
-            // * a record contain a value which can't be hashed, skip it.
+            // Propagate errors in the input or the selected cell. Skip other
+            // non-records, missing cells and unhashable values. Report a missing
+            // column if no hashable values remain.
             let col_name = &col.item;
             for v in values {
                 match v {
                     // parse record, and fill valid value to actual input.
                     Value::Record { val, .. } => {
                         if let Some(v) = val.get(col_name)
-                            && let Ok(v) = HashableValue::from_value(v.clone(), head_span)
+                            && let Ok(v) =
+                                HashableValue::from_value(v.clone().unwrap_error()?, head_span)
                         {
                             inputs.push(v);
                         }
@@ -214,7 +213,7 @@ fn run_histogram(
             if inputs.is_empty() {
                 return Err(ShellError::CantFindColumn {
                     col_name: col_name.clone(),
-                    span: Some(head_span),
+                    span: head_span,
                     src_span: list_span,
                 });
             }

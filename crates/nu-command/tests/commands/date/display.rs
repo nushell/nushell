@@ -73,3 +73,13 @@ fn zone_leaves_sqlite_unchanged(playground: Playground) -> Result {
     assert_eq!(texts[0], texts[1]);
     Ok(())
 }
+
+/// `to text` must round the relative age the same way as `date humanize`; using the unrounded
+/// span truncated a date 3 hours ahead (minus a few microseconds) to `in 2 hours`.
+#[test]
+fn to_text_rounds_dates_like_date_humanize() -> Result {
+    let [text, age]: [String; 2] =
+        test().run("let d = (date now) + 3hr; [($d | to text) ($d | date humanize)]")?;
+    assert!(text.ends_with(&format!("({age})")), "{text}");
+    Ok(())
+}

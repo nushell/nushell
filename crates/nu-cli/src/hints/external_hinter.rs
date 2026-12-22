@@ -173,6 +173,12 @@ impl Hinter for ExternalHinter {
             first_hint_token(&self.current_hint)
         }
     }
+
+    // The closure hint continues the text before the cursor, so it can stand in for
+    // auto-paired closers after it (for example a quote closed immediately after the cursor).
+    fn continues_text_before_cursor(&self) -> bool {
+        true
+    }
 }
 
 pub(super) fn first_hint_token(hint: &str) -> String {
@@ -363,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn closure_receives_the_full_buffer_and_absolute_byte_position() {
+    fn closure_receives_the_supplied_buffer_and_absolute_byte_position() {
         let mut hinter = create_hinter(
             r#"{|ctx| {hint: $"($ctx.line)@($ctx.pos)", next_token: $"pos=($ctx.pos)"}}"#,
         );

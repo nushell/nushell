@@ -14,6 +14,13 @@ pub use call::*;
 pub use display::{FmtInstruction, FmtIrBlock};
 pub use parser_info::ParserInfo;
 
+/// Shown when a list is given to a command parameter that takes a single value.
+///
+/// Used both by the parser, when the argument type is already known, and by argument
+/// conversion at runtime, so that both paths point at the same fix.
+pub const LIST_SPREAD_HINT: &str =
+    "to pass each item of the list as a separate argument, use the spread operator: `...$list`";
+
 /// Instruction-index range where a nested block's local command/module bindings apply.
 ///
 /// Keyword bodies (`if`/`for`/…) are IR-**inlined** into the parent block and never enter
@@ -177,7 +184,11 @@ pub enum Instruction {
     /// Add a short named arg with no value to the next (internal) call.
     PushShortFlag { short: DataSlice },
     /// Add a named arg with a value to the next (internal) call.
-    PushNamed { name: DataSlice, src: RegId },
+    PushNamed {
+        name: DataSlice,
+        src: RegId,
+        attached: bool,
+    },
     /// Add a short named arg with a value to the next (internal) call.
     PushShortNamed { short: DataSlice, src: RegId },
     /// Add parser info to the next (internal) call.

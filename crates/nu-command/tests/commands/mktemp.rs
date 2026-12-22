@@ -69,3 +69,20 @@ fn relative_absolute(playground: Playground) -> Result {
 
     Ok(())
 }
+
+#[test]
+fn list_argument_to_template_has_no_spread_hint() -> Result {
+    // `mktemp` is declared with an optional `template`, not a rest parameter,
+    // so a list there must not be told to spread itself.
+    let err = test()
+        .run("def m [x] { mktemp --dry $x }; m [file.XXX]")
+        .expect_shell_error()?;
+
+    match err {
+        ShellError::CantConvert { help, .. } => {
+            assert!(help.is_none(), "no spread hint for an optional parameter")
+        }
+        other => panic!("expected a conversion error, got: {other:?}"),
+    }
+    Ok(())
+}

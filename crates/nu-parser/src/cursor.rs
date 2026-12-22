@@ -17,7 +17,7 @@ use nu_protocol::{
     ast::{
         Argument, Attribute, AttributeBlock, Block, Call, Comparison, Expr, Expression,
         ExternalArgument, FlagRef, Operator, PathMember, Pipeline, PipelineRedirection, RecordItem,
-        Role, Slot, each_element, path_at,
+        RedirectionTarget, Role, Slot, each_element, path_at,
     },
     engine::{CommandType, StateWorkingSet},
 };
@@ -894,6 +894,13 @@ impl<'a> Analyzer<'a> {
         if self.bytes(Span::new(start, self.at)).ends_with(b"@") {
             return self.point(Wants::Attribute);
         }
+        // A redirection that has no target yet, `ls o> ⌶`, takes one here.
+        if let Some(operator) = untargeted_redirection(block)
+            && operator.end < self.at
+            && self.blank(operator.end, self.at)
+        {
+            return self.point(Wants::Redirection);
+        }
         let words = Words::of(self.ws, start, self.at, opener);
         let last = last_element(block, self.at);
         let after = |(_, element): &(Role, &Expression)| {
@@ -1093,7 +1100,11 @@ impl<'a> Analyzer<'a> {
                         return self.here(Span::new(sp.start + eq + 1, sp.end.max(self.at)), value);
                     }
                     if !after_eoo {
-                        let name = if nspan.touches(self.at) { nspan } else { sp };
+                        // The name is the word the flag is written in, a batch's whole `-al`.
+                        let name = match nspan.touches(self.at) {
+                            true => call.flag_word(i).unwrap_or(nspan),
+                            false => sp,
+                        };
                         return self.here(name, in_call(Slot::FlagName, i));
                     }
                 }
@@ -1798,6 +1809,28 @@ fn has_keyword_subcommands(ws: &StateWorkingSet, word: &[u8]) -> bool {
     });
     found
 }
+/// The operator of the redirection that ends `block` without a target, as `o>` in `ls o>`.
+fn untargeted_redirection(block: &Block) -> Option<Span> {
+    let targets = match block
+        .pipelines
+        .last()?
+        .elements
+        .last()?
+        .redirection
+        .as_ref()?
+    {
+        PipelineRedirection::Single { target, .. } => [Some(target), None],
+        PipelineRedirection::Separate { out, err } => [Some(out), Some(err)],
+    };
+    targets
+        .into_iter()
+        .flatten()
+        .find_map(|target| match target {
+            RedirectionTarget::Incomplete { span } => Some(*span),
+            _ => None,
+        })
+}
+
 fn redirection_owner<'a>(block: &'a Block, target: &Expression) -> Option<(Role, &'a Expression)> {
     for (p, pipeline) in block.pipelines.iter().enumerate() {
         for (e, pe) in pipeline.elements.iter().enumerate() {

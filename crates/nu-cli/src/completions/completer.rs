@@ -1076,6 +1076,19 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// The value of the word where what is typed of it reads `--name=value` or `key=value`: a
+    /// name before the last `=` with no path separator or quote in it, so neither a path that
+    /// holds `=` nor an open string (`"a=b`) is an assignment.
+    pub(crate) fn assigned_value(self) -> Option<Self> {
+        let eq = self.prefix.iter().rposition(|&byte| byte == b'=')?;
+        let name = &self.prefix[..eq];
+        let plain = !name.is_empty()
+            && !name
+                .iter()
+                .any(|byte| matches!(byte, b'/' | b'\\' | b'"' | b'\'' | b'`'));
+        plain.then(|| self.token(Span::new(self.span.start + eq + 1, self.span.end)))
+    }
+
     pub(crate) fn token(self, span: Span) -> Self {
         let typed = Span::new(
             span.start,
@@ -1769,7 +1782,7 @@ impl<'engine> CompletionEngine<'engine> {
             (None, None) => {}
         }
         if !subcommands.is_all_that_is_taken() {
-            sources.push(Source::Paths { directories: false });
+            sources.push(Source::ExternalPaths);
         }
         let subcommands = subcommands.into_offers();
         let mut found = ask(sources, context);
@@ -2425,6 +2438,9 @@ pub struct NuCompleter {
     ready: Option<Answered>,
     picked: Option<(CompletionQuery, Suggestions)>,
     terminal_taken: TerminalTaken,
+    /// Whether the editor reads on while the worker answers, `completions.background`. Without
+    /// it, Tab is answered here before the editor takes the next key.
+    background: bool,
 }
 
 /// What makes the engine of each line the editor asks about: the completer has one for the
@@ -2488,8 +2504,9 @@ impl NuCompleter {
         cache: CompletionCache,
     ) -> Self {
         let env = CacheEnv::of(&engine_state, &stack);
-        let answers = stack.get_config(&engine_state).completions.cache.answers;
-        cache.set_capacity(answers.try_into().unwrap_or(0));
+        let completions = &stack.get_config(&engine_state).completions;
+        cache.set_capacity(completions.cache.answers.try_into().unwrap_or(0));
+        let background = completions.background;
         Self {
             asker: Asker {
                 loader: Loader::new(engine_state, None),
@@ -2507,6 +2524,7 @@ impl NuCompleter {
             ready: None,
             picked: None,
             terminal_taken: TerminalTaken::default(),
+            background,
         }
     }
 
@@ -2732,9 +2750,12 @@ impl ReedlineCompleter for NuCompleter {
             return CompletionResult::fresh(items);
         }
 
-        if self.is_interactive_at(query.typed(), query.cursor()) {
-            // The line editor asks the terminal where the prompt is at its next paint.
-            self.terminal_taken.mark();
+        let interactive = self.is_interactive_at(query.typed(), query.cursor());
+        if interactive || !self.background {
+            if interactive {
+                // The line editor asks the terminal where the prompt is at its next paint.
+                self.terminal_taken.mark();
+            }
             let items = self.answer_here(&query);
             self.picked = (!items.is_empty()).then(|| (query, items.clone()));
             self.shown = Some((origin, items.clone()));

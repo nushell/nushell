@@ -247,6 +247,10 @@ fn place_kind_and_token_target_matrix() {
     #[rustfmt::skip]
     let targets = [
         ("ls -al", 6, "-al", 3), ("ls -al", 4, "-", 3), ("ls -al", 5, "-a", 3),
+        // Each flag of a batch has its own span (#12925), but the token is the whole batch, an
+        // unknown flag in it included, and separate flags are separate tokens.
+        ("ls -lad", 7, "-lad", 3), ("ls -a -l", 8, "-l", 6), ("ls -az", 6, "-az", 3),
+        ("ls -za", 6, "-za", 3),
         ("str tri", 7, "tri", 4), ("str tri", 5, "t", 4), ("str tri", 6, "tr", 4),
         ("ls | where size > 1", 13, "si", 11), ("ls | where size > 1", 15, "size", 11),
         ("ls | where size > 1", 17, ">", 16), ("ls | where size > 1", 19, "1", 18),

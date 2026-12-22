@@ -17,6 +17,7 @@ use nu_protocol::{
     ast::*,
     did_you_mean,
     engine::{CommandType, ExampleRecheck, StateWorkingSet, longest_decl_name},
+    ir::LIST_SPREAD_HINT,
 };
 use std::str;
 
@@ -26,6 +27,11 @@ pub(crate) enum CallKind {
     Help,
     Valid,
     Invalid,
+}
+
+/// A list whose items fit the parameter, which the spread operator passes one by one.
+fn is_list_for_scalar(expected: &Type, found: &Type) -> bool {
+    matches!(found, Type::List(item) if type_compatible(expected, item))
 }
 
 pub(crate) fn check_call(
@@ -625,13 +631,19 @@ fn is_negative_number_argument(shape: &SyntaxShape, word: &str) -> bool {
 
 /// Parse a word of short flags, such as `-abc`. Only the last flag in the word can take a value,
 /// from the next word.
+///
+/// Each flag comes with its own span (#12925). The spans are contiguous and cover the whole word:
+/// each one starts where the previous one ended (the first at the `-`) and the last one runs to
+/// the end of the word. So `-ra` gives `-r` and `a`, characters that aren't known flags (the `z`
+/// in `-az` or `-za`) belong to a neighbouring flag, and a lone `-r` keeps the span of the whole
+/// word.
 fn parse_short_flags(
     working_set: &mut StateWorkingSet,
     spans: &[Span],
     spans_idx: &mut usize,
     positional_idx: usize,
     sig: &Signature,
-) -> Option<Vec<Flag>> {
+) -> Option<Vec<(Flag, Span)>> {
     let arg_span = spans[*spans_idx];
 
     let arg_contents = working_set.get_span_contents(arg_span);
@@ -653,10 +665,16 @@ fn parse_short_flags(
                             .error(ParseError::OnlyLastFlagInBatchCanTakeArg(short_flag_span));
                         break;
                     }
-                    found_short_flags.push(flag);
+                    let start = found_short_flags
+                        .last()
+                        .map_or(arg_span.start, |(_, span): &(Flag, Span)| span.end);
+                    found_short_flags.push((flag, Span::new(start, short_flag_span.end)));
                 } else {
                     unmatched_short_flags.push(short_flag_span);
                 }
+            }
+            if let Some((_, span)) = found_short_flags.last_mut() {
+                span.end = arg_span.end;
             }
 
             if found_short_flags.is_empty()
@@ -1280,6 +1298,16 @@ fn short_spanned(short: char, span: Span) -> Spanned<String> {
     }
 }
 
+/// Whether `word` asks for help: `--help`, or the short form `signature` gives `--help`.
+pub(crate) fn asks_for_help(word: &[u8], signature: &Signature) -> bool {
+    let help_short = signature.get_long_flag("help").and_then(|flag| flag.short);
+    match word {
+        b"--help" => true,
+        [b'-', short] => help_short == Some(char::from(*short)),
+        _ => false,
+    }
+}
+
 /// Fill in the value of a flag that an alias's expansion ends with.
 ///
 /// `alias myfind = find -r` stores `-r` without its value. `myfind 'txt$'` should parse like
@@ -1313,13 +1341,7 @@ fn fill_alias_flag_value(
         ));
         return 0;
     };
-    let help_short = signature.get_long_flag("help").and_then(|flag| flag.short);
-    let asks_for_help = match working_set.get_span_contents(value_span) {
-        b"--help" => true,
-        [b'-', short] => help_short == Some(char::from(*short)),
-        _ => false,
-    };
-    if asks_for_help {
+    if asks_for_help(working_set.get_span_contents(value_span), signature) {
         return 0;
     }
 
@@ -1330,6 +1352,21 @@ fn fill_alias_flag_value(
     let name_span = Span::new(value_span.start, value_span.start);
     let value = parse_flag_value(working_set, value_span, &shape);
     let (_, value) = ensure_flag_arg_type(working_set, long_name, value, &shape, name_span);
+    // In a short flag batch such as `-ir`, each flag has its own span (#12925). Before the
+    // last flag's name loses its span, hand that part of the word to the flag before it, so
+    // the batch's spans still cover the whole word and a completer reads `-ir`, not `-i`.
+    if let [
+        ..,
+        Argument::Named((previous, previous_short, _)),
+        Argument::Named((last, _, _)),
+    ] = call.arguments.as_mut_slice()
+        && previous.span.end == last.span.start
+    {
+        previous.span.end = last.span.end;
+        if let Some(short) = previous_short {
+            short.span.end = last.span.end;
+        }
+    }
     if let Some(Argument::Named((long, short, slot))) = call.arguments.last_mut() {
         long.span = name_span;
         if let Some(short) = short {
@@ -1461,6 +1498,9 @@ pub fn parse_internal_call(
         if signature.creates_scope {
             working_set.exit_scope();
         }
+        if is_alias {
+            spans_idx = alias_asks_for_help(working_set, &mut call, &signature, spans);
+        }
         return parse_known_external_call(
             working_set,
             call,
@@ -1561,7 +1601,9 @@ pub fn parse_internal_call(
 
                     call.add_unknown(arg);
                 } else {
-                    for flag in flags {
+                    // Each flag gets its own span, so a batch such as `-ra` isn't
+                    // reported as two flags that both cover `-ra` (#12925).
+                    for (flag, flag_span) in flags {
                         let _ = working_set.add_span(spans[spans_idx]);
 
                         if let Some(arg_shape) = flag.arg {
@@ -1572,14 +1614,14 @@ pub fn parse_internal_call(
                                     flag.long.clone(),
                                     arg.clone(),
                                     &arg_shape,
-                                    spans[spans_idx],
+                                    flag_span,
                                 );
 
                                 if flag.long.is_empty() {
                                     if let Some(short) = flag.short {
                                         call.add_named((
                                             arg_name,
-                                            Some(short_spanned(short, spans[spans_idx])),
+                                            Some(short_spanned(short, flag_span)),
                                             Some(val_expression),
                                         ));
                                     }
@@ -1588,9 +1630,10 @@ pub fn parse_internal_call(
                                 }
                                 spans_idx += 1;
                             } else {
+                                // Point at the flag that needs the value, not the whole batch.
                                 working_set.error(ParseError::MissingFlagParam(
                                     arg_shape.to_string(),
-                                    arg_span,
+                                    flag_span,
                                 ));
                                 // NOTE: still need to cover this incomplete flag in the final expression
                                 // see https://github.com/nushell/nushell/issues/16375
@@ -1599,10 +1642,9 @@ pub fn parse_internal_call(
                                 call.add_named((
                                     Spanned {
                                         item: flag.long.clone(),
-                                        span: spans[spans_idx],
+                                        span: flag_span,
                                     },
-                                    flag.short
-                                        .map(|short| short_spanned(short, spans[spans_idx])),
+                                    flag.short.map(|short| short_spanned(short, flag_span)),
                                     None,
                                 ));
                             }
@@ -1611,9 +1653,9 @@ pub fn parse_internal_call(
                                 call.add_named((
                                     Spanned {
                                         item: String::new(),
-                                        span: spans[spans_idx],
+                                        span: flag_span,
                                     },
-                                    Some(short_spanned(short, spans[spans_idx])),
+                                    Some(short_spanned(short, flag_span)),
                                     None,
                                 ));
                             }
@@ -1621,7 +1663,7 @@ pub fn parse_internal_call(
                             call.add_named((
                                 Spanned {
                                     item: flag.long.clone(),
-                                    span: spans[spans_idx],
+                                    span: flag_span,
                                 },
                                 None,
                                 None,
@@ -1950,11 +1992,21 @@ pub fn parse_internal_call(
             }
 
             let arg = if !type_compatible(&positional.shape.to_type(), &arg.ty) {
-                working_set.error(ParseError::TypeMismatch(
-                    positional.shape.to_type(),
-                    arg.ty,
-                    arg.span,
-                ));
+                let expected = positional.shape.to_type();
+                // Only the rest parameter can take a spread, so only it gets the hint.
+                let is_rest = positional_idx
+                    >= signature.required_positional.len() + signature.optional_positional.len();
+                let error = if is_rest && is_list_for_scalar(&expected, &arg.ty) {
+                    ParseError::TypeMismatchHelp(
+                        expected,
+                        arg.ty,
+                        arg.span,
+                        LIST_SPREAD_HINT.into(),
+                    )
+                } else {
+                    ParseError::TypeMismatch(expected, arg.ty, arg.span)
+                };
+                working_set.error(error);
                 Expression::garbage(working_set, arg.span)
             } else {
                 arg
@@ -2011,6 +2063,43 @@ pub fn parse_internal_call(
         output,
         call_kind,
     }
+}
+
+/// Read `alias gcm = git commit -m; gcm --help` as asking for nushell's help, as
+/// [`fill_alias_flag_value`] does for an internal command, though a known extern's words are the
+/// program's: the alias's last word is a flag that waits for its value, and the word that would be
+/// it asks for help. Both become flags of `call`, the flag without its value, which compiling the
+/// call turns into `help`. Returns how many of `spans` were used.
+fn alias_asks_for_help(
+    working_set: &StateWorkingSet,
+    call: &mut Call,
+    signature: &Signature,
+    spans: &[Span],
+) -> usize {
+    let Some(&help) = spans.first() else {
+        return 0;
+    };
+    let Some(Argument::Unknown(last)) = call.arguments.last() else {
+        return 0;
+    };
+    let declared = match working_set.get_span_contents(last.span) {
+        [b'-', b'-', long @ ..] => signature.get_long_flag(&String::from_utf8_lossy(long)),
+        [b'-', short] => signature.get_short_flag(char::from(*short)),
+        _ => None,
+    };
+    let Some(flag) = declared.filter(|flag| flag.arg.is_some()) else {
+        return 0;
+    };
+    if !asks_for_help(working_set.get_span_contents(help), signature) {
+        return 0;
+    }
+    let at = last.span;
+    let spanned = |item: String, span| Spanned { item, span };
+    let short = flag.short.map(|short| spanned(short.to_string(), at));
+    call.arguments.pop();
+    call.add_named((spanned(flag.long, at), short, None));
+    call.add_named((spanned("help".into(), help), None, None));
+    1
 }
 
 /// Parse a `KnownExternal` call purely verbatim (exactly like `^cmd`), checking it against its
@@ -2255,6 +2344,12 @@ pub fn parse_call(
         }
         trace!("parsing: external call");
 
+        // `else` is only a keyword inside an `if` call. Reaching here without `^` means it
+        // follows the closing `}` on a new line or after a `;`.
+        if working_set.get_span_contents(spans[0]) == b"else" {
+            working_set.error(ParseError::ElseOnNewLine(spans[0]));
+        }
+
         // Otherwise, try external command
         parse_external_call(working_set, spans, call_span)
     }
@@ -2371,11 +2466,13 @@ pub fn find_longest_decl_with_prefix(
         .sum::<usize>();
     let mut name = Vec::with_capacity(prefix.len() + words_len.min(bound + 1));
     name.extend(prefix);
-    let mut word_ends = Vec::with_capacity(spans.len());
+    // Entry n includes the alias prefix and the first n words.
+    let mut word_ends = Vec::with_capacity(spans.len() + 1);
+    word_ends.push(prefix.len());
     for word_span in spans {
         let name_part = working_set.get_span_contents(*word_span);
         let separator = usize::from(!name.is_empty());
-        if !word_ends.is_empty() && name.len() + separator + name_part.len() > bound {
+        if word_ends.len() > 1 && name.len() + separator + name_part.len() > bound {
             break;
         }
         if separator == 1 {
@@ -2384,20 +2481,17 @@ pub fn find_longest_decl_with_prefix(
         name.extend(name_part);
         word_ends.push(name.len());
     }
-    let mut pos = word_ends.len();
+    let mut pos = word_ends.len() - 1;
 
-    let mut maybe_decl_id = working_set.find_decl(&name);
-
-    while maybe_decl_id.is_none() {
-        if pos <= 1 {
-            // Keep the first word even if it does not match -- could be external command
-            break;
+    let maybe_decl_id = loop {
+        let id =
+            working_set.find_command_decl(&name, Span::concat(&spans[..pos]), &word_ends[..pos]);
+        if id.is_some() || pos <= 1 {
+            break id;
         }
-
         pos -= 1;
-        name.truncate(word_ends[pos - 1]);
-        maybe_decl_id = working_set.find_decl(&name);
-    }
+        name.truncate(word_ends[pos]);
+    };
 
     // If there is a declaration and there are remaining spans, check if it's an alias.
     // If it is, try to see if there are sub commands

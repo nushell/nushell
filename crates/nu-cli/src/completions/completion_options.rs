@@ -48,7 +48,12 @@ pub(crate) struct NuMatcher<'a> {
 }
 
 enum Mode {
-    Prefix(String),
+    /// What a name begins with: the needle as it is matched (folded unless the match is
+    /// case-sensitive), and as it was typed.
+    Prefix {
+        needle: String,
+        typed: String,
+    },
     Fuzzy(Box<Ranker>),
 }
 
@@ -112,8 +117,13 @@ impl NuMatcher<'_> {
     /// Match already-decoded text, keeping literal quotes in the needle and the names.
     pub(crate) fn literal(needle: &str, options: CompletionOptions) -> Self {
         let mode = match options.match_algorithm {
-            MatchAlgorithm::Prefix if options.case_sensitive => Mode::Prefix(needle.to_owned()),
-            MatchAlgorithm::Prefix => Mode::Prefix(needle.to_folded_case()),
+            MatchAlgorithm::Prefix => Mode::Prefix {
+                needle: match options.case_sensitive {
+                    true => needle.to_owned(),
+                    false => needle.to_folded_case(),
+                },
+                typed: needle.to_owned(),
+            },
             MatchAlgorithm::Fuzzy => {
                 Mode::Fuzzy(Box::new(Ranker::new(needle, options.case_sensitive)))
             }
@@ -142,7 +152,7 @@ impl NuMatcher<'_> {
         };
         let text = &name[bare.clone()];
         let (score, mut indices, standing) = match &mut self.mode {
-            Mode::Prefix(needle) => (
+            Mode::Prefix { needle, .. } => (
                 None,
                 prefix_indices(text, needle, self.options.case_sensitive)?,
                 Standing::Strong,
@@ -221,12 +231,16 @@ impl NuMatcher<'_> {
         let as_given = order == Order::RankedThenGiven && smart;
         match &self.mode {
             _ if order == Order::Given => {}
-            Mode::Prefix(needle) if as_given && needle.is_empty() => {}
-            Mode::Prefix(needle) => {
+            Mode::Prefix { needle, .. } if as_given && needle.is_empty() => {}
+            Mode::Prefix { needle, typed } => {
                 if self.options.case_sensitive {
                     found.sort_by(|a, b| a.haystack.cmp(&b.haystack));
                 } else {
-                    found.sort_by_cached_key(|m| (m.haystack.to_folded_case(), m.haystack.clone()));
+                    // Of names that differ only in case, the one that begins as typed comes first.
+                    found.sort_by_cached_key(|m| {
+                        let folded = m.haystack.to_folded_case();
+                        (folded, !m.haystack.starts_with(typed), m.haystack.clone())
+                    });
                 }
                 let is_version = |m: &Matched<T>| is_version_like(&m.haystack);
                 // While nothing is typed a version among names is a name.
@@ -721,5 +735,12 @@ mod test {
         #[case] expected: usize,
     ) {
         assert_eq!(jumps(name, needle), expected);
+    }
+
+    /// Of names that differ only in case, the one that begins as typed comes first (#20053).
+    #[test]
+    fn a_name_in_the_case_typed_comes_first() {
+        let found = names("test-t", PREFIX, Order::Ranked, &["test-Test", "test-test"]);
+        assert_eq!(found, ["test-test", "test-Test"]);
     }
 }
