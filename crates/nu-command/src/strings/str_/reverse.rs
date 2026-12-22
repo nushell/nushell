@@ -1,6 +1,18 @@
-use nu_cmd_base::input_handler::{CellPathOnlyArgs, operate};
+use crate::{grapheme_flags, grapheme_flags_const};
+use nu_cmd_base::input_handler::{CmdArgument, operate};
 use nu_engine::command_prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
+
+struct Arguments {
+    cell_paths: Option<Vec<CellPath>>,
+    graphemes: bool,
+}
+
+impl CmdArgument for Arguments {
+    fn take_cell_paths(&mut self) -> Option<Vec<CellPath>> {
+        self.cell_paths.take()
+    }
+}
 
 #[derive(Clone)]
 pub struct StrReverse;
@@ -22,6 +34,11 @@ impl Command for StrReverse {
                 (Type::record(), Type::record()),
             ])
             .allow_variants_without_examples(true)
+            .switch(
+                "grapheme-clusters",
+                "Reverse grapheme clusters, which keeps combined characters whole.",
+                Some('g'),
+            )
             .rest(
                 "rest",
                 SyntaxShape::CellPath,
@@ -50,7 +67,10 @@ impl Command for StrReverse {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let cell_paths: Vec<CellPath> = call.rest(engine_state, stack, 0)?;
-        let args = CellPathOnlyArgs::from(cell_paths);
+        let args = Arguments {
+            cell_paths: (!cell_paths.is_empty()).then_some(cell_paths),
+            graphemes: grapheme_flags(engine_state, stack, call)?,
+        };
         operate(action, args, input, call.head, engine_state.signals())
     }
 
@@ -62,7 +82,10 @@ impl Command for StrReverse {
         input: PipelineData,
     ) -> Result<PipelineData, ShellError> {
         let cell_paths: Vec<CellPath> = call.rest_const(stack, 0)?;
-        let args = CellPathOnlyArgs::from(cell_paths);
+        let args = Arguments {
+            cell_paths: (!cell_paths.is_empty()).then_some(cell_paths),
+            graphemes: grapheme_flags_const(working_set, stack, call)?,
+        };
         operate(
             action,
             args,
@@ -91,15 +114,24 @@ impl Command for StrReverse {
                     Span::test_data(),
                 )),
             },
+            Example {
+                description: "Reverse a string with a flag emoji, which stays whole.",
+                example: "'🇯🇵ほげ' | str reverse --grapheme-clusters",
+                result: Some(Value::test_string("げほ🇯🇵")),
+            },
         ]
     }
 }
 
-fn action(input: &Value, _arg: &CellPathOnlyArgs, head: Span) -> Value {
+fn action(input: &Value, args: &Arguments, head: Span) -> Value {
     match input {
-        // Reverse grapheme clusters, so that accents stay on their letter and emoji stay whole.
         Value::String { val, .. } => {
-            Value::string(val.graphemes(true).rev().collect::<String>(), head)
+            let reversed: String = if args.graphemes {
+                val.graphemes(true).rev().collect()
+            } else {
+                val.chars().rev().collect()
+            };
+            Value::string(reversed, head)
         }
         Value::Error { .. } => input.clone(),
         _ => Value::error(

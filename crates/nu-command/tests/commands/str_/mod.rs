@@ -456,9 +456,9 @@ fn str_reverse() -> Result {
 #[case::combining_accent("a\u{301}b", "ba\u{301}")]
 #[case::joined_emoji("👨‍👩‍👧x", "x👨‍👩‍👧")]
 #[case::flags("🇩🇪🇯🇵", "🇯🇵🇩🇪")]
-fn str_reverse_keeps_characters_whole(#[case] input: &str, #[case] expected: &str) -> Result {
+fn str_reverse_grapheme_clusters(#[case] input: &str, #[case] expected: &str) -> Result {
     test()
-        .run_with_data("str reverse", input)
+        .run_with_data("str reverse --grapheme-clusters", input)
         .expect_value_eq(expected)
 }
 
