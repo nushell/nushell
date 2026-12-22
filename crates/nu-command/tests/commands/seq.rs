@@ -89,6 +89,7 @@ fn large_ints_are_exact(#[case] code: &str, #[case] expected: [i64; 3]) -> Resul
 #[case::up("seq 0 0.1 0.3", [0.0, 0.1, 0.2, 0.3])]
 #[case::down("seq 0 -0.1 -0.3", [0.0, -0.1, -0.2, -0.3])]
 #[case::far_from_zero("seq 1000.003 0.001 1000.006", [1000.003, 1000.004, 1000.005, 1000.006])]
+#[case::step_below_rounding("seq 1e15 0.25 1000000000000000.75", [1e15, 1e15 + 0.25, 1e15 + 0.5, 1e15 + 0.75])]
 fn float_sequence_includes_its_end(#[case] code: &str, #[case] expected: [f64; 4]) -> Result {
     test().run(code).expect_value_eq(expected)
 }

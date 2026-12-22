@@ -187,9 +187,11 @@ impl Iterator for FloatSeq {
         // base arguments
 
         // How far the value lies past the end, whichever way the sequence counts. Rounding error
-        // grows with the size of the values, not with the step.
+        // grows with the size of the values, not with the step, but stays under half a step so
+        // that only one value can snap to the end.
         let past_end = (count - self.last) * self.step.signum();
-        let max_drift = Self::MAX_DRIFT_ULPS * f64::EPSILON * self.first.abs().max(count.abs());
+        let max_drift = (Self::MAX_DRIFT_ULPS * f64::EPSILON * self.first.abs().max(count.abs()))
+            .min(self.step.abs() / 2.0);
 
         // Stop iteration if the return value would be non-finite
         if !count.is_finite() || past_end > max_drift {
