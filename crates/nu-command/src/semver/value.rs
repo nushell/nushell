@@ -306,12 +306,13 @@ impl SemverValue {
             .strip_prefix(tag)
             .and_then(|s| s.strip_prefix('.'))
         {
-            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                let num = rest
+            // Increment the first numeric identifier so multi-part prereleases move forward.
+            let first = rest.split_once('.').map_or(rest, |(first, _)| first);
+            if first.bytes().all(|b| b.is_ascii_digit()) {
+                let next = first
                     .parse::<u64>()
-                    .map_err(|_| Self::version_overflow("prerelease", span))?;
-                let next = num
-                    .checked_add(1)
+                    .ok()
+                    .and_then(|number| number.checked_add(1))
                     .ok_or_else(|| Self::version_overflow("prerelease", span))?;
                 format!("{tag}.{next}")
             } else {
@@ -593,16 +594,11 @@ mod tests {
             .unwrap();
         assert_eq!(bumped.version.to_string(), "1.2.3-alpha.1");
 
-        // Multi-segment suffix resets to `<tag>.1` rather than bumping an unrelated trailing segment
+        // Bump the counter immediately after the tag to increase prerelease precedence.
         let multi = SemverValue::new(parse_version("1.2.3-alpha.1.2"));
-        assert_eq!(
-            multi
-                .bump_prerelease("alpha", Span::test_data())
-                .unwrap()
-                .version
-                .to_string(),
-            "1.2.3-alpha.1"
-        );
+        let bumped = multi.bump_prerelease("alpha", Span::test_data()).unwrap();
+        assert_eq!(bumped.version.to_string(), "1.2.3-alpha.2");
+        assert!(bumped.version.cmp_precedence(&multi.version).is_gt());
     }
 
     #[test]
